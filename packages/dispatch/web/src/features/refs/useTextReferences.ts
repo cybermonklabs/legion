@@ -1,10 +1,11 @@
 import { useQueries } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useContext, useMemo } from "react";
 
 import { dispatchOrigins } from "../../api/origins";
 import { keyMayNameIssue, useProjectKeys } from "./project-keys";
 import type { ReferenceLinking } from "./RefLink";
 import { REFERENCE_READ } from "./reference-query";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import {
   issueSummaryQuery,
   questionReferences,
@@ -65,7 +66,8 @@ export interface TextReferences extends ReferenceLinking {
  * which are read one by one rather than joined into a text (`readTextCandidates`).
  *
  * A body that writes no key, no `#id` and no prefix - almost every body - starts no query at all
- * and is read once.
+ * and is read once. A body drawn under a hold (`ReferenceReadsHeld`) asks none of its queries
+ * until the hold ends: it links what the cache already answers, and the rest as the words stand.
  */
 export function useTextReferences(
   text: string | readonly string[],
@@ -88,10 +90,12 @@ export function useTextReferences(
 
   // `combine` is held to its last answer by structural sharing, so these keep one identity
   // while the set of issues that exist is unchanged, however often the queries report.
+  const subscribed = !useContext(ReferenceReadsHeld);
   const issues = useQueries({
     queries: keys.map((key) => ({ ...issueSummaryQuery(key), ...REFERENCE_READ, retry: false })),
     combine: (summaries): readonly string[] =>
       keys.filter((_, index) => summaries[index]?.isSuccess === true),
+    subscribed,
   });
 
   // Only a text that writes a `#id` asks for the map (`needs.questions`), and only one that
@@ -114,6 +118,7 @@ export function useTextReferences(
       }
       return resolved;
     },
+    subscribed,
   });
 
   const facts = useMemo(

@@ -10,12 +10,13 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { api, isAgentListRefilling } from "../../api/client";
 import type { Agent } from "../../api/types";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { REFERENCE_READ, useReferenceQuery } from "./reference-query";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 
 /**
  * The agent registry (`GET /api/v1/agents`: the sessions the Envoy listener lists, as of
@@ -243,10 +244,14 @@ function combineNamedRows(results: readonly UseQueryResult<Agent[], Error>[]): N
 
 /** Shares the page's batched session and role reads.
  *  A reader naming sessions or roles observes only batches containing those names.
- *  A title-only reader combines the listed rows from every batch. */
+ *  A title-only reader combines the listed rows from every batch.
+ *  A `held` reader (`ReferenceReadsHeld`) names nothing, since the poller reads a new batch at
+ *  once, and follows neither the batches nor their reads: it reads what the cache holds as it
+ *  renders. When the hold ends it names its own and subscribes, as a mount does. */
 function useNamedAgents(
   names: AgentNames | undefined,
-  observe: boolean
+  observe: boolean,
+  held: boolean
 ): {
   readonly answers: NamedAnswers;
   /** The sessions and roles the reads that answered named: a session among them that the rows
@@ -258,7 +263,7 @@ function useNamedAgents(
     if (observe) recordFailures(client);
   }, [client, observe]);
   const reads = useSyncExternalStore(
-    observe ? subscribeNamed : NO_SUBSCRIPTION,
+    observe && !held ? subscribeNamed : NO_SUBSCRIPTION,
     observe ? namedSnapshot : noNamedSnapshot,
     observe ? namedSnapshot : noNamedSnapshot
   );
@@ -267,11 +272,11 @@ function useNamedAgents(
   const named = names !== undefined;
   const asking = `${[...ids].sort().join(" ")}\n${[...roles].sort().join(" ")}`;
   useEffect(() => {
-    if (!named) return;
+    if (!named || held) return;
     const release = holdNamedAgents();
     nameAgents(ids, roles);
     return release;
-  }, [asking, named]);
+  }, [asking, held, named]);
   // A reader that names specific sessions or roles observes only the batches holding them, so
   // later batches for other rows on the page neither flip its settled state back to unknown nor
   // re-render it.
@@ -308,7 +313,11 @@ function useNamedAgents(
     (results: readonly UseQueryResult<Agent[], Error>[]) => combineNamed(client, hashes, results),
     [client, hashes]
   );
-  const answers = useQueries({ queries, combine: named ? combineScoped : combineNamedRows });
+  const answers = useQueries({
+    queries,
+    combine: named ? combineScoped : combineNamedRows,
+    subscribed: !held,
+  });
   const asked = useMemo(() => {
     if (!named) return EMPTY_ASKED;
     const askedIds = new Set<string>();
@@ -696,10 +705,14 @@ function cachedRegistry(client: QueryClient): CachedRegistryStore {
   return store;
 }
 
-/** Reads cached titles live without starting a query, a named batch or registry polling. */
+/** Reads cached titles live without starting a query, a named batch or registry polling. Under a
+ *  hold (`ReferenceReadsHeld`) the reader takes the shared snapshot as it renders and adds no
+ *  listener to it, so a changed answer draws no far-off card again; it follows the snapshot once
+ *  the hold ends. The store's one cache listener stays, so the snapshot is current for it then. */
 export function useCachedAgentRegistry(): AgentRegistry {
   const store = cachedRegistry(useQueryClient());
-  return useRegistry(useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot));
+  const subscribe = useContext(ReferenceReadsHeld) ? NO_SUBSCRIPTION : store.subscribe;
+  return useRegistry(useSyncExternalStore(subscribe, store.snapshot, store.snapshot));
 }
 
 /**
@@ -710,6 +723,11 @@ export function useCachedAgentRegistry(): AgentRegistry {
  * the whole list whatever it names. A reader reads the page's named rows whether or not it names
  * any, so a reader that only spells a name out of the registry's titles (`useAgentText`) draws
  * the page's answers.
+ *
+ * Under a hold (`ReferenceReadsHeld`) every read here keeps its observer unsubscribed, the reader
+ * names nothing to the page's batches and keeps the poller off: it reads what the cache holds as
+ * it renders. Once the hold ends it names its sessions and subscribes, which asks what a mount
+ * asks (`useReferenceQuery`).
  */
 export function useRegistryRows(
   enabled: boolean,
@@ -719,16 +737,17 @@ export function useRegistryRows(
    *  the shell's poller refreshes their read. */
   reference = false
 ): RegistryRows {
+  const held = useContext(ReferenceReadsHeld);
   const inDrawer = useMarginDrawer() !== undefined && names !== undefined;
   const wholeActive = useSyncExternalStore(
-    inDrawer ? subscribePolling : NO_SUBSCRIPTION,
+    inDrawer && !held ? subscribePolling : NO_SUBSCRIPTION,
     inDrawer ? pollingWanted : noPollingSnapshot,
     inDrawer ? pollingWanted : noPollingSnapshot
   );
   const narrowed = inDrawer && !wholeActive;
   const observe = !reference || enabled;
-  const { answers, asked } = useNamedAgents(narrowed ? names : undefined, observe);
-  useRegistryPolling(enabled && !inDrawer);
+  const { answers, asked } = useNamedAgents(narrowed ? names : undefined, observe, held);
+  useRegistryPolling(enabled && !inDrawer && !held);
   const read = useReferenceQuery(
     reference && !enabled
       ? undefined
@@ -792,6 +811,13 @@ export function useRegistryRows(
  * agent's name in many places, and each of them would ask a failed registry again with every
  * try the dashboard's retry rule allows, where the poller's own interval already asks it again
  * every 15 s.
+ *
+ * Under a hold (`ReferenceReadsHeld`: a card far off the screen in a long list) the reader stays
+ * unsubscribed and keeps the poller off (`useRegistryRows`): it reads the list the cache holds as
+ * it renders, and follows the list again once the hold ends. Every byline's `AgentName` of a card
+ * reads it, and every `useAgentText` of a card reads the shared snapshot, which holds the same
+ * way (`useCachedAgentRegistry`), so on the largest issue's Conversation each answer of the list
+ * would draw every name of a thousand cards again, in one task.
  */
 export function useAgentRegistry(enabled: boolean, names?: AgentNames): AgentRegistry {
   return useRegistry(useRegistryRows(enabled, names));

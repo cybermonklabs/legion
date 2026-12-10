@@ -149,6 +149,10 @@ export interface MarginSheetModel {
   };
 }
 
+/** The document element's attribute that says a margin sheet stands expanded, which
+ *  `styles.css` docks the editor's selection bar by. */
+const SHEET_EXPANDED_ATTRIBUTE = "data-margin-sheet-expanded";
+
 interface MarginSheetProps {
   /** The desktop margin is collapsed to its rail: the sheet stays mounted, hidden, holding only
    *  its composer. */
@@ -180,9 +184,10 @@ interface MarginSheetProps {
  *
  * Below `xl` the margin is a sheet fixed at the foot of the screen, collapsed to its toggle or
  * expanded as a modal dialog up to 85dvh; from `xl` up it is a sticky column beside the
- * document. While it is expanded it publishes its height as `--margin-sheet-height`, and the
- * editor's selection bar docks 12 px above the sheet's top edge (`styles.css`), so the bar
- * neither covers the sheet's controls nor leaves the reader's reach.
+ * document. While it is expanded it publishes its height as `--margin-sheet-height`, and marks
+ * the document element (`data-margin-sheet-expanded`), and below `80rem` the editor's selection
+ * bar docks 12 px above the sheet's top edge (`styles.css`), so the bar neither covers the
+ * sheet's controls nor leaves the reader's reach.
  */
 export function MarginSheet({
   collapsed = false,
@@ -285,6 +290,18 @@ export function MarginSheet({
       root.style.removeProperty("--margin-sheet-height");
     };
   }, [dialog.containerRef, modalSheet]);
+  // Whether a sheet stands expanded, on the document element, which `styles.css` reads to dock
+  // the editor's selection bar: by the sheet's own expanded state alone, in Details and the
+  // column as in the compact sheet, the state its `data-expanded` says. An attribute rather than
+  // a `:has()` search for the sheet: under one, every element the page adds would have the
+  // browser search the whole document for it again.
+  useLayoutEffect(() => {
+    if (!sheet.expanded) return;
+    document.documentElement.setAttribute(SHEET_EXPANDED_ATTRIBUTE, "");
+    return () => {
+      document.documentElement.removeAttribute(SHEET_EXPANDED_ATTRIBUTE);
+    };
+  }, [sheet.expanded]);
 
   return (
     <>

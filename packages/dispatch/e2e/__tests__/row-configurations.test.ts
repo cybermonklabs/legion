@@ -294,6 +294,7 @@ test(
     expect(clockSpecNames).toEqual([
       "agent-workspace-budget",
       "agent-workspace-timing",
+      "conversation-large",
       "heavy-bodies",
       "inbox-dismissed-timing",
       "nested-directive",

@@ -4,8 +4,10 @@ import {
   type UseQueryResult,
   useQueries,
 } from "@tanstack/react-query";
+import { useContext } from "react";
 
 import { ApiError } from "../../api/client";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 
 /** The fields references draw from. Observer bookkeeping (mount flags and timestamps) is not
  * reference state and must not notify every reference when options are reconciled. */
@@ -70,7 +72,8 @@ export const REFERENCE_READ = {
  * (`useQueries`): a read that arrives later is a new observer, which subscribes enabled and
  * holds to `REFERENCE_READ` as a read made at mount does. A read that says otherwise for itself
  * keeps what it says - the registry, which the shell's poller refreshes, is never read again on
- * mount. Undefined while there is no read.
+ * mount. Under a hold (`ReferenceReadsHeld`) the observer stays unsubscribed, and subscribes when
+ * the hold ends, under the same rule. Undefined while there is no read.
  */
 export function useReferenceQuery<
   TQueryFnData,
@@ -79,7 +82,9 @@ export function useReferenceQuery<
 >(
   options: UseQueryOptions<TQueryFnData, Error, TData, TQueryKey> | undefined
 ): ReferenceAnswer<TData> | undefined {
+  const held = useContext(ReferenceReadsHeld);
   const queries: UseQueryOptions<TQueryFnData, Error, TData, TQueryKey>[] =
     options === undefined ? [] : [{ ...REFERENCE_READ, ...options }];
-  return useQueries({ queries, combine: referenceAnswer }) as ReferenceAnswer<TData> | undefined;
+  const answer = useQueries({ queries, combine: referenceAnswer, subscribed: !held });
+  return answer as ReferenceAnswer<TData> | undefined;
 }

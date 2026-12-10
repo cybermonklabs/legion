@@ -55,7 +55,8 @@ that took it would publish test notifications where real sessions receive them.
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
-loopback database: `e2e/seed.ts` empties it before every row and never selects a shared
+loopback database: `e2e/seed.ts` empties it before every row by default (the paragraph of the
+reset, below, names the one file that empties it once for its rows) and never selects a shared
 default, and the dev sign-in flag refuses a non-loopback host. psql runs without
 `PGHOSTADDR` (`e2e/psql.ts`), which would otherwise send it somewhere the server
 never checked. The harness ports `DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`,
@@ -109,6 +110,12 @@ scenario's rows from; the rows it writes back; and the tables it keeps, each wit
 beside its name (`kept`). A migration that adds a table puts it in one of them: the row of
 `e2e/reset.e2e.ts` reads the schema the server migrated and fails naming each table in none, an
 empty table included.
+
+The reset runs before every row by default, as the automatic fixture `freshDatabase`
+(`e2e/test.ts`). One file runs it once instead: `e2e/conversation-large.e2e.ts`, whose three
+rows read one issue whose seed takes about a minute. Its rows are one serial group that
+overrides `freshDatabase` with no reset, and the group's `beforeAll` resets the database once
+and then seeds, before the first row; each row opens a browser context of its own.
 
 Run the local harness with its isolated database available:
 
@@ -195,7 +202,7 @@ default is 1. `e2e/global-setup.ts` starts one stack
 per worker before the first row. A stack is a whole harness of its own — a
 Dispatch server, the three fakes, the plain-HTTP proxy, a file-store bucket and
 ports the OS chose — and a Postgres of its own, because `e2e/seed.ts` empties
-its stack's database before every row. A worker finds its stack by
+its stack's database before every row by default. A worker finds its stack by
 `TEST_PARALLEL_INDEX`, which Playwright gives it and a restarted worker keeps;
 `e2e/harness-ports.ts` resolves it against the `DISPATCH_E2E_STACKS` manifest
 the hook wrote, for the ports and for psql's database alike.
@@ -397,6 +404,11 @@ reaches through it; any value other than `oidc` or unset is refused.
 the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus`
 takes (below) and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the
 last two projects of the list run.
+
+`e2e/conversation-refresh-retention.e2e.ts` holds comment responses to check that older ask and handoff controls keep their original elements and local state when a refresh adds another page.
+It also moves a thread above an already-read cursor and checks its original Reply field through the complete walk that omits it and the owed refetch.
+The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root during the first read and an open Reply displaced to the next page.
+
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
 test's or its `test.describe`'s title). A phone width is one under 768 px. A test takes the tag
 only where the phone can change what it asserts: its layout, touch (`e2e/touch.ts`), a surface
@@ -492,6 +504,9 @@ The page's timers and first-load request accounting stay unchanged.
 
 `e2e/inbox-dismissed-timing.e2e.ts` measures the median time to the first drawn row with 5,000 dismissed
 threads: at most 1.25 times the median with 250, from eleven loads of each.
+`chromium-alone` also runs `e2e/conversation-large.e2e.ts`, which holds the Conversation of an
+issue larger than the largest in production to every card drawn within 10 s of the press, with no
+long task over 500 ms, at 1440 px and at 390 px, and to a failed comments read that the tab says.
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
 Each sets `default: false`, so a run that names no project runs none of their rows. Each caps
 its own workers at one.
@@ -1118,7 +1133,7 @@ should be red. `multiprocessProjects` (the paragraph of `multiprocessProjects`) 
 `firstLoadTimingSpecNames` and `firstLoadTimingSpecPattern` (`e2e/configurations.ts`) supply its `testMatch` and the parallel projects' `testIgnore`.
 It sets `default: false`, `workers: 1`, `retries: 0`, `trace: "off"` and no dependencies.
 It records no trace, unlike the global `trace` setting below, because the trace snapshotter runs on the page's main thread inside the act window its rows time.
-It is outside CI and `bun run e2e:clock`, which keeps the original five clock specs in the existing three projects.
+It is outside CI and `bun run e2e:clock`, which keeps the six CI clock specs (`clockSpecNames`) in the existing three projects.
 Run it explicitly with `bun run e2e -- --project=chromium-first-load-timing e2e/issue-page-first-load.e2e.ts --workers=1`.
 The bare-file refusal prints that command rather than selecting a CI clock project.
 

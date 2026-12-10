@@ -344,7 +344,7 @@ describe("the pattern the wall-clock projects select their files by", () => {
     expect(clockSpecPattern.test("e2e/heavy-bodies-page.ts")).toBe(false);
     expect(clockSpecPattern.test("e2e/heavy-streamed-turn.e2e.ts")).toBe(false);
   });
-  test("first-load timing is separate from the five CI clock specs and request inventory", () => {
+  test("first-load timing is separate from the six CI clock specs and request inventory", () => {
     const timing = "e2e/issue-page-first-load.e2e.ts";
     const reads = "e2e/issue-page-first-load-reads.e2e.ts";
     expect(clockSpecPattern.test(timing)).toBe(false);

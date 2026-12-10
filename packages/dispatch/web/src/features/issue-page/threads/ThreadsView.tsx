@@ -134,7 +134,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   // itself, as long as Threads stays open, so each mark that lands, and each event that moves
   // it, reads it again at once, while a record is open or not, and the next record opened
   // finds it fresh and sends no read of its own.
-  const human = useIsHuman(EVENT_FRESH);
+  const human = useIsHuman({ freshness: EVENT_FRESH });
   const [marking, setMarking] = useState(false);
   if (opened !== undefined && !marking) setMarking(true);
   useQuery({
