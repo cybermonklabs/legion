@@ -1930,11 +1930,11 @@ test("the shared Stop reader tolerates incomplete entries and a later tagged use
   expect([...withdrawnMessages(entries)]).toEqual(["second", "first"]);
 });
 
-// A person's targeted Dispatch message (`targeted: true`, which Dispatch sets on a direct, a
-// session-targeted and a broadcast message) is in a request's lists only once the session's
-// durable record proves it took it (`request.takes`), and never while the request carries it as
-// new input. Every other item, every item of a Dispatch that names no target among them, goes on
-// as read.
+// A person's targeted Dispatch message (`targeted: true`, which Dispatch sets on every message the
+// session's own delivery reached, whatever its target names: `model.SessionAnswer.Targeted`) is
+// in a request's lists only once the session's durable record proves it took it
+// (`request.takes`), and never while the request carries it as new input. Every other item, every
+// item of a Dispatch that names no target among them, goes on as read.
 const TAKE_NOW = Date.parse("2026-10-27T12:00:00.000Z");
 const waitingSend: SessionAnswer = {
   ...ITEM,

@@ -530,8 +530,8 @@ async function startSession(
   });
   await writeStandinProfile(home, base, config);
 
-  /** The files a life with `which` loads: the plugin as `which` names it, and the records of main
-   *  and the `/silent` command where the case asked for them. */
+  /** The files a life with `which` loads: the plugin as `which` names it, and the records of main,
+   *  the `/silent` command and the `/held` command where the case asked for them. */
   const extensionsFor = async (which: Plugin): Promise<string[]> => {
     const loaded: string[] = [];
     if (which === "envoy") loaded.push(PLUGIN_ENTRY);
