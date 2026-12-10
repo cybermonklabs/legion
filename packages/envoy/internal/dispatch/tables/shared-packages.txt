@@ -8,6 +8,7 @@ packages/envoy/internal/pglisten	Dispatch and Cipher both listen for Postgres no
 packages/envoy/internal/routing	The listener owns topic routing, which Dispatch also uses.
 packages/envoy/internal/cistore	The listener stores CI observations and publishes settlements; Dispatch reads them, with the deploys module claiming `reader.go` and the checks module claiming `verify_watch.go` and `marks.go` with their test files.
 packages/envoy/cievidence	The public CI evidence contract of the `envoy-ci-evidence` note: the listener's CI store and Dispatch's GitHub and delivery modules class each conclusion by its one table, Dispatch's results read bounds a check run's output by it, and it names the CI store, its read requests and the revisions every reader of CI evidence takes.
+packages/envoy/cievidence/kvask	The public read-request writer shared by the listener's CI fold and Dispatch's head readers; it writes the contract's request over their existing CI-state bucket handles.
 packages/envoy/internal/envconf	The listener uses it to read environment settings.
 packages/envoy/internal/roles	The listener uses the role names and rules to route messages.
 packages/envoy/internal/legionagents	The listener uses the shared Legion agent vocabulary.

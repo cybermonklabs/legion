@@ -172,16 +172,16 @@ func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, a
 	return changedRuns || changedSuites || changedStatuses, suitesOK && statusesOK
 }
 
-// recordStatuses writes each commit status GitHub answered whose state the record keeps. A pending
-// status maps to no observation (contracts.GithubStatusObservation) and is not recorded, so a
-// context that stays pending holds no head back. A status named legion-verdict is an
+// recordStatuses writes each commit status GitHub answered whose state the legacy record keeps
+// (TerminalStatusState). The observation mapper keeps pending too; this old-store writer leaves
+// it out, so a context that stays pending holds no head back. A status named legion-verdict is an
 // ordinary status, not a verdict check run. The store reports refused statuses as no
 // change and no error, so a write error here is one a later read can retry.
 func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pullHead, items []object) (changedRecord, ok bool) {
 	ok = true
 	for _, raw := range items {
 		observation, mapped := contracts.GithubStatusObservation(raw, head.owner, head.repo, head.number, head.sha)
-		if !mapped {
+		if !mapped || !contracts.TerminalStatusState(observation.State) {
 			continue
 		}
 		changed, err := writer.RecordStatus(ctx, observation)

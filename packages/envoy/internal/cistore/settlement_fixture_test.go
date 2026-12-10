@@ -215,7 +215,7 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 	var unrecorded []string
 	for _, status := range fixture.Statuses {
 		observation, ok := contracts.GithubStatusObservation(status, head.owner, head.repo, head.number, head.sha)
-		if !ok {
+		if !ok || !contracts.TerminalStatusState(observation.State) {
 			unrecorded = append(unrecorded, fmt.Sprint(status["state"]))
 			continue
 		}
@@ -224,7 +224,7 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 		}
 	}
 	if !slices.Equal(unrecorded, wantUnrecorded) {
-		t.Fatalf("the fixture's statuses the mapping recorded none of are in states %v, want %v", unrecorded, wantUnrecorded)
+		t.Fatalf("the fixture's statuses the reconcile recorded none of are in states %v, want %v", unrecorded, wantUnrecorded)
 	}
 	for i, run := range fixture.CheckRuns {
 		var name fixtureName

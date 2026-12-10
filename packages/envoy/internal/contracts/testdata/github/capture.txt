@@ -1,0 +1,21 @@
+The statuses.json files are unchanged copies of the paginated REST captures.
+biome.json excludes this directory so its raw REST bytes stay unchanged.
+
+175d7a859059de58dca3d18822fd5e9d42adcdbf/statuses.json
+  source: artifact fixtures/github/175d7a859059de58dca3d18822fd5e9d42adcdbf/statuses.json
+  captured: 2026-12-07T11:19:06Z
+  command: gh api --paginate --slurp 'repos/cybermonklabs/legion/commits/175d7a859059de58dca3d18822fd5e9d42adcdbf/statuses?per_page=100'
+72bdb00e47895aee76f61839a701b33db54be9a6/statuses.json
+  source: artifact fixtures/github/72bdb00e47895aee76f61839a701b33db54be9a6/statuses.json
+  captured: 2026-12-07T11:19:07Z
+  command: gh api --paginate --slurp 'repos/cybermonklabs/legion/commits/72bdb00e47895aee76f61839a701b33db54be9a6/statuses?per_page=100'
+
+TestEachCommitStatusObservationKeepsItsStateCreatedAtAndCreator names every
+field it changes when deriving one context's pending, success and failure.
+The original objects remain in these files; each test case decodes its own copy.
+
+Regeneration of these copies and testdata/ci's four webhook copies:
+  python3 packages/envoy/internal/webhook/testdata/ci/capture.txt <artifact-fixtures-dir>
+The webhook source, capture time, curl commands and deterministic id/login
+rewrites are in that capture.txt. Bazel reads these copies through the
+internal/contracts go_test's existing testdata glob.

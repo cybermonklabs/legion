@@ -39,6 +39,7 @@ go_test(
         "suite_request_test.go",
         "verdict_suite_filter_test.go",
         "webhook_test.go",
+        "workflow_suite_event_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep

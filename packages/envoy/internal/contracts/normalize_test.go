@@ -1373,17 +1373,20 @@ func TestGithubCIObservationMapsARestListedCheckRun(t *testing.T) {
 		t.Fatalf("a listed check run mapped to nothing")
 	}
 	if want := (CIObservation{
-		Owner:      "sjawhar",
-		Repo:       "legion",
-		Number:     "42",
-		SHA:        "deadbeef",
-		AppID:      "12345",
-		CheckName:  "ci-ok",
-		CheckRunID: 126934155799,
-		URL:        "https://example-host/checks/126934155799",
-		Status:     "completed",
-		Conclusion: "failure",
-		ObservedAt: "2026-09-07T03:00:00Z",
+		Owner:        "sjawhar",
+		Repo:         "legion",
+		Number:       "42",
+		SHA:          "deadbeef",
+		AppID:        "12345",
+		CheckSuiteID: "900",
+		StartedAt:    "2026-09-07T02:59:00Z",
+		CompletedAt:  "2026-09-07T03:00:00Z",
+		CheckName:    "ci-ok",
+		CheckRunID:   126934155799,
+		URL:          "https://example-host/checks/126934155799",
+		Status:       "completed",
+		Conclusion:   "failure",
+		ObservedAt:   "2026-09-07T03:00:00Z",
 	}); obs != want {
 		t.Fatalf("observation = %+v, want %+v", obs, want)
 	}

@@ -145,6 +145,7 @@ func TestGithubStatusObservationMapsAListedStatus(t *testing.T) {
 	got, ok := GithubStatusObservation(rest, "acme", "widgets", "7", sha)
 	want := StatusObservation{
 		Owner: "acme", Repo: "widgets", Number: "7", SHA: sha,
+		ID:      "4021",
 		Context: "ci/preview", State: "failure", CreatedAt: "2026-11-17T05:00:00Z",
 		URL: "https://ci.example.com/acme/widgets/4021", Description: "The preview build failed",
 	}
@@ -158,6 +159,7 @@ func TestGithubStatusObservationMapsAListedStatus(t *testing.T) {
 		"target_url":  "https://ci.example.com/acme/widgets/4021",
 		"description": "The preview build failed",
 	}
+	want.ID = "" // The mapped GraphQL shape carries no REST status id.
 	if got, ok := GithubStatusObservation(graphQL, "acme", "widgets", "7", sha); !ok || got != want {
 		t.Fatalf("GithubStatusObservation(GraphQL's state) = %+v, %v; want %+v", got, ok, want)
 	}
@@ -167,23 +169,18 @@ func TestGithubStatusObservationMapsAListedStatus(t *testing.T) {
 	}
 }
 
-// The record keeps a status in success, failure or error alone. GitHub's GraphQL StatusState also
-// has PENDING and EXPECTED, and REST has pending: none of them maps to an observation, and neither
-// does a status with no context or a head with no sha.
-func TestGithubStatusObservationMapsOnlyATerminalStatus(t *testing.T) {
+// Every state maps to an observation, including pending and GraphQL's EXPECTED.
+// Only a missing context or head prevents mapping. The settled envelope's
+// TerminalStatusState rule remains independent of observation mapping.
+func TestGithubStatusObservationMapsEveryState(t *testing.T) {
 	t.Parallel()
 	const sha = "0123456789abcdef0123456789abcdef01234567"
 	status := func(context, state string) map[string]any {
 		return map[string]any{"context": context, "state": state, "created_at": "2026-11-17T05:00:00Z"}
 	}
-	for _, state := range []string{"success", "failure", "error", "SUCCESS", "FAILURE", "ERROR"} {
+	for _, state := range []string{"success", "failure", "error", "SUCCESS", "FAILURE", "ERROR", "pending", "PENDING", "EXPECTED", "expected", "", "cancelled"} {
 		if got, ok := GithubStatusObservation(status("ci/build", state), "acme", "widgets", "7", sha); !ok || got.State != strings.ToLower(state) {
 			t.Errorf("a status in %s = %+v, %v; want it mapped in %s", state, got, ok, strings.ToLower(state))
-		}
-	}
-	for _, state := range []string{"pending", "PENDING", "EXPECTED", "expected", "", "cancelled"} {
-		if got, ok := GithubStatusObservation(status("ci/build", state), "acme", "widgets", "7", sha); ok {
-			t.Errorf("a status in %q mapped to %+v; want none", state, got)
 		}
 	}
 	if got, ok := GithubStatusObservation(status("", "success"), "acme", "widgets", "7", sha); ok {
@@ -244,5 +241,142 @@ func TestAStatusIsCappedAtTheEnvelopeTextCap(t *testing.T) {
 		if value != strings.Repeat("u", 2048)+"…" {
 			t.Fatalf("%s has %d runes, want the first 2,048 and an ellipsis", field, len([]rune(value)))
 		}
+	}
+}
+
+func TestACheckRunKeepsItsSuiteIDAndWorkflowRunEvent(t *testing.T) {
+	t.Parallel()
+	captured := func(t *testing.T, filename string) map[string]any {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join("testdata", "ci", filename))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	for _, filename := range []string{"check_run-requested_action.json", "check_run-completed.json"} {
+		t.Run(filename, func(t *testing.T) {
+			body := captured(t, filename)
+			run := mapValue(body["check_run"])
+			observations := GithubCIObservations("check_run", body, "")
+			if len(observations) != 1 {
+				t.Fatalf("observations = %+v, want one check run", observations)
+			}
+			got := observations[0]
+			if got.CheckSuiteID != "4001" || got.SuiteID != "" || got.CheckRunID != 3001 || got.AppID != GithubActionsAppID {
+				t.Errorf("run identity = %+v, want check suite 4001 apart from an empty SuiteID", got)
+			}
+			if got.AppSlug != nestedString(run, "app", "slug") ||
+				got.StartedAt != stringValue(run["started_at"]) ||
+				got.CompletedAt != stringValue(run["completed_at"]) ||
+				got.OutputTitle != nestedString(run, "output", "title") ||
+				got.OutputSummary != nestedString(run, "output", "summary") {
+				t.Errorf("run fields = %+v, want its captured App slug, times and whole output", got)
+			}
+			wantObserved := stringValue(run["completed_at"])
+			if wantObserved == "" {
+				wantObserved = stringValue(run["started_at"])
+			}
+			if got.ObservedAt != wantObserved {
+				t.Errorf("ObservedAt = %q, want %q", got.ObservedAt, wantObserved)
+			}
+			if filename == "check_run-requested_action.json" && (got.AppSlug != "electron-cation" || got.OutputTitle != "Pending" || got.OutputSummary == "") {
+				t.Fatalf("the captured requested action lost its nonempty slug or output: %+v", got)
+			}
+			listed, ok := GithubCIObservation("check_run", run, got.Owner, got.Repo, got.Number)
+			if !ok || listed != got {
+				t.Errorf("REST object = %+v, %v; want the webhook observation %+v", listed, ok, got)
+			}
+			// Derive output above both the envelope and evidence caps from the captured
+			// run: change only output.title and output.summary.
+			output := mapValue(run["output"])
+			output["title"] = strings.Repeat("界", 3000)
+			output["summary"] = strings.Repeat("語", 4000)
+			whole, ok := GithubCIObservation("check_run", run, got.Owner, got.Repo, got.Number)
+			if !ok || whole.OutputTitle != output["title"] || whole.OutputSummary != output["summary"] {
+				t.Error("check run output was cut before the evidence fold")
+			}
+		})
+	}
+	for _, filename := range []string{"workflow_run-requested.json", "workflow_run-completed.json"} {
+		t.Run(filename, func(t *testing.T) {
+			body := captured(t, filename)
+			owner, repo, sha, suiteID, event, numbers, ok := GithubWorkflowRunSuiteEvent(body)
+			wantNumbers := ""
+			if filename == "workflow_run-completed.json" {
+				wantNumbers = "2"
+			}
+			if !ok || owner != "ci-fixture" || repo != "octo-repo" ||
+				sha != "3484a3fb816e0859fd6e1cea078d76385ff50625" ||
+				suiteID != "4001" || event != "repository_dispatch" ||
+				strings.Join(numbers, ",") != wantNumbers {
+				t.Fatalf("workflow suite = %q/%q@%q suite %q event %q PRs %v, %v", owner, repo, sha, suiteID, event, numbers, ok)
+			}
+		})
+	}
+	for _, missing := range []string{"check_suite_id", "event", "head_sha"} {
+		t.Run("workflow without "+missing, func(t *testing.T) {
+			body := captured(t, "workflow_run-completed.json")
+			delete(mapValue(body["workflow_run"]), missing)
+			if _, _, _, _, _, _, ok := GithubWorkflowRunSuiteEvent(body); ok {
+				t.Fatalf("a workflow with no %s mapped to a suite event", missing)
+			}
+		})
+	}
+}
+
+func TestEachCommitStatusObservationKeepsItsStateCreatedAtAndCreator(t *testing.T) {
+	t.Parallel()
+	const (
+		successCapture = "175d7a859059de58dca3d18822fd5e9d42adcdbf"
+		pendingCapture = "72bdb00e47895aee76f61839a701b33db54be9a6"
+	)
+	// Source files: testdata/github/<successCapture>/statuses.json and
+	// testdata/github/<pendingCapture>/statuses.json, unchanged REST captures.
+	// No public head holds these three states of one context. Each case changes
+	// context, state, created_at, id, creator.login and creator.id only; target_url
+	// (including the pending capture's null) and description stay captured.
+	for _, row := range []struct {
+		state, capture, createdAt, id, login, creatorID string
+	}{
+		{"pending", pendingCapture, "2026-12-07T12:00:00Z", "6001", "pending-author", "7001"},
+		{"success", successCapture, "2026-12-07T12:01:00Z", "6002", "success-author", "7002"},
+		{"failure", successCapture, "2026-12-07T12:02:00Z", "6003", "failure-author", "7003"},
+	} {
+		t.Run(row.state, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("testdata", "github", row.capture, "statuses.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var pages [][]map[string]any
+			if err := json.Unmarshal(raw, &pages); err != nil {
+				t.Fatal(err)
+			}
+			if len(pages) == 0 || len(pages[0]) == 0 {
+				t.Fatal("the capture holds no status")
+			}
+			status := pages[0][0]
+			status["context"] = "ci/one-context"
+			status["state"] = strings.ToUpper(row.state)
+			status["created_at"] = row.createdAt
+			status["id"] = json.Number(row.id)
+			creator := mapValue(status["creator"])
+			creator["login"] = row.login
+			creator["id"] = json.Number(row.creatorID)
+			want := StatusObservation{
+				Owner: "acme", Repo: "widgets", Number: "7", SHA: successCapture,
+				Context: "ci/one-context", State: row.state, CreatedAt: row.createdAt,
+				URL: stringValue(status["target_url"]), Description: stringValue(status["description"]),
+				ID: row.id, CreatorLogin: row.login, CreatorID: row.creatorID,
+			}
+			got, ok := GithubStatusObservation(status, want.Owner, want.Repo, want.Number, want.SHA)
+			if !ok || got != want {
+				t.Fatalf("status = %+v, %v; want %+v", got, ok, want)
+			}
+		})
 	}
 }

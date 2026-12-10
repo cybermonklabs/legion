@@ -207,9 +207,16 @@ type CIObservation struct {
 	Number     string
 	SHA        string
 	AppID      string
+	AppSlug    string
 	CheckName  string
 	CheckRunID uint64
-	SuiteID    string
+	// SuiteID identifies a check_suite observation, never a check_run observation.
+	SuiteID string
+	// CheckSuiteID is the suite a check run belongs to; it does not make the run a suite observation.
+	CheckSuiteID string
+	// WorkflowEvent is workflow_run.event, joined to a run through its suite id.
+	// A workflow-only observation has SuiteID and no check-suite status.
+	WorkflowEvent string
 	// SuiteListsNoPullRequest says GitHub's check suite object carried a pull_requests list and it
 	// was empty: GitHub names no pull request on a fork's suite, and names its pull request on the
 	// suite of a head in the pull request's own repository. A suite object with no such list, and
@@ -219,6 +226,12 @@ type CIObservation struct {
 	URL                     string
 	Status                  string
 	Conclusion              string
+	// StartedAt and CompletedAt are GitHub's RFC 3339 strings, empty for absent or null times.
+	StartedAt   string
+	CompletedAt string
+	// OutputTitle and OutputSummary stay whole here; the evidence fold applies CutOutput.
+	OutputTitle   string
+	OutputSummary string
 	// ObservedAt orders observations of one run: completed_at, else started_at
 	// (check runs) or updated_at (suites).
 	ObservedAt string
@@ -343,8 +356,8 @@ func GithubCIObservation(event string, object map[string]any, owner, repo, numbe
 	if sha == "" {
 		return CIObservation{}, false
 	}
-	// The listener writes an observation to its CI store with a publish, so each text it copies is
-	// capped like an envelope's.
+	// Existing settlement text fields are capped like an envelope's. Output stays whole until
+	// the evidence fold applies its combined title and summary bound.
 	text := func(key string) string {
 		return truncateWithEllipsis(stringValue(object[key]), maxEnvelopeTextRunes)
 	}
@@ -365,10 +378,16 @@ func GithubCIObservation(event string, object map[string]any, owner, repo, numbe
 		}
 		obs.CheckName = checkName(stringValue(object["name"]))
 		obs.CheckRunID = checkRunID
+		obs.CheckSuiteID = nestedNumberString(object, "check_suite", "id")
+		obs.AppSlug = nestedString(object, "app", "slug")
+		obs.StartedAt = text("started_at")
+		obs.CompletedAt = text("completed_at")
+		obs.OutputTitle = nestedString(object, "output", "title")
+		obs.OutputSummary = nestedString(object, "output", "summary")
 		obs.URL = text("html_url")
-		obs.ObservedAt = text("completed_at")
+		obs.ObservedAt = obs.CompletedAt
 		if obs.ObservedAt == "" {
-			obs.ObservedAt = text("started_at")
+			obs.ObservedAt = obs.StartedAt
 		}
 		if obs.CheckName == "" {
 			return CIObservation{}, false
@@ -386,6 +405,26 @@ func GithubCIObservation(event string, object map[string]any, owner, repo, numbe
 	return obs, true
 }
 
+// GithubWorkflowRunSuiteEvent maps a workflow_run delivery to its check suite's event and head.
+// An empty pull request list is valid: a workflow can run without an associated pull request.
+// ok is false when the delivery has no suite id, event or head SHA.
+func GithubWorkflowRunSuiteEvent(body map[string]any) (owner, repo, sha, suiteID, event string, numbers []string, ok bool) {
+	run := mapValue(body["workflow_run"])
+	sha = stringValue(run["head_sha"])
+	suiteID = nestedNumberString(run, "check_suite_id")
+	event = stringValue(run["event"])
+	if sha == "" || suiteID == "" || event == "" {
+		return "", "", "", "", "", nil, false
+	}
+	owner, repo = githubRepo(body)
+	for _, pullRequest := range sliceValue(run["pull_requests"]) {
+		if number := GithubPRNumber(mapValue(pullRequest)["number"]); number != "" {
+			numbers = append(numbers, number)
+		}
+	}
+	return owner, repo, sha, suiteID, event, numbers, true
+}
+
 // checkName is a check's name, or a commit status's context, as the CI store keys it: whole, or
 // past maxEnvelopeTextRunes its first maxEnvelopeTextRunes runes and an ellipsis followed by a
 // digest of the whole name, so two names that share the kept text stay two entries and one name
@@ -399,29 +438,30 @@ func checkName(name string) string {
 	return truncateWithEllipsis(name, maxEnvelopeTextRunes) + " " + hex.EncodeToString(digest[:8])
 }
 
-// StatusObservation is one commit status of a pull request's head for the CI state aggregator:
-// the newest status GitHub holds for one context, in a state the record keeps
-// (TerminalStatusState). A status is an entry of its own kind in the record, apart from any check
-// run of the same name.
+// StatusObservation is one commit status of a pull request's head for the CI state aggregator,
+// in any state. A status is an entry of its own kind, apart from a check run of the same name.
 type StatusObservation struct {
 	Owner  string
 	Repo   string
 	Number string
 	SHA    string
+	// ID and CreatorID are GitHub's decimal ids, as AppID and SuiteID represent them.
+	ID string
 	// Context names the status, as the CI store keys it (checkName).
 	Context string
-	// State is success, failure or error, as GitHub's REST answer spells it.
+	// State is GitHub's state lower-cased, including pending.
 	State string
 	// CreatedAt is GitHub's created_at, which orders two statuses of one context.
-	CreatedAt   string
-	URL         string
-	Description string
+	CreatedAt    string
+	URL          string
+	Description  string
+	CreatorLogin string
+	CreatorID    string
 }
 
-// TerminalStatusState reports whether state is a commit status state the CI record keeps:
-// success, failure or error. GitHub's other states, pending and GraphQL's EXPECTED, say the
-// context has not finished, and the record keeps no such status, so a context that stays pending
-// holds no head back.
+// TerminalStatusState reports whether state belongs in a settled checks envelope's statuses:
+// success, failure or error. Pending and GraphQL's EXPECTED are not terminal. The legacy CI
+// store also keeps only terminal statuses; evidence observations keep every state.
 func TerminalStatusState(state string) bool {
 	switch state {
 	case "success", "failure", "error":
@@ -430,38 +470,38 @@ func TerminalStatusState(state string) bool {
 	return false
 }
 
-// GithubStatusObservation maps one commit status object to the observation the CI store records
-// under owner/repo, pull request number and head sha. ok is false for a status with no context or
-// no head, and for one in a state the record does not keep (TerminalStatusState): a pending status
-// is never recorded, so a newer pending status leaves the recorded one in place.
+// GithubStatusObservation maps one commit status object under owner/repo, pull request number
+// and head sha. ok is false for a status with no context or no head, not for a non-terminal state.
 //
-// object is in the shape GitHub's REST answer GET /repos/{owner}/{repo}/commits/{ref}/status lists
-// each status in: context, state, created_at, target_url and description. Dispatch's CI reconcile
-// maps a status its GraphQL query read into that same shape, as it maps a check run into the
-// webhook's, so one status read either way maps to one observation. The sha and the number come
+// object is the shape GET /repos/{owner}/{repo}/commits/{ref}/statuses lists: id, context, state,
+// created_at, target_url, description and creator.login/id. A combined /status entry or a mapped
+// GraphQL status can lack ids or a creator; those fields remain empty. The sha and number come
 // from the caller, because a listed status carries neither. The state is lower-cased, since
 // GraphQL's StatusState is upper case (SUCCESS) where REST's is lower case (success). Each text is
-// capped as a check run's is (GithubCIObservation), and a context past the cap keeps a digest of
-// the whole context after its ellipsis (checkName), because the record is keyed by context.
+// capped as a check run's settlement text is (GithubCIObservation), and a context past the cap
+// keeps a digest of the whole context after its ellipsis (checkName).
 func GithubStatusObservation(object map[string]any, owner, repo, number, sha string) (StatusObservation, bool) {
 	name := checkName(stringValue(object["context"]))
 	state := strings.ToLower(stringValue(object["state"]))
-	if sha == "" || name == "" || !TerminalStatusState(state) {
+	if sha == "" || name == "" {
 		return StatusObservation{}, false
 	}
 	text := func(key string) string {
 		return truncateWithEllipsis(stringValue(object[key]), maxEnvelopeTextRunes)
 	}
 	return StatusObservation{
-		Owner:       owner,
-		Repo:        repo,
-		Number:      number,
-		SHA:         sha,
-		Context:     name,
-		State:       state,
-		CreatedAt:   text("created_at"),
-		URL:         text("target_url"),
-		Description: text("description"),
+		Owner:        owner,
+		Repo:         repo,
+		Number:       number,
+		SHA:          sha,
+		ID:           nestedNumberString(object, "id"),
+		Context:      name,
+		State:        state,
+		CreatedAt:    text("created_at"),
+		URL:          text("target_url"),
+		Description:  text("description"),
+		CreatorLogin: truncateWithEllipsis(nestedString(object, "creator", "login"), maxEnvelopeTextRunes),
+		CreatorID:    nestedNumberString(object, "creator", "id"),
 	}, true
 }
 

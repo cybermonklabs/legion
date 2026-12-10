@@ -126,8 +126,9 @@ func TestAStatusIsAnEntryApartFromACheckRunOfItsName(t *testing.T) {
 
 // The record keeps the newest success, failure or error status of each context, by the time GitHub
 // gives it: a newer status replaces the kept one whatever its state, and an older one, or the kept
-// one read again, changes nothing. The reconcile records no pending status: GitHub's mapping gives
-// no observation of one, so a newer pending status leaves the kept one in place. The store itself
+// one read again, changes nothing. The reconcile filters mapped observations with
+// TerminalStatusState before writing this legacy store, so a newer pending status leaves the
+// kept one in place. The store itself
 // refuses a status in any other state, or with no context, before it reads or writes a record.
 func TestTheNewestTerminalStatusOfAContextIsKept(t *testing.T) {
 	conn, cleanup := connectNATS(t)
@@ -170,8 +171,8 @@ func TestTheNewestTerminalStatusOfAContextIsKept(t *testing.T) {
 	}
 
 	pending := map[string]any{"context": "ci/build", "state": "pending", "created_at": t4, "target_url": "https://ci.example.com/ci/build"}
-	if observation, ok := contracts.GithubStatusObservation(pending, h.owner, h.repo, h.number, h.sha); ok {
-		t.Fatalf("a newer pending status maps to %+v, want no observation for the reconcile to record", observation)
+	if observation, ok := contracts.GithubStatusObservation(pending, h.owner, h.repo, h.number, h.sha); !ok || contracts.TerminalStatusState(observation.State) {
+		t.Fatalf("a newer pending status maps to %+v, %v; want a non-terminal observation for the reconcile to leave out", observation, ok)
 	}
 	before := getRecord(t, s, h.key()).revision
 	for _, state := range []string{"pending", "expected", "EXPECTED", "SUCCESS", "cancelled", ""} {

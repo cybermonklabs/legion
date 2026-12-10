@@ -426,6 +426,8 @@ type Store struct {
 	// connection on every reconnect, so each attempt takes the handle installed last; a writer
 	// (OpenWriter) has no watcher and holds one bound handle instead.
 	kv func() bus.KeyValue
+	// evidence is an optional, caller-opened bucket. Only changeEvidence writes it.
+	evidence bus.KeyValue
 
 	// The change feed, guarded by mu. feedAttached says a summary loop consumes it
 	// (attachSummary). While it is set, changed holds the keys whose cached record changed since
@@ -503,6 +505,7 @@ type openOpts struct {
 	clock           clock.Clock
 	verify          bool
 	summaryObserver SummaryObserver
+	evidence        bus.KeyValue
 }
 
 // Option configures Open.
@@ -575,6 +578,9 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 	if err != nil {
 		return nil, err
 	}
+	if o.evidence.Opened() && o.evidence.Bucket() != cievidence.EvidenceBucketName {
+		return nil, fmt.Errorf("cistore: evidence handle names bucket %q, want %q", o.evidence.Bucket(), cievidence.EvidenceBucketName)
+	}
 	s := &Store{
 		combiners:       map[string]*keyCombiner{},
 		rewatched:       make(chan struct{}),
@@ -584,6 +590,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		verify:          o.verify,
 		summaryObserver: o.summaryObserver,
 		ttl:             o.ttl,
+		evidence:        o.evidence,
 	}
 	s.cache = newCICopy(s)
 	s.watcher = kvwatch.New("cistore", kv, ciCache{s}, kvwatch.WithLogger(logger.Slog()))
@@ -597,8 +604,8 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 }
 
 // Writer is the CI record bucket as a process that only writes it holds it: exactly RecordRuns,
-// RecordSuite, RecordStatus, CarriesHead, ReadMarks, VerifyRequests, MarkVerified, DoneVerifying,
-// ReadRequests and DoneReading, and no way
+// RecordSuite, RecordStatus, RecordAnswer, CarriesHead, ReadMarks, VerifyRequests,
+// MarkVerified, DoneVerifying, ReadRequests and DoneReading, and no way
 // to reach the store behind it. Everything else on Store belongs to the listener's store and would
 // panic here: the cache, the summary loop, Ping, Rewatch, StopWatch, EndWatch, WaitForCacheReady
 // and the settlement transitions all go through the watcher a writer has not got, so the type a
@@ -611,7 +618,8 @@ type Writer struct {
 }
 
 type writerOpts struct {
-	clock clock.Clock
+	clock    clock.Clock
+	evidence bus.KeyValue
 }
 
 // WriterOption configures OpenWriter.
@@ -656,8 +664,8 @@ func WithWriterClock(c clock.Clock) WriterOption {
 // caller's context ends. The handle stays usable across a reconnect, since nats.go reconnects the
 // same *nats.Conn under it.
 //
-// Its options are WriterOptions alone (WithWriterClock): the bucket's copies and its TTL are the
-// listener's Open's, as are verify and the summary observer, so no Option of Open's reaches it.
+// Its options are WriterOptions alone (WithWriterClock and WithWriterEvidenceBucket):
+// the settlement bucket's copies and TTL, verify and the summary observer belong to Open.
 func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logger, requests *VerifyWatch, opts ...WriterOption) (*Writer, error) {
 	o := writerOpts{clock: clock.Real()}
 	for _, f := range opts {
@@ -667,11 +675,15 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 	if err != nil {
 		return nil, err
 	}
+	if o.evidence.Opened() && o.evidence.Bucket() != cievidence.EvidenceBucketName {
+		return nil, fmt.Errorf("cistore: evidence handle names bucket %q, want %q", o.evidence.Bucket(), cievidence.EvidenceBucketName)
+	}
 	s := &Store{
 		combiners: map[string]*keyCombiner{},
 		rewatched: make(chan struct{}),
 		logger:    logger,
 		clock:     o.clock,
+		evidence:  o.evidence,
 	}
 	// One handle for the store's life: nothing moves it, since a writer has no watcher to
 	// rewatch. The cache stays its zero value, since nothing a writer calls reads or writes it.
@@ -698,10 +710,10 @@ func (w *Writer) RecordSuite(ctx context.Context, observation contracts.CIObserv
 
 // RecordStatus folds one commit status into the head's record and reports whether that changed
 // it, as RecordRuns does (recordStatus). A status the record already holds, an older one than the
-// record keeps for its context, and one the record's bounds refuse (write) change nothing. It
-// refuses, with an error, a status with no context or in a state other than success, failure and
-// error (contracts.TerminalStatusState): contracts.GithubStatusObservation maps no other, so a
-// caller that sends one has skipped that mapping.
+// record keeps for its context, and one the record's bounds refuse (write) change nothing.
+// With an evidence bucket, every state is folded there first; non-terminal states
+// change no legacy settlement record. Without one, the legacy terminal-only
+// validation remains in force. A status with no context is always refused.
 func (w *Writer) RecordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
 	return w.store.recordStatus(ctx, observation)
 }
@@ -1143,6 +1155,14 @@ func (s *Store) WaitForCacheReady(ctx context.Context) error {
 // the error alone, which is the shape webhook.CIRecorder takes and all the webhook handler has a
 // use for.
 func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) error {
+	if s.evidence.Opened() {
+		var cancel context.CancelFunc
+		ctx, cancel = s.clock.WithTimeout(ctx, RecordWait)
+		defer cancel()
+		if _, err := s.recordEvidenceRuns(ctx, []contracts.CIObservation{observation}); err != nil {
+			return err
+		}
+	}
 	_, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(byWebhook, func(st *State) bool {
 		return s.applyCheckRun(st, observation)
 	}))
@@ -1157,6 +1177,11 @@ func (s *Store) Record(ctx context.Context, observation contracts.CIObservation)
 // written as it was, marked Overflowed, so it never settles on part of the head (write, atBounds).
 // Runs of more than one head are refused before anything is read, and no run is no write.
 func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObservation) (bool, error) {
+	if s.evidence.Opened() {
+		var cancel context.CancelFunc
+		ctx, cancel = s.clock.WithTimeout(ctx, RecordWait)
+		defer cancel()
+	}
 	if len(observations) == 0 {
 		return false, nil
 	}
@@ -1166,6 +1191,9 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 			return false, fmt.Errorf("cistore: check runs of %s/%s#%s@%s and %s/%s#%s@%s in one write; a write carries the runs of one head",
 				head.Owner, head.Repo, head.Number, head.SHA, observation.Owner, observation.Repo, observation.Number, observation.SHA)
 		}
+	}
+	if _, err := s.recordEvidenceRuns(ctx, observations); err != nil {
+		return false, err
 	}
 	return s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, func(st *State) bool {
 		changed := false
@@ -1257,6 +1285,16 @@ func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObserva
 // mark wrote again holds the form without NoPullRequest, and the next read writes it back as a
 // change of the listing alone.
 func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation, source writeSource) (bool, error) {
+	if s.evidence.Opened() {
+		var cancel context.CancelFunc
+		ctx, cancel = s.clock.WithTimeout(ctx, RecordWait)
+		defer cancel()
+	}
+	if changed, err := s.recordEvidenceSuite(ctx, observation); err != nil {
+		return false, err
+	} else if observation.Status == "" && observation.WorkflowEvent != "" {
+		return changed, nil
+	}
 	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(source, func(st *State) bool {
 		if st.Suites == nil {
 			st.Suites = map[string]Suite{}
@@ -1301,6 +1339,18 @@ func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObserva
 // bounds a status gives way and is not recorded (write). A status with no context, or in a state
 // the record does not keep (contracts.TerminalStatusState), is refused before anything is read.
 func (s *Store) recordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
+	if s.evidence.Opened() {
+		var cancel context.CancelFunc
+		ctx, cancel = s.clock.WithTimeout(ctx, RecordWait)
+		defer cancel()
+		if observation.Context == "" {
+			return false, fmt.Errorf("cistore: commit status has no context")
+		}
+		changed, err := s.recordEvidenceStatus(ctx, observation)
+		if err != nil || !contracts.TerminalStatusState(observation.State) {
+			return changed, err
+		}
+	}
 	if observation.Context == "" || !contracts.TerminalStatusState(observation.State) {
 		return false, fmt.Errorf("cistore: commit status %q in state %q not recorded: the record keeps a status in success, failure or error alone",
 			observation.Context, observation.State)

@@ -1,0 +1,811 @@
+package cistore
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// evidenceRig uses the package's isolated testnats account, never a process-global bucket.
+func evidenceRig(t *testing.T) (*Store, *Writer, jetstream.KeyValue) {
+	t.Helper()
+	conn, close := connectNATS(t)
+	t.Cleanup(close)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := js.CreateKeyValue(t.Context(), jetstream.KeyValueConfig{Bucket: cievidence.EvidenceBucketName, Storage: jetstream.MemoryStorage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := bus.OpenKeyValue(t.Context(), conn, legacy, cievidence.EvidenceBucketName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := openStore(t, conn, WithEvidenceBucket(handle))
+	w := dispatchWriter(t, conn, WithWriterEvidenceBucket(handle))
+	return s, w, kv
+}
+
+func capturedEvidenceRun(t *testing.T) contracts.CIObservation {
+	t.Helper()
+	// Start from contracts/testdata/ci/check_run-completed.json. AppSlug is supplied
+	// because this captured webhook omits app.slug; every other field is captured.
+	data, err := os.ReadFile("../contracts/testdata/ci/check_run-completed.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(data, &body); err != nil {
+		t.Fatal(err)
+	}
+	o, ok := contracts.GithubCIObservation("check_run", body["check_run"].(map[string]any), "Codertocat", "Hello-World", "2")
+	if !ok {
+		t.Fatal("captured run did not map")
+	}
+	o.AppSlug = "octocoders-linter"
+	return o
+}
+
+func evidenceHead(o contracts.CIObservation) cievidence.Head {
+	return cievidence.Head{Owner: o.Owner, Repo: o.Repo, SHA: o.SHA}
+}
+
+func evidenceOf(t *testing.T, s *Store, o contracts.CIObservation) evidenceValue {
+	t.Helper()
+	value, _, err := s.readEvidence(t.Context(), evidenceHead(o))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value.Seq == 0 {
+		t.Fatal("head has no evidence")
+	}
+	return value
+}
+
+func observeEvidence(t *testing.T, s *Store, o contracts.CIObservation) {
+	t.Helper()
+	if err := s.Record(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func answerEvidence(t *testing.T, w *Writer, o contracts.CIObservation, boundary uint64, at time.Time) {
+	t.Helper()
+	_, err := w.RecordAnswer(t.Context(), cievidence.ReadAnswer{Head: evidenceHead(o), Read: cievidence.ReadPoint{Boundary: boundary, ReadAt: at}, CheckRuns: []cievidence.CheckRun{evidenceRun(o)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertEvidenceAsk(t *testing.T, s *Store, o contracts.CIObservation, want bool) {
+	t.Helper()
+	_, err := s.kv().WatchHandle().Get(t.Context(), cievidence.AskKey(evidenceHead(o)))
+	if (err == nil) != want {
+		t.Fatalf("read request error = %v, want present %v", err, want)
+	}
+}
+
+func TestTheCheckStateTable(t *testing.T) {
+	for _, row := range []struct {
+		name, first, next, conclusion string
+		unresolved                    bool
+	}{
+		{"absent/queued", "", "queued", "", false},
+		{"queued/in_progress", "queued", "in_progress", "", false},
+		{"in_progress/completed", "in_progress", "completed", "success", false},
+		{"completed/queued", "completed", "queued", "", false},
+		{"completed/differing_completion", "completed", "completed", "failure", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s, _, _ := evidenceRig(t)
+			o := capturedEvidenceRun(t)
+			if row.first != "" {
+				o.Status = row.first
+				observeEvidence(t, s, o)
+			}
+			o.Status, o.Conclusion = row.next, row.conclusion
+			observeEvidence(t, s, o)
+			run := evidenceOf(t, s, o).Record.CheckRuns[0]
+			want := row.next
+			if row.first == "completed" {
+				want = "completed"
+			}
+			if string(run.Status) != want || run.Unresolved != row.unresolved {
+				t.Fatalf("run = %+v", run)
+			}
+		})
+	}
+	t.Run("read_asked/late_old_observation", TestALateObservationOfAnUnknownHeadAsksARead)
+	t.Run("read_answered/observation_after_boundary", TestAStaleObservationAfterAReadAnswerAsksAnotherRead)
+	t.Run("read_answer_before_observation", TestAReadAnswerOfAQueuedRunIsMovedOnByItsProgress)
+	t.Run("read_answer_after_observation", TestAReadAnswerSettlesWhatTheRecordHeldAtItsBoundary)
+	t.Run("older_read_answer_arriving_last", TestAnOlderReadAnswerArrivingLastChangesNothing)
+	// A run main's write brought, and record expiry, belong to the bridge's table rows.
+}
+
+func TestTwoAppsChecksOfOneNameAreTwoChecks(t *testing.T) {
+	s, _, _ := evidenceRig(t)
+	// Derived from contracts/testdata/ci/check_run-completed.json: change only
+	// app.id, app.slug and check_run.id for the second App's check of this name.
+	a := capturedEvidenceRun(t)
+	b := a
+	b.AppID, b.AppSlug, b.CheckRunID = "90002", "second-app", a.CheckRunID+1
+	observeEvidence(t, s, a)
+	observeEvidence(t, s, b)
+	runs := evidenceOf(t, s, a).Record.CheckRuns
+	if len(runs) != 2 || runs[0].AppID == runs[1].AppID {
+		t.Fatalf("runs = %+v", runs)
+	}
+	if run, ok := cievidence.NewestRunOfName(runs, a.CheckName); !ok || run.ID != int64(b.CheckRunID) {
+		t.Fatalf("newest = %+v, %v", run, ok)
+	}
+}
+
+func TestOneSHAOnTwoPullRequestsIsOneRecord(t *testing.T) {
+	s, _, kv := evidenceRig(t)
+	o := capturedEvidenceRun(t)
+	observeEvidence(t, s, o)
+	before := evidenceOf(t, s, o)
+	o.Number = "3"
+	observeEvidence(t, s, o)
+	after := evidenceOf(t, s, o)
+	keys, err := kv.Keys(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 1 || before.Seq != after.Seq {
+		t.Fatalf("keys=%v sequences=%d,%d", keys, before.Seq, after.Seq)
+	}
+	for _, n := range []string{"2", "3"} {
+		if getState(t, s, o.Owner, o.Repo, n, o.SHA).Checks[o.CheckName].CheckRunID != checkRunID(o.CheckRunID) {
+			t.Fatal("missing per-PR record")
+		}
+	}
+}
+
+func TestACompletionBeforeItsQueuedObservationStaysCompleted(t *testing.T) {
+	s, _, _ := evidenceRig(t)
+	o := capturedEvidenceRun(t)
+	observeEvidence(t, s, o)
+	before := evidenceOf(t, s, o)
+	o.Status, o.Conclusion = "queued", ""
+	observeEvidence(t, s, o)
+	after := evidenceOf(t, s, o)
+	if after.Seq != before.Seq || after.Record.CheckRuns[0].Status != cievidence.RunCompleted {
+		t.Fatalf("before=%+v after=%+v", before, after)
+	}
+}
+
+func TestANewerPendingStatusReplacesAnOlderSuccess(t *testing.T) {
+	s, w, _ := evidenceRig(t)
+	o := capturedEvidenceRun(t)
+	// Start from the success in contracts/testdata/github/175d7a859059de58dca3d18822fd5e9d42adcdbf/statuses.json.
+	// The second row changes only id, state and created_at; context and creator stay captured.
+	data, err := os.ReadFile("../contracts/testdata/github/175d7a859059de58dca3d18822fd5e9d42adcdbf/statuses.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pages [][]map[string]any
+	if err := json.Unmarshal(data, &pages); err != nil {
+		t.Fatal(err)
+	}
+	st, ok := contracts.GithubStatusObservation(pages[0][0], o.Owner, o.Repo, o.Number, o.SHA)
+	if !ok {
+		t.Fatal("captured status did not map")
+	}
+	st.State, st.CreatedAt = "success", "2026-12-01T00:00:00Z"
+	if _, err := w.RecordStatus(t.Context(), st); err != nil {
+		t.Fatal(err)
+	}
+	older := st
+	st.ID, st.State, st.CreatedAt = st.ID+"0", "pending", "2026-12-01T00:01:00Z"
+	if _, err := w.RecordStatus(t.Context(), st); err != nil {
+		t.Fatal(err)
+	}
+	// Deliver the older success last too: arrival order must not select it.
+	before := evidenceOf(t, s, o).Seq
+	if _, err := w.RecordStatus(t.Context(), older); err != nil {
+		t.Fatal(err)
+	}
+	if evidenceOf(t, s, o).Seq != before {
+		t.Fatal("older status committed")
+	}
+	// Metadata-only repeats of the newest status are equal too.
+	st.Description = "a repeated read with different text"
+	if _, err := w.RecordStatus(t.Context(), st); err != nil {
+		t.Fatal(err)
+	}
+	if evidenceOf(t, s, o).Seq != before {
+		t.Fatal("equal status committed")
+	}
+	v := evidenceOf(t, s, o)
+	if len(v.Record.Statuses) != 1 || v.Record.Statuses[0].State != cievidence.StatePending {
+		t.Fatalf("statuses=%+v", v.Record.Statuses)
+	}
+	if getState(t, s, o.Owner, o.Repo, o.Number, o.SHA).Statuses[st.Context].State != "success" {
+		t.Fatal("legacy record lost terminal status")
+	}
+}
+
+func TestTwoWritesOfOneHeadGiveOneRecordInEitherOrder(t *testing.T) {
+	var projections []cievidence.Record
+	for _, reversed := range []bool{false, true} {
+		t.Run(fmt.Sprint(reversed), func(t *testing.T) {
+			s, w, _ := evidenceRig(t)
+			a := capturedEvidenceRun(t)
+			b := a
+			a.Status, a.Conclusion = "queued", ""
+			if reversed {
+				observeEvidence(t, s, b)
+				if _, err := w.RecordRuns(t.Context(), []contracts.CIObservation{a}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := w.RecordRuns(t.Context(), []contracts.CIObservation{a}); err != nil {
+					t.Fatal(err)
+				}
+				observeEvidence(t, s, b)
+			}
+			v := evidenceOf(t, s, a)
+			for i := range v.Record.CheckRuns {
+				v.Record.CheckRuns[i].Seq = 0
+			}
+			projections = append(projections, v.Record)
+		})
+	}
+	if !reflect.DeepEqual(projections[0], projections[1]) {
+		t.Fatalf("projections differ: %+v %+v", projections[0], projections[1])
+	}
+}
+
+func unresolvedEvidence(t *testing.T) (*Store, *Writer, contracts.CIObservation) {
+	t.Helper()
+	s, w, _ := evidenceRig(t)
+	o := capturedEvidenceRun(t)
+	observeEvidence(t, s, o)
+	o.Conclusion = "failure"
+	observeEvidence(t, s, o)
+	return s, w, o
+}
+
+func TestTwoDifferentCompletionsOfOneIDAreUnresolved(t *testing.T) {
+	s, _, o := unresolvedEvidence(t)
+	run := evidenceOf(t, s, o).Record.CheckRuns[0]
+	if !run.Unresolved || run.Conclusion != cievidence.ConclusionSuccess {
+		t.Fatalf("run=%+v", run)
+	}
+	assertEvidenceAsk(t, s, o, true)
+}
+func TestAnUnresolvedCheckNeverPasses(t *testing.T) {
+	s, _, o := unresolvedEvidence(t)
+	v := evidenceOf(t, s, o)
+	if classify(evidenceCheck(v.Record.CheckRuns[0])) == catPassed || v.settled() {
+		t.Fatal("unresolved run passed")
+	}
+}
+func TestAnUnresolvedCheckIsProjectedRunning(t *testing.T) {
+	s, _, o := unresolvedEvidence(t)
+	run := evidenceOf(t, s, o).Record.CheckRuns[0]
+	check := evidenceCheck(run)
+	if check.Status != "in_progress" || check.Conclusion != "" || check.ObservedAt != o.CompletedAt {
+		t.Fatalf("projection=%+v", check)
+	}
+}
+func TestAReadAnswerOfAQueuedRunIsMovedOnByItsProgress(t *testing.T) {
+	for _, initial := range []string{"queued", "in_progress"} {
+		t.Run(initial, func(t *testing.T) {
+			s, w, _ := evidenceRig(t)
+			o := capturedEvidenceRun(t)
+			o.Status, o.Conclusion = initial, ""
+			answerEvidence(t, w, o, 0, evidenceReadTime())
+			if initial == "queued" {
+				o.Status = "in_progress"
+				observeEvidence(t, s, o)
+				if evidenceOf(t, s, o).Record.CheckRuns[0].Status != cievidence.RunInProgress {
+					t.Fatal("progress lost")
+				}
+			}
+			o.Status, o.Conclusion = "completed", "success"
+			observeEvidence(t, s, o)
+			if evidenceOf(t, s, o).Record.CheckRuns[0].Status != cievidence.RunCompleted {
+				t.Fatal("completion lost")
+			}
+		})
+	}
+}
+func TestADelayedReadOfAQueuedRunMovesNoCompletedCheckBack(t *testing.T) {
+	s, w, _ := evidenceRig(t)
+	o := capturedEvidenceRun(t)
+	observeEvidence(t, s, o)
+	o.Status, o.Conclusion = "queued", ""
+	answerEvidence(t, w, o, 0, evidenceReadTime())
+	if evidenceOf(t, s, o).Record.CheckRuns[0].Status != cievidence.RunCompleted {
+		t.Fatal("delayed read regressed completion")
+	}
+}
+func TestAReadAnswerSettlesWhatTheRecordHeldAtItsBoundary(t *testing.T) {
+	s, w, o := unresolvedEvidence(t)
+	v := evidenceOf(t, s, o)
+	answerEvidence(t, w, o, v.Seq, evidenceReadTime())
+	v = evidenceOf(t, s, o)
+	if v.Record.CheckRuns[0].Unresolved || v.Record.CheckRuns[0].Conclusion != cievidence.ConclusionFailure || !v.Complete {
+		t.Fatalf("value=%+v", v)
+	}
+}
+func TestAStaleObservationAfterAReadAnswerAsksAnotherRead(t *testing.T) {
+	s, w, _ := evidenceRig(t)
+	o := capturedEvidenceRun(t)
+	answerEvidence(t, w, o, 0, evidenceReadTime())
+	o.Conclusion = "failure"
+	observeEvidence(t, s, o)
+	v := evidenceOf(t, s, o)
+	if !v.Record.CheckRuns[0].Unresolved {
+		t.Fatal("post-boundary completion was settled")
+	}
+	assertEvidenceAsk(t, s, o, true)
+	// A read begun before this completion cannot settle it either.
+	answerEvidence(t, w, o, 0, evidenceReadTime().Add(time.Second))
+	if !evidenceOf(t, s, o).Record.CheckRuns[0].Unresolved {
+		t.Fatal("old boundary settled a later completion")
+	}
+}
+func TestAnOlderReadAnswerArrivingLastChangesNothing(t *testing.T) {
+	s, w, _ := evidenceRig(t)
+	o := capturedEvidenceRun(t)
+	at := evidenceReadTime()
+	answerEvidence(t, w, o, 0, at)
+	v := evidenceOf(t, s, o)
+	o.Conclusion = "failure"
+	answerEvidence(t, w, o, v.Seq, at.Add(time.Second))
+	before := evidenceOf(t, s, o)
+	o.Conclusion = "success"
+	answerEvidence(t, w, o, 0, at)
+	after := evidenceOf(t, s, o)
+	if !reflect.DeepEqual(before.Record, after.Record) || after.Seq <= before.Seq {
+		t.Fatalf("old answer moved state or took no sequence: %+v %+v", before, after)
+	}
+}
+func TestALateObservationOfAnUnknownHeadAsksARead(t *testing.T) {
+	t.Run("completed run", func(t *testing.T) {
+		s, _, _ := evidenceRig(t)
+		o := capturedEvidenceRun(t)
+		observeEvidence(t, s, o)
+		if evidenceOf(t, s, o).Complete {
+			t.Fatal("observation made complete record")
+		}
+		assertEvidenceAsk(t, s, o, true)
+	})
+	t.Run("completed suite", func(t *testing.T) {
+		s, _, _ := evidenceRig(t)
+		o := capturedEvidenceRun(t)
+		// The captured run's own suite (check_run.check_suite in
+		// contracts/testdata/ci/check_run-completed.json), observed completed first.
+		suite := contracts.CIObservation{Owner: o.Owner, Repo: o.Repo, Number: o.Number, SHA: o.SHA, SuiteID: o.CheckSuiteID, AppID: o.AppID,
+			Status: "completed", Conclusion: "success", ObservedAt: o.CompletedAt}
+		if err := s.RecordSuite(t.Context(), suite); err != nil {
+			t.Fatal(err)
+		}
+		if evidenceOf(t, s, o).Complete {
+			t.Fatal("suite observation made complete record")
+		}
+		assertEvidenceAsk(t, s, o, true)
+	})
+}
+func TestARecordNotCompleteStillSettles(t *testing.T) {
+	s, _, _ := evidenceRig(t)
+	o := capturedEvidenceRun(t)
+	observeEvidence(t, s, o)
+	v := evidenceOf(t, s, o)
+	if v.Complete || !v.settled() {
+		t.Fatalf("complete=%v settled=%v", v.Complete, v.settled())
+	}
+	st := getState(t, s, o.Owner, o.Repo, o.Number, o.SHA)
+	if !settlementReady(st) {
+		t.Fatal("incomplete evidence blocked legacy settlement")
+	}
+}
+func TestACompletedRunWithNoClassIsHeldAndAsksARead(t *testing.T) {
+	for _, conclusion := range []string{"", "pending", "waiting"} {
+		t.Run(conclusion, func(t *testing.T) {
+			s, _, _ := evidenceRig(t)
+			o := capturedEvidenceRun(t)
+			o.Conclusion = conclusion
+			observeEvidence(t, s, o)
+			v := evidenceOf(t, s, o)
+			if !v.Record.CheckRuns[0].Held || v.settled() || v.Complete {
+				t.Fatalf("value=%+v", v)
+			}
+			assertEvidenceAsk(t, s, o, true)
+		})
+	}
+}
+func TestAHeadRecordAtItsBoundDropsOutputBeforeARun(t *testing.T) {
+	s, w, _ := evidenceRig(t)
+	var logs bytes.Buffer
+	w.store.logger = logging.NewWithWriter("test", &logs)
+	o := capturedEvidenceRun(t)
+	runs := make([]contracts.CIObservation, 220)
+	for i := range runs {
+		runs[i] = o
+		runs[i].CheckRunID += uint64(i)
+		runs[i].OutputSummary = strings.Repeat("x", cievidence.OutputRunes)
+	}
+	// The legacy projection has one name and stays below its independent bound.
+	if _, err := w.RecordRuns(t.Context(), runs); err != nil {
+		t.Fatal(err)
+	}
+	v := evidenceOf(t, s, o)
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) > maxRecordBytes || len(v.Record.CheckRuns) != len(runs) {
+		t.Fatalf("bytes=%d runs=%d", len(data), len(v.Record.CheckRuns))
+	}
+	for _, run := range v.Record.CheckRuns {
+		if run.Output.Title != "" || run.Output.Summary != "" {
+			t.Fatal("output not removed before identity")
+		}
+	}
+	if !strings.Contains(logs.String(), "ci evidence output dropped at record bound") {
+		t.Fatalf("no bound line: %s", logs.String())
+	}
+}
+func TestAnEqualObservationIsNoChange(t *testing.T) {
+	s, _, _ := evidenceRig(t)
+	o := capturedEvidenceRun(t)
+	observeEvidence(t, s, o)
+	before := evidenceOf(t, s, o)
+	o.AppID, o.AppSlug, o.OutputTitle, o.CheckSuiteID = "999", "other", "new output", "999"
+	observeEvidence(t, s, o)
+	after := evidenceOf(t, s, o)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatal("metadata-only observation committed")
+	}
+	other := o
+	other.CheckRunID++
+	observeEvidence(t, s, other)
+	before = evidenceOf(t, s, o)
+	observeEvidence(t, s, o)
+	after = evidenceOf(t, s, o)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatal("equal observation after another run committed")
+	}
+}
+func TestARunOfUnknownAppIsLeftOutUntilAReadGivesItsApp(t *testing.T) {
+	s, w, _ := evidenceRig(t)
+	o := capturedEvidenceRun(t)
+	app := o.AppID
+	o.AppID = ""
+	observeEvidence(t, s, o)
+	v := evidenceOf(t, s, o)
+	if len(v.revisionRecord().CheckRuns) != 0 || len(v.Record.CheckRuns) != 1 {
+		t.Fatal("unknown App carried or run lost")
+	}
+	o.AppID = app
+	answerEvidence(t, w, o, v.Seq, evidenceReadTime())
+	v = evidenceOf(t, s, o)
+	if len(v.revisionRecord().CheckRuns) != 1 || !v.Complete {
+		t.Fatalf("read did not enrich run: %+v", v)
+	}
+}
+func TestARunWithAnAppStillNeedsEveryRequiredField(t *testing.T) {
+	for _, field := range []string{"slug", "name", "url", "suite", "status"} {
+		t.Run(field, func(t *testing.T) {
+			s, w, _ := evidenceRig(t)
+			o := capturedEvidenceRun(t)
+			full := o
+			switch field {
+			case "slug":
+				o.AppSlug = ""
+			case "name":
+				o.CheckName = ""
+			case "url":
+				o.URL = ""
+			case "suite":
+				o.CheckSuiteID = ""
+			case "status":
+				o.Status = ""
+			}
+			observeEvidence(t, s, o)
+			v := evidenceOf(t, s, o)
+			if len(v.revisionRecord().CheckRuns) != 0 {
+				t.Fatalf("run missing %s carried", field)
+			}
+			answerEvidence(t, w, full, v.Seq, evidenceReadTime())
+			if len(evidenceOf(t, s, o).revisionRecord().CheckRuns) != 1 {
+				t.Fatal("read did not fill required field")
+			}
+		})
+	}
+}
+
+func TestConcurrentEvidenceWritersKeepEveryRun(t *testing.T) {
+	s, w, _ := evidenceRig(t)
+	o := capturedEvidenceRun(t)
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			run := o
+			run.CheckRunID += uint64(i)
+			_, err := w.RecordRuns(t.Context(), []contracts.CIObservation{run})
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(evidenceOf(t, s, o).Record.CheckRuns) != 2 {
+		t.Fatal("concurrent write lost run")
+	}
+}
+
+func evidenceReadTime() time.Time { return time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC) }
+
+func TestAnEvidenceChangePastTheBoundKeepsEveryAcceptedRun(t *testing.T) {
+	s, w, _ := evidenceRig(t)
+	o := capturedEvidenceRun(t)
+	observeEvidence(t, s, o)
+	before := evidenceOf(t, s, o)
+	runs := make([]contracts.CIObservation, 1200)
+	for i := range runs {
+		runs[i] = o
+		runs[i].CheckRunID += uint64(i)
+	}
+	if _, err := w.RecordRuns(t.Context(), runs); !errors.Is(err, bus.ErrTooLarge) {
+		t.Fatalf("refusal=%v", err)
+	}
+	after := evidenceOf(t, s, o)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatal("refused change lost accepted evidence")
+	}
+}
+
+func TestTheEvidenceHeadFenceUsesTheWholeHeadFilter(t *testing.T) {
+	s, _, _ := evidenceRig(t)
+	o := capturedEvidenceRun(t)
+	observed := make(chan *nats.Msg, 1)
+	sub, err := s.evidence.Conn().ChanSubscribe("$KV."+cievidence.EvidenceBucketName+".>", observed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := s.evidence.Conn().FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	observeEvidence(t, s, o)
+	msg := testwait.Receive(t, "the fenced source write", observed)
+	if msg.Header.Get(jetstream.ExpectedLastSubjSeqSubjHeader) != evidenceFilter(evidenceHead(o)) ||
+		msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader) != "0" ||
+		msg.Header.Get(jetstream.ExpectedStreamHeader) != "KV_"+cievidence.EvidenceBucketName {
+		t.Fatalf("headers=%v", msg.Header)
+	}
+	for _, code := range []jetstream.ErrorCode{10071, 10164} {
+		if !evidenceConflict(fmt.Errorf("wrapped: %w", &jetstream.APIError{ErrorCode: code})) {
+			t.Fatalf("conflict %d missed", code)
+		}
+	}
+	if evidenceConflict(&jetstream.APIError{ErrorCode: 10077}) || evidenceConflict(errors.New("wrong last sequence")) {
+		t.Fatal("classified a non-conflict as a retry")
+	}
+}
+
+func TestAFirstQueuedObservationAsksNoRead(t *testing.T) {
+	t.Run("queued run", func(t *testing.T) {
+		s, _, _ := evidenceRig(t)
+		o := capturedEvidenceRun(t)
+		o.Status, o.Conclusion = "queued", ""
+		observeEvidence(t, s, o)
+		assertEvidenceAsk(t, s, o, false)
+	})
+	t.Run("requested suite", func(t *testing.T) {
+		s, _, _ := evidenceRig(t)
+		o := capturedEvidenceRun(t)
+		// The captured run's own suite, observed requested: the first event of a new head.
+		suite := contracts.CIObservation{Owner: o.Owner, Repo: o.Repo, Number: o.Number, SHA: o.SHA, SuiteID: o.CheckSuiteID, AppID: o.AppID,
+			Status: "requested", ObservedAt: o.StartedAt}
+		if err := s.RecordSuite(t.Context(), suite); err != nil {
+			t.Fatal(err)
+		}
+		evidenceOf(t, s, o)
+		assertEvidenceAsk(t, s, o, false)
+	})
+	for _, state := range []string{"pending", "success"} {
+		t.Run(state+" status", func(t *testing.T) {
+			s, w, _ := evidenceRig(t)
+			o := capturedEvidenceRun(t)
+			// Start from the success in contracts/testdata/github/175d7a859059de58dca3d18822fd5e9d42adcdbf/statuses.json;
+			// only its state changes. A status carries its whole state, so a first one asks nothing.
+			data, err := os.ReadFile("../contracts/testdata/github/175d7a859059de58dca3d18822fd5e9d42adcdbf/statuses.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var pages [][]map[string]any
+			if err := json.Unmarshal(data, &pages); err != nil {
+				t.Fatal(err)
+			}
+			st, ok := contracts.GithubStatusObservation(pages[0][0], o.Owner, o.Repo, o.Number, o.SHA)
+			if !ok {
+				t.Fatal("captured status did not map")
+			}
+			st.State = state
+			if _, err := w.RecordStatus(t.Context(), st); err != nil {
+				t.Fatal(err)
+			}
+			evidenceOf(t, s, o)
+			assertEvidenceAsk(t, s, o, false)
+		})
+	}
+}
+
+func TestASuitesWorkflowEventJoinsInEitherOrder(t *testing.T) {
+	for _, first := range []bool{false, true} {
+		t.Run(fmt.Sprint(first), func(t *testing.T) {
+			s, w, _ := evidenceRig(t)
+			o := capturedEvidenceRun(t)
+			suite := contracts.CIObservation{Owner: o.Owner, Repo: o.Repo, SHA: o.SHA, SuiteID: o.CheckSuiteID, WorkflowEvent: "pull_request"}
+			if first {
+				if err := s.RecordSuite(t.Context(), suite); err != nil {
+					t.Fatal(err)
+				}
+			}
+			observeEvidence(t, s, o)
+			if !first {
+				if _, err := w.RecordSuite(t.Context(), suite); err != nil {
+					t.Fatal(err)
+				}
+			}
+			v := evidenceOf(t, s, o)
+			if v.Record.CheckRuns[0].WorkflowEvent != "pull_request" {
+				t.Fatalf("run=%+v", v.Record.CheckRuns[0])
+			}
+			if !v.settled() {
+				t.Fatal("workflow-event metadata invented a holding suite")
+			}
+			before := v.Seq
+			if _, err := w.RecordSuite(t.Context(), suite); err != nil {
+				t.Fatal(err)
+			}
+			if evidenceOf(t, s, o).Seq != before {
+				t.Fatal("equal workflow event committed")
+			}
+		})
+	}
+}
+
+func TestAnEmptyReadAnswerIsCompleteAndAlwaysCommits(t *testing.T) {
+	s, w, _ := evidenceRig(t)
+	o := capturedEvidenceRun(t)
+	answer := cievidence.ReadAnswer{Head: evidenceHead(o), Read: cievidence.ReadPoint{ReadAt: evidenceReadTime()}}
+	first, err := w.RecordAnswer(t.Context(), answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer.Read.Boundary = first
+	answer.Read.ReadAt = answer.Read.ReadAt.Add(time.Second)
+	next, err := w.RecordAnswer(t.Context(), answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := evidenceOf(t, s, o)
+	if !v.Complete || next <= first || v.Read.Boundary != first || !v.Read.ReadAt.Equal(answer.Read.ReadAt) {
+		t.Fatalf("value=%+v first=%d next=%d", v, first, next)
+	}
+}
+
+type evidenceRaceJS struct {
+	jetstream.JetStream
+	before func()
+	once   sync.Once
+	calls  int
+}
+
+func (js *evidenceRaceJS) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+	js.calls++
+	js.once.Do(js.before)
+	return js.JetStream.PublishMsg(ctx, msg, opts...)
+}
+
+func TestAnEvidenceWriterRereadsAfterARealHeadFenceConflict(t *testing.T) {
+	s, w, _ := evidenceRig(t)
+	o := capturedEvidenceRun(t)
+	racing := &evidenceRaceJS{JetStream: s.evidence.Streams(), before: func() {
+		other := o
+		other.CheckRunID++
+		if _, err := w.RecordRuns(t.Context(), []contracts.CIObservation{other}); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	s.evidence = bus.NewKeyValue(s.evidence.Legacy(), s.evidence.WatchHandle(), racing)
+	observeEvidence(t, s, o)
+	if racing.calls != 2 || len(evidenceOf(t, s, o).Record.CheckRuns) != 2 {
+		t.Fatalf("publishes=%d, wanted one refused fence and its reread", racing.calls)
+	}
+}
+
+func TestEvidenceSequenceUsesTheStoreClock(t *testing.T) {
+	s, _, _ := evidenceRig(t)
+	fake := standingFake()
+	s.clock = stampsOn(fake)
+	o := capturedEvidenceRun(t)
+	o.Status, o.Conclusion = "queued", ""
+	observeEvidence(t, s, o)
+	first := evidenceOf(t, s, o).Seq
+	if first != uint64(fake.Now().UnixMicro()) {
+		t.Fatalf("first sequence=%d, clock=%d", first, fake.Now().UnixMicro())
+	}
+	o.Status = "in_progress"
+	observeEvidence(t, s, o)
+	next := evidenceOf(t, s, o).Seq
+	if next != first+1 {
+		t.Fatalf("standing clock sequence=%d, want %d", next, first+1)
+	}
+	fake.Advance(time.Second)
+	o.Status, o.Conclusion = "completed", "success"
+	observeEvidence(t, s, o)
+	if got := evidenceOf(t, s, o).Seq; got != uint64(fake.Now().UnixMicro()) {
+		t.Fatalf("advanced clock sequence=%d, want %d", got, fake.Now().UnixMicro())
+	}
+}
+
+func TestAnEqualReadEnrichesFieldsWithoutRegressingItsReadTime(t *testing.T) {
+	s, w, _ := evidenceRig(t)
+	o := capturedEvidenceRun(t)
+	observeEvidence(t, s, o)
+	boundary := evidenceOf(t, s, o).Seq
+	o.AppSlug = "later-read"
+	answerEvidence(t, w, o, boundary, evidenceReadTime().Add(time.Second))
+	before := evidenceOf(t, s, o)
+	if before.Record.CheckRuns[0].AppSlug != o.AppSlug {
+		t.Fatal("equal read did not supply metadata")
+	}
+	o.AppSlug = "older-read"
+	answerEvidence(t, w, o, boundary, evidenceReadTime())
+	after := evidenceOf(t, s, o)
+	if !reflect.DeepEqual(before.Record, after.Record) || !before.Read.ReadAt.Equal(after.Read.ReadAt) {
+		t.Fatal("older equal read replaced newer metadata")
+	}
+}
+
+func TestAnOlderDifferentReadCannotReplaceAnEqualNewerRead(t *testing.T) {
+	s, w, _ := evidenceRig(t)
+	o := capturedEvidenceRun(t)
+	observeEvidence(t, s, o)
+	boundary := evidenceOf(t, s, o).Seq
+	answerEvidence(t, w, o, boundary, evidenceReadTime().Add(time.Second))
+	o.Conclusion = "failure"
+	answerEvidence(t, w, o, boundary, evidenceReadTime())
+	if run := evidenceOf(t, s, o).Record.CheckRuns[0]; run.Unresolved || run.Conclusion != cievidence.ConclusionSuccess {
+		t.Fatalf("older read replaced a newer equal read: %+v", run)
+	}
+}

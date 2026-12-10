@@ -159,6 +159,17 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// Records and publishes end with the request and at its write deadline (extendDeadlines).
 		answer, cancelAnswer := context.WithDeadline(r.Context(), start.Add(githubBodyDeadline+githubHandleDeadline))
 		defer cancelAnswer()
+		if event == "workflow_run" {
+			owner, repo, sha, suiteID, workflowEvent, _, ok := contracts.GithubWorkflowRunSuiteEvent(payload)
+			if ok {
+				if err := ci.RecordSuite(answer, contracts.CIObservation{
+					Owner: owner, Repo: repo, SHA: sha, SuiteID: suiteID, WorkflowEvent: workflowEvent,
+				}); err != nil {
+					failures.deliveryFailed(w, delivery, "github workflow suite event record", err)
+					return
+				}
+			}
+		}
 		// A pull request's CI events only update durable state. The summary loop publishes one
 		// settled checks envelope for each commit whose suites and check runs are done. A finished
 		// Actions job on the default branch, of a run with no pull request, records nothing and is

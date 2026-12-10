@@ -10,6 +10,8 @@ go_library(
         "cached.go",
         "cistore.go",
         "combine.go",
+        "evidence.go",
+        "evidence_fold.go",
         "loop.go",
         "marks.go",
         "read_requests.go",
@@ -23,6 +25,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/cievidence/kvask",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
@@ -42,6 +45,7 @@ go_test(
         "cistore_test.go",
         "e2e_test.go",
         "empty_suite_test.go",
+        "evidence_test.go",
         "expiry_test.go",
         "failed_checks_running_test.go",
         "grant_test.go",
@@ -82,9 +86,11 @@ go_test(
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
+        "//packages/envoy/internal/contracts:all_files",  # keep
     ],
     embed = [":cistore"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
