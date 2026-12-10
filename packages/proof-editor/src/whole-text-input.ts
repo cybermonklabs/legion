@@ -7,9 +7,12 @@ import {
   TextSelection,
   type Transaction,
 } from "@milkdown/kit/prose/state";
+import { cellAround } from "@milkdown/kit/prose/tables";
 import { canSplit, Mapping, ReplaceStep, type Step } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import { diffSpans } from "./editor/schema/block-ids-plugin";
+import { lineFeedText } from "./line-feeds";
 import { isTheDocumentsOwn } from "./progressive-build";
 
 /**
@@ -103,14 +106,9 @@ function putWholeText(
     tr.split(end, 1, newParagraph);
     tr.insert(end + 2, joinedLines(schema, rest, marks, hardbreak.create({ isInline: false })));
   } else {
-    let inCell = false;
-    for (let depth = $from.depth - 1; depth > 0; depth -= 1) {
-      const { name } = $from.node(depth).type;
-      inCell ||= name === "table_cell" || name === "table_header";
-    }
     const index = $from.index();
     const lineBreak =
-      !inCell && block.canReplaceWith(index, index, hardbreak)
+      cellAround($from) === null && block.canReplaceWith(index, index, hardbreak)
         ? hardbreak.create({ isInline: false })
         : null;
     tr.replaceWith(from, to, joinedLines(schema, lines, marks, lineBreak));
@@ -141,23 +139,17 @@ interface Recording {
 const wholeTextInputKey = new PluginKey<Recording | null>("LEGION_WHOLE_TEXT_INPUT");
 
 /**
- * One step that turns `before` into `after`, over the least range that differs
- * (`findDiffStart`, `findDiffEnd`), its ends kept from crossing as `readDOMChange`'s diff keeps
- * them; null where the two are equal.
+ * One step that turns `before` into `after`, over the least range that differs (`diffSpans`);
+ * null where the two are equal.
  */
 function diffStep(before: Node, after: Node): ReplaceStep | null {
-  const start = before.content.findDiffStart(after.content);
-  const end = before.content.findDiffEnd(after.content);
-  if (start === null || end === null) return null;
-  let { a: endBefore, b: endAfter } = end;
-  if (endBefore < start && before.content.size < after.content.size) {
-    endAfter = start + (endAfter - endBefore);
-    endBefore = start;
-  } else if (endAfter < start) {
-    endBefore = start + (endBefore - endAfter);
-    endAfter = start;
-  }
-  return new ReplaceStep(start, endBefore, after.slice(start, endAfter));
+  const {
+    before: [changed],
+    after: [made],
+  } = diffSpans(before, after);
+  return changed && made
+    ? new ReplaceStep(changed.from, changed.to, after.slice(made.from, made.to))
+    : null;
 }
 
 /**
@@ -252,7 +244,7 @@ export const wholeTextInputPlugin = $prose(() => {
           if (!LINE_BREAK.test(data)) return false;
           const { $from, $to, from, to } = view.state.selection;
           if (!$from.parent.isTextblock || !$from.sameParent($to)) return false;
-          const text = data.split(LINE_BREAK).join("\n");
+          const { text } = lineFeedText(data);
           const insert = () => putWholeText(view.state.tr, from, to, text, view.state.storedMarks);
           const inputRules = customInputRulesKey.get(view.state)?.props.handleTextInput;
           const handled = view.someProp("handleTextInput", (handle) =>

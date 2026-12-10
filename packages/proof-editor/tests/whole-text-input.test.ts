@@ -135,11 +135,7 @@ for (const place of PLACES) {
     "**Zed**More",
   ]) {
     test(`${JSON.stringify(words)} put in whole ${place.name} stays as it came`, async () => {
-      const plain = await after(place, (view) => {
-        const inputRules = customInputRulesKey.get(view.state)?.props.handleTextInput;
-        if (!inputRules) throw new Error("the editor runs no input rules");
-        typeText(view, words, inputRules);
-      });
+      const plain = await after(place, (view) => typeText(view, words, inputRulesOf(view)));
       const whole = await after(place, (view) => typeText(view, words));
       expect(whole.text).toContain(words);
       expect(whole.markdown).toBe(plain.markdown);
@@ -380,9 +376,10 @@ const TWO_PARAGRAPHS = "Alpha Bravo\n\nCharlie";
 
 test("a composition of Zed\\nMore read twice while another person adds a word to another paragraph keeps both, and one undo takes back the composition alone", async () => {
   await withMarksEditor(TWO_PARAGRAPHS, async ({ press, view }) => {
-    placeCaret(view, before(view.state.doc, "Bravo"));
+    const caret = before(view.state.doc, "Bravo");
+    placeCaret(view, caret);
     compose(view, "compositionstart");
-    readTwice(view, before(view.state.doc, "Bravo"));
+    readTwice(view, caret);
     const charlie = before(view.state.doc, "Charlie") + "Charlie".length;
     theirChange(view, view.state.tr.insertText("Peer", charlie).doc);
     compose(view, "compositionend", "Zed\nMore");
@@ -402,9 +399,10 @@ test("a composition of Zed\\nMore read twice while another person adds a word to
 
 test("a composition of Zed\\nMore whose blocks another person deletes meanwhile is left as it stands", async () => {
   await withMarksEditor(TWO_PARAGRAPHS, async ({ view }) => {
-    placeCaret(view, before(view.state.doc, "Bravo"));
+    const caret = before(view.state.doc, "Bravo");
+    placeCaret(view, caret);
     compose(view, "compositionstart");
-    readTwice(view, before(view.state.doc, "Bravo"));
+    readTwice(view, caret);
     const { doc } = view.state;
     theirChange(view, doc.cut(before(doc, "Charlie") - 1));
     compose(view, "compositionend", "Zed\nMore");
