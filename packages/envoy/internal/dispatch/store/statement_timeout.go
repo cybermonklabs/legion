@@ -11,7 +11,7 @@ import (
 )
 
 // RoleStatementTimeout is the default statement_timeout that migration
-// 20261209153927_role_statement_timeout gives the role it runs as, the server's role, in the
+// 20261210092044_role_statement_timeout gives the role it runs as, the server's role, in the
 // database it runs in (alter role … in database … set), so that every session of that role there,
 // of every process, starts with it: a statement that runs or waits past it is ended with SQLSTATE
 // 57014 and fails its caller, unless its transaction sets a bound of its own

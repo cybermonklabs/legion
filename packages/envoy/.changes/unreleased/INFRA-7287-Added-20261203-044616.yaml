@@ -8,7 +8,7 @@ body: |-
     `connectionBudget` (the instance's `maxConnections`, its `otherDatabases`, each role's budget and
     the other processes that connect), renders both settings from it, counting the app pods a roll
     runs at once, and refuses at preview a server budget under those pods or a sum above the
-    instance, naming every term. Migration `20261209153927_role_statement_timeout` gives the
+    instance, naming every term. Migration `20261210092044_role_statement_timeout` gives the
     server's role a default `statement_timeout` of 30 s in its database, so a statement that runs
     past it fails with SQLSTATE 57014; a migration that needs longer declares
     `-- pgmigrate:statement-timeout <Go duration>`, and a concurrent index build or drop runs under ten

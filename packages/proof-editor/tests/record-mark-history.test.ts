@@ -46,6 +46,12 @@ function markAttrs(view: EditorView, markId: string): Record<string, unknown> | 
 
 const NOTHING_RECORDED = { history: 0, yjs: 0 };
 
+// Each row runs with both kinds of undo. With shared undo, the kind Dispatch's room editor takes,
+// Undo and Redo are Yjs's (`EditorUndoManager`), and both managers record what the editor writes.
+// With local undo, Undo and Redo are ProseMirror history's, and the Yjs manager captures nothing
+// (`connectWithLocalUndo`): it reads 0 whatever the editor writes, so there a row's `yjs: 0`
+// checks nothing, and its history depth and the marks it leaves are what it checks.
+
 for (const undo of ["local", "shared"] as const) {
   describe(`${undo} undo`, () => {
     const withEditor = (run: Parameters<typeof withMarksEditor>[1]) =>
@@ -176,9 +182,10 @@ for (const undo of ["local", "shared"] as const) {
       await withEditor(({ depths, press, view }) => {
         view.dispatch(view.state.tr.insertText("!", 20, 20));
         expect(view.state.doc.textContent).toBe("The quick brown fox!");
-        // Both managers record the reader's own edit: the positive control for every `yjs: 0` above,
-        // which would also read 0 if y-prosemirror's UndoManager had stopped recording.
-        expect(depths()).toEqual({ history: 1, yjs: 1 });
+        // With shared undo both managers record the reader's own edit: the positive control for
+        // every `yjs: 0` above, which would also read 0 if the Yjs manager had stopped recording.
+        // With local undo the Yjs manager records nothing, and Undo and Redo are the history's.
+        expect(depths()).toEqual({ history: 1, yjs: undo === "shared" ? 1 : 0 });
         press("Mod-z");
         expect(view.state.doc.textContent).toBe("The quick brown fox");
         if (undo === "shared") expect(depths()).toEqual({ history: 1, yjs: 0 });
