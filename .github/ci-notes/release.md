@@ -505,11 +505,11 @@ released it and that attestation verifies.
 ## Why the worker image call declares every scope worker-image.yaml names
 
 No `secrets:`: the called workflow reads the cache secrets only in the Bazel steps of ci.yaml's
-call, which passes `secrets: inherit` and which this call skips, and otherwise reads only
-GITHUB_TOKEN, which it receives automatically; `inherit` would hand every secret the run can read
-to a job that runs a PR-authored Dockerfile. This job's permissions must cover every scope
-`.github/workflows/worker-image.yaml#permissions:` blocks declare, even for the `attest` job this
-call skips: its workflow-level
+call, which passes the three cache secrets by name and which this call skips, and otherwise
+reads only GITHUB_TOKEN, which it receives automatically; `inherit` would hand every secret the
+run can read to a job that runs a PR-authored Dockerfile. This job's permissions must cover
+every scope `.github/workflows/worker-image.yaml#permissions:` blocks declare, even for the
+`attest` job this call skips: its workflow-level
 block (the build, with actions: read and checks: write for the ci-ok report its build runs
 only on ci.yaml's merge_group call,
 .github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only, and id-token:

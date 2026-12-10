@@ -4,6 +4,14 @@ name: Dispatch browser suite
 # why: .github/ci-notes/dispatch-browser.md#the-third-lane-references
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
     inputs:
       lane:
         description: >-

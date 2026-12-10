@@ -3,6 +3,14 @@ name: Worker Image
 on:
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-has-build-only-and-attest-only-calls
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
     inputs:
       legion_version:
         description: The legion version this run's release decided (legion_build's version), which becomes the image's org.opencontainers.image.version label on main; empty when legion releases nothing

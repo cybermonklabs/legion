@@ -6,10 +6,10 @@ name: Docs site
 # held the two copies equal: a step changed in one copy alone made main build what no pull request
 # built.
 #
-# Three inputs and the secrets carry the only difference between the callers. Two booleans
+# Three inputs and the cache secrets carry the only difference between the callers. Two booleans
 # add trailing steps that only docs-pages.yaml needs, upload-pages-artifact the two uploads of the
 # site and save-cache the cache save, and `.github/workflows/ci.yaml#ci-ok-changes` adds the ci-ok
-# report its own jobs end with. Only ci.yaml's call passes secrets (`secrets: inherit`), so
+# report its own jobs end with. Only ci.yaml's call passes the three cache secrets, so
 # docs-pages.yaml's build uses no remote cache. Every other step is the same for both.
 #
 # A reusable workflow, not a composite action, for two reasons. A composite action's step keys do
@@ -36,6 +36,14 @@ name: Docs site
 # each job whose own workflow changed); a merge group that changes it runs every job whole.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
     inputs:
       upload-pages-artifact:
         description: >-

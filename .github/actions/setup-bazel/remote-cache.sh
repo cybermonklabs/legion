@@ -5,7 +5,8 @@
 # bazel-remote binary and its version, and starts it reading and writing the bucket over HTTPS,
 # straight to S3. drain, which .github/actions/remote-cache-drain runs at the job's end, waits a
 # bounded time for the uploads bazel-remote has queued and counts the job's remote hits. stop ends
-# the process start owns.
+# the process start owns: it is start's cleanup when a start fails, and the tests call it as a
+# verb; no workflow step runs it.
 set -euo pipefail
 
 usage() {
@@ -147,7 +148,7 @@ start() {
     fail "a bazel-remote listen address already answers"
   fi
   [ ! -e "$RUNNER_TEMP/bazel-remote.pid" ] ||
-    fail "bazel-remote's process state already exists; stop the owned process before another start"
+    fail "$RUNNER_TEMP/bazel-remote.pid already exists: an earlier start in this job left bazel-remote's process state"
   trap stop EXIT
   # Match bazel-cache's namespaceOf(event, branch), using GitHub's ref name as daily does.
   if [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] && [[ "${GITHUB_REF_NAME:-}" == scratch/* ]]; then
@@ -214,6 +215,15 @@ start() {
   echo "setup-bazel: remote cache bazel-remote $version at grpc://$grpc, read/write, to S3 over HTTPS"
 }
 
+# The awk functions drain_counts and drain_hits share, put before each one's program: hex64(s),
+# whether s is 64 lowercase hex digits, a SHA-256 digest as bazel-remote's log prints it; and
+# after(marker), the rest of the line after the first marker in it.
+# shellcheck disable=SC2016 # $0 is awk's line, which awk expands, not the shell
+readonly log_awk='
+  function hex64(s) { return length(s) == 64 && s !~ /[^0-9a-f]/ }
+  function after(marker) { return substr($0, index($0, marker) + length(marker)) }
+'
+
 # Prints three counts from bazel-remote's log: the uploads it accepted and has not shown finished,
 # less those it dropped; those whose every finished upload failed; and those it dropped because
 # its upload queue was full. An accepted upload is a blob Bazel wrote (a ByteStream write, a CAS put
@@ -224,9 +234,7 @@ start() {
 # upload finishes, and bazel-remote drops only once max_queued_uploads (1,000,000, its default,
 # which start keeps) uploads are queued. It prints no line of the log: they name the bucket.
 drain_counts() {
-  awk '
-    function hex64(s) { return length(s) == 64 && s !~ /[^0-9a-f]/ }
-    function after(marker) { return substr($0, index($0, marker) + length(marker)) }
+  awk "$log_awk"'
     # The blob a ByteStream resource name names: its one path segment of 64 hex digits.
     function blob(name,    part, n, i) {
       n = split(name, part, "/")
@@ -247,10 +255,14 @@ drain_counts() {
       if (hash != "" && hash != empty) accepted["cas:" hash] = 1
       next
     }
-    index($0, "GRPC CAS PUT ") || index($0, "GRPC AC PUT ") {
-      kind = index($0, "GRPC CAS PUT ") ? "cas" : "ac"
-      split(after(kind == "cas" ? "GRPC CAS PUT " : "GRPC AC PUT "), field, " ")
-      if (field[2] == "OK" && hex64(field[1]) && field[1] != empty) accepted[kind ":" field[1]] = 1
+    index($0, "GRPC CAS PUT ") {
+      split(after("GRPC CAS PUT "), field, " ")
+      if (field[2] == "OK" && hex64(field[1]) && field[1] != empty) accepted["cas:" field[1]] = 1
+      next
+    }
+    index($0, "GRPC AC PUT ") {
+      split(after("GRPC AC PUT "), field, " ")
+      if (field[2] == "OK" && hex64(field[1]) && field[1] != empty) accepted["ac:" field[1]] = 1
       next
     }
     index($0, "S3 UPLOAD ") {
@@ -297,16 +309,15 @@ drain_hits() {
     else
       unread=$((unread + 1))
     fi
-  done < <(awk '
-    function hex64(s) { return length(s) == 64 && s !~ /[^0-9a-f]/ }
+  done < <(awk "$log_awk"'
     index($0, "GRPC AC PUT ") {
-      split(substr($0, index($0, "GRPC AC PUT ") + 12), field, " ")
+      split(after("GRPC AC PUT "), field, " ")
       if (field[2] == "OK" && hex64(field[1])) wrote[field[1]] = 1
       next
     }
     # GRPC AC GET <hash> OK, or GRPC AC GET NODEPSCHECK <hash> OK.
     index($0, "GRPC AC GET ") {
-      n = split(substr($0, index($0, "GRPC AC GET ") + 12), field, " ")
+      n = split(after("GRPC AC GET "), field, " ")
       if (n >= 2 && field[n] == "OK" && hex64(field[n - 1])) served[field[n - 1]] = 1
     }
     END { for (key in served) if (!(key in wrote)) print key }
@@ -329,7 +340,7 @@ drain_hits() {
 drain() {
   require RUNNER_TEMP
   local seconds=${BAZEL_REMOTE_DRAIN_SECONDS:-60} log="$RUNNER_TEMP/bazel-remote.log"
-  local pid stamp deadline counts pending=0 failed=0 dropped=0 waited=false build test unread
+  local pid stamp deadline counts pending=0 failed=0 dropped=0 waited=false alive build test unread
   [[ $seconds =~ ^[0-9]+$ ]] ||
     fail "BAZEL_REMOTE_DRAIN_SECONDS is '$seconds', not a whole number of seconds"
   seconds=$((10#$seconds))
@@ -339,15 +350,15 @@ drain() {
   read -r pid stamp < "$RUNNER_TEMP/bazel-remote.pid"
   deadline=$((SECONDS + seconds))
   while :; do
+    # Liveness first, then the count: once bazel-remote is gone, the count reads every line it
+    # wrote before it ended, and no upload it still had queued can finish.
+    alive=true
+    owned "$pid" "$stamp" || alive=false
     counts=$(drain_counts "$log")
     read -r pending failed dropped <<< "$counts"
     [ "$pending" -gt 0 ] || break
-    if ! owned "$pid" "$stamp"; then
-      # Read once more for the lines bazel-remote wrote before it ended; nothing else can finish.
-      counts=$(drain_counts "$log")
-      read -r pending failed dropped <<< "$counts"
-      [ "$pending" -eq 0 ] ||
-        echo "setup-bazel: bazel-remote no longer runs, so no upload it still had queued can finish"
+    if [ "$alive" = false ]; then
+      echo "setup-bazel: bazel-remote no longer runs, so no upload it still had queued can finish"
       break
     fi
     [ "$SECONDS" -lt "$deadline" ] || break

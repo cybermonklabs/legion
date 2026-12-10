@@ -172,7 +172,7 @@ func baseEnv(t *testing.T) map[string]string {
 		"GITHUB_EVENT_NAME": "pull_request", "GITHUB_REF": "refs/pull/7/merge", "BAZEL_REMOTE_WAIT_SECONDS": "2",
 		// No proxy from the environment that runs the test: the stand-in reads each spelling.
 		"HTTP_PROXY": "", "http_proxy": "", "HTTPS_PROXY": "", "https_proxy": "",
-		// No drain bound from the environment that runs the test: each drain test sets its own.
+		// No drain bound from the environment that runs the test: drainEnv sets the drain tests' own.
 		"BAZEL_REMOTE_DRAIN_SECONDS": "",
 	}
 }
@@ -328,21 +328,20 @@ func TestDecideAdmitsEveryRunOfThisRepository(t *testing.T) {
 }
 
 // The output records the credential action's outcome, not the decision. A sign-in that did not
-// succeed fails setup, and no input turns that failure into an uncached run.
+// succeed fails setup.
 func TestSignInSucceedsOrFailsSetup(t *testing.T) {
 	for _, c := range []struct {
-		name, trust, outcome, use string
-		code                      int
+		name, outcome, use string
+		code               int
 	}{
-		{"success", "", "success", "true", 0},
-		{"failure", "", "failure", "false", 1},
-		{"cancelled", "", "cancelled", "false", 1},
-		{"skipped", "", "skipped", "false", 1},
-		{"failure with an old pending trust input", "pending", "failure", "false", 1},
+		{"success", "success", "true", 0},
+		{"failure", "failure", "false", 1},
+		{"cancelled", "cancelled", "false", 1},
+		{"skipped", "skipped", "false", 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			env := baseEnv(t)
-			env["READER_TRUST"], env["SIGN_IN_OUTCOME"] = c.trust, c.outcome
+			env["SIGN_IN_OUTCOME"] = c.outcome
 			out, code := command(t, env, nil, "signed-in")
 			if code != c.code || read(t, env["GITHUB_OUTPUT"]) != "use="+c.use+"\n" {
 				t.Fatalf("exit %d, output %q", code, out)
@@ -544,11 +543,12 @@ func uploaded(prefix, kind, hash string) string {
 
 const dropped = "2026/12/10 06:00:00 too many uploads queued\n"
 
-// drainEnv is a job whose bazel-remote wrote log. A pid of 0 writes no bazel-remote.pid; an empty
-// log writes no bazel-remote.log.
+// drainEnv is a job whose bazel-remote wrote log, with a drain bound of 30 s. A pid of 0 writes no
+// bazel-remote.pid; an empty log writes no bazel-remote.log.
 func drainEnv(t *testing.T, pid int, stamp, log string) map[string]string {
 	t.Helper()
 	env := baseEnv(t)
+	env["BAZEL_REMOTE_DRAIN_SECONDS"] = "30"
 	if pid != 0 {
 		record := fmt.Sprintf("%d %s\n", pid, stamp)
 		if err := os.WriteFile(filepath.Join(env["RUNNER_TEMP"], "bazel-remote.pid"), []byte(record), 0o600); err != nil {
@@ -613,7 +613,6 @@ func TestDrainReturnsAtOnceWhenEveryAcceptedUploadIsShownComplete(t *testing.T) 
 		uploaded("", "ac", action) +
 		logLine("S3 DOWNLOAD fixture-bucket %s NOT FOUND", object("", "ac", digest(11)))
 	env := drainEnv(t, pid, stamp, log)
-	env["BAZEL_REMOTE_DRAIN_SECONDS"] = "30"
 	out, code, took := drain(t, env)
 	if code != 0 || len(warnings(out)) != 0 {
 		t.Fatalf("exit %d, output %q; want a success with no warning", code, out)
@@ -667,7 +666,6 @@ func TestDrainCountsDroppedUploadsWithoutWaitingForThem(t *testing.T) {
 	log := written(digest(1)) + written(digest(2)) + logLine("GRPC CAS PUT %s OK", digest(3)) +
 		dropped + dropped + uploaded("", "cas", digest(1))
 	env := drainEnv(t, pid, stamp, log)
-	env["BAZEL_REMOTE_DRAIN_SECONDS"] = "30"
 	out, code, took := drain(t, env)
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, out)
@@ -697,7 +695,6 @@ func TestDrainCountsFailedUploads(t *testing.T) {
 		logLine("S3 UPLOAD fixture-bucket %s Access Denied.", object("", "ac", held)) +
 		logLine("S3 DOWNLOAD fixture-bucket %s OK", object("", "ac", held))
 	env := drainEnv(t, pid, stamp, log)
-	env["BAZEL_REMOTE_DRAIN_SECONDS"] = "30"
 	out, code, took := drain(t, env)
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, out)
@@ -784,7 +781,6 @@ func TestDrainWithNoBazelRemoteReturnsAtOnce(t *testing.T) {
 				pid, stamp = running(t)
 			}
 			env := drainEnv(t, pid, stamp, c.log)
-			env["BAZEL_REMOTE_DRAIN_SECONDS"] = "30"
 			out, code, took := drain(t, env)
 			if code != 0 || out != "" {
 				t.Fatalf("exit %d, output %q; want a quiet success", code, out)
@@ -850,7 +846,6 @@ func TestDrainCountsTheJobsRemoteHits(t *testing.T) {
 		logLine("GRPC AC GET %s NOT FOUND", miss) +
 		logLine("GRPC AC GET NODEPSCHECK %s OK", unchecked)
 	env := drainEnv(t, pid, stamp, log)
-	env["BAZEL_REMOTE_DRAIN_SECONDS"] = "30"
 	entry(t, env, testEntry, []byte("\n\x2cbazel-out/k8-fastbuild/testlogs/tools/x/x_test/test.log\x12"))
 	entry(t, env, buildEntry, []byte("\n\x1dbazel-out/k8-fastbuild/bin/x.a\x12"))
 	entry(t, env, own, []byte("\n\x2cbazel-out/k8-fastbuild/testlogs/tools/y/y_test/test.xml\x12"))
