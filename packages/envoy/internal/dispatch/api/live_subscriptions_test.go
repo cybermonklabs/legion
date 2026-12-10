@@ -171,7 +171,7 @@ func TestASubscriptionPastTheCapIsRefused(t *testing.T) {
 	t.Parallel()
 	events := newFakeLiveKind(0, 0)
 	rig := newLiveSocketRig(t, testServerOptions{liveKinds: map[string]liveKind{liveEventsView: events.kind(true)}}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 
 	// The cap counts every kind: four delivery views, which the hub holds once it has told each
 	// delivery is not configured, and events subscriptions for the rest.
@@ -231,7 +231,7 @@ func TestARepeatedSubReplacesAnotherKind(t *testing.T) {
 		liveKinds: map[string]liveKind{liveEventsView: events.kind(true)},
 	}, held.listen)
 	recomputes := observeHubRecomputes(rig.served.deliveryHub)
-	client := rig.open(t, gws.DefaultDialer, asUser("alice"))
+	client := rig.openBuild(t, gws.DefaultDialer, "dev", asUser("alice"))
 
 	// The writer is held inside its first write of x's events, as a page that reads nothing holds
 	// it, while x's events subscription fills the stream queue.
@@ -325,7 +325,7 @@ func TestAReplacedDeliveryViewsAnswerGoesOutBeforeItsReplacementsFrames(t *testi
 	writer := newIdleWriterHold(t)
 	rig.served.liveWriterBeforePick = writer.beforePick
 	writer.holdNext()
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	socket := rig.sockets(t, 1)[0]
 	writer.waitHeld(t)
 
@@ -484,7 +484,7 @@ func TestAResumeOfTheWrongShapeIsAnInvalidFrame(t *testing.T) {
 		liveEventsView: events.kind(true),
 		liveAgentView:  agent.kind(false),
 	}}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	const session = "6f1c5b1e-8a3c-4b7e-9a51-0d2f3c4b5a69"
 	deliveryResume := `{"seq":"0","revs":{"items":{},"maps":{},"counts":{},"fields":{}}}`
 	eventsResume := `{"since":"7"}`
@@ -532,13 +532,14 @@ func TestASubscriptionKnowsWhichScopesItsCallerHolds(t *testing.T) {
 	events := newFakeLiveKind(0, 0)
 	rig := newLiveSocketRig(t, testServerOptions{liveKinds: map[string]liveKind{liveEventsView: events.kind(true)}}, nil)
 	for name, test := range map[string]struct {
+		build       string
 		header      http.Header
 		holdsPerson bool
 	}{
-		"a person signed in":      {asUser("alice"), true},
-		"the deployment's bearer": {withBearer("agent-token"), false},
+		"a person signed in":      {"dev", asUser("alice"), true},
+		"the deployment's bearer": {"", withBearer("agent-token"), false},
 	} {
-		client := rig.dial(t, test.header)
+		client := rig.dialBuild(t, test.build, test.header)
 		client.send(t, liveSubscribe("e", eventsView(), ""))
 		if started := events.next(t, name+"'s events subscription"); started.holdsPerson != test.holdsPerson {
 			t.Errorf("%s: the subscription's stream says Holds(person) = %t, want %t", name, started.holdsPerson, test.holdsPerson)
@@ -564,7 +565,7 @@ func TestASlowStreamWaitsAndNeverClosesTheSocket(t *testing.T) {
 		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 		liveKinds: map[string]liveKind{liveEventsView: events.kind(true)},
 	}, held.listen)
-	client := rig.open(t, gws.DefaultDialer, asUser("alice"))
+	client := rig.openBuild(t, gws.DefaultDialer, "dev", asUser("alice"))
 	held.hold(t)
 	client.send(t, liveSubscribe("slow", eventsView(), ""))
 	running := events.next(t, "the slow events subscription")
@@ -626,7 +627,7 @@ func TestSendWaitReturnsWhenItsSubscriptionStops(t *testing.T) {
 			liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 			liveKinds: map[string]liveKind{liveEventsView: events.kind(true)},
 		}, held.listen)
-		client := rig.open(t, gws.DefaultDialer, asUser("alice"))
+		client := rig.openBuild(t, gws.DefaultDialer, "dev", asUser("alice"))
 		held.hold(t)
 		client.send(t, liveSubscribe("x", eventsView(), ""))
 		running := events.next(t, "x's events subscription")
@@ -778,7 +779,7 @@ func TestASubscriptionsContextEndsWhenItsSocketEnds(t *testing.T) {
 			}}
 			rig := newLiveSocketRig(t, testServerOptions{testHooks: true, liveKinds: map[string]liveKind{liveEventsView: bound}}, nil)
 			t.Cleanup(func() { close(release) })
-			client := rig.dial(t, asUser("alice"))
+			client := rig.dialBuild(t, "dev", asUser("alice"))
 			client.send(t, liveSubscribe("e", eventsView(), ""))
 			testwait.Receive(t, "the events subscription's start", started)
 
