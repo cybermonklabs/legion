@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -346,8 +347,8 @@ func TestABasePushReadsItsOwedPullRequestsByNumberInChunks(t *testing.T) {
 	}
 }
 
-// The batch of a base follows GitHub's `unknown` as one pull request's ladder does (dispatch://
-// INFRA-4374 R4): it reads again, mergeStateLadderWait apart, up to mergeStateLadderReads reads in
+// The batch of a base follows GitHub's `unknown` as one pull request's ladder does: it reads again,
+// mergeStateLadderWait apart, up to mergeStateLadderReads reads in
 // its climb, asking only for the owed pull requests GitHub has not answered yet, and then each on
 // its own ladder, after a wait that doubles, each answer logged with its wait. A pull request
 // GitHub answers a state for leaves the batch, and the batch ends once nothing is owed: GitHub is
@@ -405,7 +406,7 @@ func TestAnUnknownAnswerReadsTheBaseBatchAgainOnTheLadder(t *testing.T) {
 // chunk can take long, and meanwhile a newer read of a pull request of an earlier chunk can reach
 // the record - a climb of its own, or GitHub's own event. The workflow drops a read older than the
 // one the record holds, so the earlier chunk's answer changes nothing of the newer one: here it
-// would have released a CONFLICTING first read and with it the second read INFRA-4374 R2 requires.
+// would have released a CONFLICTING first read and with it the second read needed to confirm it.
 func TestABatchAnswerIsStampedWithItsOwnChunksTime(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -782,7 +783,9 @@ func TestARetargetedPullRequestDoesNotBounceBetweenBases(t *testing.T) {
 // A head handed over to a batch that already follows another pull request starts its own ladder:
 // its first read comes two of the ladder's waits after the handover, and each next one twice as
 // long after, whatever the other's ladder stands at, and the other's ladder goes on as it was. The
-// two are read apart while their reads fall due apart.
+// two are read apart while their reads fall due apart. The test holds the ladders' clock and moves
+// it to each read's deadline in turn, so only the pull requests due at that moment are read,
+// however long the machine takes to reach it.
 func TestAHeadHandedOverIsReadOnItsOwnLadder(t *testing.T) {
 	t.Parallel()
 	const unit = 25 * time.Millisecond
@@ -805,14 +808,31 @@ func TestAHeadHandedOverIsReadOnItsOwnLadder(t *testing.T) {
 		return http.StatusOK, batchAnswer(t, asked, nodes...)
 	})
 	rig.w.mergeStateRetry = unit
+	ladder := clocktest.New(time.Now().UTC())
+	rig.w.mergeStateClock = ladder
+	start := ladder.Now()
+	after := func(waits int) time.Time { return start.Add(time.Duration(waits) * unit) }
 	repo := ghrepo.MustParse("acme/widgets")
 	followsOf := func(issue string) []map[string]any {
 		return slices.DeleteFunc(loggedLines(t, rig.logs.String(), followReadLine), func(line map[string]any) bool { return line["issue"] != issue })
 	}
 
 	rig.w.queueBaseReads(repo, "main", []baseRequest{{pull: ownWork("CAPTURE-1"), head: "head-86"}}, false)
-	testwait.Eventually(t, "86's third read after its handover", func() bool { return len(followsOf("CAPTURE-1")) >= 3 })
+	// 86's first read is due two waits after handover, then four and eight after the previous
+	// read. Its fourth is due sixteen waits after its third.
+	for _, due := range []int{2, 6, 14} {
+		moveLadderTo(t, ladder, fmt.Sprintf("86's read due %d of the ladder's waits after its handover", due), after(due))
+	}
+	waitForLadderTimer(t, ladder, "86's fourth read to wait, sixteen of the ladder's waits after its third", after(30))
+	if follows := followsOf("CAPTURE-1"); len(follows) != 3 {
+		t.Fatalf("86's reads after its handover logged %v before its fourth one's wait, want three", follows)
+	}
+	// 87 is handed over at 86's third read. Its own first two reads are due two and four waits
+	// on, both before 86's fourth.
 	rig.w.queueBaseReads(repo, "main", []baseRequest{{pull: ownWork("CAPTURE-2"), head: "head-87"}}, false)
+	for _, due := range []int{16, 20, 30} {
+		moveLadderTo(t, ladder, fmt.Sprintf("the read due %d of the ladder's waits after 86's handover", due), after(due))
+	}
 	testwait.Eventually(t, "87's two reads and 86's fourth", func() bool {
 		return len(followsOf("CAPTURE-2")) >= 2 && len(followsOf("CAPTURE-1")) >= 4
 	})

@@ -27,7 +27,6 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/kubernetes",
-        "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",

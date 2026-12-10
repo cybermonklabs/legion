@@ -41,6 +41,7 @@ go_test(
     srcs = [
         "conditional_interest_write_test.go",
         "conditional_role_claim_test.go",
+        "delete_history_clock_test.go",
         "interest_chunks_test.go",
         "interest_chunks_untrusted_test.go",
         "interest_copied_marker_retry_test.go",
@@ -79,6 +80,7 @@ go_test(
         "role_release_interest_test.go",
         "role_release_set_test.go",
         "role_renewal_record_test.go",
+        "scan_clock_test.go",
         "stopped_interest_test.go",
         "subject_index_test.go",
         "topic_matcher_test.go",
@@ -88,7 +90,10 @@ go_test(
     ],
     embed = [":store"],
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/kvchunk/kvchunktest",

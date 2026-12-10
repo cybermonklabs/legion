@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -425,7 +424,7 @@ func TestACaughtUpFillSendsNoStatement(t *testing.T) {
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
 	broker := events.NewBroker()
-	fill, watch := startWatchedFill(t, database, func(*Config) {})
+	fill, watch := startWatchedFill(t, database)
 	awaitLiveHolder(t, database, "a fill to take the hold")
 	var ids []int64
 	for range 3 {
@@ -455,9 +454,8 @@ type caughtUpWatch struct {
 
 // startWatchedFill runs the fill, and its hold, on a fake clock (Config.Clock) standing at
 // fakeStart, on a store of database's whose every statement a tracer sees, the hold's renewals
-// counted apart from the rest, with configure's change to its Config besides, and answers it with
-// what requireQuiet reads of it.
-func startWatchedFill(t *testing.T, database *store.Store, configure func(*Config)) (*fillProcess, *caughtUpWatch) {
+// counted apart from the rest, and answers it with what requireQuiet reads of it.
+func startWatchedFill(t *testing.T, database *store.Store) (*fillProcess, *caughtUpWatch) {
 	t.Helper()
 	watch := &caughtUpWatch{fake: clocktest.New(fakeStart)}
 	fill := startFillWith(t, storetest.TracedStore(t, database, &watch.tracer), nil, true, func(config *Config) {
@@ -469,7 +467,6 @@ func startWatchedFill(t *testing.T, database *store.Store, configure func(*Confi
 			defer watch.waited.Unlock()
 			watch.waited.seen, watch.waited.woken, watch.waited.due, watch.waited.others = true, len(config.Events) > 0, due, watch.tracer.others.Count()
 		}
-		configure(config)
 	})
 	return fill, watch
 }
@@ -548,111 +545,138 @@ func (w *caughtUpWatch) requireQuiet(t *testing.T, fill *fillProcess, what strin
 // keptRoundRows bounds a batch of the pass (Config.sweepRows) in
 // TestARoundOverTheKeptKeysEndsOverRowsLeftForALaterSweep, and keptRoundLeft is how many replaced
 // versions of its issue name a spec version with markdown and no vector: more than two batches'
-// worth.
+// worth. keptRoundBatches is one more than the batches its round over the issue's kept key takes:
+// that round can take one row, the version the new spec version replaced, and one row in batches
+// of keptRoundRows rows, rounded up, is one batch, which leaves no row for another and ends the
+// round. A count of batches over the kept keys that reaches keptRoundBatches is a round that did
+// not end.
 const (
-	keptRoundRows = 2
-	keptRoundLeft = 5
+	keptRoundRows    = 2
+	keptRoundLeft    = 5
+	keptRoundBatches = (1+keptRoundRows-1)/keptRoundRows + 1
 )
 
-// TestARoundOverTheKeptKeysEndsOverRowsLeftForALaterSweep writes an issue whose replaced versions
-// name spec versions that have markdown and no vector, keptRoundLeft of them, past the trigger
-// that makes the vector: the pass can decide none of them and leaves each for a later first
-// sweep. It runs the fill and its pass as TestACaughtUpFillSendsNoStatement runs them
-// (startWatchedFill), with batches of keptRoundRows rows. The first sweep leaves those rows
-// unmarked. Then a new spec version of the issue replaces its latest version, and the round over
-// the issue's kept key takes that version alone, in one batch that leaves no row, marks it as the
-// rule decides, and ends: a round that took the left rows would take them again in each batch and
-// never end. The left rows stay unmarked, and the fill, caught up, sends no statement
-// (caughtUpWatch.requireQuiet).
+// TestARoundOverTheKeptKeysEndsOverRowsLeftForALaterSweep clones keptRoundTemplate: an issue whose
+// replaced versions name spec versions that have markdown and no vector, keptRoundLeft of them,
+// past the trigger that makes the vector, so the pass can decide none of them and leaves each for
+// a later first sweep, and its events not filled. It runs the fill and its pass on a fake clock
+// that stands still (Config.Clock), so a batch's rest takes no time and no timer of the fill
+// fires, with batches of keptRoundRows rows. It has two leaves over the clone and one running
+// fill, the second run only where the first passed; the fill is the parent test's, which stops it
+// once it ends, so it runs through both. In the first the fill writes the issue's rows and the
+// first sweep leaves those rows unmarked. In the second a new spec version of the issue replaces
+// its latest version, and the round over the issue's kept key takes that version alone, in one
+// batch that leaves no row, marks it as the rule decides, and ends.
+//
+// The left rows come before that version in the key's order, in which the round reads its issue's
+// rows (sweepKeysQuery), and there are more of them than a batch takes: a round that took them
+// would fill each batch with them, take them again in the next, and never mark the version or
+// end. Each batch of the pass tells the test what it did before it commits (Config.sweepWritten),
+// and a batch over the kept keys that left a row for a later sweep raises leftBehind, which the
+// wait for the mark reads at each try: such a round fails the test at its first batch, naming it.
+// The test also counts the batches of the pass once the first sweep has ended, and the wait for
+// the mark reads that count at each try too, before it reads the mark: a round whose batches take
+// no row never marks the version, so that wait would run to the test binary's deadline, and a
+// count that reaches keptRoundBatches, which a round that ends never does, fails the test there.
+// A round that marks the version and goes on, its batches taking no row, would never end either.
+// Once the mark is read, the test waits until the fill reports that it waits for its next pass
+// (Config.waiting) with no batch since the last it counted, which a fill whose round does not end
+// never does, or until that count reaches keptRoundBatches. On the fake, which never moves, a
+// round that does not end runs its batches one after another with no rest, and reaches that count
+// at once, in either wait. The left rows stay unmarked, and no batch over the kept keys took one.
 func TestARoundOverTheKeptKeysEndsOverRowsLeftForALaterSweep(t *testing.T) {
-	// Not parallel: it holds a span of 19 s of real time over every statement of the fill
-	// (caughtUpWhy), in which a statement the parallel tests' load delayed past the span would
+	t.Parallel()
+	database := storetest.OpenFilled(t, keptRoundTemplate)
+	issue := keptRoundIssue
+	parent := t
+	// The hooks run on the fill's goroutine alone. keptBatches counts the batches of the pass once
+	// the first sweep has ended (sweptAll, which only the hook reads), which here are the batches
+	// over the kept keys, and restedAfter is that count as the fill last began to wait for its next
 	// pass.
-	database := storetest.Open(t)
-	textversionstest.SeedProject(t, database)
-	broker := events.NewBroker()
-	const title = "Rotate the signing keys"
-	markdown := func(number int) string {
-		return fmt.Sprintf("# Rotation step %d\n\nMove each signing key to its successor, then audit verifier %d.", number, number)
-	}
-	var issue textversionstest.WrittenIssue
-	textversionstest.Commit(t, database, func(tx pgx.Tx) {
-		issue = textversionstest.InsertIssue(t, tx, 1, title, markdown(1))
-		written := []model.Event{issue.Event("issue.created", title)}
-		for number := 2; number <= keptRoundLeft+1; number++ {
-			written = append(written, issue.InsertVersion(t, tx, number, markdown(number)))
-		}
-		textversionstest.AppendEvents(t, tx, broker, written...)
-	})
-	// The vector of each spec version a replaced version names goes, its markdown kept: the
-	// trigger that copies a vector into document_search, which holds no null one, is off while
-	// the update runs.
-	textversionstest.Commit(t, database, func(tx pgx.Tx) {
-		for _, statement := range []string{
-			`alter table artifact_versions disable trigger artifact_versions_document_search`,
-			`update artifact_versions set search = null where artifact_id = $1::uuid and number <= $2`,
-			`alter table artifact_versions enable trigger artifact_versions_document_search`,
-		} {
-			var args []any
-			if strings.HasPrefix(statement, "update") {
-				args = []any{issue.Artifact, keptRoundLeft}
-			}
-			if _, err := tx.Exec(t.Context(), statement, args...); err != nil {
-				t.Fatalf("null the vectors of %s's spec versions up to %d (%s): %v", issue.Key, keptRoundLeft, statement, err)
-			}
-		}
-	})
+	var leftBehind, keptBatches, restedAfter atomic.Int64
+	sweptAll := false
+	// What the first leaf leaves for the second: the running fill, and the issue's latest version
+	// after the first sweep.
+	var (
+		fill   *fillProcess
+		latest ruleRow
+	)
 
-	var leftBehind atomic.Int64
-	fill, watch := startWatchedFill(t, database, func(config *Config) {
-		config.sweepRows = keptRoundRows
-		config.sweepWritten = func(_ context.Context, _ pgx.Tx, result sweepResult) {
-			if result.keys == 0 && result.left > 0 {
-				leftBehind.Add(1)
+	if !t.Run("the first sweep leaves each version whose spec version has no vector unmarked", func(t *testing.T) {
+		fill = startFillFor(t, parent, database, nil, true, func(config *Config) {
+			config.Clock = clocktest.New(fakeStart)
+			config.sweepRows = keptRoundRows
+			config.sweepWritten = func(_ context.Context, _ pgx.Tx, result sweepResult) {
+				if result.keys == 0 && result.left > 0 {
+					leftBehind.Add(1)
+				}
+				if sweptAll {
+					keptBatches.Add(1)
+				}
+				sweptAll = sweptAll || result.done
 			}
-		}
-	})
-	// The fake does not move to the hold's renewals until requireQuiet, so the hold is kept live
-	// on the database's clock however long the sweep takes.
-	plantHoldExpiry(t, database, awaitLiveHolder(t, database, "a fill to take the hold"), 24*time.Hour)
-	fill.AwaitLine(t, sweptMessage)
-	var left int
-	var latest ruleRow
-	for _, row := range issueRowsUnderTheRule(t, database) {
-		switch {
-		case row.latest:
-			latest = row
-		case row.expected == "" && row.mark == "":
-			left++
-		}
-	}
-	if left != keptRoundLeft || left <= keptRoundRows {
-		t.Fatalf("the first sweep left %d replaced versions of %s unmarked for a later sweep; the test needs %d, more than a batch's %d",
-			left, issue.Key, keptRoundLeft, keptRoundRows)
-	}
-
-	textversionstest.Commit(t, database, func(tx pgx.Tx) {
-		textversionstest.AppendEvents(t, tx, broker, issue.InsertVersion(t, tx, keptRoundLeft+2, markdown(keptRoundLeft+2)))
-	})
-	fill.Wake()
-	testwait.Until(t, fmt.Sprintf("%s/%d, the version the new spec version replaced, to be marked by the round over %s's kept key", latest.id, latest.seq, issue.Key),
-		func() (string, bool) {
-			if n := leftBehind.Load(); n > 0 {
-				t.Fatalf("%d batches over the kept keys took rows they leave for a later sweep, which the round takes again in each batch:\n%s", n, fill.Log())
-			}
-			var mark string
-			if err := database.Pool.QueryRow(t.Context(), `
-				select coalesce((select spec_vector from search_text_versions_spec where id = $1 and event_seq = $2), '')`,
-				latest.id, latest.seq).Scan(&mark); err != nil {
-				t.Fatalf("read the mark of %s/%d: %v", latest.id, latest.seq, err)
-			}
-			return "marked " + mark, mark != ""
+			config.waiting = func(time.Duration) { restedAfter.Store(keptBatches.Load()) }
 		})
-	requireSweptRows(t, issueRowsUnderTheRule(t, database), "once the round over the kept key ended")
-	watch.requireQuiet(t, fill, "a fill caught up whose round over a kept key met rows left for a later sweep")
-	if n := leftBehind.Load(); n > 0 {
-		t.Errorf("%d batches over the kept keys took rows they leave for a later sweep", n)
+		// The fake never moves to the hold's renewals, so the hold is kept live on the database's
+		// clock however long the test takes.
+		plantHoldExpiry(t, database, awaitLiveHolder(t, database, "a fill to take the hold"), 24*time.Hour)
+		fill.AwaitLine(t, sweptMessage)
+		left := 0
+		for _, row := range issueRowsUnderTheRule(t, database) {
+			switch {
+			case row.latest:
+				latest = row
+			case row.expected == "" && row.mark == "":
+				left++
+			}
+		}
+		if left != keptRoundLeft || left <= keptRoundRows {
+			t.Fatalf("the first sweep left %d replaced versions of %s unmarked for a later sweep; the test needs %d, more than a batch's %d",
+				left, issue.Key, keptRoundLeft, keptRoundRows)
+		}
+	}) {
+		return
 	}
+
+	t.Run("the round over the issue's kept key marks the version the new spec version replaced, and ends", func(t *testing.T) {
+		textversionstest.Commit(t, database, func(tx pgx.Tx) {
+			textversionstest.AppendEvents(t, tx, events.NewBroker(), issue.InsertVersion(t, tx, keptRoundLeft+2, keptRoundSpec(keptRoundLeft+2)))
+		})
+		fill.Wake()
+		testwait.Until(t, fmt.Sprintf("%s/%d, the version the new spec version replaced, to be marked by the round over %s's kept key", latest.id, latest.seq, issue.Key),
+			func() (string, bool) {
+				if n := leftBehind.Load(); n > 0 {
+					t.Fatalf("%d batches over the kept keys took rows they leave for a later sweep, which the round takes again in each batch:\n%s", n, fill.Log())
+				}
+				if batches := keptBatches.Load(); batches >= keptRoundBatches {
+					t.Fatalf("%d batches over the kept keys ran once the first sweep ended, before the test read a mark of %s/%d; the round over %s's key takes %d, so it did not end:\n%s",
+						batches, latest.id, latest.seq, issue.Key, keptRoundBatches-1, fill.Log())
+				}
+				var mark string
+				if err := database.Pool.QueryRow(t.Context(), `
+					select coalesce((select spec_vector from search_text_versions_spec where id = $1 and event_seq = $2), '')`,
+					latest.id, latest.seq).Scan(&mark); err != nil {
+					t.Fatalf("read the mark of %s/%d: %v", latest.id, latest.seq, err)
+				}
+				return "marked " + mark, mark != ""
+			})
+		// The mark came from a batch over the kept keys, so the fill waits for its next pass once
+		// the round has ended with a count of at least one, and no batch since.
+		testwait.Until(t, fmt.Sprintf("the round over %s's kept key to end, the fill waiting for its next pass", issue.Key),
+			func() (string, bool) {
+				batches, rested := keptBatches.Load(), restedAfter.Load()
+				return fmt.Sprintf("%d batches over the kept keys; the fill last began to wait after %d", batches, rested),
+					batches >= keptRoundBatches || (rested > 0 && rested == batches)
+			})
+		if batches := keptBatches.Load(); batches >= keptRoundBatches {
+			t.Fatalf("%d batches over the kept keys ran once the first sweep ended; the round over %s's key takes %d, so it did not end:\n%s",
+				batches, issue.Key, keptRoundBatches-1, fill.Log())
+		}
+		requireSweptRows(t, issueRowsUnderTheRule(t, database), "once the round over the kept key ended")
+		if n := leftBehind.Load(); n > 0 {
+			t.Errorf("%d batches over the kept keys took rows they leave for a later sweep", n)
+		}
+	})
 }
 
 // The holder's release of its hold (runner.end) is bounded by one renewal interval unless
@@ -727,6 +751,15 @@ func startFill(t *testing.T, db *store.Store, released <-chan struct{}, serving 
 // state to the test.
 func startFillWith(t *testing.T, db *store.Store, released <-chan struct{}, serving bool, configure func(*Config)) *fillProcess {
 	t.Helper()
+	return startFillFor(t, t, db, released, serving, configure)
+}
+
+// startFillFor is startFillWith for a fill that runs on through the leaves after the one that
+// starts it: a failure to open its lease pool fails t, the test that starts it, and owner, such as
+// t's parent, holds the fill's lifetime: owner's end stops it, and a Run that answers an error
+// fails owner.
+func startFillFor(t, owner *testing.T, db *store.Store, released <-chan struct{}, serving bool, configure func(*Config)) *fillProcess {
+	t.Helper()
 	process := &fillProcess{db: db, serving: make(chan struct{})}
 	if serving {
 		close(process.serving)
@@ -747,7 +780,7 @@ func startFillWith(t *testing.T, db *store.Store, released <-chan struct{}, serv
 		Released: released,
 	}
 	configure(&config)
-	process.Fill = textversionstest.StartFill(t, func(ctx context.Context, wake <-chan struct{}, logger *slog.Logger) error {
+	process.Fill = textversionstest.StartFill(owner, func(ctx context.Context, wake <-chan struct{}, logger *slog.Logger) error {
 		config.Events, config.Logger = wake, logger
 		return Run(ctx, config)
 	})
