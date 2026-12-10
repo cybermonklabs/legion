@@ -2,8 +2,9 @@
 12 to 19 (its header numbers and says each): what no condition in ci.yaml may say, what every
 job's condition must say, what the cache fill workflows (CACHE_WORKFLOWS) must save for the entries ci.yaml
 restores, that no other workflow of this repository runs on a merge group, the shape of ci.yaml's
-jobs that ci-ok's accounting reads, what ci-caches.yaml's browser-binaries fill must run, what a
-job that runs the results action may run go test with, and what
+jobs that ci-ok's accounting reads, with no `always()` in the job condition of a job that can carry
+ci-ok, what ci-caches.yaml's browser-binaries fill must run, what a job that runs the results action
+may run go test with, and what
 .github/workflows/ci-results.yaml, the workflow that reports CI results, with ci-results-push.yaml,
 which calls it, and the program checks of .dispatch/spec must hold. None of them reads which files
 a change touched.
@@ -32,7 +33,7 @@ from pathlib import Path
 
 import yaml
 
-from ci_router_outputs import (EMBEDDED, Evaluator, Refused, Unknown, Unresolved, input_enabled,
+from ci_router_outputs import (EMBEDDED, STRING, Evaluator, Refused, Unknown, Unresolved, input_enabled,
                                interpolate, resolved_matrix, runs, text_of, workflow_inputs)
 
 from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events,
@@ -2395,6 +2396,33 @@ def quoted_names(named: str) -> set:
     return set(re.findall(r"'([^']*)'", named)) if "${{" in named else set()
 
 
+# A job that can be named ci-ok must not keep always() true after the whole run is cancelled.
+# Only job conditions are read: the verdict's reconcile step still needs always(). A
+# single-quoted string calls nothing; ci_router_outputs.STRING reads one ('' is a quote inside it).
+STRING_LITERAL = re.compile(STRING)
+ALWAYS_FUNCTION = re.compile(r"\balways\s*\(\s*\)", re.I)
+
+
+def check_ci_ok_cancellation(document: dict, problems: list) -> None:
+    """Refuse always() in the job-level `if:` of a job that can carry VERDICT_JOB: one whose id is
+    that name with no `name:`, one whose plain `name:` is that name, or one whose `name:`
+    expression holds it among quoted_names' literals. always() is true on a cancelled run too,
+    which would start the verdict on a runner after the whole run is cancelled. It reads neither a
+    step's condition nor a call inside a quoted string, and it checks the workflow's structure, not
+    how GitHub ends a cancelled run."""
+    for job_id, job in (document.get("jobs") or {}).items():
+        job = job or {}
+        named = str(job.get("name", job_id))
+        if named != VERDICT_JOB and VERDICT_JOB not in quoted_names(named):
+            continue
+        condition = str(job.get("if", ""))
+        if ALWAYS_FUNCTION.search(STRING_LITERAL.sub("''", condition)):
+            problems.append(error(WORKFLOW, f"job {job_id} can carry {VERDICT_JOB} (`name: {squash(named)}`) and its "
+                                            f"`if:` calls `always()` (`if: {squash(condition)}`), which is true on a "
+                                            f"cancelled run too: use `!cancelled()` so failures and skips still reach "
+                                            f"the verdict without starting it after the whole run is cancelled"))
+
+
 def check_ci_ok(documents: dict, problems: list) -> None:
     """Rule 16. ci-ok-classes.jq leaves unclassified a job CI_OK_EXEMPT does not name whose if:
     tests two outputs of changes, or one for not 'true', since ci-ok.sh judges a job by one output
@@ -2410,7 +2438,8 @@ def check_ci_ok(documents: dict, problems: list) -> None:
     needs: ends after the verdict that says nothing about it. A job EXEMPT_LIST names is outside
     all of that: it is in no class, it needs no report step, and it must carry none, since ci-ok.sh
     fails a result for a job in no class; it passes no `ci-ok-changes` either, the input a called
-    workflow's report step reads.
+    workflow's report step reads. A job that can carry VERDICT_JOB, by any of the three names
+    check_ci_ok_cancellation reads, must not call always() in its job-level `if:`.
 
     It judges ci.yaml's jobs alone: the classes are read off ci.yaml's jobs, and a job that gave
     its steps to a called file keeps its caller here, which is the job ci-ok's verdict needs and the
@@ -2419,6 +2448,7 @@ def check_ci_ok(documents: dict, problems: list) -> None:
     import ci_ok_classes
 
     document = documents[WORKFLOW]
+    check_ci_ok_cancellation(document, problems)
     dispatch = events(document).get("workflow_dispatch") or {}
     deep_dispatch = "formal-models-deep" in ((dispatch.get("inputs") or {}) if isinstance(dispatch, dict) else {})
     limited = limited_dispatch(deep_dispatch)
