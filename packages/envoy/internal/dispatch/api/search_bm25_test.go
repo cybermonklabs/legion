@@ -501,6 +501,149 @@ func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
 	}
 }
 
+// The title list reads the names that hold every word of the query and no others
+// (searchBM25RankedTitleScan, searchBM25FewTitlesScan). Of three hundred issues whose titles hold
+// orrery, two hold gears too: a search for `orrery gears` answers those two as its title list, and
+// its title scans read those two names and hold back none, through the few names' Boolean scan. The
+// control is the read with its ordered title scans alone, as the read took them before: each reads
+// the names that hold any of the words in score order and holds back each that lacks one, so it
+// reads all three hundred to answer two, and the check fails it. On production's shape that scan
+// read 25,907 document names for `write the spec for legion` to answer 3, 11.8 s from a cold cache.
+// A search for `orrery` alone, which every one of those names holds, takes the ordered scan, which
+// stops at the depth it keeps. Both searches answer what the control answers, row for row. Every
+// name the fixture writes meets the read's other conditions, so a name a title scan holds back is
+// one that lacks a word.
+func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	createInteractionIssue(t, handler, "RTITLES", "Ledger survey", "")
+	if _, err := database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'RTITLES-' || n, 'RTITLES', n, case when n <= 3 then 'Orrery gears ' || n else 'Orrery survey ' || n end,
+		       '{"kind":"user","id":"alice"}', 'U' || n
+		  from generate_series(2, $1::int + 1) n`, 3*contracts.SearchKindDepth); err != nil {
+		t.Fatalf("write the issues: %v", err)
+	}
+	drainSearchItems(t, ctx, database)
+	issues, _ := parseSearchKinds([]string{"issue"})
+	for _, c := range []struct {
+		q      string
+		titled int
+	}{{"orrery gears", 2}, {"orrery", contracts.SearchKindDepth}} {
+		parameters := searchParameters{text: c.q, kinds: issues, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}}
+		read := bm25ReadAnswerOf(t, ctx, database, bm25ReadOf(parameters), parameters)
+		titled := 0
+		for _, list := range read.lists {
+			if list == searchListTitle {
+				titled++
+			}
+		}
+		if titled != c.titled {
+			t.Errorf("q=%q: the title list holds %d issues; want %d, the names that hold every word up to the depth", c.q, titled, c.titled)
+		}
+		ranked := rankedTitleScansAlone(t, bm25ReadOf(parameters))
+		old := bm25ReadAnswerOf(t, ctx, database, ranked, parameters)
+		if !slices.Equal(read.lists, old.lists) || !slices.Equal(read.kinds, old.kinds) || !slices.Equal(read.ids, old.ids) ||
+			!slices.EqualFunc(read.written, old.written, time.Time.Equal) {
+			t.Errorf("q=%q answered %v %v; want the ordered title scans' answer %v %v", c.q, read.lists, read.ids, old.lists, old.ids)
+		}
+		name := fmt.Sprintf("q=%q", c.q)
+		requireTitleScansHoldNoNameBack(t, name, explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", bm25ReadOf(parameters), parameters), titled)
+		if c.titled < contracts.SearchKindDepth {
+			control := explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", ranked, parameters)
+			explaintest.RequireControlFails(t, name+" through the ordered title scans alone", "the control",
+				"a title list that reads only the names holding every word from one that reads every name holding any", control,
+				func(tb testing.TB) {
+					requireTitleScansHoldNoNameBack(tb, name+" through the ordered title scans alone", control, titled)
+				})
+		}
+	}
+}
+
+// requireTitleScansHoldNoNameBack fails tb where plan, an analyzed bm25 read whose title list held
+// titled items, read a row of search_items through a title scan that the scan held back: a read of
+// a name index (searchBM25KindNameIndex, searchBM25NameIndex) or by ctid (searchBM25FewTitlesScan)
+// whose Filter removed a row. It fails where those reads read fewer rows than the list holds too,
+// since a plan that read nothing would hold nothing back and say nothing of the read. It logs the
+// rows they read.
+func requireTitleScansHoldNoNameBack(tb testing.TB, name string, plan json.RawMessage, titled int) {
+	tb.Helper()
+	var read, heldBack float64
+	for _, scan := range explaintest.ScanReads(tb, plan) {
+		if scan.Relation != "search_items" || (scan.Node.Type != "Tid Scan" && !strings.HasPrefix(scan.Node.Index, searchBM25NameIndex)) {
+			continue
+		}
+		read += scan.RowsRead
+		heldBack += scan.Node.Loops * scan.Node.RowsRemovedByFilter
+	}
+	tb.Logf("%s: the title scans read %.0f rows of search_items and held back %.0f for a title list of %d", name, read, heldBack, titled)
+	switch {
+	case read < float64(titled) || titled == 0:
+		tb.Errorf("%s: the title scans read %.0f rows of search_items for a title list of %d, so the plan is no read of the list:\n%s",
+			name, read, titled, explaintest.Outline(tb, plan))
+	case heldBack > 0:
+		tb.Errorf("%s: the title scans held back %.0f of the %.0f names they read, each one that lacks a word of the query; want none:\n%s",
+			name, heldBack, read, explaintest.Outline(tb, plan))
+	}
+}
+
+// rankedTitleScansAlone is read, the text of a bm25 read, with its title list taken by the ordered
+// title scans alone (searchBM25RankedTitleScan), as the read took it before it read the few names
+// that hold every word through a Boolean scan: the test that runs the ordered scans true and the one
+// that runs the scan of the few names false (searchBM25FewNames).
+func rankedTitleScansAlone(t testing.TB, read string) string {
+	t.Helper()
+	for _, window := range []searchWindow{searchSince, searchUntil} {
+		nameQuery := searchBM25NameQuery(searchBM25ReadParams(window))
+		ranked, few := searchBM25FewNames(nameQuery, false), searchBM25FewNames(nameQuery, true)
+		if strings.Contains(read, ranked) && strings.Contains(read, few) {
+			return strings.ReplaceAll(strings.ReplaceAll(read, ranked, "true"), few, "false")
+		}
+	}
+	t.Fatalf("the read's text holds neither test of its title scans:\n%s", read)
+	return ""
+}
+
+// bm25ReadAnswerOf is the answer of read, the text of a bm25 read for parameters, each row's list,
+// kind, id and written time in its order, run as readBM25 runs its read (explainBM25Read), once
+// search_items_queue is drained.
+func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, read string, parameters searchParameters) searchBM25Read {
+	t.Helper()
+	drainSearchItems(t, ctx, database)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the bm25 read's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	engine, err := readSearchEngine(ctx, tx, parameters.text)
+	if err != nil {
+		t.Fatalf("read %q: %v", parameters.text, err)
+	}
+	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+		t.Fatalf("%s: %v", searchBM25ReadPlanSettings, err)
+	}
+	rows, err := tx.Query(ctx, read, searchBM25ReadArguments(parameters, engine)...)
+	if err != nil {
+		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
+	}
+	defer rows.Close()
+	var answer searchBM25Read
+	for rows.Next() {
+		var list, kind, id string
+		var written time.Time
+		if err := rows.Scan(&list, &kind, &id, &written); err != nil {
+			t.Fatalf("read the bm25 read's row: %v", err)
+		}
+		answer.lists, answer.kinds, answer.ids = append(answer.lists, list), append(answer.kinds, kind), append(answer.ids, id)
+		answer.written = append(answer.written, written)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
+	}
+	return answer
+}
+
 // A word Postgres reads as a phrase of its parts - a snake_case name, a hyphenated word, an issue
 // key - is a plain word, not an operator (searchEngineReadingSQL), so a query of such words matches
 // an item holding any of them, as a query of plain words does, and the answer names no operator.
@@ -915,35 +1058,52 @@ func throughSearchItemsSearch(bitmap searchItemsPlanNode) bool {
 // read takes (searchBM25ReadSQL): for each kind of kinds, the candidate kinds the search reads, an
 // index scan of that kind's index for the body list and, for a kind with a name, one of that kind's
 // name index for the title list, each carrying the ordering it answers its matches in, which is the
-// ranked top-k scan the read is a statement of its own for, and no other read of the table: the
-// newest items a query of conditions alone reads are no read of a query with words, and the
-// indexes over every kind lend their statistics to the read's order and are scanned by none.
+// ranked top-k scan the read is a statement of its own for. Where the search asks for a kind with a
+// name, the title list's other reads are held too: the Boolean scans of the name index over every
+// kind that find the few names holding every word (searchBM25EveryWordNames), each through its
+// index condition, and the one read of those rows by ctid (searchBM25FewTitlesScan). There is no
+// other read of the table: the newest items a query of conditions alone reads are no read of a
+// query with words, and the index over every kind's text lends its statistics to the read's order
+// and is scanned by none.
 func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMessage, kinds searchKinds) {
 	t.Helper()
 	var want []string
+	named := false
 	for index, kind := range searchIndexedKinds {
 		if kinds&(1<<index) != 0 {
 			continue
 		}
 		want = append(want, searchBM25KindIndex(kind))
 		if searchBM25Named(kind) {
+			named = true
 			want = append(want, searchBM25KindNameIndex(kind))
 		}
 	}
 	slices.Sort(want)
-	reads := searchItemsReads(t, plan)
 	var got []string
-	for _, read := range reads {
-		got = append(got, read.Index)
-		if read.NodeType != "Index Scan" || !strings.Contains(read.OrderBy, "<@>") {
-			t.Errorf("%s's bm25 read reads search_items by a %s of %q ordered by %q, want an Index Scan ordered by its BM25 score:\n%s",
-				name, read.NodeType, read.Index, read.OrderBy, explaintest.Outline(t, plan))
+	everyWord, byCtid := 0, 0
+	for _, read := range searchItemsReads(t, plan) {
+		switch {
+		case read.NodeType == "Index Scan" && strings.Contains(read.OrderBy, "<@>"):
+			got = append(got, read.Index)
+		case named && read.NodeType == "Index Scan" && read.Index == searchBM25NameIndex && strings.Contains(read.IndexCond, "@@"):
+			everyWord++
+		case named && read.NodeType == "Tid Scan":
+			byCtid++
+		default:
+			t.Errorf("%s's bm25 read reads search_items by a %s of %q under %q ordered by %q, want an Index Scan ordered by its BM25 score, "+
+				"or for the title list a Boolean scan of %s or a read by ctid:\n%s",
+				name, read.NodeType, read.Index, read.IndexCond, read.OrderBy, searchBM25NameIndex, explaintest.Outline(t, plan))
 		}
 	}
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Errorf("%s's bm25 read reads search_items through %q, want %q, one ordered scan for each list:\n%s",
 			name, got, want, explaintest.Outline(t, plan))
+	}
+	if named && (everyWord == 0 || byCtid != 1) {
+		t.Errorf("%s's bm25 read holds %d Boolean scans of %s and %d reads by ctid, want the title list's few names read through "+
+			"at least one such scan and read once by ctid:\n%s", name, everyWord, searchBM25NameIndex, byCtid, explaintest.Outline(t, plan))
 	}
 }
 
