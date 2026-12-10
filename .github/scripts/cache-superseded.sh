@@ -30,10 +30,10 @@
 #                          40-hex commit it built. With main's head read as a commit, deletes
 #                          every entry of that build, OS and architecture on any other ref,
 #                          whatever its age. Where that head is SHA, it also deletes REF's entries
-#                          whose build commit is an ancestor of KEEP's, and those of KEEP's commit,
-#                          or of no readable commit, created before KEEP's. It keeps a later or
-#                          diverged commit's, and one whose order cannot be read: two runs at one
-#                          head can build two releases.
+#                          created before KEEP's whose build commit is KEEP's, an ancestor of
+#                          KEEP's, or unreadable from the key, and keeps a later or diverged
+#                          commit's and one whose order cannot be read, since two runs at one head
+#                          can build two releases.
 #
 # Its environment: KEEP (commit, hash, build); REF, the ref whose new entry is kept (github.ref),
 # whose entries alone the commit, commit-batch and hash modes read, where build mode reads every
@@ -169,8 +169,9 @@ case "$mode" in
     else
       own=true
     fi
-    # REF's entries go by the commit each built, not by save order: a push's fill and a release's
-    # run at one head can build two releases, and the older one's save can land last.
+    # Creation order still guards REF's entries: one created after KEEP's stays. Among those
+    # created before it, the commit each built decides, since two runs at one head can build
+    # two releases.
     keep_commit=${KEEP##*-}
     jq -r --arg keep "$KEEP" --arg ref "$REF" --arg prefix "$prefix" --arg shape "$shape" \
       --argjson own "$own" "$INDEXED"' | select((.key | startswith($prefix))
@@ -190,10 +191,11 @@ case "$mode" in
           echo "$id"
           continue
         fi
+        if [ "$order" = after ]; then
+          continue
+        fi
         if [ "$commit" = none ] || [ "$commit" = "$keep_commit" ]; then
-          if [ "$order" = before ]; then
-            echo "$id"
-          fi
+          echo "$id"
           continue
         fi
         compare="repos/$GH_REPO/compare/$keep_commit...$commit?per_page=1"
