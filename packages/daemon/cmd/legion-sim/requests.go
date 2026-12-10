@@ -330,8 +330,13 @@ func printReasons(stdout io.Writer, indent, label string, reasons []string) {
 	for _, reason := range reasons[:min(len(reasons), shownReasons)] {
 		fmt.Fprintf(stdout, "%s%s: %s\n", indent, label, reason)
 	}
-	if len(reasons) > shownReasons {
-		fmt.Fprintf(stdout, "%s%ss not shown: %d more\n", indent, label, len(reasons)-shownReasons)
+	printReasonsNotShown(stdout, indent, label, len(reasons))
+}
+
+// printReasonsNotShown writes the count beyond shownReasons, if any.
+func printReasonsNotShown(stdout io.Writer, indent, label string, total int) {
+	if total > shownReasons {
+		fmt.Fprintf(stdout, "%s%ss not shown: %d more\n", indent, label, total-shownReasons)
 	}
 }
 
@@ -366,11 +371,10 @@ func printAccounting(stdout io.Writer, a capacity.Accounting) {
 		if b.Budget.OwnerKind == "app_installation" {
 			fmt.Fprintf(stdout, "    cancellation calls in the busiest hour: %d\n", b.CancellationCalls)
 		}
-		var missing []string
-		for _, m := range b.MissingContributions {
-			missing = append(missing, m.Source+": "+m.Reason)
+		for _, m := range b.MissingContributions[:min(len(b.MissingContributions), shownReasons)] {
+			fmt.Fprintf(stdout, "    missing contribution: %s: %s\n", m.Source, m.Reason)
 		}
-		printReasons(stdout, "    ", "missing contribution", missing)
+		printReasonsNotShown(stdout, "    ", "missing contribution", len(b.MissingContributions))
 	}
 	for _, m := range a.Modeled {
 		fmt.Fprintf(stdout, "  modeled caller %s of %s, measured %t: %s\n", m.CallerID, m.Budget, m.Measured, m.Statement)

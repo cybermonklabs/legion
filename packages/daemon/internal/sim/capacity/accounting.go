@@ -254,6 +254,7 @@ type accountant struct {
 	ledgers  map[BudgetKey]*ledger
 	every    []MissingContribution
 	reaching []reachingMissing
+	reasons  map[BudgetKey]string // base attribution reasons for nonexclusive keys
 	spans    []openSpan
 	sources  int
 	modeled  []ModeEntry
@@ -282,11 +283,17 @@ func (a *accountant) reach(k BudgetKey, m MissingContribution) bool {
 	if k.exclusive() {
 		return false
 	}
-	var why string
-	if k.OwnerKind == "unknown" {
-		why = fmt.Sprintf("its budget %s has no known owner, so any budget its job could reach may hold its charge", k)
-	} else {
-		why = fmt.Sprintf("its budget names no rate resource, so any resource of %s %s may hold its charge", k.OwnerKind, k.OwnerID)
+	why := a.reasons[k]
+	if why == "" {
+		if k.OwnerKind == "unknown" {
+			why = fmt.Sprintf("its budget %s has no known owner, so any budget its job could reach may hold its charge", k)
+		} else {
+			why = fmt.Sprintf("its budget names no rate resource, so any resource of %s %s may hold its charge", k.OwnerKind, k.OwnerID)
+		}
+		if a.reasons == nil {
+			a.reasons = make(map[BudgetKey]string)
+		}
+		a.reasons[k] = why
 	}
 	if m.Reason != "" {
 		why = m.Reason + "; " + why
