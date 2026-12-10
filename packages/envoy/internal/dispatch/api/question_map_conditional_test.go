@@ -1823,11 +1823,11 @@ func TestADocumentsRenameAndVisibilityInvalidateItsTag(t *testing.T) {
 // TestADocumentsDeleteAndRestoreInvalidateItsTag holds the map route to the delete's rule that
 // every read of a deleted document answers 410 ARTIFACT_DELETED, for a document whose delete
 // rewrites no ask: its one question's ask is answered, so neither the delete nor the restore moves
-// the ask, and no ask's trigger moves the document's question-map revision for them. The delete
-// moves that revision in its own statement (deleteArtifactAs), which no trigger moves for the
-// mark's columns, so a poll that holds a tag sealed before the delete is refused 410, as a poll
+// the ask, and no ask's trigger moves the document's question-map revision for them. The delete's
+// write of the mark moves that revision through the triggers of artifact_deletions (migration
+// 20261210055750), so a poll that holds a tag sealed before the delete is refused 410, as a poll
 // with no tag is, and not answered 304 from the revision tables. Once the restore has cleared the
-// mark, moving the revision in its own statement too (restoreArtifact), and the settlement it arms
+// mark, which those triggers answer with a move of the revision too, and the settlement it arms
 // has run, the map answers with its question again: the tag from before the delete answers no 304,
 // and the restored map's own tag does.
 func TestADocumentsDeleteAndRestoreInvalidateItsTag(t *testing.T) {

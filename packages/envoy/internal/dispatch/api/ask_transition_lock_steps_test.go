@@ -63,8 +63,10 @@ import (
 // answers, closes, deletes, restores or keeps something of its own, made just before it through
 // the rig's own server; the answer and the Keep are a person's no write has recorded, whose node
 // is held as a row another transaction inserted and has not committed. A document's deleted mark
-// is held as the document's row (for no key update), since its update runs in the same batch as an
-// event append. Every other write of a step is the path's first of its table, held as that table.
+// is held on its row of artifact_deletions, by an upsert of that row another transaction leaves
+// uncommitted (runArtifactRowStep), since its write runs in the same batch as an event append:
+// the delete's insert waits on the row's key, and the restore's update on the row. Every other
+// write of a step is the path's first of its table, held as that table.
 func TestEveryAskTransitionAndKeepTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -252,7 +254,10 @@ func runDocumentRoomLockStep(document *string) storeStep {
 // its deleted mark), held on that row: the holder upserts it and leaves the upsert uncommitted, so
 // the delete's insert of a row its document never had waits on the key as the restore's update of
 // the row it has waits on the row, without interfering with the plain reads of the read phase or
-// the event append's table lock.
+// the event append's table lock. The holder's insert runs the table's insert trigger, whose bump of
+// the document's question-map revision waits on no lock and holds the path's own bumps at none
+// (question_document_bump skips a row another transaction locked), and its update of
+// delete_count alone runs no trigger.
 func runArtifactRowStep(name, statement string, document *string) storeStep {
 	return storeStep{
 		name: name, order: projectionStep,

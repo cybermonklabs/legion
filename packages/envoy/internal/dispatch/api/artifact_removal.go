@@ -44,11 +44,13 @@ func (s *server) removeArtifactV2(w http.ResponseWriter, r *http.Request) {
 // holds whether the document's restore has committed by the time its append arrives or not
 // (docs.gateAppend).
 //
-// The same statement moves the document's question-map revision (question_document_bump, migration
-// 20261203165018), which no trigger moves for a write of artifact_deletions, so a question-map poll
-// that holds a tag sealed before the delete is not answered 304 from the revision tables: it reads
-// the map again, and is refused 410 ARTIFACT_DELETED by the mark (readQuestionMapWithTag). The
-// restore's statement moves it too.
+// The mark's write moves the document's question-map revision: the two triggers of
+// artifact_deletions (migration 20261210055750), which run artifact_deletions_question_revisions,
+// bump the document (question_document_bump) for each write of its mark, as every other table a
+// question map reads has triggers that move its keys, so a question-map poll that holds a tag
+// sealed before the delete is not answered 304 from the revision tables: it reads the map again,
+// and is refused 410 ARTIFACT_DELETED by the mark (readQuestionMapWithTag). The restore's clear of
+// the mark moves it too.
 //
 // The caller is the correction's (correctionActor): the session the credential proves or the body
 // names, or the person whose own credential names nothing. Any writer of the document's project
@@ -190,9 +192,10 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 
 // deletedMarkStatement is the delete's write of the document's deleted mark (deleteArtifactAs), $1
 // the document's id and $2 the actor that deletes it: it marks the document's row of
-// artifact_deletions, inserting it for a document never deleted before, counts the delete, and
-// moves the document's question-map revision (question_document_bump) in the one statement. The
-// lock-order test holds the delete at it (documentDeleteWithdrawing), so the two read one text.
+// artifact_deletions, inserting it for a document never deleted before, and counts the delete, in
+// the one statement, whose write the table's trigger answers with the bump of the document's
+// question-map revision (question_document_bump). The lock-order test holds the delete at it
+// (documentDeleteWithdrawing), so the two read one text.
 //
 // It locks the document's row of artifact_deletions, the row it writes, and takes no lock on a row
 // of artifacts stronger than its foreign key's key share (below):
@@ -203,16 +206,12 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 // owner's - while no statement of this module locks an artifacts row outside the owner lock's own
 // sites (TestNoForUpdateOnOwnerTables). The insert's foreign key takes the artifacts row for key
 // share, as every child insert of the document does. A document whose artifacts row has gone
-// marks nothing and bumps nothing.
+// marks nothing, so its trigger bumps nothing.
 const deletedMarkStatement = `
-	with marked as (
-		insert into artifact_deletions as d (artifact_id, deleted_at, deleted_by, delete_count)
-		select a.id, now(), $2::jsonb, 1 from artifacts a where a.id = $1
-		on conflict (artifact_id) do update
-			set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by, delete_count = d.delete_count + 1
-		returning d.artifact_id
-	)
-	select question_document_bump(marked.artifact_id) from marked`
+	insert into artifact_deletions as d (artifact_id, deleted_at, deleted_by, delete_count)
+	select a.id, now(), $2::jsonb, 1 from artifacts a where a.id = $1
+	on conflict (artifact_id) do update
+		set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by, delete_count = d.delete_count + 1`
 
 // artifactRemovalLockTimeout bounds each lock wait of a document's delete once it holds the
 // owner's lock: the document's room, and the rows its reads and its writes take. Every comment,
@@ -328,17 +327,13 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 
 // clearedMarkStatement is the restore's clear of the document's deleted mark (restoreArtifact), $1
 // the document's id: it clears the mark of the document's row of artifact_deletions, leaving the
-// row and its count of deletes, and moves the document's question-map revision
-// (question_document_bump) in the one statement. It locks that row of artifact_deletions and no
-// row of artifacts, under the owner's lock and the room's the restore holds, as
-// deletedMarkStatement does and for its reason. The lock-order test holds each restore at it
-// (documentRestoreSteps), so the two read one text.
+// row and its count of deletes, and the table's trigger answers the clear with the bump of the
+// document's question-map revision (question_document_bump). It locks that row of
+// artifact_deletions and no row of artifacts, under the owner's lock and the room's the restore
+// holds, as deletedMarkStatement does and for its reason. The lock-order test holds each restore
+// at it (documentRestoreSteps), so the two read one text.
 const clearedMarkStatement = `
-	with cleared as (
-		update artifact_deletions d set deleted_at = null, deleted_by = null where d.artifact_id = $1
-		returning d.artifact_id
-	)
-	select question_document_bump(cleared.artifact_id) from cleared`
+	update artifact_deletions d set deleted_at = null, deleted_by = null where d.artifact_id = $1`
 
 // beginDocumentMarkWrite is beginArtifactWrite without the closed issue's refusal and without
 // the deleted document's, for the two writes of a document's deleted mark alone, the delete and
