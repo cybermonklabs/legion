@@ -28,7 +28,8 @@ import (
 // ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL names no other period. A record the session reaper deletes
 // takes a consumer-delete attempt with it, or leaves its name for the next interval's retry when
 // that delete failed. A record the bucket's own maximum age drops lapses in the session cache
-// with no delete, and that lapse arms the next pass's list (session.SessionRegistry.OnLapse).
+// with no delete, found at its deadline or absent from a completed read after recovery; either
+// arms the next pass's list (session.SessionRegistry.OnLapse).
 // The pass deletes only where the bucket answers nats.ErrKeyNotFound; its cap and any failed
 // prerequisite leave work for later intervals. The server's inactive threshold includes one
 // sweep interval and a margin for those later attempts (inactiveThresholdFor, main.go), and
@@ -83,8 +84,9 @@ type sessionLapses interface {
 //
 // The sweep holds its causes, and a pass lists the stream's consumers only while one stands
 // (pendingLocked): the sweep has not settled since it was made, a record lapsed with no delete
-// (lapsed), or a pass left the consumer of a gone session standing. So a fleet whose sessions all
-// live and whose ends all go through a delete costs no list at all after the start's.
+// (lapsed), or a pass could not finish, including one skipped over an untrusted session copy.
+// So a fleet whose sessions all live, whose copies stay trusted and whose ends all go through
+// a delete costs no list at all after the start's.
 type sessionConsumerSweep struct {
 	// delivery owns the session-consumer connection the pass lists and deletes through, and the
 	// per-session lock its delete takes (sessionDelivery.deleteConsumer).
@@ -221,18 +223,19 @@ func (s *sessionConsumerSweep) bindingListed(listed map[string]*jetstream.Consum
 // when this task gained the binding, where no cause armed since then stands, or else, while a
 // cause stands, one list of its own (bus.SessionConsumers.ListSessionConsumers), which reads them
 // all in a few calls and costs a cache read per consumer, with no round trip of its own for any of
-// them. A pass with no cause and no list of the binding lists nothing and does nothing, and so
-// does one while the binding's list is still on its way.
+// them. A trusted pass with no cause and no list of the binding lists nothing and does nothing,
+// and so does one while the binding's list is still on its way.
 //
 // The pass settles its causes only when it listed and deleted the consumer of every gone session
 // it found, or handed it to the retry by name: a delete whose call failed keeps the consumer's
 // name, and the next interval deletes it by that name with no list (retryFailedDeletes). It arms
 // the next pass when it left the consumer of a gone session standing: past its cap, on a read of
 // the bucket's leader that did not answer, on a record the bucket still holds, or on a delete the
-// server refused for want of a grant. A pass that could not list, or that did not run because
-// its copy of the sessions was not to be trusted or a refusal episode stands, leaves every cause
-// where it stood, and drops a list of the binding it held, which only grows older: the pass after
-// it lists afresh.
+// server refused for want of a grant. A pass whose copy of the sessions is not to be trusted
+// arms the next pass even when no cause or binding list stood. It drops any binding list it
+// held, which only grows older, so the next trusted pass lists afresh. A failed list keeps its
+// cause. A refusal episode alone keeps causes as they stood and arms one only when it drops a
+// binding list, so a still-refused grant does not make a settled sweep list again.
 //
 // A session the registry answers live or unresponsive is left alone: an unresponsive session is
 // not a dead one, its messages are stored for it, and its consumer is what delivers them when it
@@ -266,12 +269,13 @@ func (s *sessionConsumerSweep) bindingListed(listed map[string]*jetstream.Consum
 // One line a pass names what it found, and a pass that judges no consumer at all writes none: a
 // box whose listener holds no session costs no log line.
 func (s *sessionConsumerSweep) pass(ctx context.Context) {
-	if !s.trusted() || s.delivery.grantRefused() {
+	trusted := s.trusted()
+	if !trusted || s.delivery.grantRefused() {
 		s.mu.Lock()
-		if s.bound != nil {
-			s.bound = nil
+		if !trusted || s.bound != nil {
 			s.armLocked()
 		}
+		s.bound = nil
 		s.mu.Unlock()
 		return
 	}
@@ -364,8 +368,8 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 // binding, so it is the task of its machine that serves the session consumers at all; the copy's
 // first read of the bucket has completed (CacheReady); and the copy may be served and needs no
 // read of its own (Servable, NeedsRead), which a listener whose watcher lost its connection fails
-// until the read that restores it. A pass that is not trusted does nothing and says nothing: the
-// states it waits on are each reported elsewhere, by /healthz and by the watcher's own lines.
+// until the read that restores it. A pass that is not trusted lists and deletes nothing, arms
+// its next trusted pass and says nothing: /healthz and the watcher's own lines report those states.
 func (s *sessionConsumerSweep) trusted() bool {
 	if s.delivery == nil || s.delivery.consumers == nil {
 		return false

@@ -15,7 +15,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -345,7 +347,7 @@ func watchConsumerLists(t *testing.T, conn *natsgo.Conn) *listWire {
 	t.Helper()
 	t.Cleanup(conn.Close)
 	wire := &listWire{t: t, messages: make(chan *natsgo.Msg, 1<<16), mark: "sweep.wire." + id.New(), sent: map[string]consumerLists{}}
-	for _, subject := range []string{"$JS.API.CONSUMER.LIST." + bus.Stream, wire.mark + ".>"} {
+	for _, subject := range []string{"$JS.API.CONSUMER.LIST.>", wire.mark + ".>"} {
 		if _, err := conn.ChanSubscribe(subject, wire.messages); err != nil {
 			t.Fatalf("watch %s: %v", subject, err)
 		}
@@ -553,6 +555,7 @@ func TestTheSweepsFirstPassUsesTheListOfTheDurableBinding(t *testing.T) {
 // deletes the consumer, and lists nothing at once nor after.
 func TestTheSweepListsAfterARecordLeavesUnreaped(t *testing.T) {
 	t.Parallel()
+	t.Run("a refill entirely between intervals", checkSweepRefillRecovery)
 	url := testnats.URL(t)
 	rig := newSweepRigVia(t, url, url, sweepRecordTTL, heldSweepClock())
 	wire := watchConsumerLists(t, testnats.Connect(t, url))
@@ -631,6 +634,7 @@ func TestCausesInOneIntervalCostOneList(t *testing.T) {
 // nothing.
 func TestTheSweepKeepsItsCauseUntilAPassFinishes(t *testing.T) {
 	t.Parallel()
+	t.Run("a skipped pass with no cause", checkSweepFromNoCause)
 	const ended = "ses_sweep_cause_kept"
 	list := "$JS.API.CONSUMER.LIST." + bus.Stream
 	t.Run("a list that fails", func(t *testing.T) {
@@ -911,4 +915,174 @@ func TestAnEdgeListenerRunsNoSweepPass(t *testing.T) {
 		t.Fatalf("an edge listener sent %s over ten intervals, want none", sent)
 	}
 	rig.requireConsumer(t, ended)
+}
+
+// A disconnect and a whole refill can fall between sweep intervals while the machine binding
+// stays held. A missing row must arm cleanup even before its local deadline; an unchanged refill
+// must arm nothing. No untrusted pass or new binding list can supply the cause in these rows.
+func checkSweepRefillRecovery(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	for _, missing := range []bool{true, false} {
+		name := "a record missing without a marker"
+		if !missing {
+			name = "an unchanged refill"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			rig := newSweepRigVia(t, url, url, time.Hour, heldSweepClock())
+			// Moving only the watcher's clock past its stale bound makes Servable's return to nil
+			// a completed-refill barrier, not permission to serve the old copy inside that bound.
+			watchClock := clocktest.New(time.Now())
+			replaceWatcher(t, rig.harness.sessions, "watcher", "session registry", unwrappedKV,
+				kvwatch.WithNow(watchClock.Now), kvwatch.WithRequestWait(untilGiveUp(t)))
+			testwait.Eventually(t, "the session copy's initial read to complete", func() bool {
+				return rig.harness.sessions.Servable() == nil
+			})
+			wire := watchConsumerLists(t, testnats.Connect(t, url))
+			const ended, live = "ses_sweep_refill_missing", "ses_sweep_refill_live"
+			rig.store(t, contracts.LegacyAgentSubject("ses_sweep_refill_bystander"))
+			rig.register(t, ended)
+			rig.register(t, live)
+			start := rig.startSeq(t, ended)
+			if start <= 1 {
+				t.Fatalf("the consumer starts at %d, want a nonzero floor before its start", start)
+			}
+			loop := rig.startLoop(t, newSweepLoopClock())
+			loop.intervals(t, 2)
+			settled := wire.through(rig.deps.consumers, rig.inbox)
+			if settled.lists != 1 || settled.pages != 1 {
+				t.Fatalf("the first two intervals sent %s, want the first pass's one list", settled)
+			}
+			var lapses atomic.Int32
+			t.Cleanup(rig.harness.sessions.OnLapse(func(string) { lapses.Add(1) }))
+			floorBefore := lastResumeRecord(t, rig.harness.client, ended)
+
+			rig.harness.sessions.Disconnected()
+			watchClock.Advance(3 * time.Minute)
+			if rig.harness.sessions.Servable() == nil {
+				t.Fatal("the disconnected copy is still servable past its stale bound")
+			}
+			if missing {
+				// A stream-subject purge removes the record with no KV delete or purge marker, as
+				// MaxAge does. The registry's own clock stays before the cached deadline.
+				if err := rig.harness.client.JS().PurgeStream("KV_"+bus.SessionBucket, &natsgo.StreamPurgeRequest{Subject: testnats.KVSubject(bus.SessionBucket, ended)}); err != nil {
+					t.Fatalf("remove %s's record without a marker: %v", ended, err)
+				}
+			}
+			if err := rig.harness.sessions.Rewatch(testwait.Context(t), rig.harness.client.Conn); err != nil {
+				t.Fatalf("refill the session copy: %v", err)
+			}
+			testwait.Eventually(t, "the refill to complete before the next sweep interval", func() bool {
+				return rig.harness.sessions.Servable() == nil
+			})
+			if !rig.sweep.trusted() {
+				t.Fatal("the completed refill left the next sweep untrusted")
+			}
+			wantLists := 0
+			if missing {
+				wantLists = 1
+				rig.requireState(t, ended, session.Gone)
+			} else {
+				rig.requireState(t, ended, session.Live)
+			}
+			if got := lapses.Load(); got != int32(wantLists) {
+				t.Fatalf("the completed refill reported %d lapses, want %d", got, wantLists)
+			}
+			if sent := wire.through(rig.deps.consumers, rig.inbox).since(settled); sent.pages != 0 {
+				t.Fatalf("the refill sent %s before an interval, want none", sent)
+			}
+
+			loop.intervals(t, 1)
+
+			if sent := wire.through(rig.deps.consumers, rig.inbox).since(settled); sent.lists != wantLists || sent.pages != wantLists {
+				t.Fatalf("the trusted pass after the refill sent %s, want %d lists", sent, wantLists)
+			}
+			if missing {
+				rig.requireNoConsumer(t, ended)
+				if after := lastResumeRecord(t, rig.harness.client, ended); after <= floorBefore {
+					t.Fatalf("the sweep wrote no new resume record: newest at %d, %d before it", after, floorBefore)
+				}
+				if floor, err := resumeRecordFloor(rig.harness.client, ended); err != nil || floor != start-1 {
+					t.Fatalf("the sweep's resume floor = %d, %v; want %d, the sequence before the consumer's start", floor, err, start-1)
+				}
+			} else {
+				rig.requireConsumer(t, ended)
+				if after := lastResumeRecord(t, rig.harness.client, ended); after != floorBefore {
+					t.Fatalf("an unchanged refill wrote a resume record at %d, want unchanged at %d", after, floorBefore)
+				}
+			}
+			rig.requireConsumer(t, live)
+			loop.intervals(t, 1)
+			if sent := wire.through(rig.deps.consumers, rig.inbox).since(settled); sent.pages != wantLists {
+				t.Fatalf("the following interval sent more lists: %s, want %d requests in all", sent, wantLists)
+			}
+		})
+	}
+}
+
+// An untrusted pass arms cleanup even after a sweep settled with no binding list left. A grant
+// refusal alone does not create such a cause: clearing that episode must not make a settled sweep
+// list again.
+func checkSweepFromNoCause(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	for _, refused := range []bool{false, true} {
+		name := "an untrusted session copy"
+		if refused {
+			name = "a grant refusal alone"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			rig := newSweepRigVia(t, url, url, time.Hour, heldSweepClock())
+			wire := watchConsumerLists(t, testnats.Connect(t, url))
+			const ended = "ses_sweep_settled_then_untrusted"
+			rig.register(t, ended)
+			clk := newSweepLoopClock()
+			rig.deps.consumers.now = clk.Now
+			loop := rig.startLoop(t, clk)
+			loop.intervals(t, 2)
+			settled := wire.through(rig.deps.consumers, rig.inbox)
+			rig.sweep.mu.Lock()
+			pending, bound := rig.sweep.pendingLocked(), rig.sweep.bound != nil
+			rig.sweep.mu.Unlock()
+			if settled.lists != 1 || pending || bound {
+				t.Fatalf("precondition: lists %s, pending %v, binding list held %v; want one list and no cause or binding list", settled, pending, bound)
+			}
+			// A delivered delete reports no lapse and deletes no consumer here, so only the
+			// untrusted pass below can arm the cleanup.
+			if err := rig.harness.sessions.Delete(testwait.Context(t), ended); err != nil {
+				t.Fatalf("delete %s's record: %v", ended, err)
+			}
+			trusted := rig.sweep.sessions
+			if refused {
+				rig.deps.consumers.grantRefusal("list session consumers", "", bus.ErrPublishDenied)
+			} else {
+				rig.sweep.sessions = coldSessions{trusted}
+			}
+
+			loop.intervals(t, 1)
+
+			if sent := wire.through(rig.deps.consumers, rig.inbox).since(settled); sent.pages != 0 {
+				t.Fatalf("the skipped pass sent %s, want none", sent)
+			}
+			rig.requireConsumer(t, ended)
+			rig.sweep.sessions = trusted
+			// Two more intervals outlast the refusal backoff on this same clock. A refusal-only
+			// pass must still create no cause once that backoff ends.
+			loop.intervals(t, 2)
+			wantLists := 1
+			if refused {
+				wantLists = 0
+				rig.requireConsumer(t, ended)
+			} else {
+				rig.requireNoConsumer(t, ended)
+			}
+			if sent := wire.through(rig.deps.consumers, rig.inbox).since(settled); sent.lists != wantLists || sent.pages != wantLists {
+				t.Fatalf("the following intervals sent %s, want %d lists in all", sent, wantLists)
+			}
+		})
+	}
 }

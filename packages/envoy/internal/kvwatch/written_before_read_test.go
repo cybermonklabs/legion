@@ -2,6 +2,8 @@ package kvwatch_test
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"sync"
 	"testing"
 
@@ -291,6 +293,89 @@ func TestAWriteTheFenceDropsIsNoEvidenceForARead(t *testing.T) {
 			}
 			if value, _ := copied.Get("K"); value != "post-restore" {
 				t.Fatalf("after the restored bucket's record at 34: K = %q, want %q", value, "post-restore")
+			}
+		})
+	}
+}
+
+// A completed read distinguishes a missing row from records that remove one. Callers that need
+// that distinction set Swept; callers that leave it nil keep receiving every removal in Removed.
+func TestACompletedReadHasItsOwnRemovalHook(t *testing.T) {
+	t.Parallel()
+	for _, separate := range []bool{true, false} {
+		name := "with Swept"
+		if !separate {
+			name = "with nil Swept"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var removed, swept []string
+			malformed := errors.New("malformed value")
+			rows := kvwatch.Rows[string]{
+				Decode: func(entry kvwatch.Entry) (string, bool, error) {
+					value := string(entry.Value)
+					if value == "malformed" {
+						return "", false, malformed
+					}
+					return value, value != "unkept", nil
+				},
+				Removed: func(key, value string) { removed = append(removed, key+"="+value) },
+			}
+			if separate {
+				rows.Swept = func(key, value string) { swept = append(swept, key+"="+value) }
+			}
+			copied := kvwatch.NewCopy(rows)
+			deliver := func(key, value string, op kvwatch.Op, revision uint64) error {
+				return copied.Delivered(kvwatch.Entry{Key: key, Value: []byte(value), Op: op, Revision: revision})
+			}
+			for _, key := range []string{"missing", "marked", "deleted", "purged", "malformed", "unkept"} {
+				if err := deliver(key, "cached", kvwatch.OpPut, 1); err != nil {
+					t.Fatalf("seed %s: %v", key, err)
+				}
+			}
+			copied.BeginRead(kvwatch.Read{})
+			for _, entry := range []kvwatch.Entry{
+				{Key: "marked", Value: []byte("cached"), Op: kvwatch.OpPut, Revision: 1},
+				{Key: "deleted", Op: kvwatch.OpDelete, Revision: 2},
+				{Key: "purged", Op: kvwatch.OpPurge, Revision: 2},
+				{Key: "unkept", Value: []byte("unkept"), Op: kvwatch.OpPut, Revision: 2},
+			} {
+				if err := copied.Delivered(entry); err != nil {
+					t.Fatalf("deliver %s: %v", entry.Key, err)
+				}
+			}
+			if err := deliver("malformed", "malformed", kvwatch.OpPut, 2); !errors.Is(err, malformed) {
+				t.Fatalf("deliver the malformed value: %v, want %v", err, malformed)
+			}
+			wantRemoved := []string{"deleted=cached", "purged=cached", "unkept=cached", "malformed=cached"}
+			if !slices.Equal(removed, wantRemoved) || len(swept) != 0 {
+				t.Fatalf("before completion: Removed %v, Swept %v; want Removed %v and no Swept", removed, swept, wantRemoved)
+			}
+
+			copied.CompleteRead()
+
+			var wantSwept []string
+			if separate {
+				wantSwept = []string{"missing=cached"}
+			} else {
+				wantRemoved = append(wantRemoved, "missing=cached")
+			}
+			if !slices.Equal(removed, wantRemoved) || !slices.Equal(swept, wantSwept) {
+				t.Fatalf("after completion: Removed %v, Swept %v; want Removed %v, Swept %v", removed, swept, wantRemoved, wantSwept)
+			}
+			if value, kept := copied.Get("marked"); !kept || value != "cached" || copied.Len() != 1 {
+				t.Fatalf("the marked row = %q, kept %v, cache size %d; want cached as the only row", value, kept, copied.Len())
+			}
+			if revision := copied.FenceFor(0, "missing"); revision != 0 {
+				t.Fatalf("the completed read left the missing row's fence at %d, want none", revision)
+			}
+			copied.BeginRead(kvwatch.Read{})
+			if err := deliver("marked", "cached", kvwatch.OpPut, 1); err != nil {
+				t.Fatalf("refill the unchanged row: %v", err)
+			}
+			copied.CompleteRead()
+			if !slices.Equal(removed, wantRemoved) || !slices.Equal(swept, wantSwept) {
+				t.Fatalf("an unchanged refill changed the hooks: Removed %v, Swept %v", removed, swept)
 			}
 		})
 	}

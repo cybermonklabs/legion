@@ -169,12 +169,11 @@ func (l *lapseRecorder) read() []string {
 	return slices.Clone(l.lapsed)
 }
 
-// A lapse - the cache dropping an entry at its own deadline, the bucket's maximum age, with no
-// record deleting it, which no watch event reports - reaches OnLapse, found by the expiry timer
-// (expireDue) or by PruneLapsed. Nothing else that removes an entry does: a delete or a purge
-// the watcher delivers, and this registry's own delete, each report a change (OnChange) and no
-// lapse. The consumer sweep arms its next list on a lapse alone, since a record that left by a
-// delete had its consumer deleted by whoever deleted it.
+// A lapse reaches OnLapse once, whether a deadline removes the row (expireDue, PruneLapsed) or a
+// completed read finds no record or delete marker. The read's evidence, not the cached deadline,
+// decides the latter: the server and local clocks have no declared skew bound. A delivered delete
+// or purge, even past the cached deadline, and this registry's own delete report a change and no
+// lapse. Only a removal without a delete marker needs a consumer sweep's list.
 func TestOnLapseReportsALapsedEntryAndNoDelete(t *testing.T) {
 	t.Parallel()
 	const ttl = time.Minute
@@ -230,20 +229,71 @@ func TestOnLapseReportsALapsedEntryAndNoDelete(t *testing.T) {
 			t.Fatalf("OnLapse reported %v after a second PruneLapsed with nothing lapsed, want the one lapse", got)
 		}
 	})
-	t.Run("a delete and a purge the watcher delivers", func(t *testing.T) {
+	for _, pastDeadline := range []bool{false, true} {
+		name := "a completed read before the cached deadline"
+		if pastDeadline {
+			name = "a completed read past the cached deadline"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			r := newTestRegistry(ttl)
+			// Only the registry's reading of time moves; its wall-clock timer is still a minute
+			// away, so the completed read, not an expiry callback, removes the row.
+			r.now = fake.Now
+			created := fake.Now()
+			r.applyWatched(watchedPut(t, "ses_swept", 1, created, SessionEntry{Port: 1, UpdatedAt: created.UnixMilli()}))
+			lapses := &lapseRecorder{}
+			t.Cleanup(r.OnLapse(lapses.record))
+			changes, _ := watchSessionChanges(t, r)
+			if pastDeadline {
+				fake.Advance(ttl + time.Second)
+			}
+
+			r.sweep()
+
+			if got := lapses.read(); !slices.Equal(got, []string{"ses_swept"}) {
+				t.Fatalf("OnLapse reported %v after the completed read, want [ses_swept]", got)
+			}
+			change := awaitSessionChange(t, changes, func(c sessionChange) bool { return c.sessionID == "ses_swept" }, "the completed read's removal")
+			if change.live || r.CacheSize() != 0 {
+				t.Fatalf("the swept row is still live: change %+v, cache size %d", change, r.CacheSize())
+			}
+			if got := r.LastSeen("ses_swept"); got != created.UnixMilli() {
+				t.Fatalf("LastSeen(ses_swept) = %d, want the retained heartbeat %d", got, created.UnixMilli())
+			}
+			r.sweep()
+			r.PruneLapsed()
+			if got := lapses.read(); len(got) != 1 {
+				t.Fatalf("OnLapse reported %v after removing nothing more, want the one lapse", got)
+			}
+			select {
+			case change := <-changes:
+				t.Fatalf("the read-swept row reported a second change: %+v", change)
+			default:
+			}
+		})
+	}
+	t.Run("a delete and a purge the watcher delivers past the cached deadline", func(t *testing.T) {
 		t.Parallel()
+		fake := clocktest.New(time.Now())
 		r := newTestRegistry(ttl)
+		r.now = fake.Now
+		now := fake.Now()
+		r.applyWatched(watchedPut(t, "ses_deleted", 1, now, SessionEntry{Port: 1, UpdatedAt: now.UnixMilli()}))
+		r.applyWatched(watchedPut(t, "ses_purged", 2, now, SessionEntry{Port: 2, UpdatedAt: now.UnixMilli()}))
+		// These are real delete and purge events over rows whose cached deadlines have passed.
+		// Their removal must stay change-only even if renewals were missed during an outage.
+		fake.Advance(ttl + time.Second)
 		lapses := &lapseRecorder{}
 		t.Cleanup(r.OnLapse(lapses.record))
 		changes, _ := watchSessionChanges(t, r)
-		now := time.Now()
-		r.applyWatched(watchedPut(t, "ses_deleted", 1, now, SessionEntry{Port: 1, UpdatedAt: now.UnixMilli()}))
-		r.applyWatched(watchedPut(t, "ses_purged", 2, now, SessionEntry{Port: 2, UpdatedAt: now.UnixMilli()}))
 
 		r.applyWatched(watchedDelete("ses_deleted", 3))
 		purge := watchedDelete("ses_purged", 4)
 		purge.op = natsgo.KeyValuePurge
 		r.applyWatched(purge)
+		r.sweep()
 
 		// OnLapse's functions run before OnChange's for the work of one hold of the lock, so a
 		// removal reported to OnChange has already reached OnLapse, if it was to.
@@ -252,6 +302,11 @@ func TestOnLapseReportsALapsedEntryAndNoDelete(t *testing.T) {
 		}
 		if got := lapses.read(); len(got) != 0 {
 			t.Fatalf("OnLapse reported %v for a delete and a purge the watcher delivered, want nothing", got)
+		}
+		select {
+		case change := <-changes:
+			t.Fatalf("the delete and purge reported an extra change: %+v", change)
+		default:
 		}
 	})
 	t.Run("this registry's own delete", func(t *testing.T) {

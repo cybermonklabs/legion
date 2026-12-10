@@ -41,10 +41,13 @@ type Rows[V any] struct {
 	Decode func(entry Entry) (value V, keep bool, err error)
 	// Stored, when not nil, follows every entry the copy stores.
 	Stored func(key string, value V)
-	// Removed, when not nil, is handed every entry the copy removes for the bucket's sake: by a
-	// record or an Evict that passed the fence, and by a completed read that found no evidence of
-	// it. Remove, the cache's own removal, does not call it.
+	// Removed, when not nil, is handed every entry a record or an Evict that passed the fence
+	// removes. A completed read that finds no evidence of an entry calls Removed only when
+	// Swept is nil. Remove and Forget, the cache's own removals, call neither hook.
 	Removed func(key string, value V)
+	// Swept, when not nil, replaces Removed only for an entry a completed read removes for lack
+	// of evidence. Delivered deletes, purges and decode failures still call Removed.
+	Swept func(key string, value V)
 }
 
 // Outcome is what became of a KV call's result handed to a copy (Put, Apply, Evict).
@@ -159,10 +162,14 @@ func (c *Copy[V]) Delivered(entry Entry) error {
 }
 
 // CompleteRead removes every entry and fence entry the read found no evidence of, handing each
-// removed entry to Rows.Removed, and ends the read's marks (Cache.CompleteRead): the bucket no
-// longer holds those keys.
+// removed entry to Rows.Swept when set, or Rows.Removed otherwise, and ends the read's marks
+// (Cache.CompleteRead): the bucket no longer holds those keys.
 func (c *Copy[V]) CompleteRead() {
-	sweep(&c.marks, c.entries, c.rows.Removed)
+	removed := c.rows.Swept
+	if removed == nil {
+		removed = c.rows.Removed
+	}
+	sweep(&c.marks, c.entries, removed)
 	sweep(&c.marks, c.revisions, nil)
 	c.marks.end()
 }

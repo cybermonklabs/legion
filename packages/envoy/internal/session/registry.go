@@ -449,9 +449,9 @@ type SessionRegistry struct {
 	onLapse    map[uint64]func(sessionID string)
 	nextChange uint64
 
-	// changed is every session the work under r.mu changed, and lapsed every session of those whose
-	// entry it dropped at its lapse (lapsedLocked), which unlockAndNotify reports once that lock is
-	// released. Guarded by r.mu.
+	// changed is every session the work under r.mu changed, and lapsed every session whose entry
+	// it dropped at its deadline or for lack of evidence in a completed read (lapsedLocked,
+	// sweptLocked). unlockAndNotify reports them once the lock is released. Guarded by r.mu.
 	changed []string
 	lapsed  []string
 
@@ -464,11 +464,10 @@ type SessionRegistry struct {
 
 // OnChange registers changed to be called with a session's id after each change to the session's
 // cached entry: a write (Put, Refresh, or the watcher delivering another listener's write), a delete
-// or purge, an eviction of a malformed value, the cache's reset for a recreated bucket (each id it
-// held), and a lapse. A lapse has no watch event (JetStream MaxAge expiry is not delivered, see
-// cachedSession), so the registry finds it from the entry's own deadline: the expiry timer removes
-// it then (expireDue), and PruneLapsed runs that sweep at once for a caller that must not wait for
-// the timer.
+// or purge, an eviction of a malformed value, a completed read removing a row it found no evidence
+// of, and a lapse. A lapse has no watch event (JetStream MaxAge expiry is not delivered, see
+// cachedSession), so the registry finds it from the entry's deadline (expireDue, PruneLapsed) or
+// from a completed read that finds no record or delete marker (sessionCache.CompleteRead).
 //
 // changed runs outside the registry's lock, on the goroutine that made the change: the watcher's,
 // the expiry timer's, or a caller's of Put, Delete, Refresh or PruneLapsed. Calls can therefore run
@@ -479,19 +478,19 @@ func (r *SessionRegistry) OnChange(changed func(sessionID string)) (stop func())
 }
 
 // OnLapse registers lapsed to be called with a session's id after the cache drops the session's
-// entry at its lapse: the entry's deadline, the bucket's maximum age, passed with no record
-// replacing or deleting it, which no watch event reports, and the expiry timer (expireDue) or
-// PruneLapsed dropped it. Every other removal of an entry calls nothing here: a delete or purge
-// the watcher delivers, this registry's own delete, an eviction of a malformed value, and a read
-// that found the bucket without the record (removedLocked). So a lapse is the one way a record
-// leaves the bucket with no delete behind it, and a caller that hangs work off a session's delete
-// - the session consumer whose delete goes with its record's - hears here of the records no delete
-// took.
+// entry without a delete: at its deadline, the bucket's maximum age (expireDue, PruneLapsed), or
+// when a completed read finds no record or delete/purge marker (sweptLocked). Every such read
+// removal reports a lapse, regardless of the cached deadline: the server and local clocks have
+// no declared skew bound. A read may therefore report one after a bucket recreation or restore,
+// or after an outage long enough for a delete marker to expire, as well as after MaxAge expiry.
+// A delivered delete or purge, this registry's own delete and an eviction of a malformed value
+// report only OnChange. A caller whose work normally goes with a session's delete, such as its
+// consumer's delete, hears here of the records no observed delete took.
 //
 // lapsed runs as OnChange's functions run: outside the registry's lock, on the goroutine that
-// dropped the entry, the expiry timer's or a caller's of PruneLapsed, and it must not block. For
-// the work of one hold of the lock it runs before OnChange's functions do, so a lapse reported to
-// OnChange has reached OnLapse already. stop unregisters it.
+// dropped the entry, the watcher's, the expiry timer's or a caller's of PruneLapsed, and it must
+// not block. For the work of one hold of the lock it runs before OnChange's functions do, so a
+// lapse reported to OnChange has reached OnLapse already. stop unregisters it.
 func (r *SessionRegistry) OnLapse(lapsed func(sessionID string)) (stop func()) {
 	return r.register(&r.onLapse, lapsed)
 }
@@ -578,11 +577,11 @@ func (r *SessionRegistry) lapsedLocked(sessionID string) {
 }
 
 // unlockAndNotify releases r.mu and calls OnLapse's functions for every session whose entry the
-// work under that lock dropped at its lapse (expireDue, PruneLapsed), then OnChange's for every
-// session that work changed: each row the copy stored or removed for the bucket's sake
-// (storedLocked, removedLocked) and each the cache removed itself at its lapse. Every write site
-// defers it in place of r.mu.Unlock, so no path changes the copy without reporting it. Callers
-// hold r.mu for writing.
+// work under that lock dropped at its deadline or for lack of evidence in a completed read
+// (lapsedLocked, sweptLocked), then OnChange's for every session that work changed: each row the
+// copy stored or removed for the bucket's sake and each the cache removed itself at its lapse.
+// Every write site defers it in place of r.mu.Unlock, so no path changes the copy without
+// reporting it. Callers hold r.mu for writing.
 func (r *SessionRegistry) unlockAndNotify() {
 	changed, lapsed := r.changed, r.lapsed
 	r.changed, r.lapsed = nil, nil
@@ -652,9 +651,12 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 }
 
 // newSessionCopy is the copy of the session bucket r keeps: the one place its rows are decoded and
-// the one place what it records beside them is kept in step (storedLocked, removedLocked).
+// the one place what it records beside them is kept in step (storedLocked, removedLocked,
+// sweptLocked).
 func newSessionCopy(r *SessionRegistry) kvwatch.Copy[*cachedSession] {
-	return kvwatch.NewCopy(kvwatch.Rows[*cachedSession]{Decode: r.decodeLocked, Stored: r.storedLocked, Removed: r.removedLocked})
+	return kvwatch.NewCopy(kvwatch.Rows[*cachedSession]{
+		Decode: r.decodeLocked, Stored: r.storedLocked, Removed: r.removedLocked, Swept: r.sweptLocked,
+	})
 }
 
 // Ping verifies the session KV bucket is reachable AND the cache watcher is
@@ -738,13 +740,13 @@ func (c sessionCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 }
 
 // CompleteRead removes every row and fence entry the read found no evidence of: the bucket no
-// longer holds that session. A removed row's last heartbeat is kept for LastSeen, and its record's
-// own deadline is scheduled, as an expired row's are (removedLocked). The copy follows its bucket
-// from here (kvwatch.Watcher.completeRead calls this and only then records that it does), so this
-// is where a row the copy retained past its deadline while it did not follow leaves the live view:
-// the sweep takes away the rows the bucket no longer holds, and the rows it keeps are judged
-// against their age again from now (departedLocked). A recreated bucket's first read is where the
-// rows of the bucket that went are reported gone, since the copy keeps them until the sweep.
+// longer holds that session. Each removed row keeps its last heartbeat and its retention deadline
+// (removedLocked), and reports one lapse as well as one change (sweptLocked), whatever its cached
+// deadline says. The copy follows its bucket from here (kvwatch.Watcher.completeRead calls this
+// and only then records that it does), so a row retained past its deadline while the copy did not
+// follow leaves the live view no earlier than this read (departedLocked). Rows the read keeps are
+// judged against their age again from now. A recreated bucket's first read reports the rows of
+// the bucket that went gone too, since the copy keeps them until this sweep.
 func (c sessionCache) CompleteRead(kvwatch.Read) {
 	r := c.r
 	r.mu.Lock()
@@ -1755,6 +1757,15 @@ func (r *SessionRegistry) storedLocked(sessionID string, stored *cachedSession) 
 func (r *SessionRegistry) removedLocked(sessionID string, removed *cachedSession) {
 	r.scheduleLocked(sessionID, expireLastSeen, r.retireLocked(sessionID, removed, r.now()))
 	r.changedLocked(sessionID)
+}
+
+// sweptLocked records a row removed for lack of evidence in a completed read (kvwatch.Rows.Swept).
+// No delivered delete or purge took it, so it reports a lapse regardless of its cached deadline.
+// removedLocked already records the change and retention; adding the lapse must not report a
+// second change. Callers hold r.mu for writing.
+func (r *SessionRegistry) sweptLocked(sessionID string, removed *cachedSession) {
+	r.removedLocked(sessionID, removed)
+	r.lapsed = append(r.lapsed, sessionID)
 }
 
 // retireLocked keeps row's final heartbeat for the retention after the moment that row left the

@@ -139,10 +139,10 @@ func (r *SessionRegistry) armExpiryLocked() {
 
 // expireDue is the expiry timer's callback. It pops every deadline that has passed, re-arms the
 // timer for the next one, and then calls OnLapse's and OnChange's functions for each entry it
-// removed from the cache: a lapse has no watch event, so this and PruneLapsed, which sweeps the
-// cache for the same entries without waiting for the timer, are where the relay and the consumer
-// sweep hear of one. While the copy does not follow its bucket it pops nothing and only looks
-// again (unfollowedRecheck).
+// removed from the cache. A lapse has no watch event: this and PruneLapsed find it by the row's
+// deadline, and a completed read reports one for every row it finds no evidence of (sweptLocked).
+// While the copy does not follow its bucket this timer pops nothing and only looks again
+// (unfollowedRecheck); that read reports rows lost during the gap without trusting their deadlines.
 //
 // A live entry's deadline removes the entry only when the cache still holds it with that same
 // expiresAt; a write that replaced it since moved the deadline, and then nothing happens. It is
