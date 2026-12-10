@@ -1,0 +1,399 @@
+{
+  "rows": [
+    {
+      "case": "a paragraph in a quote: `:0{x}`",
+      "markdown": "> a\n> :0{x}\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a paragraph in a quote: `::x`",
+      "markdown": "> a\n> ::x\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a paragraph in a quote: `:::requirement{#r}`",
+      "markdown": "> a\n> :::requirement{#r}\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a paragraph in a quote: `:0{x}` four columns past the prefixes",
+      "markdown": "> a\n>     :0{x}\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a paragraph in a quote: `:::requirement{#r}` four columns past the prefixes",
+      "markdown": "> a\n>     :::requirement{#r}\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a paragraph in a quote: `:x` with no brace",
+      "markdown": "> a\n> :x\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a paragraph in a quote: `:::` alone",
+      "markdown": "> a\n> :::\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a paragraph in a quote: plain text",
+      "markdown": "> a\n> b\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a list item in a quote: `:0{x}`",
+      "markdown": "> - a\n>   :0{x}\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a list item in a quote: `::x`",
+      "markdown": "> - a\n>   ::x\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a list item in a quote: `:::requirement{#r}`",
+      "markdown": "> - a\n>   :::requirement{#r}\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a list item in a quote: `:0{x}` four columns past the prefixes",
+      "markdown": "> - a\n>       :0{x}\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a list item in a quote: `:::requirement{#r}` four columns past the prefixes",
+      "markdown": "> - a\n>       :::requirement{#r}\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a list item in a quote: `:x` with no brace",
+      "markdown": "> - a\n>   :x\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a list item in a quote: `:::` alone",
+      "markdown": "> - a\n>   :::\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a list item in a quote: plain text",
+      "markdown": "> - a\n>   b\n",
+      "refusedLine": null
+    },
+    {
+      "case": "nested quotes: `:0{x}`",
+      "markdown": "> > a\n> > :0{x}\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "nested quotes: `::x`",
+      "markdown": "> > a\n> > ::x\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "nested quotes: `:::requirement{#r}`",
+      "markdown": "> > a\n> > :::requirement{#r}\n",
+      "refusedLine": null
+    },
+    {
+      "case": "nested quotes: `:0{x}` four columns past the prefixes",
+      "markdown": "> > a\n> >     :0{x}\n",
+      "refusedLine": null
+    },
+    {
+      "case": "nested quotes: `:::requirement{#r}` four columns past the prefixes",
+      "markdown": "> > a\n> >     :::requirement{#r}\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "nested quotes: `:x` with no brace",
+      "markdown": "> > a\n> > :x\n",
+      "refusedLine": null
+    },
+    {
+      "case": "nested quotes: `:::` alone",
+      "markdown": "> > a\n> > :::\n",
+      "refusedLine": null
+    },
+    {
+      "case": "nested quotes: plain text",
+      "markdown": "> > a\n> > b\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a task item in a quote, checkbox on its own line: `:0{x}`",
+      "markdown": "> - [ ]\n>   :0{x}\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a task item in a quote, checkbox on its own line: `::x`",
+      "markdown": "> - [ ]\n>   ::x\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a task item in a quote, checkbox on its own line: `:::requirement{#r}`",
+      "markdown": "> - [ ]\n>   :::requirement{#r}\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a task item in a quote, checkbox on its own line: `:0{x}` four columns past the prefixes",
+      "markdown": "> - [ ]\n>       :0{x}\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a task item in a quote, checkbox on its own line: `:::requirement{#r}` four columns past the prefixes",
+      "markdown": "> - [ ]\n>       :::requirement{#r}\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a task item in a quote, checkbox on its own line: `:x` with no brace",
+      "markdown": "> - [ ]\n>   :x\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a task item in a quote, checkbox on its own line: `:::` alone",
+      "markdown": "> - [ ]\n>   :::\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a task item in a quote, checkbox on its own line: plain text",
+      "markdown": "> - [ ]\n>   b\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a task item in a quote, checkbox on the text's line: `:0{x}`",
+      "markdown": "> - [ ] a\n>   :0{x}\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a task item in a quote, checkbox on the text's line: `::x`",
+      "markdown": "> - [ ] a\n>   ::x\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a task item in a quote, checkbox on the text's line: `:::requirement{#r}`",
+      "markdown": "> - [ ] a\n>   :::requirement{#r}\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a task item in a quote, checkbox on the text's line: `:0{x}` four columns past the prefixes",
+      "markdown": "> - [ ] a\n>       :0{x}\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a task item in a quote, checkbox on the text's line: `:::requirement{#r}` four columns past the prefixes",
+      "markdown": "> - [ ] a\n>       :::requirement{#r}\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a task item in a quote, checkbox on the text's line: `:x` with no brace",
+      "markdown": "> - [ ] a\n>   :x\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a task item in a quote, checkbox on the text's line: `:::` alone",
+      "markdown": "> - [ ] a\n>   :::\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a task item in a quote, checkbox on the text's line: plain text",
+      "markdown": "> - [ ] a\n>   b\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a task item in a list in a quote, checkbox on its own line: `:0{x}`",
+      "markdown": "> - a\n>   - [ ]\n>     :0{x}\n",
+      "refusedLine": 3
+    },
+    {
+      "case": "a task item in a list in a quote, checkbox on its own line: `::x`",
+      "markdown": "> - a\n>   - [ ]\n>     ::x\n",
+      "refusedLine": 3
+    },
+    {
+      "case": "a task item in a list in a quote, checkbox on its own line: `:::requirement{#r}`",
+      "markdown": "> - a\n>   - [ ]\n>     :::requirement{#r}\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a task item in a list in a quote, checkbox on its own line: `:0{x}` four columns past the prefixes",
+      "markdown": "> - a\n>   - [ ]\n>         :0{x}\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a task item in a list in a quote, checkbox on its own line: `:::requirement{#r}` four columns past the prefixes",
+      "markdown": "> - a\n>   - [ ]\n>         :::requirement{#r}\n",
+      "refusedLine": 3
+    },
+    {
+      "case": "a task item in a list in a quote, checkbox on its own line: `:x` with no brace",
+      "markdown": "> - a\n>   - [ ]\n>     :x\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a task item in a list in a quote, checkbox on its own line: `:::` alone",
+      "markdown": "> - a\n>   - [ ]\n>     :::\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a task item in a list in a quote, checkbox on its own line: plain text",
+      "markdown": "> - a\n>   - [ ]\n>     b\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a task item in a list in a quote, checkbox on the text's line: `:0{x}`",
+      "markdown": "> - a\n>   - [ ] b\n>     :0{x}\n",
+      "refusedLine": 3
+    },
+    {
+      "case": "a task item in a list in a quote, checkbox on the text's line: `::x`",
+      "markdown": "> - a\n>   - [ ] b\n>     ::x\n",
+      "refusedLine": 3
+    },
+    {
+      "case": "a task item in a list in a quote, checkbox on the text's line: `:::requirement{#r}`",
+      "markdown": "> - a\n>   - [ ] b\n>     :::requirement{#r}\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a task item in a list in a quote, checkbox on the text's line: `:0{x}` four columns past the prefixes",
+      "markdown": "> - a\n>   - [ ] b\n>         :0{x}\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a task item in a list in a quote, checkbox on the text's line: `:::requirement{#r}` four columns past the prefixes",
+      "markdown": "> - a\n>   - [ ] b\n>         :::requirement{#r}\n",
+      "refusedLine": 3
+    },
+    {
+      "case": "a task item in a list in a quote, checkbox on the text's line: `:x` with no brace",
+      "markdown": "> - a\n>   - [ ] b\n>     :x\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a task item in a list in a quote, checkbox on the text's line: `:::` alone",
+      "markdown": "> - a\n>   - [ ] b\n>     :::\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a task item in a list in a quote, checkbox on the text's line: plain text",
+      "markdown": "> - a\n>   - [ ] b\n>     b\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a task item in a quote, checkbox on the text's line: `:0{x}` on the checkbox's line",
+      "markdown": "> - [ ] :0{x}\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a typed opening continuing a paragraph",
+      "markdown": "a\n    :::a{x=1}\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a task item, checkbox on its own line: a typed opening four columns past the prefixes",
+      "markdown": "- [ ]\n      :::a{x=1}\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a paragraph in a quote: `:0{x}` one column past the prefix",
+      "markdown": "> a\n>  :0{x}\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a paragraph in a quote: `:0{x}` three columns past the prefix",
+      "markdown": "> a\n>    :0{x}\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a paragraph in a quote: `:0{x}` on its third line",
+      "markdown": "> a\n> b\n> :0{x}\n",
+      "refusedLine": 3
+    },
+    {
+      "case": "a paragraph in a quote: `:0{x}` after a tab",
+      "markdown": ">\ta\n>\t:0{x}\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a paragraph in a quote: a no-break space then `:0{x}`",
+      "markdown": "> a\n>  :0{x}\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a paragraph in a quote: `\\:0{x}`",
+      "markdown": "> a\n> \\:0{x}\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a paragraph in a quote: a typed opening four columns past the prefix, then two spaces",
+      "markdown": "> a\n>     :::requirement{#r}  \n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a paragraph in a quote: `:::` then two spaces",
+      "markdown": "> a\n> :::  \n",
+      "refusedLine": 2
+    },
+    {
+      "case": "nested quotes: `:0{x}` lazily under the outer quote's marker",
+      "markdown": "> > a\n> :0{x}\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a list item in a quote: `:0{x}` lazily under the quote's marker",
+      "markdown": "> - a\n> :0{x}\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a list item in a quote: `:0{x}` two columns past the item's content",
+      "markdown": "> - a\n>     :0{x}\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "an ordered list item in a quote: `:0{x}`",
+      "markdown": "> 1. a\n>    :0{x}\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "an ordered list item in a quote: `:0{x}` three columns past the item's content",
+      "markdown": "> 1. a\n>       :0{x}\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "an ordered list item in a quote: `:0{x}` four columns past the item's content",
+      "markdown": "> 1. a\n>        :0{x}\n",
+      "refusedLine": null
+    },
+    {
+      "case": "a quote in a list item: `:0{x}`",
+      "markdown": "- > a\n  > :0{x}\n",
+      "refusedLine": 2
+    },
+    {
+      "case": "a footnote in a quote: `:0{x}`",
+      "markdown": "t[^1]\n\n> [^1]: a\n>     :0{x}\n",
+      "refusedLine": 4
+    },
+    {
+      "case": "a typed block in a quote: `:0{x}`",
+      "markdown": "> :::callout{}\n> a\n> :0{x}\n> :::\n",
+      "refusedLine": 3
+    },
+    {
+      "case": "a task item in a quote, checkbox on its own line: `:0{x}` on the paragraph's third line",
+      "markdown": "> - [ ]\n>   a\n>   :0{x}\n",
+      "refusedLine": 3
+    },
+    {
+      "case": "a task item in a quote, checkbox before two spaces: `:0{x}` on the paragraph's third line",
+      "markdown": "> - [ ]  \n>   a\n>   :0{x}\n",
+      "refusedLine": 3
+    },
+    {
+      "case": "a task item in a quote, checkbox on its own line: `::x`, then `:0{x}`",
+      "markdown": "> - [ ]\n>   ::x\n>   :0{x}\n",
+      "refusedLine": 2
+    }
+  ]
+}
