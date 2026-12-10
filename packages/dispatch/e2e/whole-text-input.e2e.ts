@@ -57,6 +57,11 @@ const PLACES = {
   },
   heading: { block: "# Alpha", caret: "after Alpha", name: "at the end of a heading" },
   item: { block: "- Bravo", caret: "before Bravo", name: "at the start of a list item" },
+  opened: {
+    block: "Alpha x \\*\\*ZeBravo",
+    caret: "before Bravo",
+    name: "after an opened x **Ze in a paragraph",
+  },
   outer: { block: "- - Bravo", caret: "outer item", name: "in the outer item of - - Bravo" },
   paragraph: {
     block: "Alpha Bravo",
@@ -228,6 +233,18 @@ function wordsOf(node: MarkdownNode): string {
   return (node.children ?? []).map(wordsOf).join("");
 }
 
+/** The words of `markdown` as GFM reads it, with strong text between `<strong>` and `</strong>`: a
+ *  delimiter the reader takes as text stays in the words however the writer escapes it, and one it
+ *  takes as a mark is gone from them. */
+function markedWords(markdown: string): string {
+  const words = (node: MarkdownNode): string => {
+    if (node.type === "break") return "\n";
+    const inner = node.value ?? (node.children ?? []).map(words).join("");
+    return node.type === "strong" ? `<strong>${inner}</strong>` : inner;
+  };
+  return words(fromMarkdown(markdown));
+}
+
 /** Each heading, paragraph, table cell and code block of `markdown` as GFM reads it, in order, as
  *  its kind and its words: a heading or paragraph with the number of list items it stands in, a
  *  cell, and a code block's text. */
@@ -327,21 +344,21 @@ async function caretIn(page: Page, place: Place, index: number): Promise<void> {
 
 /** Opens a spec of one copy of `place` for each of `shapes`, puts each shape into its copy with
  *  `put`, the last copy first so that no copy's edit moves a later copy's text, and waits until the
- *  server saves `expected` for the copies: each copy's Markdown as it is, or, in one of
- *  `BLOCK_PLACES`, as `blocksOf` reads it. Attaches the Markdown the server saved before and after.
- *  Answers a read of the Markdown the server saves. */
+ *  server saves `expected` for the copies: each copy's Markdown as `read` reads it, by default as it
+ *  is, or, in one of `BLOCK_PLACES`, as `blocksOf` reads it. Attaches the Markdown the server saved
+ *  before and after. Answers a read of the Markdown the server saves. */
 async function expectSaved(
   page: Page,
   place: Place,
   shapes: readonly string[],
   put: (words: string) => Promise<void>,
-  expected: readonly (string | readonly string[])[]
-): Promise<() => Promise<string>> {
-  const read: (copy: string) => string | readonly string[] = (
-    BLOCK_PLACES as readonly Place[]
-  ).includes(place)
+  expected: readonly (string | readonly string[])[],
+  read: (copy: string) => string | readonly string[] = (BLOCK_PLACES as readonly Place[]).includes(
+    place
+  )
     ? blocksOf
-    : (copy) => copy;
+    : (copy) => copy
+): Promise<() => Promise<string>> {
   await createProject({ key: "CORE", name: "Core" });
   const { block } = PLACES[place];
   const spec = shapes.map((_, index) => `Case ${index + 1}.\n\n${block}\n`).join("\n");
@@ -472,6 +489,56 @@ test("**Zed** and a line break put in as one inserted text keep the delimiters a
     ["**Zed**\nMore"],
     (words) => page.keyboard.insertText(words),
     ["Alpha \\*\\*Zed\\*\\*\\\nMoreBravo"]
+  );
+});
+
+// A rule applies to an inserted text only where its match covers all of that text, as
+// prosemirror-inputrules' own `run` skips a match shorter than the text; the match may start in
+// text already in the document. A build that applies the strong rule where its match covers only
+// the end of the inserted text makes `Zed` bold in the two rows below, and a build that asks the
+// match to start where the inserted text starts leaves `Zed` plain in the third. The rows read the
+// words as GFM reads the saved Markdown, so they hold the delimiters however the writer escapes
+// them.
+// SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
+// @webkit @firefox: the edit the engine makes for a text inserted in one piece, as the rows above.
+test("x **Zed** put in as one inserted text keeps its delimiters as typed text @firefox @webkit", async ({
+  page,
+}) => {
+  await expectSaved(
+    page,
+    "paragraph",
+    ["x **Zed**"],
+    (words) => page.keyboard.insertText(words),
+    ["Alpha x **Zed**Bravo"],
+    markedWords
+  );
+});
+
+// SLOW(>=2s): Opens a real spec, composes the text, and reads the Markdown the server saves.
+test("x **Zed** an input method composes keeps its delimiters as typed text", async ({ page }) => {
+  const cdp = await page.context().newCDPSession(page);
+  await expectSaved(
+    page,
+    "paragraph",
+    ["x **Zed**"],
+    composed(cdp),
+    ["Alpha x **Zed**Bravo"],
+    markedWords
+  );
+});
+
+// SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
+// @webkit @firefox: the edit the engine makes for a text inserted in one piece, as the rows above.
+test("d** put in as one inserted text after x **Ze makes Zed bold @firefox @webkit", async ({
+  page,
+}) => {
+  await expectSaved(
+    page,
+    "opened",
+    ["d**"],
+    (words) => page.keyboard.insertText(words),
+    ["Alpha x <strong>Zed</strong>Bravo"],
+    markedWords
   );
 });
 
