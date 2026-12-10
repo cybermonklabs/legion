@@ -281,6 +281,7 @@ test("a reply box drawn under a still pointer sends no agents read until the poi
     });
     expect(listAgents).not.toHaveBeenCalled();
     await act(async () => {
+      // Send pointermove alone after the boundary events; user-event hover would add another hover transition.
       fireEvent.pointerMove(box);
     });
     await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(1));
