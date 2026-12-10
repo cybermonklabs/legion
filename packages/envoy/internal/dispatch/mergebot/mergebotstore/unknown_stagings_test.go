@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 func TestStagingHoldReadsOnlyThreeRowsOfTheExactUnit(t *testing.T) {
@@ -97,7 +98,7 @@ func TestStartStagingCannotRaceANewUnitHold(t *testing.T) {
 	defer tick.Stop()
 	for {
 		var waiting bool
-		if err := pool.QueryRow(ctx, `select exists(select 1 from pg_stat_activity where datname=current_database() and pid<>pg_backend_pid() and state='active' and wait_event_type='Lock' and query like '%merge_bot_stagings%')`).Scan(&waiting); err != nil {
+		if err := pool.QueryRow(ctx, `select exists(select 1 from pg_stat_activity where datname=current_database() and pid<>pg_backend_pid() and state='active' and `+lockwaittest.Waiting+` and query like '%merge_bot_stagings%')`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		if waiting {
