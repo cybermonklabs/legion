@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GitHub native-cost receipt v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "program", "process", "instance", "revision", "sequence", "kind", "at"],
+  "properties": {
+    "schema": { "const": "github-native-cost-receipt/v1" },
+    "program": { "type": "string", "minLength": 1 },
+    "process": { "type": "string", "minLength": 1 },
+    "instance": { "type": "string", "minLength": 1 },
+    "revision": { "type": "string" },
+    "sequence": { "type": "integer", "minimum": 1, "maximum": 18446744073709551615 },
+    "kind": { "enum": ["open", "attempt", "answer", "price", "unanswered", "checkpoint", "close"] },
+    "at": { "type": "string", "format": "date-time" },
+    "attempt": { "type": "integer", "minimum": 1, "maximum": 18446744073709551615 },
+    "caller": { "type": "string", "minLength": 1 },
+    "installation": { "type": "string", "minLength": 1 },
+    "credential": { "enum": ["installation", "app", "unknown", "none"] },
+    "api": { "enum": ["rest", "graphql"] },
+    "status": { "type": "integer", "minimum": 100, "maximum": 599 },
+    "resource": { "type": "string" },
+    "amount": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+    "outcome": { "enum": ["priced", "unpriced", "timeout", "canceled", "transport"] },
+    "open": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+    "time": { "type": "string", "format": "date-time" },
+    "level": { "type": "string" },
+    "msg": { "type": "string" }
+  },
+  "oneOf": [
+    {
+      "required": ["open"],
+      "properties": {
+        "kind": { "const": "open" },
+        "sequence": { "const": 1 },
+        "open": { "const": 0 }
+      }
+    },
+    {
+      "required": ["open"],
+      "properties": { "kind": { "enum": ["checkpoint", "close"] } }
+    },
+    {
+      "required": ["attempt", "caller", "credential", "api"],
+      "properties": { "kind": { "const": "attempt" } },
+      "if": { "properties": { "credential": { "const": "installation" } } },
+      "then": { "required": ["installation"] },
+      "else": { "not": { "required": ["installation"] } }
+    },
+    {
+      "required": ["attempt", "status"],
+      "properties": { "kind": { "const": "answer" } }
+    },
+    {
+      "required": ["attempt", "outcome"],
+      "properties": { "kind": { "const": "price" }, "outcome": { "const": "priced" } },
+      "allOf": [{ "required": ["amount"] }]
+    },
+    {
+      "required": ["attempt", "outcome"],
+      "properties": { "kind": { "const": "price" }, "outcome": { "const": "unpriced" } },
+      "not": { "required": ["amount"] }
+    },
+    {
+      "required": ["attempt", "outcome"],
+      "properties": { "kind": { "const": "price" }, "outcome": { "const": "timeout" } }
+    },
+    {
+      "required": ["attempt", "outcome"],
+      "properties": {
+        "kind": { "const": "unanswered" },
+        "outcome": { "enum": ["timeout", "canceled", "transport"] }
+      },
+      "not": { "required": ["amount"] }
+    }
+  ],
+  "$comment": "Pairing is across records: attempt equals its start sequence; REST answer has amount 1; GraphQL answer has no amount and requires a price; open counts must match pending attempts; response arrival must not precede start, nor price precede arrival. The reader checks these rules. Logging envelope fields are optional."
+}

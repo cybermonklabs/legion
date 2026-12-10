@@ -8,7 +8,13 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
-import { type Lists, newQueryClient, stubLists, tab } from "../../__tests__/draft-matrix-fixture";
+import {
+  type Lists,
+  newQueryClient,
+  STOPPED_NOTES,
+  stubLists,
+  tab,
+} from "../../__tests__/draft-matrix-fixture";
 import { jump, settle } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
 import {
@@ -24,7 +30,7 @@ import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answe
 import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
 import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, commentBodyRequest } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
 import type {
   Actor,
@@ -51,7 +57,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
-import { SendStoppedError } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
 import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
@@ -509,7 +514,12 @@ test("a scroll event measures the reader position in O(1) rect reads", async () 
 
   try {
     unmount = render(tab({ "CORE-1": issueState() }, true, queryClient)).unmount;
-    await screen.findByText("Message 0");
+    // The list is drawn a few cards a step, so the wait reads Message 0's card by its address: a
+    // text query walks every node of the page at each step's commit, which under CI's parallel
+    // load would take most of the row's 60 s for 250 cards.
+    await waitFor(() => {
+      expect(document.querySelector('[data-turn="message:message-0"]')).not.toBeNull();
+    });
 
     rectSpy.mockClear();
     // The scroll listener sets the follow state, as a reader's scroll does, so the event goes
@@ -1437,7 +1447,8 @@ function ownResolveOverAReply() {
   const stub = stubLists({ comments: [root] });
   const resolution = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<Comment>();
-  const listComments = api.listComments as Mock<typeof api.listComments>;
+  // The Conversation's comments read: the paged route's (`conversationCommentsQuery`).
+  const commentsRead = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
   const spies = [
     spyOn(api, "createComment").mockImplementation(() => reply.promise),
     spyOn(api, "resolveComment").mockImplementation(async () => {
@@ -1450,13 +1461,13 @@ function ownResolveOverAReply() {
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   return {
     land: async () => {
-      const reads = listComments.mock.calls.length;
+      const reads = commentsRead.mock.calls.length;
       await act(async () => {
         resolution.resolve();
         await resolution.promise;
       });
       // The read after the Resolve lists the comment resolved, so only a hold keeps its thread.
-      await waitFor(() => expect(listComments.mock.calls.length).toBeGreaterThan(reads));
+      await waitFor(() => expect(commentsRead.mock.calls.length).toBeGreaterThan(reads));
     },
     refuse: async () => {
       await act(async () => {
@@ -1649,9 +1660,9 @@ test("on a phone, another comment's Reply opens the thread whose reply was refus
 });
 
 // At a desktop width a comment's Reply answers the same docked composer and send name the phone
-// thread composer uses on a phone (`CommentTurn`'s `onReply` prop in `ConversationTab.tsx`), so
-// the same hazard applies: a refusal the composer holds for one comment must redirect, not be
-// silently overwritten, when the reader taps Reply on a different one.
+// thread composer uses on a phone, so the same hazard applies: a refusal the composer holds for
+// one comment must redirect, not be silently overwritten, when the reader taps Reply on a
+// different one.
 test("at a desktop width, another comment's Reply redirects onto the one whose refusal it holds", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
@@ -1754,9 +1765,8 @@ test("a comment's Reply names its session author's mention as the picker does", 
   }
 });
 
-// A message's Reply answers the same docked composer at every width (`MessageTurn`'s `onReply`
-// prop in `ConversationTab.tsx`, unconditional - not gated on phone viewport the way a
-// comment's is), so the hazard, and the redirect that closes it, hold here too.
+// A message's Reply answers the same docked composer at every width, not gated on the phone
+// viewport the way a comment's is, so the hazard, and the redirect that closes it, hold here too.
 test("another message's Reply redirects onto the one whose refusal the docked composer holds", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
@@ -2015,9 +2025,10 @@ test("on a phone, Cancel reply over a docked draft of its own keeps both, and th
   }
 });
 
-/** What a send the reader stopped says in its composer at its own address: Dispatch has not
- *  confirmed it, and its Retry asks again under its own key. */
-const stoppedText = new SendStoppedError().message;
+/** What a send the reader stopped says in its composer at its own address, in a comment's words:
+ *  Dispatch has not confirmed it, it may have been posted, and its Retry asks again under its own
+ *  key. */
+const stoppedText = STOPPED_NOTES.comment;
 
 /** The phone thread composer's send name, and the one of `Comment A`'s thread card's own reply. */
 const threadComposerKey: MutationKey = ["conversation-composer", "CORE-1", "phone-thread"];
@@ -2542,7 +2553,7 @@ test("Conversation hides reply editing while its owner saves a comment", async (
   const reply = comment("reply-comment", { body: "Reply comment", reply_to: "root-comment" });
   const stub = stubLists({ comments: [root, reply] });
   const save = Promise.withResolvers<Comment>();
-  const editComment = spyOn(api, "editComment").mockImplementation(() => save.promise);
+  const editComment = spyOn(api, "saveCommentBody").mockImplementation(() => save.promise);
   const queryClient = newQueryClient();
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
@@ -2561,8 +2572,7 @@ test("Conversation hides reply editing while its owner saves a comment", async (
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
-        "root-comment",
-        { body: "Updated root" },
+        commentBodyRequest("root-comment", { body: "Updated root" }, '"0"'),
         keyedAttempt
       )
     );
@@ -2592,7 +2602,7 @@ test("Conversation restores edit controls and the draft when its owner save reje
   const reply = comment("reply-comment", { body: "Reply comment", reply_to: "root-comment" });
   const stub = stubLists({ comments: [root, reply] });
   const save = Promise.withResolvers<Comment>();
-  const editComment = spyOn(api, "editComment").mockImplementation(() => save.promise);
+  const editComment = spyOn(api, "saveCommentBody").mockImplementation(() => save.promise);
   const queryClient = newQueryClient();
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
@@ -2611,8 +2621,7 @@ test("Conversation restores edit controls and the draft when its owner save reje
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
-        "root-comment",
-        { body: "Draft survives" },
+        commentBodyRequest("root-comment", { body: "Draft survives" }, '"0"'),
         keyedAttempt
       )
     );
@@ -2797,6 +2806,9 @@ test("at a desktop width, landing on a comment opens its thread inline and readi
     expect(
       page.turn("comment:root-comment").querySelector("article")?.getAttribute("aria-expanded")
     ).toBe("true");
+    // The reply can draw before the sign-in read enables its dwell watch. A browser reports the
+    // element when observation starts; this test drives that report only after the watch exists.
+    await waitFor(() => expect(page.viewport.observed()).toContain(replyItem));
     await dwellOnFakeClock(page.viewport, replyItem);
     expect(page.mark.mock.calls).toEqual([
       ["root-comment", { read_through: reply.created_at }, keyedAttempt],
