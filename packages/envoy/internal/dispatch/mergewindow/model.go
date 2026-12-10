@@ -11,12 +11,8 @@ import "time"
 // names it.
 const CheckRunName = "merge-window"
 
-// BotCheckRunName is the name of the check run Dispatch's merge bot posts.
-// It passes on a pull request's head only after the group that
-// head was tested in passed, so no readiness read before a group counts it: Ready leaves it out
-// of the required checks, as it leaves out the window's own check. GitHub reads it at the queue
-// entry and on each merge
-// group. The window neither posts it nor reads it anywhere else.
+// BotCheckRunName is excluded from required-check readiness in the window and bot.
+// Requiring this check would make readiness circular.
 const BotCheckRunName = "merge-bot"
 
 // The mergeable answers the window keeps of a pull request at its head and base: GitHub's
