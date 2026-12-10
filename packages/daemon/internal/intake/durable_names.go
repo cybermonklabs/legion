@@ -117,6 +117,10 @@ type durableNames struct {
 	// own is JetStream on the daemon's own connection, whose grant holds the fixed names' info: a
 	// fixed name, which no generation's connection is granted, is read there (durableServer.Info).
 	own jetstream.JetStream
+	// earlier are the logical names a row of the table starts after (DaemonConsumer.StartsAfter),
+	// whose open hands the row its floor (openPublic): only their records are read before their
+	// Ensure (convertsReplace).
+	earlier map[string]bool
 
 	mu sync.Mutex
 	// generations is JetStream on each open connection, by the physical name the connection is
@@ -157,8 +161,18 @@ func newDurableNames(own jetstream.JetStream, pool Pool, spec ConsumerSpec, rema
 	if err != nil {
 		return nil, err
 	}
+	rows, err := natsgrant.DaemonConsumers(spec.Project)
+	if err != nil {
+		return nil, fmt.Errorf("intake: the consumers of project %q: %w", spec.Project, err)
+	}
+	earlier := map[string]bool{}
+	for _, row := range rows {
+		if row.StartsAfter != "" {
+			earlier[row.StartsAfter] = true
+		}
+	}
 	d := &durableNames{naming: naming, store: store, pool: pool, project: spec.Project, logger: spec.Logger, connect: spec.Connect,
-		ackWait: spec.AckWait, remade: remade, own: own, generations: map[string]jetstream.JetStream{}, opening: map[string]int{}}
+		ackWait: spec.AckWait, remade: remade, own: own, earlier: earlier, generations: map[string]jetstream.JetStream{}, opening: map[string]int{}}
 	d.names = consumernames.New(consumernames.Config{
 		Store:             store,
 		Server:            durableServer{d},
@@ -343,22 +357,36 @@ func (d *durableNames) close() {
 // record selects, with this boot's configuration (consumerConfig: the row's one filter and the
 // acknowledgement window), bound on that consumer's own connection: it creates one when the record
 // selects none, or the one selected is gone (consumernames.Names.Ensure), a first one at the
-// daemon's first-create rule (first, which starts it just after after where after is not nil), and
-// updates the one selected otherwise, keeping the start it was created with, as openConsumer does
-// for a fixed name. The floor it returns is the acknowledgement floor of the one selected, as read
-// before the update, and nil where this open created it. It then writes the consumer's floor as
-// the record's last floor, and closes the connections of the logical name's other generations. A
-// failed Ensure closes only the connections of the names the record retired and of its open
-// candidate (drop): what the record selects is not known then, and a consumer Run reads from stays
-// bound to its own connection, so a failed open of a private consumer stops nothing and Run tries
-// it again (retryPrivate).
+// daemon's first-create rule (first, which starts it just after after where after is not nil, the
+// start an INFO line names, as createConsumer's does for a fixed name), and updates the one
+// selected otherwise, keeping the start it was created with, as openConsumer does for a fixed
+// name. The floor it returns is the acknowledgement floor the durable had before this open: the
+// floor of the one selected, as read before the update; where this open's create settled the
+// operator's convert's open replace of the fixed name (convertsReplace), the fixed consumer's
+// floor, which that create starts just after, so its start - 1, as the fixed names return the
+// floor of the fixed consumer the stream holds. It is nil where this open created the durable
+// otherwise, natively as a name that never existed or again at the start its record proves as a
+// current the stream no longer holds, as the fixed names return none for a consumer the stream
+// did not hold. It then writes the consumer's floor as the record's last floor, and closes the
+// connections of the logical name's other generations. A failed Ensure closes only the
+// connections of the names the record retired and of its open candidate (drop): what the record
+// selects is not known then, and a consumer Run reads from stays bound to its own connection, so
+// a failed open of a private consumer stops nothing and Run tries it again (retryPrivate).
 func (d *durableNames) open(ctx context.Context, row natsgrant.DaemonConsumer, after *uint64) (jetstream.Consumer, *uint64, error) {
 	config := consumerConfig(row, d.ackWait)
 	logical := config.Durable
 	// Counted first, so its keep or drop closes before the count falls: a reader's close waits
 	// for both (closeRetired).
 	defer d.opened(logical)()
-	sel, created, err := d.names.Ensure(ctx, logical, consumernames.CreateRequest{Create: d.create(config), First: first(row, after)})
+	// Read before Ensure: the replace it settles leaves the record once the fixed name's delete is
+	// confirmed (consumernames' publish), and both its create and a create again of a missing
+	// current are made by start sequence.
+	replace, err := d.convertsReplace(ctx, logical)
+	if err != nil {
+		return nil, nil, d.failed(logical, consumernames.Selection{Logical: logical}, consumernames.OperationSelect, err)
+	}
+	var asked bool
+	sel, created, err := d.names.Ensure(ctx, logical, consumernames.CreateRequest{Create: d.create(config), First: first(row, after, &asked)})
 	if err != nil {
 		d.drop(sel.Record)
 		return nil, nil, d.failed(logical, sel, consumernames.OperationCreate, err)
@@ -372,9 +400,17 @@ func (d *durableNames) open(ctx context.Context, row natsgrant.DaemonConsumer, a
 		}
 	}
 	var floor *uint64
-	if !created {
+	switch {
+	case !created:
 		held := info.AckFloor.Stream
 		floor = &held
+	case replace && info.Config.DeliverPolicy == jetstream.DeliverByStartSequencePolicy && info.Config.OptStartSeq > 0:
+		fixed := info.Config.OptStartSeq - 1
+		floor = &fixed
+	}
+	if created && asked && after != nil {
+		d.logger.Info(startsAfterLine,
+			"consumer", logical, "physical", current, "earlier", row.StartsAfter, "start_seq", info.Config.OptStartSeq)
 	}
 	js, err := d.on(ctx, current)
 	if err != nil {
@@ -392,6 +428,30 @@ func (d *durableNames) open(ctx context.Context, row natsgrant.DaemonConsumer, a
 		d.failed(logical, sel, consumernames.OperationLastFloor, err)
 	}
 	return consumer, floor, nil
+}
+
+// convertsReplace reports whether logical's record holds the operator's convert's open replace of
+// its fixed name, the logical name itself: an OpReplace whose old name is the fixed one and whose
+// candidate is not the current yet. Ensure's Step 0 settles it with a create just after the fixed
+// consumer's floor (consumernames' saveReplaceStart), or at the start the convert saved from that
+// floor. A replace whose candidate is the current already was published before this open, with
+// only the fixed name's delete left (consumernames' finishFixedDelete), so Ensure creates nothing
+// for it: what it creates then is that current again, where the stream no longer holds it, at the
+// start its record proves. Only the record of a name another row starts after is read (earlier),
+// since no other row's floor starts anything; no record is no replace.
+func (d *durableNames) convertsReplace(ctx context.Context, logical string) (bool, error) {
+	if !d.earlier[logical] {
+		return false, nil
+	}
+	record, _, err := d.store.Read(ctx, logical)
+	switch {
+	case errors.Is(err, consumernames.ErrNoRecord):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	op := record.Op
+	return op != nil && op.Kind == consumernames.OpReplace && op.Old == d.naming.Fixed(logical) && op.Candidate != record.Current, nil
 }
 
 // recordLastFloor writes info's ack floor as logical's last floor, read from current on this
@@ -467,7 +527,10 @@ func (d *durableNames) failed(logical string, sel consumernames.Selection, call 
 // fixed name: an earlier release delivered the row's messages on that consumer, so each it has
 // not acknowledged is delivered here. That start is no native one, so the protocol holds it to no
 // later than the cutover boundary (consumernames.Names.Ensure) and saves it as the record's start.
-func first(row natsgrant.DaemonConsumer, after *uint64) func(context.Context) (consumernames.Start, error) {
+// Ensure asks the rule only for a create with no saved start (the daemon sets neither
+// Config.NativeMissingCurrent nor CreateRequest.Lower, under which a missing current asks it too),
+// and the rule sets asked when it is asked, so open names only a start this rule chose.
+func first(row natsgrant.DaemonConsumer, after *uint64, asked *bool) func(context.Context) (consumernames.Start, error) {
 	start := consumernames.Start{Native: consumernames.NativeNew}
 	switch {
 	case after != nil:
@@ -475,7 +538,10 @@ func first(row natsgrant.DaemonConsumer, after *uint64) func(context.Context) (c
 	case row.Private:
 		start.Native = consumernames.NativeAll
 	}
-	return func(context.Context) (consumernames.Start, error) { return start, nil }
+	return func(context.Context) (consumernames.Start, error) {
+		*asked = true
+		return start, nil
+	}
 }
 
 // errNoStreamID is a sentinel that records no stream identity: a store the operator's convert or

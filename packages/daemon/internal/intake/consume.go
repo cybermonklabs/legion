@@ -470,7 +470,9 @@ func (t *tableConsumer) opened(handle jetstream.Consumer, at time.Time) {
 type consumerNaming interface {
 	// open settles row's durable, named by its table name, and returns the consumer to read, with
 	// this boot's configuration (consumerConfig), and the acknowledgement floor the stream held for
-	// it before this open updated it, nil where this open created it. A durable it creates with no
+	// it before this open updated it: on fresh names, where this open's create settled the
+	// operator's convert's open replace of the fixed name, the fixed consumer's floor
+	// (durableNames.open), and nil where this open created it otherwise. A durable it creates with no
 	// start of its own, no stored position on fixed names and no selection record on fresh ones,
 	// starts just after after where after is not nil, on fresh names no later than the cutover
 	// boundary (first): after is the floor, so read, of the consumer row starts after
@@ -807,6 +809,11 @@ func (f *fixedNaming) openConsumer(ctx context.Context, row natsgrant.DaemonCons
 	return f.js.CreateOrUpdateConsumer(ctx, notificationStream, config)
 }
 
+// startsAfterLine is the message of the INFO line of a missing durable created just after the
+// acknowledgement floor of the consumer its row starts after, on fixed names (createConsumer) and
+// on fresh ones (durableNames.open).
+const startsAfterLine = "intake: a missing durable consumer is created just after the acknowledgement floor of the earlier consumer that delivered its messages"
+
 // createConsumer creates row's consumer, which the stream does not hold, as config, at the first
 // of these starts that applies:
 //
@@ -852,7 +859,7 @@ func (f *fixedNaming) createConsumer(ctx context.Context, row natsgrant.DaemonCo
 	}
 	if after != nil {
 		config.DeliverPolicy, config.OptStartSeq = jetstream.DeliverByStartSequencePolicy, *after+1
-		logger.Info("intake: a missing durable consumer is created just after the acknowledgement floor of the earlier consumer that delivered its messages",
+		logger.Info(startsAfterLine,
 			"consumer", row.Name, "earlier", row.StartsAfter, "start_seq", config.OptStartSeq)
 		return f.js.CreateConsumer(ctx, notificationStream, config)
 	}
