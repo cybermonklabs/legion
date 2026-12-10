@@ -271,12 +271,12 @@ func TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects(t *test
 	holder := holdLock(t, database, "projects", "exclusive")
 
 	// The runner gives up on a lock wait after pgmigrate.LockTimeout (5 s), or after
-	// pgmigrate.FirstLockTimeout (2 s) for its first lock on a table, and applies a migration up to
-	// pgmigrate.LockTimeoutAttempts (3) times, pausing 2 s and then 4 s between attempts: a
-	// migration that sets no lock_timeout of its own, as neither text of these does, and waits on
-	// projects fails the runner after 12 s at the least. The deadline is below that, so such a
-	// migration fails here on the test's own bound rather than on the runner's, and far above the
-	// time the two migrations take when nothing waits.
+	// pgmigrate.FirstLockTimeout (2 s) for its first lock on a table, and tries a migration again
+	// within pgmigrate.LockTimeoutRetryBudget (3 min), pausing 2 s, 4 s, 8 s and then 10 s between
+	// attempts: a migration that sets no lock_timeout of its own, as neither text of these does,
+	// and waits on projects fails the runner only after more than 2 min 50 s. The deadline is below
+	// that, so such a migration fails here on the test's own bound rather than on the runner's, and
+	// far above the time the two migrations take when nothing waits.
 	const deadline = 10 * time.Second
 	bounded, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()

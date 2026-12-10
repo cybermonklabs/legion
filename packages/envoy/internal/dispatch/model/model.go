@@ -2928,6 +2928,31 @@ type OpenAskDocument struct {
 	Name    string `json:"name"`
 }
 
+// MyReviewDocument identifies the document a direct review was given on.
+type MyReviewDocument struct {
+	ID      string `json:"id"`
+	Project string `json:"project"`
+	Slug    string `json:"slug"`
+	Name    string `json:"name"`
+}
+
+// MyReviewRow is a person's document review made without an approval ask.
+type MyReviewRow struct {
+	ArtifactReview
+	Document MyReviewDocument `json:"document"`
+	Ref      string           `json:"ref"`
+	Project  string           `json:"project,omitempty"`
+	Root     string           `json:"root,omitempty"`
+}
+
+// MyReviewsResponse is one offset page of direct document reviews.
+type MyReviewsResponse struct {
+	Rows   []MyReviewRow `json:"rows"`
+	Total  int           `json:"total"`
+	Limit  int           `json:"limit"`
+	Offset int           `json:"offset"`
+}
+
 // MyReplyReply is the newest write someone else made in a thread on the Replies page: a reply (a
 // comment or a message), or the ask's answer, whose ID is the ask's, whose author is the answerer
 // and whose first line is the answer's options and text. DeletedAt and DeletedBy mark a reply

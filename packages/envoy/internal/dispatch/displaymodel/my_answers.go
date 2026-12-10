@@ -21,8 +21,8 @@ type MyAnswerReply struct {
 	DeletedBy *model.Actor `json:"deleted_by,omitempty"`
 }
 
-// MyAnswerRow is one answer or reply written by the caller, newest first.
-type MyAnswerRow struct {
+// MyAnswerItem is the frozen v2 answer row, shared with the v1 row.
+type MyAnswerItem struct {
 	Kind     string    `json:"kind"`
 	At       time.Time `json:"at"`
 	AskID    string    `json:"ask_id"`
@@ -38,6 +38,14 @@ type MyAnswerRow struct {
 	Answer       *AskAnswerWithTree `json:"answer,omitempty"`
 	Current      bool               `json:"current"`
 	Reply        *MyAnswerReply     `json:"reply,omitempty"`
+}
+
+// MyAnswerRow adds the v1 history's optional issue context without widening the
+// closed v2 wire shape. A standalone project document has no issue tree.
+type MyAnswerRow struct {
+	MyAnswerItem
+	Project string `json:"project,omitempty"`
+	Root    string `json:"root,omitempty"`
 }
 
 // MyAnswersResponse is a page of the caller's answers and ask replies.
