@@ -27,7 +27,6 @@ import subprocess
 from collections import defaultdict
 from dataclasses import dataclass
 from functools import cache
-from itertools import product
 from pathlib import Path
 
 import yaml
@@ -1085,9 +1084,9 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     the directory it unpacks into differs, and the restore never brings back what the fill saved.
     Setup-bazel's shared caches use the same absolute path in bare and container jobs.
 
-    Outside the fill workflows, a save of the Bazel disk cache (bazel-disk) must admit only a pull
-    request from this repository, and a save whose key cannot be read is refused, since it may be
-    one (check_pr_disk_cache_saves)."""
+    Outside the fill workflows, no save of the Bazel disk cache (bazel-disk) is admitted on any
+    event, and a save whose key cannot be read is refused, since it may be one
+    (check_pr_disk_cache_saves)."""
     workflows = directory_workflows()
     fills = {path: workflows[path] for path in CACHE_WORKFLOWS if path in workflows}
     if not fills:
@@ -1211,20 +1210,18 @@ def serves(key: str, restored: dict) -> bool:
 
 
 def check_pr_disk_cache_saves(problems: list) -> None:
-    """Outside the fill workflows, Bazel disk saves belong only to same-repository pull requests.
+    """Outside the fill workflows (CACHE_WORKFLOWS), no step saves the Bazel disk cache.
 
-    Evaluate the actual condition with the shared Actions reader. Same-repository equality
-    (`head.repo.full_name == github.repository`) is the trust boundary, so a branch of this
-    repository saves even if the base repository itself is a fork, while fork PRs, deleted forks
-    (null head repo), non-PR events and unmodelled contexts are refused. Every save (SAVE_ACTIONS,
-    so actions/cache's post-job save too) of a composite action or of a workflow's job is read,
-    under the key save_key gives it; a save whose key it cannot resolve (a computed key that names
-    no actions/cache/restore of its steps) is refused, since it may save bazel-disk."""
-    holders = [(path, action.get("runs") or {}, input_values(action, {}))
-               for path, action in local_actions().items()]
-    holders += [(path, job or {}, {}) for path, workflow in directory_workflows().items()
+    Every save (SAVE_ACTIONS, so actions/cache's post-job save too) of a composite action or of a
+    job of a workflow outside them is read under the key save_key gives it. A bazel-disk save is
+    refused whatever its condition, on every event, and a save whose key it cannot resolve (a
+    computed key that names no actions/cache/restore of its steps) is refused, since it may be
+    one."""
+    fills = ", ".join(Path(path).name for path in CACHE_WORKFLOWS)
+    holders = [(path, action.get("runs") or {}) for path, action in local_actions().items()]
+    holders += [(path, job or {}) for path, workflow in directory_workflows().items()
                 if path not in CACHE_WORKFLOWS for job in (workflow.get("jobs") or {}).values()]
-    for path, holder, inputs in holders:
+    for path, holder in holders:
         steps = holder.get("steps") or []
         for step in steps:
             if str((step or {}).get("uses", "")).split("@")[0] not in SAVE_ACTIONS:
@@ -1236,23 +1233,11 @@ def check_pr_disk_cache_saves(problems: list) -> None:
                                             f"read its key, and it may save the Bazel disk cache outside its shared "
                                             f"fill; save under the key text or the key of a restore of the same steps"))
                 continue
-            if cache_family(key) != "bazel-disk":
-                continue
-            try:
-                for event, head_repo in product(
-                        ("pull_request", "merge_group", "push", "schedule", "workflow_dispatch",
-                         "pull_request_target", "pull_request_review", "issue_comment", "workflow_run",
-                         "repository_dispatch", "workflow_call"),
-                        ("example/project", "other/project", "cybermonklabs/legion", None)):
-                    context = {"inputs": inputs, "github": {
-                        "event_name": event, "repository": "example/project",
-                        "event": {"pull_request": {"head": {"repo": {"full_name": head_repo}}}}}}
-                    if runs(step, Evaluator(context), "Bazel disk cache save") and (
-                            event != "pull_request" or head_repo != "example/project"):
-                        raise Refused(f"admits event={event}, head_repo={head_repo!r} for repository='example/project'")
-            except Refused as failure:
-                problems.append(error(path, f"Bazel disk cache save outside its shared fill must admit only "
-                                            f"same-repository pull requests: {failure}"))
+            if cache_family(key) == "bazel-disk":
+                problems.append(error(path, (
+                    f"a save of the Bazel disk cache under `{key}` outside the fill workflows "
+                    f"({fills}), which alone save it, on every event; jobs and composite actions "
+                    f"restore it only")))
 
 
 def check_action_restores(saves: list, calls: dict, problems: list) -> None:

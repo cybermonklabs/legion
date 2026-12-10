@@ -53,9 +53,9 @@ read as unset), `steps.<id>.outputs.<name>`, `steps.<id>.outputs`
 and `steps.<id>.outcome`, and under --steps, --jobs, --ci-jobs and --verdict-event
 `needs.changes.result`, `needs.changes.outputs.<name>` and `needs.changes`, and under the first
 three any other job's result and outputs, read as a job that succeeded and wrote
-none; `github.repository` and `github.event.pull_request.head.repo.full_name` only where a caller's
-context supplies them, as ci_workflow_rules.py's check_pr_disk_cache_saves does, and the router's
-own context does not, so it refuses a read of either; `!`, `==`, `!=`, `&&`, `||` and parentheses; the functions `contains`,
+none; `github.repository` and `github.event.pull_request.head.repo.full_name`, which no caller's
+context holds, so a read of either is Unresolved, a value only the run has; `!`, `==`, `!=`, `&&`,
+`||` and parentheses; the functions `contains`,
 `toJSON`, `fromJSON` and `format`; and the status functions `always()`, `success()`, `failure()`
 and `cancelled()` with no argument, read as on a run where every step and job before succeeded.
 `&&` and `||` yield an operand, as GitHub's do (a non-empty string such as
@@ -180,8 +180,9 @@ def known(value):
 # a step's outputs, one of them or its outcome; and under --steps, --jobs, --ci-jobs and
 # --verdict-event the changes job's result and outputs, and under the first three any other needed
 # job's result and outputs (read as a job that succeeded and wrote none), which only those modes'
-# context holds. Matrix readers may supply matrix and its properties, and cache-save checks may
-# supply `github.repository` and `github.event.pull_request.head.repo.full_name`. A read of anything
+# context holds. Matrix readers may supply matrix and its properties. `github.repository` and
+# `github.event.pull_request.head.repo.full_name` are modelled, but no caller's context holds
+# them, so a read of either is Unresolved, a value only the run has. A read of anything
 # else, `github.event.pull_request` or `github.event`
 # as a whole among them, is refused. The pull request's labels are refused too: an output reads
 # them only from the event step (LABELS_READ), which reads them, or a dispatch's
