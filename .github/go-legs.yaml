@@ -242,6 +242,15 @@ packages/envoy:
       - internal/bus/kvrecords                  # 4 s
       - internal/googleidentity                 # 3 s
       - internal/webhook                        # 3 s
+      - internal/bodybudget
+      - internal/intake/bodies
+      - internal/intake/delivery
+      - internal/intake/importtest
+      - internal/intake/intaketest
+      - internal/intake/receiver
+      - internal/intake/stores
+      - cmd/intake-receiver
+      - internal/serviceboot
       - cmd/natsprobe                           # 2 s
       - cmd/dev-proxy-stands                    # 2 s
       - internal/mcpbridge                      # 1 s

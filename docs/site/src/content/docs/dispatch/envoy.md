@@ -135,7 +135,7 @@ example `https://envoy.internal.example/webhook/slack`, and subscribe it to the 
 event (its `app_mentions:read` scope). The listener checks every delivery's signature against
 `ENVOY_SLACK_SIGNING_SECRET`, the app's signing secret, before it reads the delivery as JSON,
 Slack's `url_verification` challenge included, and answers `401` to one that does not match. The repository's
-`deploy/slack/legion-app-manifest.yaml` creates such an app: the `app_mentions:read`,
+`packages/envoy/internal/intake/receiver/legion-app-manifest.yaml`, beside webhook intake's Slack route, creates such an app: the `app_mentions:read`,
 `chat:write`, `channels:history` and `groups:history` bot scopes and the `app_mention` bot event.
 
 The two history scopes are what a thread read needs: Slack's `conversations.replies`, which the

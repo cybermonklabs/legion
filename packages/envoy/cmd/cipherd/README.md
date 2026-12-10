@@ -46,6 +46,16 @@ The docs site's "Operating the broker" page
 everything the broker depends on, and its generated configuration reference lists every variable
 with its default.
 
+The intake receiver connects through the NATS auth callout with its own platform identity.
+Its `BROKER_NATS_SERVICES` entry is
+`intake-receiver/-/*=system:serviceaccount:<namespace>:<receiver-account>` (or the corresponding
+`google:<service account email>` account).
+It takes no machine id and the whole grant (`*`) alone: its stores cannot be scoped to exchange
+projects.
+The callout answers it with `natsgrant.IntakeReceiver()`, never a listener or host grant.
+The client sets its own inbox prefix, `bus.IntakeReceiverInbox`; its grant subscribes no other
+client's replies and creates no intake store.
+
 `envoy-broker` with no argument serves.
 It takes four subcommands in place of serving; one of them, `envoy-broker versions`, is in the
 operate page's "A migration recorded under another file".

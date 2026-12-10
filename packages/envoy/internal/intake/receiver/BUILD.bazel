@@ -1,10 +1,66 @@
-load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
-# The intake receiver's directory. Until the receiver's Go package is here, it is a package only
-# for Slack's published bodies under testdata/slack, which loadtest/cmd/webhook-corpus's tests read.
+go_library(
+    name = "receiver",
+    srcs = [
+        "firstbyte.go",
+        "nats.go",
+        "receiver.go",
+        "server.go",
+        "settings.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/intake/receiver",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bodybudget",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/intake/bodies",
+        "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/stores",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/serviceboot",
+        "//packages/envoy/internal/verify",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsurl",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nkeys//:nkeys",
+        "@com_github_nats_io_nuid//:nuid",
+    ],
+)
 
-# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
-all_files()
+go_test(
+    name = "receiver_test",
+    srcs = [
+        "behavior_test.go",
+        "firstbyte_test.go",
+        "lifecycle_test.go",
+        "pipeline_test.go",
+        "routes_test.go",
+        "server_test.go",
+        "settings_test.go",
+        "store_clock_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":receiver",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/intaketest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/serviceboot",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//require",
+    ],
+)
 
 # Files the tests of other packages read, each named in the data of that test.
 # keep

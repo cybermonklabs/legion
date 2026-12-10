@@ -86,6 +86,8 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		{"Edge may not publish Dispatch's lane", edge, dispatch, false},
 		{"Edge may not publish GitHub's lane", edge, github, false},
 		{"Edge may publish the resume lane", edge, resume, true},
+		{"IntakeReceiver may not publish Dispatch's lane", func(string) natsgrant.Permissions { return natsgrant.IntakeReceiver() }, dispatch, false},
+		{"IntakeReceiver may not publish GitHub's lane", func(string) natsgrant.Permissions { return natsgrant.IntakeReceiver() }, github, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			grant := row.grant(machine)
@@ -142,6 +144,7 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 		"StepDown()":          natsgrant.StepDown(),
 		"OSSVFind()":          natsgrant.OSSVFind(),
 		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
+		"IntakeReceiver()":    natsgrant.IntakeReceiver(),
 	} {
 		require.Empty(t, grant.PublishDeny, "%s publish deny", name)
 		require.Empty(t, grant.SubscribeDeny, "%s subscribe deny", name)

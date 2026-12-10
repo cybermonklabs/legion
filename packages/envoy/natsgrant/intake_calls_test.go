@@ -1,0 +1,180 @@
+//go:build unix
+
+package natsgrant_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	nats "github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/intake/delivery"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+func intakeTestGrant(p natsgrant.Permissions) testnats.Grant {
+	return testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: p.Publish, Deny: p.PublishDeny},
+		Subscribe: testnats.GrantRules{Allow: p.Subscribe, Deny: p.SubscribeDeny},
+	}
+}
+
+// intakeTestServer provisions the receiver's stores and both route durables beside a user
+// holding exactly the receiver's rendered grant.
+func intakeTestServer(t *testing.T) (*testnats.Granted, nats.JetStreamContext, string) {
+	t.Helper()
+	seed, public := testnats.User(t)
+	server := testnats.StartGranted(t,
+		testnats.GrantedUser{Public: public, Grant: intakeTestGrant(natsgrant.IntakeReceiver())})
+	admin := testnats.Connect(t, server.AdminURL)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	_, err = js.AddStream(&nats.StreamConfig{Name: bus.IntakeDeliveriesStream, Subjects: []string{bus.IntakeDeliverySubjects + ".>"}, Retention: nats.InterestPolicy, Storage: nats.FileStorage})
+	require.NoError(t, err)
+	for _, route := range []delivery.Route{delivery.GitHub, delivery.Slack} {
+		_, err = js.AddConsumer(bus.IntakeDeliveriesStream, &nats.ConsumerConfig{Durable: delivery.Durable(route), FilterSubject: delivery.Filter(route), AckPolicy: nats.AckExplicitPolicy})
+		require.NoError(t, err)
+	}
+	_, err = js.CreateObjectStore(&nats.ObjectStoreConfig{Bucket: bus.IntakeBodiesBucket, Storage: nats.FileStorage})
+	require.NoError(t, err)
+	return server, js, seed
+}
+
+func intakeSeedConnection(t *testing.T, uri, seed string, opts ...nats.Option) (*nats.Conn, <-chan error) {
+	t.Helper()
+	errs := make(chan error, 32)
+	opts = append([]nats.Option{nats.Name(t.Name()), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { errs <- err })}, opts...)
+	conn, err := testnats.ConnectSeed(t, uri, seed, opts...)
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	return conn, errs
+}
+
+// intakeStartReads makes the receiver's start check: STREAM.INFO of its stores and
+// CONSUMER.INFO of both provisioned durables.
+func intakeStartReads(t *testing.T, js nats.JetStreamContext) {
+	t.Helper()
+	for _, stream := range []string{bus.IntakeDeliveriesStream, "OBJ_" + bus.IntakeBodiesBucket} {
+		_, err := js.StreamInfo(stream, nats.Context(testwait.Context(t)))
+		require.NoError(t, err, "start reads %s", stream)
+	}
+	for _, durable := range []string{bus.IntakeGitHubDurable, bus.IntakeSlackDurable} {
+		_, err := js.ConsumerInfo(bus.IntakeDeliveriesStream, durable, nats.Context(testwait.Context(t)))
+		require.NoError(t, err, "start reads %s", durable)
+	}
+}
+
+// The receiver's start checks, delivery publications and body puts and deletes succeed under
+// its rendered grant, without creating another consumer.
+func TestEachIntakeGrantAllowsEachCallItsProgramMakes(t *testing.T) {
+	t.Parallel()
+	server, admin, seed := intakeTestServer(t)
+	receiver, errs := intakeSeedConnection(t, server.URL(), seed, nats.CustomInboxPrefix(bus.IntakeReceiverInbox))
+	js, err := receiver.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	intakeStartReads(t, js)
+	bodies, err := js.ObjectStore(bus.IntakeBodiesBucket)
+	require.NoError(t, err)
+	payload := bytes.Repeat([]byte("a nonempty body\n"), 50_000)
+	_, err = bodies.PutBytes("receiver-deletes-its-own-attempt", payload)
+	require.NoError(t, err)
+	require.NoError(t, bodies.Delete("receiver-deletes-its-own-attempt"))
+	for _, route := range []delivery.Route{delivery.GitHub, delivery.Slack} {
+		subject := delivery.Subject(route, "example-sender", "attempt-1")
+		_, err := js.Publish(subject, []byte("stored delivery"), nats.Context(testwait.Context(t)))
+		require.NoError(t, err)
+		stored, err := admin.GetLastMsg(bus.IntakeDeliveriesStream, subject)
+		require.NoError(t, err)
+		require.Equal(t, []byte("stored delivery"), stored.Data)
+	}
+	require.NoError(t, receiver.FlushWithContext(testwait.Context(t)))
+	select {
+	case err := <-errs:
+		t.Fatalf("the receiver's call was refused: %v", err)
+	default:
+	}
+	info, err := admin.StreamInfo(bus.IntakeDeliveriesStream)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, info.State.Consumers, "only the two provisioned durables remain")
+}
+
+func intakePublishRefused(t *testing.T, conn *nats.Conn, errs <-chan error, subject string, value any) {
+	t.Helper()
+	body, err := json.Marshal(value)
+	require.NoError(t, err)
+	require.NoError(t, conn.Publish(subject, body))
+	require.NoError(t, conn.FlushWithContext(testwait.Context(t)))
+	for {
+		err := testwait.Receive(t, "a publish violation for "+subject, errs)
+		if errors.Is(err, nats.ErrPermissionViolation) && strings.Contains(err.Error(), `Publish to "`+subject+`"`) {
+			return
+		}
+	}
+}
+
+// The receiver cannot create or update a stream, copy another stream through a source, mirror
+// or republish, create a consumer, or directly read a private KV bucket.
+func TestNeitherIntakeGrantCreatesOrChangesAStream(t *testing.T) {
+	t.Parallel()
+	server, admin, seed := intakeTestServer(t)
+	grant := natsgrant.IntakeReceiver()
+	forbidden := []string{
+		"$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>",
+		"$JS.API.CONSUMER.CREATE.>", "$JS.API.CONSUMER.DURABLE.CREATE.>",
+	}
+	for _, call := range forbidden {
+		for _, allow := range grant.Publish {
+			require.False(t, natsserver.SubjectsCollide(allow, call), "%s allows %s", call, allow)
+		}
+	}
+	conn, errs := intakeSeedConnection(t, server.URL(), seed, nats.CustomInboxPrefix(bus.IntakeReceiverInbox))
+	for _, operation := range []string{"CREATE", "UPDATE"} {
+		for _, copyKind := range []string{"source", "mirror", "republish"} {
+			name := "COPY_receiver_" + copyKind
+			if operation == "UPDATE" {
+				_, err := admin.AddStream(&nats.StreamConfig{Name: name, Subjects: []string{"example.copy.receiver." + copyKind}})
+				require.NoError(t, err)
+			}
+			cfg := nats.StreamConfig{Name: name}
+			switch copyKind {
+			case "source":
+				cfg.Sources = []*nats.StreamSource{{Name: bus.IntakeDeliveriesStream}}
+			case "mirror":
+				cfg.Mirror = &nats.StreamSource{Name: bus.IntakeDeliveriesStream}
+			case "republish":
+				cfg.Subjects = []string{"example.copy.receiver." + copyKind}
+				cfg.RePublish = &nats.RePublish{Source: ">", Destination: bus.IntakeDeliverySubjects + ".github.copied.attempt"}
+			}
+			intakePublishRefused(t, conn, errs, "$JS.API.STREAM."+operation+"."+name, cfg)
+			info, err := admin.StreamInfo(name)
+			if operation == "CREATE" {
+				require.ErrorIs(t, err, nats.ErrStreamNotFound)
+			} else {
+				require.NoError(t, err)
+				require.Empty(t, info.Config.Sources)
+				require.Nil(t, info.Config.Mirror)
+				require.Nil(t, info.Config.RePublish)
+			}
+		}
+	}
+	for _, route := range []delivery.Route{delivery.GitHub, delivery.Slack} {
+		filter := delivery.Filter(route)
+		for _, suffix := range []string{"CONSUMER.CREATE." + bus.IntakeDeliveriesStream, "CONSUMER.CREATE." + bus.IntakeDeliveriesStream + ".stolen", "CONSUMER.CREATE." + bus.IntakeDeliveriesStream + ".stolen." + filter, "CONSUMER.DURABLE.CREATE." + bus.IntakeDeliveriesStream + ".stolen"} {
+			intakePublishRefused(t, conn, errs, "$JS.API."+suffix, map[string]any{"stream_name": bus.IntakeDeliveriesStream, "config": nats.ConsumerConfig{DeliverSubject: conn.NewInbox(), FilterSubject: filter}})
+		}
+	}
+	for _, bucket := range []string{bus.IntakeHeldBucket, bus.CIStateBucket, bus.IntakeStateBucket, bus.WebhookRedeliveryBucket} {
+		intakePublishRefused(t, conn, errs, "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+".kept", nil)
+	}
+	info, err := admin.StreamInfo(bus.IntakeDeliveriesStream)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, info.State.Consumers, "only the two provisioned durables remain")
+}

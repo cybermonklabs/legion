@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A standalone webhook receiver verifies GitHub and Slack signatures and stores each delivery
+  durably before returning success. It bounds requests from their first byte, reserves body room
+  for Slack within one total memory budget, and keeps attempt objects after ambiguous store timeouts.
+  The receiver checks provisioned stores without creating them, exposes health and metrics separately,
+  and degrades readiness before its bounded shutdown. The session listener keeps its existing body-budget policy.
+custom:
+  Issue: pr7752

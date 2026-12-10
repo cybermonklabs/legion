@@ -1,0 +1,173 @@
+// Command intake-receiver verifies and stores webhook deliveries, separately from
+// the session listener and the private processor.
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"text/tabwriter"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/intake/receiver"
+	"github.com/sjawhar/envoy/internal/intake/stores"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/serviceboot"
+)
+
+const name = "envoy-intake-receiver"
+
+func main() {
+	// Register before settings, listeners or a NATS connection can hold boot.
+	ctx, stop := serviceboot.SignalContext(context.Background())
+	code := run(ctx, os.Args[1:], os.Environ(), os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+func run(parent context.Context, args, environ []string, stdout, stderr io.Writer) int {
+	logger := slog.New(slog.NewJSONHandler(stderr, nil))
+	// Dependencies that still use the standard log package must emit JSON too.
+	slog.SetDefault(logger)
+	var flagOutput bytes.Buffer
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
+	flags.SetOutput(&flagOutput)
+	flags.Usage = func() { usage(flags.Output()) }
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			_, _ = stdout.Write(flagOutput.Bytes())
+			return 0
+		}
+		_, _ = stderr.Write(flagOutput.Bytes())
+		return 2
+	}
+	if flags.NArg() != 0 {
+		logger.Error("receiver arguments refused", "error", "unexpected argument")
+		return 2
+	}
+	values, err := receiver.ReadSettings(environ)
+	if err != nil {
+		logger.Error("receiver settings refused", "error", err)
+		return 2
+	}
+	registry := metrics.New()
+	server := receiver.NewServer(values.Listen, values.MetricsListen, registry, logger, clock.Real())
+	if err := server.Open(); err != nil {
+		logger.Error("receiver listen failed", "error", err)
+		return 1
+	}
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	boot := make(chan error, 1)
+	go func() { boot <- open(ctx, values, server, registry, logger) }()
+	failed := false
+	select {
+	case err := <-boot:
+		if err != nil {
+			if ctx.Err() == nil {
+				logger.Error("receiver start failed", "error", err)
+				failed = true
+			}
+			cancel()
+		}
+		if err == nil {
+			select {
+			case <-ctx.Done():
+			case err := <-server.Errors():
+				logger.Error("receiver listener failed", "error", err)
+				failed = true
+				cancel()
+			}
+		}
+	case <-ctx.Done():
+	case err := <-server.Errors():
+		logger.Error("receiver listener failed", "error", err)
+		failed = true
+		cancel()
+	}
+	if err := serviceboot.Run(ctx, receiver.DrainLimit, server.Stop); err != nil {
+		logger.Error("receiver stop failed", "error", err)
+		return 1
+	}
+	if failed {
+		return 1
+	}
+	return 0
+}
+
+func open(parent context.Context, values receiver.Values, server *receiver.Server, registry *metrics.Registry, logger *slog.Logger) error {
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	// This service stores only to the NATS_URLS its operator supplied. Its closed
+	// table deliberately has no listener opt-in setting: the explicit typed reach
+	// decision is never taken from a webhook request or an unrestricted lookup.
+	conn, err := bus.Dial(name, values.NATSURLs, values.Lookup, bus.WithInboxPrefix(bus.IntakeReceiverInbox), bus.WithRemoteNATSAuthorization(true), bus.WithConnectInBackground())
+	if err != nil {
+		return err
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			conn.Close()
+		}
+	}()
+	stopClose := context.AfterFunc(ctx, conn.Close)
+	defer stopClose()
+	if err := conn.FlushWithContext(ctx); err != nil {
+		return fmt.Errorf("NATS connection: %w", err)
+	}
+	js, err := conn.JetStream(nats.MaxWait(7 * time.Second))
+	if err != nil {
+		return err
+	}
+	server.Waiting("waiting for intake stores and processor durables")
+	differences := registry.NewCounter(stores.DifferencesMetric, "Store settings that differ from the declared topology.")
+	if err := stores.Check(ctx, js, stores.Receiver, logger, differences); err != nil {
+		return err
+	}
+	store, err := receiver.NATSStore(js)
+	if err != nil {
+		return err
+	}
+	served, err := receiver.New(receiver.Config{GitHubSecret: values.GitHubSecret, SlackSecret: values.SlackSecret, Store: store, BodyBudget: values.BodyBudget, Logger: logger, Metrics: registry})
+	if err != nil {
+		return err
+	}
+	if !stopClose() {
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	server.Ready(served.Handler(), conn.IsConnected, func() error {
+		closed := conn.StatusChanged(nats.CLOSED)
+		defer conn.RemoveStatusListener(closed)
+		if conn.IsClosed() {
+			return nats.ErrConnectionClosed
+		}
+		if err := conn.Drain(); err != nil {
+			return err
+		}
+		<-closed
+		return conn.LastError()
+	})
+	keep = true
+	return nil
+}
+
+func usage(w io.Writer) {
+	fmt.Fprintf(w, "usage: %s\n\nVerify and durably store GitHub and Slack webhooks.\nThe receiver reads only these settings and refuses other programs' settings:\n\n", name)
+	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	for _, row := range receiver.Settings() {
+		fmt.Fprintf(table, "  %s\t%s (default: %s; %s)\n", row.Name, row.Description, row.Default, row.RuleText)
+	}
+	_ = table.Flush()
+}

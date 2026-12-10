@@ -1,0 +1,201 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net"
+	"net/http"
+	"os/exec"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/intake/delivery"
+	"github.com/sjawhar/envoy/internal/intake/intaketest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/stretchr/testify/require"
+)
+
+func receiverProcess(t *testing.T, url string) (*cmdtest.Process, string, string) {
+	t.Helper()
+	public, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	observations, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr, metrics := public.Addr().String(), observations.Addr().String()
+	command := exec.Command(cmdtest.Build(t, name))
+	command.Env = []string{
+		"ENVOY_GITHUB_WEBHOOK_SECRET=" + intaketest.GitHubSecret, "ENVOY_SLACK_SIGNING_SECRET=" + intaketest.SlackSecret,
+		"NATS_URLS=" + url, "ENVOY_INTAKE_LISTEN=" + addr, "ENVOY_INTAKE_METRICS_LISTEN=" + metrics,
+	}
+	require.NoError(t, public.Close())
+	require.NoError(t, observations.Close())
+	return cmdtest.Start(t, name, command), "http://" + addr, "http://" + metrics
+}
+
+func cliHealth(t *testing.T, base, path string) (int, listenerwire.Health) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, base+path, nil)
+	require.NoError(t, err)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return 0, listenerwire.Health{}
+	}
+	defer response.Body.Close()
+	var body listenerwire.Health
+	require.NoError(t, json.NewDecoder(response.Body).Decode(&body))
+	return response.StatusCode, body
+}
+
+func awaitCLIHealth(t *testing.T, process *cmdtest.Process, base, path string, status int) {
+	t.Helper()
+	testwait.Until(t, "receiver "+path+" to answer", func() (int, bool) {
+		select {
+		case <-process.Exited:
+			t.Fatalf("receiver exited early: %s", process.Output.String())
+		default:
+		}
+		code, _ := cliHealth(t, base, path)
+		return code, code == status
+	})
+}
+
+func TestBuiltReceiverCLIStoresAndStops(t *testing.T) {
+	// Not parallel: it asserts the process's five-second pre-stop and 13-second exit bounds.
+	url := testnats.URL(t)
+	conn := testnats.Connect(t, url)
+	intaketest.MakeStores(t, conn)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	advisories, err := conn.SubscribeSync("$JS.EVENT.ADVISORY.CONSUMER.CREATED.>")
+	require.NoError(t, err)
+	defer advisories.Unsubscribe()
+	require.NoError(t, conn.Flush())
+	process, public, observations := receiverProcess(t, url)
+	awaitCLIHealth(t, process, observations, "/readyz", 200)
+	github := intaketest.GitHubRequest(t, public+"/webhook/github", "push", "cli-github", []byte(`{"ref":"refs/heads/main"}`), nil)
+	require.Equal(t, 200, intaketest.Send(t, github))
+	slack := []byte(`{"type":"event_callback","event_id":"cli-slack","event":{"type":"app_mention"}}`)
+	require.Equal(t, 200, intaketest.Send(t, intaketest.SlackRequest(t, public+"/webhook/slack", slack, time.Now())))
+	for _, route := range delivery.Routes() {
+		messages := intaketest.Take(t, js, route, 1)
+		d, err := delivery.Read(testnats.Context(t), messages[0], nil)
+		require.NoError(t, err)
+		require.Equal(t, "cli-"+string(route), d.SenderID)
+	}
+	// Exercise object put and duplicate-attempt deletion while the advisory tap
+	// is live. The test's own readbacks above use only the existing durables.
+	large := bytes.Repeat([]byte("x"), 600<<10)
+	for range 2 {
+		require.Equal(t, 200, intaketest.Send(t, intaketest.GitHubRequest(t, public+"/webhook/github", "push", "cli-large", large, nil)))
+	}
+	signalled := process.Terminate(t)
+	awaitCLIHealth(t, process, observations, "/readyz", 503)
+	code, health := cliHealth(t, observations, "/readyz")
+	require.Equal(t, 503, code)
+	require.Equal(t, listenerwire.HealthDegraded, health.Status)
+	require.Contains(t, health.Error, "accepting")
+	time.Sleep(time.Until(signalled.Add(2 * time.Second)))
+	require.Equal(t, 200, intaketest.Send(t, intaketest.SlackRequest(t, public+"/webhook/slack", slack, time.Now())))
+	time.Sleep(time.Until(signalled.Add(6 * time.Second)))
+	client := &http.Client{Timeout: time.Second}
+	response, err := client.Get(public + "/webhook/github")
+	if response != nil {
+		response.Body.Close()
+	}
+	require.Error(t, err, "new connection after five seconds was accepted")
+	process.WaitExit(t, "graceful shutdown")
+	require.Zero(t, process.Cmd.ProcessState.ExitCode(), process.Output.String())
+	require.Less(t, time.Since(signalled), 13*time.Second)
+	for _, line := range strings.Split(strings.TrimSpace(process.Output.String()), "\n") {
+		var record map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &record), line)
+	}
+	require.Contains(t, process.Output.String(), "intake receiver started")
+	require.Contains(t, process.Output.String(), "intake receiver stopped")
+	require.NoError(t, conn.Flush())
+	pending, _, err := advisories.Pending()
+	require.NoError(t, err)
+	require.Zero(t, pending, "receiver created a consumer")
+}
+
+func TestBuiltReceiverSecondSignalEndsBootAndDrain(t *testing.T) {
+	// Not parallel: it asserts the second signal's one-second process exit bound.
+	for _, boot := range []bool{true, false} {
+		t.Run(map[bool]string{true: "boot", false: "drain"}[boot], func(t *testing.T) {
+			url := "nats://" + testport.Refused(t)
+			if !boot {
+				url = testnats.URL(t)
+				conn := testnats.Connect(t, url)
+				intaketest.MakeStores(t, conn)
+			}
+			process, _, observations := receiverProcess(t, url)
+			wanted := 200
+			if boot {
+				wanted = 503
+			}
+			awaitCLIHealth(t, process, observations, "/readyz", wanted)
+			process.Terminate(t)
+			awaitCLIHealth(t, process, observations, "/readyz", 503)
+			// A degraded answer is emitted after SignalContext restored the default
+			// disposition, so the second signal cannot be swallowed by registration.
+			testwait.Until(t, "receiver to degrade", func() (string, bool) {
+				_, body := cliHealth(t, observations, "/readyz")
+				return body.Status, body.Status == listenerwire.HealthDegraded
+			})
+			second := time.Now()
+			require.NoError(t, process.Cmd.Process.Signal(syscall.SIGTERM))
+			process.WaitExit(t, "second signal")
+			require.NotZero(t, process.Cmd.ProcessState.ExitCode())
+			require.Less(t, time.Since(second), time.Second)
+		})
+	}
+}
+
+func TestTheBuiltReceiverRefusesAbsentStoresAndDurables(t *testing.T) {
+	t.Parallel()
+	for _, absent := range []string{bus.IntakeDeliveriesStream, "OBJ_" + bus.IntakeBodiesBucket, bus.IntakeGitHubDurable, bus.IntakeSlackDurable} {
+		t.Run(absent, func(t *testing.T) {
+			url := testnats.URL(t)
+			conn := testnats.Connect(t, url)
+			intaketest.MakeStores(t, conn)
+			js, err := conn.JetStream(testnats.MaxWait(t))
+			require.NoError(t, err)
+			if strings.HasPrefix(absent, "envoy-intake-") {
+				require.NoError(t, js.DeleteConsumer(bus.IntakeDeliveriesStream, absent))
+			} else {
+				require.NoError(t, js.DeleteStream(absent))
+			}
+			process, _, _ := receiverProcess(t, url)
+			process.WaitExit(t, "missing store refusal")
+			require.Equal(t, 1, process.Cmd.ProcessState.ExitCode(), process.Output.String())
+			require.Contains(t, process.Output.String(), strings.TrimPrefix(absent, "OBJ_"))
+			if strings.HasPrefix(absent, "envoy-intake-") {
+				_, err = js.ConsumerInfo(bus.IntakeDeliveriesStream, absent)
+				require.ErrorIs(t, err, nats.ErrConsumerNotFound)
+			} else {
+				_, err = js.StreamInfo(absent)
+				require.ErrorIs(t, err, nats.ErrStreamNotFound)
+			}
+		})
+	}
+}
+
+func TestBuiltReceiverHelpNamesOnlyItsSettings(t *testing.T) {
+	t.Parallel()
+	command := exec.Command(cmdtest.Build(t, name), "--help")
+	command.Env = []string{}
+	var out, errors bytes.Buffer
+	command.Stdout, command.Stderr = &out, &errors
+	require.NoError(t, command.Run())
+	require.Equal(t, 1, strings.Count(out.String(), "usage: "+name))
+	require.Empty(t, errors.String(), "--help writes usage once, to stdout only")
+	require.NotContains(t, out.String(), "ENVOY_VERDICT_APP_ID")
+}

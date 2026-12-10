@@ -4989,6 +4989,23 @@ so a hub's static user and an admitted connection of the same kind hold the same
 lists included. Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as
 `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
+`IntakeReceiverPermissions()` wraps the receiver's grant for static users; production admits the
+program through the auth callout as `intake-receiver`.
+It uses the names in `internal/bus/intake.go`, checks its stores and both provisioned durables at
+start, and subscribes only its own reply prefix (`bus.IntakeReceiverInbox`).
+It creates or updates no stream or bucket, and creates no consumer.
+
+The receiver publishes deliveries, object chunks and object metadata.
+Object puts and deletes need the body stream's message get and purge.
+NATS scopes both to the whole stream, not to one object or to metadata subjects.
+So the receiver's credential can read any message of `OBJ_envoy_intake_bodies`, every body's
+chunks included, and purge any body's chunks.
+The receiver's code restricts both calls to its own attempt's object; the grant cannot enforce
+that.
+The receiver holds no KV call, notification publish, pending-stream call or consumer create.
+Its static permission golden is `core/testdata/intake-receiver-permissions.golden.json`.
+The receiver holds no `STREAM.INFO.ENVOY_NOTIFICATIONS` read.
+
 `ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below
 but the session consumers' and the task bucket's is the base `HostPermissions` and
 `DispatchPermissions` are built from.

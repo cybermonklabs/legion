@@ -1,0 +1,52 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "intake-receiver_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/intake-receiver",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/intake/receiver",
+        "//packages/envoy/internal/intake/stores",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/serviceboot",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_binary(
+    name = "intake-receiver",
+    embed = [":intake-receiver_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "intake-receiver_test",
+    srcs = [
+        "cli_test.go",
+        "drain_test.go",
+        "settings_test.go",
+    ],
+    data = ["//packages/envoy:tree"],  # keep
+    embed = [":intake-receiver_lib"],
+    # These tests build the actual command with the host Go tool in the checkout.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/intaketest",
+        "//packages/envoy/internal/intake/receiver",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//require",
+    ],
+)

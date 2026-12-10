@@ -22,12 +22,11 @@ func publishes(r core.Rules, subject string) bool {
 	return matches(r.Allow) && !matches(r.Deny)
 }
 
-// Check l5 of dispatch://INFRA-3589: only Dispatch's NATS user may publish directly on Dispatch's
-// lane, and only the user of the listener that receives GitHub's webhook may publish directly on
-// GitHub's lane. The Legion daemon trusts an event on either lane as its source's. The grants are
-// natsgrant's: this test reads them through core's wrapper, as a hub renders them, and
-// natsgrant's own TestOnlyDispatchMayPublishItsLane holds the same rows over natsgrant. A session
-// on a shared host user can still have a message stored under either lane, by a stream update that
+// Only Dispatch's user publishes Dispatch's lane. GitHub's webhook listener publishes GitHub's
+// lane, and intake's receiver publishes neither.
+// These are natsgrant's grants through core's wrappers, as a hub renders them; natsgrant's own
+// TestOnlyDispatchMayPublishItsLane holds the same cases.
+// A session on a shared host user can still have a message stored under either lane, by a stream update that
 // adds a subject transform, until the host's sessions connect through the auth service
 // (dispatch://INFRA-840); this test checks the deny alone. Every other set built on the listener
 // grant still publishes the rest of notifications.>, a role lane among them. Dispatch's user may
@@ -76,6 +75,8 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		{"ListenerPermissions may publish the kept lane", core.ListenerPermissions, kept, true},
 		{"ListenerHostPermissions may publish the resume lane", core.ListenerHostPermissions, resume, true},
 		{"ListenerHostPermissions may publish the kept lane", core.ListenerHostPermissions, kept, true},
+		{"IntakeReceiverPermissions may not publish Dispatch's lane", func(string) core.Permissions { return core.IntakeReceiverPermissions() }, dispatch, false},
+		{"IntakeReceiverPermissions may not publish GitHub's lane", func(string) core.Permissions { return core.IntakeReceiverPermissions() }, github, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

@@ -420,6 +420,7 @@ func permissionSets(t *testing.T) map[string]core.Permissions {
 		"daemon":                core.DaemonPermissions(),
 		"dispatch":              core.DispatchPermissions("example-host-a"),
 		"edge":                  edgePermissions(t, "example-host-a", "OTHER", "PRIV"),
+		"intake receiver":       core.IntakeReceiverPermissions(),
 	}
 }
 

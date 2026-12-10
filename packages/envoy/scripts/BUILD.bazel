@@ -447,6 +447,7 @@ filegroup(
     srcs = glob(["fixtures/github/*"]),
     visibility = [
         "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/intake/intaketest:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
     ],
 )
