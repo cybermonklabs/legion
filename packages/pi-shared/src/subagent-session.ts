@@ -1,10 +1,29 @@
 import fs from "node:fs";
 import path from "node:path";
 import { messageFor } from "@legion/envoy-client/errors";
-import * as host from "@oh-my-pi/pi-coding-agent";
+import type { AgentRef } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { logger } from "@oh-my-pi/pi-utils";
 import { envoyPluginInterface } from "./interface";
 import type { CommandContext, SessionContext } from "./pi-types";
+
+// The host's agent registry, imported from the module that defines it rather than the package's
+// index, which re-exports most of the package and would load all of it into the process. The
+// import is awaited here, so it has settled before any code of this module or of its importers
+// runs. It is a dynamic import because a static one would fail the whole plugin's load on a host
+// without the module, and such a host answers undefined; the specifier stays a string literal,
+// the one form Oh My Pi's loader resolves.
+const agentRegistry = await import("@oh-my-pi/pi-coding-agent/registry/agent-registry").then(
+  (module) => module.AgentRegistry,
+  () => undefined
+);
+
+/**
+ * The host's process-wide roster of agent sessions (`AgentRegistry.global().list()`), read afresh
+ * at each call. Undefined on a host without the registry module or its export.
+ */
+export function hostAgentRoster(): readonly AgentRef[] | undefined {
+  return agentRegistry?.global().list();
+}
 
 /**
  * What these checks read: the live session manager, which a `SessionContext` and the
@@ -104,24 +123,20 @@ function transcriptSaysSubagent(context: SessionIdentityContext): boolean {
  * process — an ACP host runs several top-level sessions in one process, each `"main"` — so it
  * covers a subagent whose parent runs `--no-session` (its transcript lands in a temporary
  * `omp-task-*` directory with no parent beside it) and a subagent under
- * `OMP_SESSION_STORAGE=sql`. `undefined` is no opinion: a host build that does not export the
- * registry, or a session the global roster does not list (the host's SDK lets an embedder give
- * a session a registry of its own).
+ * `OMP_SESSION_STORAGE=sql`. `undefined` is no opinion: a host without the registry
+ * (`hostAgentRoster`), or a session the global roster does not list (the host's SDK lets an
+ * embedder give a session a registry of its own).
  */
 function registeredSubagent(context: SessionIdentityContext): boolean | undefined {
-  // The namespace member is undefined on a host build without the export; a named import
-  // would make that a load failure for the whole extension.
-  const registry = host.AgentRegistry?.global();
-  if (registry === undefined) return undefined;
+  const roster = hostAgentRoster();
+  if (roster === undefined) return undefined;
   const sessionID = context.sessionManager.getSessionId();
   const sessionFile = context.sessionManager.getSessionFile();
-  const own = registry
-    .list()
-    .filter((ref) =>
-      ref.session === null
-        ? sessionFile !== undefined && ref.sessionFile === sessionFile
-        : ref.session.sessionManager.getSessionId() === sessionID
-    );
+  const own = roster.filter((ref) =>
+    ref.session === null
+      ? sessionFile !== undefined && ref.sessionFile === sessionFile
+      : ref.session.sessionManager.getSessionId() === sessionID
+  );
   if (own.length === 0) return undefined;
   return own.some((ref) => ref.kind !== "main");
 }

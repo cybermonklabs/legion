@@ -113,8 +113,8 @@ export interface CapabilityHost {
     readonly configs: Readonly<Record<string, unknown>>;
     readonly sources: Readonly<Record<string, { readonly path: string }>>;
   }>;
-  /** `discoverMCPServers(cwd)`: a manager connecting to every configured server, and the errors
-   * the connections raised. */
+  /** `discoverAndLoadMCPTools(cwd)`, the call the package index's `discoverMCPServers(cwd)` makes:
+   * a manager connecting to every configured server, and the errors the connections raised. */
   readonly discoverMCPServers: (
     cwd: string
   ) => Promise<{ readonly manager: MCPServerManager; readonly errors: readonly unknown[] }>;
@@ -1103,18 +1103,21 @@ async function runCommand(
 /**
  * The production host: Oh My Pi's own modules, and the pane's `dispatch` and `gh`.
  *
- * Every `@oh-my-pi/pi-coding-agent` import below is a lazy, string-literal `import()`, and must
- * stay one: the package and its subpaths exist only inside Oh My Pi's bundle, whose loader
- * resolves a bare specifier of it only when written as a string literal (a variable specifier
- * fails with "Cannot find package"), and a top-level import of a subpath would fail `bun test`
- * and every non-Legion session this entry loads in, which never measure. Loaded here, the
- * modules are reached only inside a Legion session, at measurement time.
+ * Each function is imported from the module that defines it, never from the package's index
+ * (`@oh-my-pi/pi-coding-agent`), which re-exports most of the package and would load all of it
+ * into the process. Every import below is a lazy, string-literal `import()`, and must stay one:
+ * the modules exist only inside Oh My Pi's bundle, whose loader resolves a bare specifier of them
+ * only when written as a string literal (a variable specifier fails with "Cannot find package"),
+ * and a top-level import of one would fail `bun test` and every non-Legion session this entry
+ * loads in, which never measure. Loaded here, the modules are reached only inside a Legion
+ * session, at measurement time.
  */
 export function ompCapabilityHost(): CapabilityHost {
   const hostSettings = async () =>
     (await import("@oh-my-pi/pi-coding-agent/config/settings")).settings;
   return {
-    discoverAgents: async (cwd) => (await import("@oh-my-pi/pi-coding-agent")).discoverAgents(cwd),
+    discoverAgents: async (cwd) =>
+      (await import("@oh-my-pi/pi-coding-agent/task/discovery")).discoverAgents(cwd),
     disabledAgents: async () => {
       const [{ cfgTaskDisabledAgents }, settings] = await Promise.all([
         import("@oh-my-pi/pi-coding-agent/task/settings"),
@@ -1123,11 +1126,11 @@ export function ompCapabilityHost(): CapabilityHost {
       return cfgTaskDisabledAgents.get(settings);
     },
     runSearchQuery: async (args, options) =>
-      (await import("@oh-my-pi/pi-coding-agent")).runSearchQuery(args, options),
+      (await import("@oh-my-pi/pi-coding-agent/web/search/index")).runSearchQuery(args, options),
     loadMCPConfigs: async (cwd) =>
       (await import("@oh-my-pi/pi-coding-agent/mcp/config")).loadAllMCPConfigs(cwd),
     discoverMCPServers: async (cwd) =>
-      (await import("@oh-my-pi/pi-coding-agent")).discoverMCPServers(cwd),
+      (await import("@oh-my-pi/pi-coding-agent/mcp/loader")).discoverAndLoadMCPTools(cwd),
     discoverExtensionPaths: async (cwd) => {
       const [{ discoverExtensionPaths }, { cfgDisabledExtensions }, settings] = await Promise.all([
         import("@oh-my-pi/pi-coding-agent/extensibility/extensions/loader"),
@@ -1145,7 +1148,7 @@ export function ompCapabilityHost(): CapabilityHost {
     },
     loadSkills: async (cwd) => {
       const [{ loadSkills }, { cfgDisabledExtensions, cfgSkills }, settings] = await Promise.all([
-        import("@oh-my-pi/pi-coding-agent"),
+        import("@oh-my-pi/pi-coding-agent/extensibility/skills"),
         import("@oh-my-pi/pi-coding-agent/extensibility/settings"),
         hostSettings(),
       ]);

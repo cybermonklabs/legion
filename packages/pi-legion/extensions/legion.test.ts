@@ -208,10 +208,9 @@ const natsStandInConnect = async (options: ConnectionOptions = {}): Promise<Nats
   } as unknown as NatsConnection;
 };
 
-mock.module("@oh-my-pi/pi-coding-agent", () => ({
-  copyToClipboard: async () => undefined,
-  ...hostAgentRegistryMock,
-}));
+// The host's agent registry, which `@legion/pi-shared/subagent-session` imports once, as it
+// loads: stood in before either entry loads (`@legion/pi-shared/test/host-registry`).
+mock.module("@oh-my-pi/pi-coding-agent/registry/agent-registry", () => hostAgentRegistryMock);
 
 // These host modules are unavailable in Bun tests. Use one synthetic refusal so other replies
 // in this file still take their own paths.

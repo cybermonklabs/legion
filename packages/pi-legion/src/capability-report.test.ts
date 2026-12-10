@@ -5,6 +5,7 @@ import {
   describe,
   expect,
   jest,
+  mock,
   setSystemTime,
   test,
 } from "bun:test";
@@ -33,7 +34,9 @@ import {
   LIVE_CAPABILITIES,
   type LiveCapability,
   MAX_DETAIL_BYTES,
+  type MCPServerManager,
   measureCapabilities,
+  ompCapabilityHost,
   type RunOptions,
   WEB_SEARCH_PROBE_QUERY,
 } from "./capability-report";
@@ -1166,6 +1169,72 @@ describe("github", () => {
     };
     const rows = await measure(fakeHost({ run: wrapper }), { cwd: repo });
     expect(rows.github).toEqual({ ok: true, detail: "gh viewer login: legion-implementer[bot]" });
+  });
+});
+
+// The production host (`ompCapabilityHost`) calls each of these Oh My Pi functions from the module
+// that defines it, never from the package's index, which re-exports most of the package. The
+// modules exist only inside the binary, so the row stands in for each defining module, and a
+// member that imported the index, which nothing here stands in for, would reject. Bun cannot take
+// a module mock off again, so the stand-ins go in from the row's body, which a run that selects no
+// row of this describe never reaches; no other suite of this package calls the production host,
+// since every pane its suites start measures through a fake one.
+describe("the production host", () => {
+  test("calls the agents, search, MCP server and skills functions from the modules that define them", async () => {
+    const calls: unknown[] = [];
+    const settings = { layer: "merged" };
+    const manager: MCPServerManager = {
+      waitForPendingConnections: async () => undefined,
+      getConnectionStatus: () => "connected",
+      disconnectAll: async () => undefined,
+    };
+    const search = { content: [{ type: "text", text: "[1] Jujutsu—a version control system" }] };
+    const skills = { skills: [{ filePath: "/skills/dispatch/SKILL.md" }] };
+    mock.module("@oh-my-pi/pi-coding-agent/config/settings", () => ({ settings }));
+    mock.module("@oh-my-pi/pi-coding-agent/extensibility/settings", () => ({
+      cfgDisabledExtensions: { get: (from: unknown) => (from === settings ? ["off"] : []) },
+      cfgSkills: {
+        get: (from: unknown) => (from === settings ? { enableSkillCommands: true } : {}),
+      },
+    }));
+    mock.module("@oh-my-pi/pi-coding-agent/task/discovery", () => ({
+      discoverAgents: async (cwd: string) => {
+        calls.push({ discoverAgents: cwd });
+        return { agents: [{ name: "scout" }] };
+      },
+    }));
+    mock.module("@oh-my-pi/pi-coding-agent/web/search/index", () => ({
+      runSearchQuery: async (args: unknown, options: unknown) => {
+        calls.push({ runSearchQuery: [args, options] });
+        return search;
+      },
+    }));
+    mock.module("@oh-my-pi/pi-coding-agent/mcp/loader", () => ({
+      discoverAndLoadMCPTools: async (cwd: string) => {
+        calls.push({ discoverAndLoadMCPTools: cwd });
+        return { manager, errors: [] };
+      },
+    }));
+    mock.module("@oh-my-pi/pi-coding-agent/extensibility/skills", () => ({
+      loadSkills: async (options: unknown) => {
+        calls.push({ loadSkills: options });
+        return skills;
+      },
+    }));
+    const host = ompCapabilityHost();
+    const query = { query: WEB_SEARCH_PROBE_QUERY, limit: 1 };
+    const options = { sessionId: "ses_capability", signal: new AbortController().signal };
+
+    expect(await host.discoverAgents(workspace)).toEqual({ agents: [{ name: "scout" }] });
+    expect(await host.runSearchQuery(query, options)).toBe(search);
+    expect(await host.discoverMCPServers(workspace)).toEqual({ manager, errors: [] });
+    expect(await host.loadSkills(workspace)).toBe(skills);
+    expect(calls).toEqual([
+      { discoverAgents: workspace },
+      { runSearchQuery: [query, options] },
+      { discoverAndLoadMCPTools: workspace },
+      { loadSkills: { enableSkillCommands: true, cwd: workspace, disabledExtensions: ["off"] } },
+    ]);
   });
 });
 

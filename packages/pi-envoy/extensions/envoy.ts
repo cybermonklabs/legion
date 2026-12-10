@@ -246,13 +246,14 @@ import {
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
 import { dispatchCommandHead } from "@legion/pi-shared/shell-command";
 import {
+  hostAgentRoster,
   type SessionIdentityContext,
   subagentSessionCheck,
 } from "@legion/pi-shared/subagent-session";
 import { publishTaskSignal } from "@legion/pi-shared/task-values";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
-import * as host from "@oh-my-pi/pi-coding-agent";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
+import type { AgentRef } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { logger as hostLogger, postmortem, procmgr, VERSION } from "@oh-my-pi/pi-utils";
 import { encode } from "@toon-format/toon";
 import { connect, Events, StringCodec } from "nats";
@@ -357,17 +358,16 @@ void import("@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-
 );
 
 /** The host's live `AgentSession`, as far as this extension reads it. */
-type LiveAgentSession = NonNullable<host.AgentRef["session"]>;
+type LiveAgentSession = NonNullable<AgentRef["session"]>;
 
 // The live `AgentSession` under `session`, its live id, found in the host's roster
-// (`AgentRegistry`) at every call, since the host keeps one `AgentSession` across `/new`, `/resume`
-// and a fork and changes its id. Undefined on a host without the registry export, or listing no
+// (`hostAgentRoster`) at every call, since the host keeps one `AgentSession` across `/new`, `/resume`
+// and a fork and changes its id. Undefined on a host without the registry module, or listing no
 // live session under that id.
 function liveAgentSession(session: string): LiveAgentSession | undefined {
   return (
-    host.AgentRegistry?.global()
-      .list()
-      .find((ref) => ref.session?.sessionManager.getSessionId() === session)?.session ?? undefined
+    hostAgentRoster()?.find((ref) => ref.session?.sessionManager.getSessionId() === session)
+      ?.session ?? undefined
   );
 }
 
