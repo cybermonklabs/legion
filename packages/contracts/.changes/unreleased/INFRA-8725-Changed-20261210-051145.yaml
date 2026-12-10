@@ -1,8 +1,9 @@
 kind: Changed
 body: |-
-  The package declares `"sideEffects": false`: no module acts when it loads, so a bundle leaves
-  out each module whose exports it does not read, and a name taken from the barrel no longer
-  brings every module the barrel re-exports.
+  The package declares which of its modules act when they load (`sideEffects`): only the test
+  preload `held-secrets-test-preload.ts` and the export checker `export-surface.ts`. A bundle
+  leaves out each other module whose exports it does not read, and a name taken from the barrel
+  no longer brings every module the barrel re-exports.
 time: 2026-12-10T05:11:45Z
 custom:
     Issue: INFRA-8725

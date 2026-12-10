@@ -27,7 +27,6 @@ import {
   slackMentionTopic,
 } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
-import { watchLazySchemaUses } from "@legion/contracts/lazy-schema";
 import {
   LegionCapabilityReport,
   type LegionCapabilityReportBody,
@@ -93,7 +92,7 @@ import { logger } from "@oh-my-pi/pi-utils";
 import type { ConnectionOptions, NatsConnection } from "nats";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
-import { builtByImporting } from "../../pi-envoy/test/lazy-schema-checks";
+import { builtByImporting, usedBy } from "../../pi-envoy/test/lazy-schema-checks";
 import pkg from "../package.json";
 import {
   type CapabilityHost,
@@ -10295,9 +10294,7 @@ describe("the lazy schemas a Legion pane's start uses", () => {
       defaultBranch: "main",
       workers: {},
     };
-    const stop = watchLazySchemaUses();
-    let used: readonly string[] = [];
-    try {
+    const { used } = await usedBy(async () => {
       const pane = await claimPane({
         role,
         issue,
@@ -10339,11 +10336,7 @@ describe("the lazy schemas a Legion pane's start uses", () => {
       await until("the claim's capability report", reported);
 
       const prompt = { role: "user", content: [{ type: "text", text: `Work ${issue}.` }] };
-      const reply = {
-        role: "assistant",
-        content: [{ type: "text", text: "Worked." }],
-        stopReason: "stop",
-      };
+      const reply = saying("Worked.");
       await hook(pane.handlers, "input")({ text: `Work ${issue}.`, source: "rpc" }, pane.context);
       await hook(pane.handlers, "before_agent_start")({ prompt: `Work ${issue}.` }, pane.context);
       await hook(pane.handlers, "agent_start")({}, pane.context);
@@ -10384,9 +10377,7 @@ describe("the lazy schemas a Legion pane's start uses", () => {
       expect(paths).toContain(
         role === "architect" ? `/legion/v1/issues/${issue}/record` : "/legion/v1/claims/owed"
       );
-    } finally {
-      used = stop();
-    }
+    });
     return used;
   };
 

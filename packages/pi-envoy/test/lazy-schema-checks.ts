@@ -1,7 +1,8 @@
-// The two checks that a plugin's start uses no lazy schema (`@legion/contracts/lazy-schema`):
-// `extensions/lazy-schemas-at-start.test.ts` runs both, and pi-legion's `extensions/legion.test.ts`
-// runs the import check. They live apart from `lazy-schemas-at-import.ts`, the script whose process
-// the import check measures: a module that script imports loads in that process beside the entry.
+// The two checks that a plugin's start uses no lazy schema (`@legion/contracts/lazy-schema`), the
+// import check (`builtByImporting`) and the start check (`usedBy`): both
+// `extensions/lazy-schemas-at-start.test.ts` and pi-legion's `extensions/legion.test.ts` run them.
+// They live apart from `lazy-schemas-at-import.ts`, the script whose process the import check
+// measures: a module that script imports loads in that process beside the entry.
 import { basename, dirname } from "node:path";
 import { watchLazySchemaUses } from "@legion/contracts/lazy-schema";
 import { REPORT_MARKER } from "./lazy-schemas-at-import";
