@@ -1298,9 +1298,12 @@ func (r *SessionRegistry) RewriteUnchanged(ctx context.Context, sessionID string
 	if decodeErr != nil {
 		return 0, RewriteEntryGone, nil
 	}
-	written, answered, err := r.updateEntry(ctx, kv, epoch, sessionID, entry, value, read.Revision, sent)
+	written, answered, err := r.updateEntry(ctx, kv, epoch, sessionID, entry, value, read.Revision, nil)
 	switch {
 	case err == nil:
+		if sent != nil {
+			sent.Inc()
+		}
 		return written, RewriteLanded, nil
 	case answered && bus.IsCASConflict(err):
 		return 0, RewriteRefused, nil
