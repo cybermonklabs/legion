@@ -44,7 +44,7 @@ const mergeBotStagingBranches = "automation/merge-bot/"
 // merge-group runs: a run created late in the day ends after midnight, and the outcomes of the
 // heads it ends are recorded then, as are queue reads of its merge group. Six hours is GitHub's
 // limit on one job of a hosted runner and three times the longest merge-group run of
-// cybermonklabs/legion on 2026-12-06 (118 minutes, created to last update).
+// cybermonklabs/legion (118 minutes, created to last update).
 const mergeBotShadowTail = 6 * time.Hour
 
 // The kinds of a mergeBotShadowFailureV2: each reason a day fails as the bot's print-only day.
