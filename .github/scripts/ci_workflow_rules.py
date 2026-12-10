@@ -213,9 +213,9 @@ def prints_only(words: list) -> bool:
     return words[0] == "echo" or (words[0] == "printf" and not (len(words) > 1 and words[1].startswith("-v")))
 
 
-def executed_commands(text: str, *patterns: re.Pattern) -> list:
-    """Each command a run: script executes whose words match every one of `patterns`, as (its words,
-    the first and the last line it spans, counted from 0). The script is read whole by
+def executed_commands(text: str, pattern: re.Pattern) -> list:
+    """Each command a run: script executes whose words match `pattern`, as the first and the last
+    line it spans, counted from 0. The script is read whole by
     shell_commands.commands_of, so a quote, a continuation, a substitution and a here-document carry
     from one line to the next, and each command, one a substitution, a separator or an
     interpreter's -c or eval starts among them, is read for itself. A command that only prints
@@ -228,9 +228,9 @@ def executed_commands(text: str, *patterns: re.Pattern) -> list:
         if command.role != "command":
             continue
         joined = " ".join(command.words)
-        if not prints_only(command.words) and all(pattern.search(joined) for pattern in patterns):
+        if not prints_only(command.words) and pattern.search(joined):
             start, end = command.span
-            found.append((command.words, text.count("\n", 0, start), text.count("\n", 0, max(start, end - 1))))
+            found.append((text.count("\n", 0, start), text.count("\n", 0, max(start, end - 1))))
     return found
 
 
@@ -240,14 +240,14 @@ def source_lines(lines: list, first: int, last: int) -> str:
     return "\n".join(line.strip(" \t") for line in lines[first:last + 1])
 
 
-def executed_lines(text: str, *patterns: re.Pattern) -> list:
-    """The source of each command of executed_commands(text, *patterns), in the script's order: the
+def executed_lines(text: str, pattern: re.Pattern) -> list:
+    """The source of each command of executed_commands(text, pattern), in the script's order: the
     whole lines it spans (source_lines), one text for commands whose lines overlap, so a line that
     holds two of them is named once. A line a comment would start, inside a quote, is kept: the
     command after the quote's close is on it. Raises shell_commands.Unclassified as
     executed_commands does."""
     merged: list = []
-    for first, last in sorted((first, last) for _, first, last in executed_commands(text, *patterns)):
+    for first, last in sorted(executed_commands(text, pattern)):
         if merged and first <= merged[-1][1]:
             merged[-1][1] = max(merged[-1][1], last)
         else:

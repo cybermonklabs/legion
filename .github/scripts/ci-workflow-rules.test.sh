@@ -366,9 +366,6 @@ ciok_name="\${{ github.event_name == 'workflow_dispatch' && needs.changes.output
 prtitle_name="\${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}"
 reconcile_if="\${{ always() && !(github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}"
 ref_run='if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"'
-# has <text> <string>: true/false for check, a fixed-string match: these strings hold [ and $,
-# which contains would read as a regex.
-has() { grep -Fq -- "$2" <<<"$1" && echo true || echo false; }
 
 echo "case: a job named for a required check renamed away from the check"
 root=$(fixture pr-title-renamed)

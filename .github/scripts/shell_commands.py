@@ -33,7 +33,6 @@ Unclassified is a ValueError with a closed kind, and no partial command list esc
   backticks, extended case patterns, ANSI-C control or unrepresentable escapes, env's split
   strings, a wrapper or shell option outside the closed inventories, one with a runtime value
   or a missing operand, and the `=` spellings of --rcfile and --init-file, which Bash refuses.
-Physical-text policy readers are separate.
 """
 
 from __future__ import annotations
@@ -49,6 +48,8 @@ ELIDED = "\ue000"
 ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(\[[^]]*\])?(\+?)=")
 # A selector identifies its tracked variable, not an index value to resolve or evaluate.
 PARAMETER = re.compile(r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)(?:\[[^]]*\])?\})$")
+# An unbraced parameter: `$name`, or a positional or special parameter of one character.
+UNBRACED_PARAMETER = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!_-])")
 SKIP_WORDS = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}"}
 INTERPRETERS = {"bash", "sh", "dash", "zsh", "source", "."}
 WRAPPERS = {"env", "exec", "command", "nohup", "sudo", "time", "timeout", "nice"}
@@ -141,12 +142,11 @@ class Binding:
         for word in words:
             path = any(piece.kind == "literal" and "/" in piece.text for piece in word.pieces)
             for piece in word.pieces:
-                if piece.kind == "parameter" and (match := PARAMETER.fullmatch(piece.text)):
-                    bound = bindings.get(match[1] or match[2])
-                    # A visible path stays opaque: its runtime components are filename data.
-                    # Known multiword values still refuse, even beside a path component.
-                    if bound and (not path or bound.multiword):
-                        aliases.append(bound)
+                bound = binding_of(piece, bindings)
+                # A visible path stays opaque: its runtime components are filename data.
+                # Known multiword values still refuse, even beside a path component.
+                if bound and (not path or bound.multiword):
+                    aliases.append(bound)
         # Keep the binding at assignment time, not a later reassignment of its source variable.
         return cls(words, vector, tuple(aliases))
 
@@ -160,6 +160,13 @@ class Binding:
         return (self.multiword or any(piece.kind in ("command", "process", "actions")
                                      for word in self.words for piece in word.pieces) or
                 any(alias.dynamic for alias in self.aliases))
+
+
+def binding_of(piece: Piece, bindings: dict[str, Binding]) -> Binding | None:
+    """The binding of the variable a plain parameter piece names; None for any other piece."""
+    if piece.kind == "parameter" and (match := PARAMETER.fullmatch(piece.text)):
+        return bindings.get(match[1] or match[2])
+    return None
 
 
 @dataclass
@@ -295,13 +302,17 @@ class Scanner:
     def substitution(self, context: Context, opening: str) -> None:
         start = self.at
         self.at += len(opening)
-        # Child assignments are scoped. File effects persist in the shared generated set.
-        bindings = self.bindings
-        self.bindings = dict(bindings)
-        self.read(Context("command", "`" if opening == "`" else ")"))
-        self.bindings = bindings
+        self.read_scoped("`" if opening == "`" else ")")
         kind = "process" if opening in ("<(", ">(") else "command"
         context.pending.add("$", start, self.at, kind)
+
+    def read_scoped(self, close: str) -> None:
+        """Read a child command context up to close. Child assignments are scoped. File effects
+        persist in the shared generated set."""
+        bindings = self.bindings
+        self.bindings = dict(bindings)
+        self.read(Context("command", close))
+        self.bindings = bindings
 
     def ansi_quote(self, context: Context) -> None:
         pending = context.pending
@@ -426,7 +437,7 @@ class Scanner:
                 pending.add(self.text[at:self.at], at, self.at, "parameter")
                 continue
             if char == "$" and context.quote != BODY:
-                match = re.match(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!_-])", self.text[at:])
+                match = UNBRACED_PARAMETER.match(self.text, at)
                 if match:
                     self.at += len(match[0])
                     pending.add(match[0], at, self.at, "parameter")
@@ -525,10 +536,7 @@ class Scanner:
             if char == "(":
                 self.end_command(context)
                 self.at += 1
-                bindings = self.bindings
-                self.bindings = dict(bindings)
-                self.read(Context("command", ")"))
-                self.bindings = bindings
+                self.read_scoped(")")
                 continue
             if char == ")" and context.close == ")":
                 self.close_context(context)
@@ -595,9 +603,7 @@ def file_key(word: Word, bindings: dict[str, Binding]) -> str:
     """Same-run identity, resolving only known literal scalar path pieces. Never open a file."""
     parts = []
     for piece in word.pieces:
-        binding = None
-        if piece.kind == "parameter" and (match := PARAMETER.fullmatch(piece.text)):
-            binding = bindings.get(match[1] or match[2])
+        binding = binding_of(piece, bindings)
         if binding and not binding.vector and len(binding.words) == 1 and binding.words[0].literal:
             parts.append(binding.words[0].text)
         else:
@@ -681,10 +687,9 @@ def dynamic_command(word: Word, bindings: dict[str, Binding]) -> bool:
     if any(piece.kind in ("command", "process", "actions") for piece in word.pieces):
         return True
     for piece in word.pieces:
-        if piece.kind == "parameter" and (match := PARAMETER.fullmatch(piece.text)):
-            binding = bindings.get(match[1] or match[2])
-            if binding and binding.dynamic:
-                return True
+        binding = binding_of(piece, bindings)
+        if binding and binding.dynamic:
+            return True
     return False
 
 

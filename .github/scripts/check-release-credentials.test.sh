@@ -2053,7 +2053,10 @@ rows = [
     refusal("env-split", "env -S 'bash -c true'", "unsupported"),
     refusal("extended-case", "case x in @(x|y)) bun install ;; esac", "unsupported"),
 ]
-# Credential policy keeps its restricted permission forms through the repaired transitions.
+# Each script below reads with no refusal, runs bun as dependency code, and leaves the push after it
+# its key permission: a case closed at the end of the run or of a script handed to bash -c, sh -c
+# or eval, a case after then, else or do, in a group, in a quoted substitution or before a
+# redirection, and a `-c` script after `--` or after options.
 # These scripts are classified as data, never executed by this fixture.
 for name, script in (
     ("EOF case keeps its final esac", "case x in x) bun install ;; esac"),
@@ -2228,8 +2231,11 @@ rows += [
     dependency("hash forms that are no comment", 'echo "${#a[@]}" $# ${x#p} $((16#ff)) a#b \\#c "#d"; bun install'),
     dependency("bracket hash pattern", "case '#' in [#]) bun install ;; esac"),
 ]
-# Credential policy keeps its restricted permission forms: the repaired grammar keeps a direct or
-# transparent push allowed, and no newly recognized wrapper, privilege or rc option gains it.
+# The deploy key's restricted permission forms: a push in a case arm, in a quoted substitution,
+# behind `bash -c` with `--` or an option, run as the script of `bash` or `bash -e`, or after an
+# indexed write of data keeps its key permission; a push behind `command` or `sudo`, through xargs,
+# from a stored command or a generated script, after a stored command in an array, or with an rc or
+# init-file option gets none.
 rows += [
     holds_push("credential policy keeps its restricted permission forms: EOF push", "case x in x) " + PUSH + " ;; esac", True),
     holds_push("then push", "if true; then case x in x) " + PUSH + " ;; esac; fi", True),
@@ -2424,7 +2430,6 @@ if [ "$rows_status" -ne 0 ]; then printf '%s\n' "$rows_out"; fi
 add_key_step() {
   add_publish_step "$1" "      - name: $2"$'\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG: ${{ steps.handed.outputs.tag }}\n        run: |\n'"$3"
 }
-fixed() { grep -Fq -- "$2" <<<"$1" && echo true || echo false; }
 while IFS= read -r -d '' name && IFS= read -r -d '' script && IFS= read -r -d '' push &&
   IFS= read -r -d '' dependency && IFS= read -r -d '' deploy && IFS= read -r -d '' checkout; do
   root=$(fixture "context-$name")
@@ -2441,15 +2446,15 @@ while IFS= read -r -d '' name && IFS= read -r -d '' script && IFS= read -r -d ''
   check "$name: credential verdict" "$(is "$status" "$expected")"
   case $dependency in
     none)
-      check "$name: no dependency code" "$(is "$(fixed "$out" "holds a credential, but step 'Shell context'")" false)" ;;
+      check "$name: no dependency code" "$(is "$(has "$out" "holds a credential, but step 'Shell context'")" false)" ;;
     refused:*)
       check "$name: dependency refusal names step and kind" \
         "$(contains "$out" "job 'pi_envoy_publish' holds a credential, but step 'Shell context'.*\\[${dependency#refused:}\\]")" ;;
     runs:*)
       check "$name: dependency code names its step and commands" \
-        "$(fixed "$out" "job 'pi_envoy_publish' holds a credential, but step 'Shell context' runs ${dependency#runs:};")" ;;
+        "$(has "$out" "job 'pi_envoy_publish' holds a credential, but step 'Shell context' runs ${dependency#runs:};")" ;;
   esac
-  key_named=$(fixed "$out" "names secrets.DEPLOY_KEY at step 'Shell context' env.DEPLOY_KEY")
+  key_named=$(has "$out" "names secrets.DEPLOY_KEY at step 'Shell context' env.DEPLOY_KEY")
   check "$name: deploy-key permission $deploy" "$(is "$key_named" "$([ "$deploy" = denied ] && echo true || echo false)")"
   [ "$checkout" = none ] && continue
   # The same script before checkout must not become a successful empty script reading.
@@ -2460,7 +2465,7 @@ while IFS= read -r -d '' name && IFS= read -r -d '' script && IFS= read -r -d ''
   check "$name: before-checkout verdict" "$(is "$status" 1)"
   if [ "$checkout" = release-push ]; then
     check "$name: before-checkout call" \
-      "$(fixed "$out" "job 'pi_envoy_build' step 'Shell before checkout' runs .github/scripts/release-push.sh, but no actions/checkout")"
+      "$(has "$out" "job 'pi_envoy_build' step 'Shell before checkout' runs .github/scripts/release-push.sh, but no actions/checkout")"
   else
     check "$name: before-checkout source and kind" \
       "$(contains "$out" "job 'pi_envoy_build' step 'Shell before checkout'.*\\[${checkout#refused:}\\].*before any actions/checkout")"

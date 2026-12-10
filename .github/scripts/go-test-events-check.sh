@@ -12,7 +12,10 @@
 # beside the ledger for each Go result Bazel executed, and bazel/<name>/executed.jsonl, which maps
 # each such result's whole BEP id to its events file (docs/testing/which-tests-a-ci-job-ran.md).
 #
-# For every listed invocation it holds, and refuses with the code where one fails:
+# It holds, and refuses with the code where one fails, for the ledger and each invocation it lists:
+#   ledger-unreadable    bazel/invocations.jsonl is a file of JSON lines of objects; where it is
+#                        not, the check reads nothing else;
+#   ledger-empty         the ledger lists an invocation;
 #   identity             the line holds the name <job>-<unit>-<leg>, the command test, the workflow
 #                        file, a 64-digit runtime identity, the run and its attempt as numbers, and
 #                        the flags and startup flags as lists of words;
@@ -315,7 +318,9 @@ check_invocation() {
           ;;
         summary) executed=$a reused=$b other=$c exit_code=$d ;;
         result)
-          local terminal=- verdict=$j events=$h seconds=$i fault text result="$a run $b shard $c attempt $d"
+          # The columns of reading_program's result line.
+          local label=$a run=$b shard=$c attempt=$d config=$e execution=$f status=$g events=$h seconds=$i verdict=$j
+          local terminal=- fault text result="$label run $run shard $shard attempt $attempt"
           if [ "$verdict" = check ]; then
             verdict=complete
             if [ ! -f "$dir/$events" ]; then
@@ -332,12 +337,12 @@ check_invocation() {
                   refuse "$name" "$fault" "$events of executed result $result: $text"
                   verdict=refused
                 fi
-              done < <(jq -rs --argjson seconds "$seconds" --arg status "$g" "$events_program" "$dir/$events")
+              done < <(jq -rs --argjson seconds "$seconds" --arg status "$status" "$events_program" "$dir/$events")
             fi
           fi
           [ "$verdict" = complete ] || seconds=-
           printf 'result\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-            "$name" "$a" "$b" "$c" "$d" "$e" "$f" "$g" "$terminal" "$seconds" "$events" "$verdict"
+            "$name" "$label" "$run" "$shard" "$attempt" "$config" "$execution" "$status" "$terminal" "$seconds" "$events" "$verdict"
           ;;
       esac
     done < "$scratch/reading.tsv"

@@ -70,8 +70,13 @@ cistore_flags='--config=memory --test_filter=^(TestTheCIStoreHeapServer|TestTheL
 identity_keys='["command","flags","job","leg","legs","name","run_attempt","run_id","runtime_id","startup_flags","unit","workflow"]'
 
 echo "case: every capture is the byte copy MANIFEST.md names"
-check "SHA256SUMS holds every kept file" "$( (cd "$fixtures" && sha256sum --quiet -c SHA256SUMS) > /dev/null 2>&1 && echo true || echo false)"
-python3 - "$fixtures" "$data" << 'PY'
+# sha256sum -c reads only the names a list holds, so each check also holds those names to the files
+# there are: a kept file or a member no list names would otherwise pass unread.
+kept_names=$(cd "$fixtures" && find -L . -type f ! -path ./MANIFEST.md ! -path ./SHA256SUMS -printf '%P\n' | LC_ALL=C sort)
+check "SHA256SUMS holds every kept file" \
+  "$( (cd "$fixtures" && sha256sum --quiet -c SHA256SUMS) > /dev/null 2>&1 &&
+    [ "$(cut -c67- "$fixtures/SHA256SUMS" | LC_ALL=C sort)" = "$kept_names" ] && echo true || echo false)"
+extracted_names=$(python3 - "$fixtures" "$data" << 'PY' | LC_ALL=C sort
 import gzip
 import shutil
 import sys
@@ -86,14 +91,21 @@ for path in sorted(kept.rglob("*")):
     if path.suffix == ".zip":
         with zipfile.ZipFile(path) as archive:
             archive.extractall(captures / relative.with_suffix(""))
+            for member in archive.infolist():
+                if not member.is_dir():
+                    print(relative.with_suffix("") / member.filename)
         continue
     target = captures / (relative.with_suffix("") if path.suffix == ".gz" else relative)
     target.parent.mkdir(parents=True, exist_ok=True)
     with (gzip.open(path) if path.suffix == ".gz" else path.open("rb")) as source, target.open("wb") as copy:
         shutil.copyfileobj(source, copy)
+    if path.suffix == ".gz":
+        print(relative.with_suffix(""))
 PY
+)
 check "MEMBERS.sha256 holds every extracted member" \
-  "$( (cd "$data" && sha256sum --quiet -c "$fixtures/MEMBERS.sha256") > /dev/null 2>&1 && echo true || echo false)"
+  "$( (cd "$data" && sha256sum --quiet -c "$fixtures/MEMBERS.sha256") > /dev/null 2>&1 &&
+    [ "$(cut -c67- "$fixtures/MEMBERS.sha256" | LC_ALL=C sort)" = "$extracted_names" ] && echo true || echo false)"
 
 # The step bodies the rows run, read from the action files.
 bodies="$work/bodies"
@@ -284,9 +296,6 @@ invocation_of() {
 }
 refused() {
   grep -qF -- "::error::go-test-events-check: $1: $2: " <<< "$out" && echo true || echo false
-}
-names() {
-  grep -qF -- "$1" <<< "$out" && echo true || echo false
 }
 
 # leg_steps <temp> <job> <unit> <leg> <flags> <startup flags> <BEP or empty> <bazel's exit>: the
@@ -486,7 +495,7 @@ row_P5() {
   check_dir "$temp"
   check "the check refuses it" "$(is "$status" 1)"
   check "the refusal names the invocation and the missing result" "$(refused "$infra" result-missing)"
-  check "and names gcp_test" "$(names "//packages/envoy/infra/gcp:gcp_test")"
+  check "and names gcp_test" "$(has "$out" "//packages/envoy/infra/gcp:gcp_test")"
   check "core_test and seed_test stay complete beside it: one valid target hides no missing one" \
     "$(is "$(result_of "$infra" //packages/envoy/infra/core:core_test | cut -f13) $(result_of "$infra" //packages/envoy/infra/seed:seed_test | cut -f13)" "complete complete")"
   check "the invocation is refused" "$(is "$(invocation_of "$infra" | cut -f3)" refused)"
@@ -560,7 +569,7 @@ row_P7() {
   check_dir "$temp"
   check "the check refuses it" "$(is "$status" 1)"
   check "the refusal names the invocation and the collision" "$(refused "$cistore" mapping-collision)"
-  check "and names both configurations" "$(is "$(names "${cistore_config:0:12}") $(names c0ffee000000)" "true true")"
+  check "and names both configurations" "$(is "$(has "$out" "${cistore_config:0:12}") $(has "$out" c0ffee000000)" "true true")"
 
   echo "case: two attempts of the cistore target, a failed one and a passed retry, each with its own file (D13)"
   temp=$(cistore_case p7-attempts)
@@ -594,7 +603,7 @@ row_P7() {
   check_dir "$temp"
   check "the check refuses it" "$(is "$status" 1)"
   check "the refusal names the invocation and the collision" "$(refused "$cistore" mapping-collision)"
-  check "and names both targets" "$(is "$(names "$cistore_label") $(names //packages/envoy-internal/cistore:cistore_test)" "true true")"
+  check "and names both targets" "$(is "$(has "$out" "$cistore_label") $(has "$out" //packages/envoy-internal/cistore:cistore_test)" "true true")"
 
   echo "case: a second step of the same unit and leg listed in the ledger (D14)"
   temp=$(cistore_case p7-second-step)
@@ -612,7 +621,7 @@ row_P7() {
   events_step "$temp" "$work/two-configurations.json"
   check "the step fails" "$(is "$status" 1)"
   check "and names both result ids, by their configurations" \
-    "$(is "$(names "$cistore_config") $(names c0ffee0000000000000000000000000000000000000000000000000000000002)" "true true")"
+    "$(is "$(has "$out" "$cistore_config") $(has "$out" c0ffee0000000000000000000000000000000000000000000000000000000002)" "true true")"
   check "the first result's events file is kept, byte for byte the real one" \
     "$(cmp -s "$temp/go-test-events/$cistore_events" "$data/go-test-events-149205900553/$cistore_events" && echo true || echo false)"
   check "executed.jsonl maps the first result alone" \
@@ -626,7 +635,7 @@ row_P7() {
   events_step "$temp2" "$temp/go-test-events/bazel/$cistore/bep.json"
   check "the step fails" "$(is "$status" 1)"
   check "and names both result ids, by their labels" \
-    "$(is "$(names "\"$cistore_label\"") $(names '"//packages/envoy-internal/cistore:cistore_test"')" "true true")"
+    "$(is "$(has "$out" "\"$cistore_label\"") $(has "$out" '"//packages/envoy-internal/cistore:cistore_test"')" "true true")"
   check "the first result's events file is kept, byte for byte the real one" \
     "$(cmp -s "$temp2/go-test-events/$cistore_events" "$data/go-test-events-149205900553/$cistore_events" && echo true || echo false)"
   check "executed.jsonl maps the first result alone" \
@@ -640,7 +649,7 @@ row_P7() {
   cp -R "$temp/go-test-events" "$work/after-first"
   leg_steps "$temp" dispatch-memory cistore 1 "$cistore_flags" "" "$bep" 0
   check "the second run step fails" "$(is "$status" 1)"
-  check "and names the invocation whose evidence it would write over" "$(names "$cistore")"
+  check "and names the invocation whose evidence it would write over" "$(has "$out" "$cistore")"
   check "Bazel ran once, for the first step alone" "$(is "$(wc -l < "$temp/bazel-calls")" 1)"
   check "every file of the first step's evidence is kept as it was" \
     "$(diff -r "$work/after-first" "$temp/go-test-events" > /dev/null && echo true || echo false)"
@@ -688,7 +697,7 @@ row_P8() {
     events_step "$temp" "$bep"
     if [ "$want" = refused ]; then
       check "bazel-test's events step fails" "$(is "$status" 1)"
-      check "naming the result by label, run, shard and attempt" "$(names "$cistore_label run 1 shard 1 attempt 1")"
+      check "naming the result by label, run, shard and attempt" "$(has "$out" "$cistore_label run 1 shard 1 attempt 1")"
       check "and writes no events file and no mapping" \
         "$(is "$(find "$temp/go-test-events" -maxdepth 1 -name '*.jsonl' | wc -l) $(wc -c < "$temp/go-test-events/bazel/$cistore/executed.jsonl")" "0 0")"
       elapsed=0
@@ -707,7 +716,7 @@ row_P8() {
     if [ "$want" = refused ]; then
       check "the check refuses it" "$(is "$status" 1)"
       check "the refusal names the invocation and the invalid duration" "$(refused "$cistore" duration-invalid)"
-      check "and the result by label, run, shard and attempt" "$(names "$cistore_label run 1 shard 1 attempt 1")"
+      check "and the result by label, run, shard and attempt" "$(has "$out" "$cistore_label run 1 shard 1 attempt 1")"
       check "the result gets no time" "$(is "$(result_of "$cistore" "$cistore_label" | cut -f11,13)" "$(tsv - refused)")"
     else
       check "the check accepts it" "$(is "$status" 0)"

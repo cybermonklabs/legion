@@ -288,10 +288,13 @@ const clusteredHubAuthConfKey = "auth.conf"
 // fileSHA256 is the hex SHA-256 of the file at path.
 func fileSHA256(t *testing.T, path string) string {
 	t.Helper()
-	b, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	require.NoError(t, err)
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+	defer f.Close()
+	h := sha256.New()
+	_, err = io.Copy(h, f)
+	require.NoError(t, err)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // decodeManifests decodes helm template's output, a YAML stream, into its non-empty documents.

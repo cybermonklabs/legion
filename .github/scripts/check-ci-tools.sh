@@ -921,10 +921,8 @@ if MODEL_TOOLS.is_dir() or any(
 # tree holds, since each of them answers to its HELM= line.
 helm_module = helm_version = ""
 held_rows = [name for name in HELM_ROWS if name in rows_by_name]
-# The noun is chosen from the number of row names before they are joined, so no reading of the
-# joined text decides it.
 held_noun = "row" if len(held_rows) == 1 else "rows"
-held = f"{' and '.join(held_rows)} {held_noun}"
+held = f"{one_of(tuple(held_rows))} {held_noun}" if held_rows else ""
 if held_rows:
     render_nats_text = read_text(RENDER_NATS)
     if render_nats_text is None:
@@ -1052,9 +1050,6 @@ for row in readable:
             f"install the plugin this row names at the version that constant holds: move this "
             f"row to the constant's version, or the constant to the row's."
         )
-    # Each helm row against each of helm's two pins, four comparisons in all, and each refusal
-    # names its own row. The explanation states what the two rows share and claims no job installs
-    # the other architecture's row.
     if name in HELM_ROWS and helm_version and version != helm_version:
         problems.append(
             f"{CI_TOOLS}:{key_line(row, 'version')}: the {name} row's version is {version} and "

@@ -139,7 +139,6 @@
 # refuses dependency/checkout classification and grants no deploy-key permission.
 # The dependency reader classifies command heads, not an opaque command's entire argv.
 # Unbound program variables and unlisted wrappers can therefore hide dependency arguments.
-# The Go reader separately matches opaque argv conservatively.
 # The job-level tripwire (`release-push.sh no-credential`) and review hold the rest.
 #
 # What this check is for, so it is held to the right bar: it pins the release workflows' shape
@@ -526,6 +525,15 @@ def texts_of(node, path=(), line=0) -> list[tuple[tuple, int, str]]:
     return texts
 
 
+def key_carrier(words: list[str]) -> bool:
+    """Whether a wrapper record that carries the push permits the deploy key: only these explicit
+    interpreter and plain env/exec/time forms authorize a key."""
+    return ((words[0] in ("bash", "sh", "dash", "zsh", "source", ".", "eval") and
+             not any(flag in ("--rcfile", "--init-file") for flag in words[1:])) or
+            (words[0] in ("env", "exec", "time") and
+             (len(words) < 2 or not words[1].startswith("-"))))
+
+
 def deploy_key_allowed(steps: list, path: tuple, text: str) -> bool:
     """`DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}` in the env of a step whose `run:` runs PUSH_COMMAND,
     the checkout's release-push.sh (from_checkout) with `push-tag`, and nothing else: the dot form,
@@ -547,12 +555,7 @@ def deploy_key_allowed(steps: list, path: tuple, text: str) -> bool:
             continue
         carriers = [record.words for record in read
                     if record.role == "wrapper" and record.span == command.span]
-        # Only these explicit interpreter and plain env/exec/time forms authorize a key.
-        if all((words[0] in ("bash", "sh", "dash", "zsh", "source", ".", "eval") and
-                not any(flag in ("--rcfile", "--init-file") for flag in words[1:])) or
-               (words[0] in ("env", "exec", "time") and
-                (len(words) < 2 or not words[1].startswith("-")))
-               for words in carriers):
+        if all(key_carrier(words) for words in carriers):
             return True
     return False
 

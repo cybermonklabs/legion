@@ -45,9 +45,6 @@ runs:
         esac
         tarball="$RUNNER_TEMP/$(basename "$(ci_tools_field "$row" primary)")"
         ci_tools_fetch "$row" "$tarball"
-        # The source whose bytes passed the row's digest, which ci_tools_fetch names in this
-        # variable as it places them.
-        served_by=$ci_tools_served_by
         mkdir -p "$RUNNER_TEMP/helm"
         # The tarball holds the binary at $member, beside its licence and README.
         tar -xzf "$tarball" -C "$RUNNER_TEMP/helm" --strip-components=1 "$member"
@@ -55,8 +52,9 @@ runs:
         # The helm-install record. Python hashes the file the job's later steps find on PATH and
         # runs it itself, so the standard output it records is every byte the helm printed, a
         # trailing newline included, which a command substitution would strip. A helm that cannot
-        # answer fails this step.
-        python3 - "$RUNNER_TEMP/helm/helm" "$row" "$(ci_tools_field "$row" version)" "$served_by" <<'PY'
+        # answer fails this step. Its source is the one whose bytes passed the row's digest, which
+        # ci_tools_fetch names in ci_tools_served_by as it places them.
+        python3 - "$RUNNER_TEMP/helm/helm" "$row" "$(ci_tools_field "$row" version)" "$ci_tools_served_by" <<'PY'
         import hashlib
         import json
         import os

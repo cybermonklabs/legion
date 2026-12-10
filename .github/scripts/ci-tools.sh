@@ -304,8 +304,7 @@ ci_tools__row_fields=''
 # `helm-releases` — and empty after a fetch that failed. ci_tools__place sets it where the bytes
 # reach the destination, and each of the three fetches empties it before it reads anything, so it
 # never names the source of an earlier fetch. A caller that wants the word reads this variable
-# after the fetch, as .github/actions/install-helm does for its `helm-install` record; the line
-# every fetch prints is unchanged, and a caller that does not read the variable sees nothing new.
+# after the fetch, as .github/actions/install-helm does for its `helm-install` record.
 # It is a variable and not a line on stdout for the reason ci_tools__row gives below.
 ci_tools_served_by=''
 

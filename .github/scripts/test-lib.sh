@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sourced by the `.test.sh` harnesses beside it (release-push, check-bun-version): the counters,
-# the per-case reporter, and the two predicates they both spell the same way. Each harness keeps
+# the per-case reporter, and the predicates they spell the same way. Each harness keeps
 # its own fixtures — what they share is only how a case is reported and counted.
 #
 # A harness sources this, runs its cases with `check <description> <true|false>`, and ends with
@@ -34,6 +34,10 @@ is() { [ "$1" = "$2" ] && echo true || echo false; }
 # Measured on a 4000-line text with a match on line 1: 300/300 spurious with the pipe, 0/300
 # with the here-string.
 contains() { grep -q -- "$2" <<<"$1" && echo true || echo false; }
+
+# has <text> <string>: true/false for check; a fixed-string match, for a string that holds a
+# character contains would read as a regex, such as [ or $.
+has() { grep -Fq -- "$2" <<<"$1" && echo true || echo false; }
 
 summary() { # summary WHAT-WAS-TESTED
   echo
