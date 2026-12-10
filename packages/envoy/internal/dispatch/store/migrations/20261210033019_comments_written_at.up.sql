@@ -1,0 +1,29 @@
+-- pgmigrate:non-transactional
+-- 20261210033019_comments_written_at.up.sql: the comments by the moment each was last written,
+-- built concurrently.
+--
+-- Why it exists. Meaning search's comment arm is to rank comments by an exact scan of their
+-- windows' binary keys (20261210033016), with every filter of the search applied below the scan's
+-- limit. A since or a to bound is one of them, on the moment a comment was last written,
+-- coalesce(edited_at, created_at), which is what a keyword search's comment arm filters on too.
+-- This index answers the set of comments written within the bounds by a range read of that
+-- expression and the comment's id, rather than a read of the whole table.
+--
+-- What it costs at boot. Dispatch applies its migrations before it serves. The build reads
+-- comments twice; a comment's row is narrow beside its body, which a long one keeps out of line.
+-- A new comment adds one entry, and an edit one more, since it changes edited_at.
+--
+-- Why it is built concurrently. A plain build takes SHARE on comments for one read of the table,
+-- which blocks every comment write. A migration whose first line is
+-- `-- pgmigrate:non-transactional` and that holds exactly one non-unique
+-- CREATE INDEX CONCURRENTLY IF NOT EXISTS runs outside the runner's transaction
+-- (pgmigrate/nontransactional.go, concurrentIndex) and takes SHARE UPDATE EXCLUSIVE, which no
+-- ordinary read or write waits on.
+--
+-- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
+-- of this name that is marked invalid, which the planner does not use. The runner records the
+-- version only after a build that finished. At the next boot it drops the invalid index with DROP
+-- INDEX CONCURRENTLY and builds it again (pgmigrate/nontransactional.go, ExecNonTransactional and
+-- dropOwnLeftover). Do not drop it by hand.
+create index concurrently if not exists comments_written_at
+    on comments ((coalesce(edited_at, created_at)), id);

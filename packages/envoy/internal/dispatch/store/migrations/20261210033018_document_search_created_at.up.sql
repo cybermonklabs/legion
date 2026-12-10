@@ -1,0 +1,29 @@
+-- pgmigrate:non-transactional
+-- 20261210033018_document_search_created_at.up.sql: the documents by the moment each was made,
+-- built concurrently.
+--
+-- Why it exists. Meaning search's document arm is to rank documents by an exact scan of their
+-- windows' binary keys (20261210033016), with every filter of the search applied below the scan's
+-- limit. A since or a to bound is one of them: the scan keeps the windows whose owner is in
+-- `select ds.artifact_id from document_search ds where ds.created_at >= $since and ds.created_at <
+-- $to`. This index answers that set by a range read of (created_at, artifact_id) alone, an
+-- index-only scan once the table is vacuumed, rather than a read of the whole table.
+--
+-- What it costs at boot. Dispatch applies its migrations before it serves. The build reads
+-- document_search twice; the table holds one row per document, its text and its vector, about
+-- 110,000 rows in the expert-press corpus.
+--
+-- Why it is built concurrently. A plain build takes SHARE on document_search for one read of the
+-- table, which blocks every document write. A migration whose first line is
+-- `-- pgmigrate:non-transactional` and that holds exactly one non-unique
+-- CREATE INDEX CONCURRENTLY IF NOT EXISTS runs outside the runner's transaction
+-- (pgmigrate/nontransactional.go, concurrentIndex) and takes SHARE UPDATE EXCLUSIVE, which no
+-- ordinary read or write waits on.
+--
+-- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
+-- of this name that is marked invalid, which the planner does not use. The runner records the
+-- version only after a build that finished. At the next boot it drops the invalid index with DROP
+-- INDEX CONCURRENTLY and builds it again (pgmigrate/nontransactional.go, ExecNonTransactional and
+-- dropOwnLeftover). Do not drop it by hand.
+create index concurrently if not exists document_search_created_at
+    on document_search (created_at, artifact_id);
