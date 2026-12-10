@@ -15,6 +15,7 @@ import {
   takenMessagesDirectory,
 } from "../src/taken-messages"
 import { waitFor } from "./channel-session-harness"
+import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("codex-takes")
 
@@ -179,7 +180,7 @@ Bun.write = async (destination, value, ...rest) => {
         join(import.meta.dir, "../hooks/codex-tool-hook.ts"),
       ],
       {
-        env: { PATH: process.env["PATH"] ?? "", PLUGIN_DATA: directory },
+        env: { PATH: process.env["PATH"] ?? "", PLUGIN_DATA: directory, ...NO_TRANSPILER_CACHE },
         stdin: new TextEncoder().encode(JSON.stringify({ session_id: "thread" })),
         stdout: "pipe",
         stderr: "pipe",
