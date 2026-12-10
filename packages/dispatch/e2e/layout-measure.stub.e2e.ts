@@ -24,14 +24,10 @@ import {
   pinFontFaces,
 } from "./layout-check";
 import { compareIssueBoxes, measureIssueGeometry } from "./layout-issue-measure";
-import {
-  type LayoutBreach,
-  type LayoutReading,
-  measureLayout,
-  measureWidths,
-} from "./layout-measure";
+import { type LayoutBreach, type LayoutReading, measureLayout } from "./layout-measure";
 import { installBodyProof, nextBodyInput, readBodyInput } from "./layout-proof";
 import { openCappedGroups } from "./layout-routes";
+import { measureWidths } from "./layout-width-measure";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { trackDocumentRequests, waitForRouteSettled } from "./review-routes";
 import { stubbed } from "./stub/stub-test";

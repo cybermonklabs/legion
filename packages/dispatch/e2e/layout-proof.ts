@@ -3,9 +3,10 @@ import { type ElementHandle, expect, type Locator, type Page } from "@playwright
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 
 import { expectTimeout } from "./expect-timeout";
-import { measureLayout, measureWidths, type WidthReading } from "./layout-measure";
+import { measureLayout } from "./layout-measure";
 import { type LayoutSeed, openCappedGroups, WHOLE_TEXT_LAST_WORD } from "./layout-routes";
 import { moveLayoutTime } from "./layout-time";
+import { measureWidths, type WidthReading } from "./layout-width-measure";
 import { expandedState, settledState, settledValue } from "./settled";
 
 const WAIT = { timeout: expectTimeout };

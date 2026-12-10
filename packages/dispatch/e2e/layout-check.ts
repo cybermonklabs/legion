@@ -19,13 +19,10 @@ import {
   measureIssueGeometry,
 } from "./layout-issue-measure";
 import {
-  type FrameReading,
   LAYOUT_WIDTHS,
   type LayoutBreachKind,
   type LayoutReading,
   measureLayout,
-  measureWidths,
-  type WidthReading,
 } from "./layout-measure";
 import {
   exerciseContentsSwitch,
@@ -50,6 +47,7 @@ import {
 } from "./layout-routes";
 import { armWrites, disarmWrites } from "./layout-sockets";
 import { fixLayoutTime } from "./layout-time";
+import { type FrameReading, measureWidths, type WidthReading } from "./layout-width-measure";
 import {
   type RouteAnsweredRequests,
   trackDocumentRequests,

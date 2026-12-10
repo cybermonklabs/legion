@@ -17,7 +17,7 @@ import { expect } from "@playwright/test";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
 import { createIssue, createProject } from "./api";
-import { measureWidths } from "./layout-measure";
+import { measureWidths } from "./layout-width-measure";
 import { missEntryChunk, pageAssetPath, tabReloads } from "./shell";
 import { stubbed } from "./stub/stub-test";
 
