@@ -1105,8 +1105,8 @@ func lockIssue(t *testing.T, database *store.Store, key string) pgx.Tx {
 // waitForSearchUpkeepToApplyTheIssue waits, through internal/testwait with no bound of its own,
 // for search upkeep to have activated and applied every mark of the issue key (upkeep.OwnSources).
 // Until then its worker takes the issue's owner lock - the activation's reconciliation of the
-// issue's pending text, or the batch that applies its marks (store.LockOwners) - so a row that took
-// that lock first would find the worker queued behind it among the writers it counts.
+// issue's pending text, or the batch that applies its marks (store.LockOwners) - so the row waits
+// until the worker has finished taking that lock before it starts its timed edit.
 func waitForSearchUpkeepToApplyTheIssue(t *testing.T, database *store.Store, key string) {
 	t.Helper()
 	testwait.Until(t, "search upkeep to activate and apply every mark of "+key, func() (bool, bool) {

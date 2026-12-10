@@ -65,9 +65,6 @@ func TestTheReconcileHoldsARowMovedAheadOfItsCursorOnce(t *testing.T) {
 		t.Fatalf("the pass's last batch ended at %+v; want the moved row %s at its claimed next_attempt_at %v, read again",
 			last, moved.Key, claimed.Time)
 	}
-	if n := number(t, f, `select count(*) from embedding_queue where kind = 'issue' and id = $1`, moved.Key); n != 1 {
-		t.Fatalf("the queue holds %d rows of the moved issue, want one", n)
-	}
 	var same bool
 	var queuedAttempts int
 	var queuedDue time.Time

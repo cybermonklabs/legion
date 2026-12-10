@@ -5,9 +5,19 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/explaintest"
+)
+
+// These controls are the reads the fix replaced.
+const (
+	ageFillBatchControl = `select kind, id from embeddings where kind in ` + refs.WindowKinds + `
+		and (kind, id) > ($1, $2) order by kind, id limit $3`
+	reconcilePendingControl = `select kind, id from embeddings where (kind, id) > ($1, $2)
+		and (kind = 'issue' or kind in ` + refs.WindowKinds + `)
+		and embedded_hash is distinct from content_hash and not dead order by kind, id limit $3`
 )
 
 // TestTheAgeFillsReadStartsAtItsCursor holds the age fill's batch read (AgeFillBatch) to a scan
@@ -21,6 +31,14 @@ func TestTheAgeFillsReadStartsAtItsCursor(t *testing.T) {
 	plan := activationReadPlan(t, "age_fill_batch", upkeep.AgeFillBatch,
 		[]string{"text", "text", "bigint"}, []string{"'document_block'", "'8'", "500"})
 	requireCursorScan(t, "the age fill's batch read", plan, "embeddings_pkey", "ROW(kind, id) > ROW(")
+
+	control := activationReadPlan(t, "age_fill_batch_control", ageFillBatchControl,
+		[]string{"text", "text", "bigint"}, []string{"'document_block'", "'8'", "500"})
+	explaintest.RequireControlFails(t, "the age fill's batch read", "the control",
+		"a read whose index condition also tests kind from one that starts at its cursor", control,
+		func(tb testing.TB) {
+			requireCursorScan(tb, "the age fill's control", control, "embeddings_pkey", "ROW(kind, id) > ROW(")
+		})
 }
 
 // TestTheReconcilesPendingReadUsesEmbeddingsPending holds the reconcile's read of the old shape's
@@ -37,6 +55,14 @@ func TestTheReconcilesPendingReadUsesEmbeddingsPending(t *testing.T) {
 		[]string{"timestamptz", "text", "text", "bigint"},
 		[]string{"'2026-12-10 00:00:00+00'", "'issue'", "'UP-1'", "500"})
 	requireCursorScan(t, "the reconcile's pending read", plan, "embeddings_pending", "ROW(next_attempt_at, kind, id) > ROW(")
+
+	control := activationReadPlan(t, "reconcile_pending_control", reconcilePendingControl,
+		[]string{"text", "text", "bigint"}, []string{"'issue'", "'UP-1'", "500"})
+	explaintest.RequireControlFails(t, "the reconcile's pending read", "the control",
+		"the old primary-key walk from the pending-index scan", control,
+		func(tb testing.TB) {
+			requireCursorScan(tb, "the reconcile's pending control", control, "embeddings_pending", "ROW(next_attempt_at, kind, id) > ROW(")
+		})
 }
 
 // activationReadPlan is the generic plan of statement, a batch read of the activation, prepared
@@ -71,7 +97,7 @@ func activationReadPlan(t *testing.T, name, statement string, parameters, litera
 // condition is the cursor's row comparison alone, row being its text up to the cursor's values,
 // and holds plan to no sort: such a scan starts at the cursor and reads the index in the
 // statement's own order, so the limit ends it.
-func requireCursorScan(t *testing.T, subject string, plan json.RawMessage, index, row string) {
+func requireCursorScan(t testing.TB, subject string, plan json.RawMessage, index, row string) {
 	t.Helper()
 	explaintest.LogPlan(t, subject, plan)
 	var scans int

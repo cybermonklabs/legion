@@ -48,12 +48,7 @@ func (w *TestWorker) ReconcileBatchSize(n int) { w.reconcileBatchSize = n }
 // commits, outside its transaction, with the pass's cursor: the embeddings_pending key
 // (next_attempt_at, kind, id) of the batch's last row. A nil fn clears it.
 func (w *TestWorker) AfterPendingBatch(fn func(ctx context.Context, at pgtype.Timestamptz, kind, id string) error) {
-	w.afterPendingBatch = nil
-	if fn != nil {
-		w.afterPendingBatch = func(ctx context.Context, cursor pendingKey) error {
-			return fn(ctx, cursor.at, cursor.kind, cursor.id)
-		}
-	}
+	w.afterPendingBatch = fn
 }
 
 // ApplyIssue is the worker's application of a batch, for one issue.

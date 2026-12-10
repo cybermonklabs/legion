@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -64,7 +65,7 @@ type runner struct {
 	// afterPendingBatch runs after each batch of the reconcile's first pass commits, with the
 	// pass's cursor, and reconcileBatchSize replaces batchSize in the reconcile (reconcileLimit):
 	// test seams, unset outside tests.
-	afterPendingBatch  func(context.Context, pendingKey) error
+	afterPendingBatch  func(ctx context.Context, at pgtype.Timestamptz, kind, id string) error
 	reconcileBatchSize int
 }
 

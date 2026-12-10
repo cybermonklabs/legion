@@ -956,26 +956,36 @@ printf 'PASS: a --before-window script exiting 0 runs after reset with the step 
 # newline, and a second setup leaves exactly what the first wrote.
 (
   source "${here}/common.sh"
+  line="shared_preload_libraries = 'pg_stat_statements'"
   dir="${temporary_dir}/preload"
   mkdir -p "$dir"
   lacks="$dir/lacks.conf" has="$dir/has.conf" original="$dir/original.conf" first="$dir/first.conf"
   printf "max_connections = 100\n#shared_preload_libraries = ''\t# (change requires restart)\nlog_lock_waits = on" >"$lacks"
   cp "$lacks" "$original"
   pg_conf_preload_statements "$lacks"
-  cmp -s -n "$(wc -c <"$original")" "$original" "$lacks"
+  cmp -s -n "$(wc -c <"$original")" "$original" "$lacks" || {
+    printf 'FAIL: pg_conf_preload_statements changed the existing lines\n' >&2
+    exit 1
+  }
   [[ $(sed -n 3p "$lacks") == "log_lock_waits = on" &&
-    $(tail -n 1 "$lacks") == "$PG_PRELOAD_STATEMENTS" &&
-    $(grep -cxF "$PG_PRELOAD_STATEMENTS" "$lacks") == 1 ]] || {
+    $(tail -n 1 "$lacks") == "$line" &&
+    $(grep -cxF "$line" "$lacks") == 1 ]] || {
     printf 'FAIL: pg_conf_preload_statements did not add the preload line once after the existing lines\n' >&2
     exit 1
   }
   cp "$lacks" "$first"
   pg_conf_preload_statements "$lacks"
-  cmp -s "$first" "$lacks"
-  printf '%s\nmax_connections = 100\n' "$PG_PRELOAD_STATEMENTS" >"$has"
+  cmp -s "$first" "$lacks" || {
+    printf 'FAIL: a second pg_conf_preload_statements changed the file the first left\n' >&2
+    exit 1
+  }
+  printf '%s\nmax_connections = 100\n' "$line" >"$has"
   cp "$has" "$original"
   pg_conf_preload_statements "$has"
-  cmp -s "$original" "$has"
+  cmp -s "$original" "$has" || {
+    printf 'FAIL: pg_conf_preload_statements changed a file that already had the line\n' >&2
+    exit 1
+  }
   rc=0
   (pg_conf_preload_statements "$dir/missing.conf") >"$dir/missing-output" 2>&1 || rc=$?
   out=$(<"$dir/missing-output")
