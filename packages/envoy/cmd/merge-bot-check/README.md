@@ -22,9 +22,10 @@ checks. Reads of the bot's records use `DISPATCH_URL` and `DISPATCH_TOKEN`.
   `legion-verdict` and `merge-bot`.
 - `writer` matches every queue addition and removal with a confirmed journal
   entry. A manual removal needs `dequeue`. Every other removal needs `removed`
-  with the same reason. The ruleset must have no bypass actor. Recorded queue
-  reads bind event heads. A removal's `beforeCommit` is not a pull-request head.
-  A missing or conflicting binding gives UNKNOWN. The journal route must exist.
+  with the same reason. The ruleset must explicitly list no bypass actor. Missing
+  or null `bypass_actors` gives UNKNOWN. Recorded queue reads bind event heads.
+  A removal's `beforeCommit` is not a pull-request head. A missing or conflicting
+  binding gives UNKNOWN. The journal route must exist.
 - `goal` checks the first-ready-to-merge median and cancellation fraction. It
   reads readiness across heads and days, including days before the window.
   Failed targets must occur at the same input key in the complete main record

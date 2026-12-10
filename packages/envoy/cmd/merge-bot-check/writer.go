@@ -58,7 +58,9 @@ func checkWriter(data any, _ options) result {
 	if r.Ruleset.ID == 0 || len(r.Ruleset.Rules) == 0 {
 		out.unread("ruleset enumerated no rules")
 	}
-	if len(r.Ruleset.BypassActors) > 0 {
+	if r.Ruleset.BypassActors == nil {
+		out.unread("ruleset bypass_actors is unreadable")
+	} else if len(r.Ruleset.BypassActors) > 0 {
 		out.fail("ruleset has %d bypass actors", len(r.Ruleset.BypassActors))
 	}
 	used := make([]bool, len(r.Journal))

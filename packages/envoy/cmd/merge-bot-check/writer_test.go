@@ -16,6 +16,8 @@ func TestWriterFromFile(t *testing.T) {
 		{"no-queue-read", 3, "queue read"},
 		{"disagreeing-reads", 3, "disagree"},
 		{"group-sha-not-head", 0, ""},
+		{"writer-bypass-field-absent", 3, "bypass_actors"},
+		{"writer-bypass-field-null", 3, "bypass_actors"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
