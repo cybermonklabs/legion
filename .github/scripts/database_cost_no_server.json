@@ -1,24 +1,20 @@
 {
-  "schema": "database-cost-no-server/1",
+  "schema": "database-cost-no-server/2",
   "plan": "INFRA-7830 plan v126, K3",
   "admission": "Two exact readings of work that is no database work, each only at a pin its entry names and only where every hash it binds holds there. First, a binary with no request evidence reads 0 requests when its entry shows three things at the run's pin: its test binary links no testdbcost; its test files hold no connection call (no Connect, sql.Open, pgx or pool call, and no call into a linked package beyond constants and types); and no init in a module package it links opens a connection. Second, a drop span reads as work on no server, with no request and no failed outcome, when its entry shows two things: the span is tied to a named fake, by its own writes diagnostic naming a fake Execer type at a pin whose recorder writes it (tie writes), or by a real time inside a named test's run window in the binary's go test events while no other test of the binary ran (tie window); and the type is declared in a _test.go file and makes no network call. An entry whose bound hash differs at the run's pin gives nothing, and every case it does not name stays a gap.",
   "source_binding": {
-    "pin": "The run's jobs' head_sha, which must be one of the entry's pins.",
-    "source": "Each bound file is read at the pin through --repo: the pin's Git object in the checkout a Bazel run's source is pinned from, else the tree at --repo that the reader reads as a pre-Bazel run's source.",
+    "pins": "Each pin the entry holds at, each with the hashes derived from that pin's own Git objects. A run is checked only against its own pin's hashes: its jobs' head_sha must be one of these pins.",
+    "source": "Each bound file is read at the run's pin alone: the pin's Git object where the git repository at --repo holds that commit, else the plain tree at --repo only where every run the invocation reads has that one head_sha (one --repo per pin). An invocation that reads runs of two pins needs a git repository holding both commits.",
     "test_files": "SHA-256 of each file's bytes; the package's _test.go files at the pin are exactly these.",
-    "bodies": "SHA-256 of a top-level declaration's UTF-8 text, from the start of its func or type line to its closing brace, or to the end of that line where it has none; keyed by name, Type.Method for a method.",
-    "fake": "The fake type's declaration, each of its methods, and each declaration its methods reach.",
-    "users": "Every other declaration of the package's test files that names the type; at least one is a test that constructs it.",
+    "bodies": "SHA-256 of a top-level declaration's UTF-8 text, keyed by name (Type.Method for a method): a func or type from the start of its line to its closing brace, or to the end of that line where it has none; a const or var spec from the start of its line to the end of the line where its statement ends; a name of a const or var group, the whole group to its closing parenthesis.",
+    "fake": "Exactly these: the fake type's declaration; each of its methods; each package declaration its methods reach (heldDropRow and heldDropRow.Scan, which QueryRow returns); and each package-level const or var that any of these bodies reads, in the file of the package that declares it at the pin (objectInUse in testdb.go, heldBackend in drop_test.go). Nothing they call outside the package is bound.",
+    "users": "Every other declaration of the package's test files that names the type; at least one is a test that constructs it, by a composite literal whose own type is the type.",
     "recorder": "For tie writes: the code at the pin that writes the span's writes diagnostic.",
-    "derivation": "Every hash was derived with git cat-file and git ls-tree from the pins' Git objects by a script kept outside the repository; none was written by hand."
+    "derivation": "Every hash was derived with git cat-file and git ls-tree from each pin's own Git objects, pin by pin, by a script kept outside the repository; none was written by hand."
   },
   "binaries": [
     {
       "id": "fixtureenv-t1",
-      "pins": [
-        "b78cebbcb298c58f59f312090032aefbf1ed6fc1",
-        "181946b206d5d1a7d4be53ddc86d0b152ea31437"
-      ],
       "package": "packages/daemon/internal/fixtureenv",
       "observed": [
         "run 48337879530 attempt 1 (before side of cut T1-WAL_LOG, pin b78cebbc), job 148426377907: fixtureenv.test row 1796830982483691190-8608, no span file; the other binaries' requests of rows ompsessions 1796830976242413072-8263 and store 1796830940624508985-4975 on its service read that it has no request evidence",
@@ -26,13 +22,27 @@
         "run 48337880218 attempt 1 (after side of cut T1-WAL_LOG, pin 181946b2), job 148426435970: fixtureenv.test row 1796831249457218832-8716, no span file; the other binaries' requests of rows ompsessions 1796831240779918055-8229 and store 1796831202965388153-4856 on its service read that it has no request evidence, with --full-users given at this pin",
         "run 48337880218 attempt 2 (after side of cut T1-WAL_LOG, pin 181946b2), job 148640923543: fixtureenv.test row 1796849615810578870-8316, no span file; the other binaries' requests of rows ompsessions 1796849615651274382-8294 and store 1796849579903988347-4901 on its service read that it has no request evidence, with --full-users given at this pin"
       ],
-      "test_files": {
-        "packages/daemon/internal/fixtureenv/fixtureenv_internal_test.go": "601f9c112f4d3b2b1bee73e182d61edeea365d3370ae19eaa8e4277ba2b47919",
-        "packages/daemon/internal/fixtureenv/fixtureenv_test.go": "fa8faf57e604c3e0ad680a8cd423d6786a027c329d0aa3a05394621b3eebec20",
-        "packages/daemon/internal/fixtureenv/guardingpackages_test.go": "104479d4228006ace899f03873e0c66a1b5dd93f00651a17bdc9f5ea66a24a21",
-        "packages/daemon/internal/fixtureenv/imagewrappers_internal_test.go": "373c603650df0c699349f0770fe2a83b5a634fe8bc70abf4ad7ab49132b55936",
-        "packages/daemon/internal/fixtureenv/live_internal_test.go": "96471adaa85ae956af668d44c0cef7127d9ff49402c9863fb9d465d395aa3094",
-        "packages/daemon/internal/fixtureenv/mustguard_internal_test.go": "1bf0ab19e035124e3715a308299930ab869134e655fdb2ff1d8cc39068d9cdb4"
+      "pins": {
+        "b78cebbcb298c58f59f312090032aefbf1ed6fc1": {
+          "test_files": {
+            "packages/daemon/internal/fixtureenv/fixtureenv_internal_test.go": "601f9c112f4d3b2b1bee73e182d61edeea365d3370ae19eaa8e4277ba2b47919",
+            "packages/daemon/internal/fixtureenv/fixtureenv_test.go": "fa8faf57e604c3e0ad680a8cd423d6786a027c329d0aa3a05394621b3eebec20",
+            "packages/daemon/internal/fixtureenv/guardingpackages_test.go": "104479d4228006ace899f03873e0c66a1b5dd93f00651a17bdc9f5ea66a24a21",
+            "packages/daemon/internal/fixtureenv/imagewrappers_internal_test.go": "373c603650df0c699349f0770fe2a83b5a634fe8bc70abf4ad7ab49132b55936",
+            "packages/daemon/internal/fixtureenv/live_internal_test.go": "96471adaa85ae956af668d44c0cef7127d9ff49402c9863fb9d465d395aa3094",
+            "packages/daemon/internal/fixtureenv/mustguard_internal_test.go": "1bf0ab19e035124e3715a308299930ab869134e655fdb2ff1d8cc39068d9cdb4"
+          }
+        },
+        "181946b206d5d1a7d4be53ddc86d0b152ea31437": {
+          "test_files": {
+            "packages/daemon/internal/fixtureenv/fixtureenv_internal_test.go": "601f9c112f4d3b2b1bee73e182d61edeea365d3370ae19eaa8e4277ba2b47919",
+            "packages/daemon/internal/fixtureenv/fixtureenv_test.go": "fa8faf57e604c3e0ad680a8cd423d6786a027c329d0aa3a05394621b3eebec20",
+            "packages/daemon/internal/fixtureenv/guardingpackages_test.go": "104479d4228006ace899f03873e0c66a1b5dd93f00651a17bdc9f5ea66a24a21",
+            "packages/daemon/internal/fixtureenv/imagewrappers_internal_test.go": "373c603650df0c699349f0770fe2a83b5a634fe8bc70abf4ad7ab49132b55936",
+            "packages/daemon/internal/fixtureenv/live_internal_test.go": "96471adaa85ae956af668d44c0cef7127d9ff49402c9863fb9d465d395aa3094",
+            "packages/daemon/internal/fixtureenv/mustguard_internal_test.go": "1bf0ab19e035124e3715a308299930ab869134e655fdb2ff1d8cc39068d9cdb4"
+          }
+        }
       },
       "links_no_testdbcost": "At each pin, go list -deps -test ./internal/fixtureenv in packages/daemon (go1.27.3, GOFLAGS=-mod=readonly) lists the same 278 packages, and github.com/sjawhar/envoy/testdbcost is not one of them. Its module packages are fixtureenv, fixturegit, lookpath, runtime/shellprefix, runtime/workerbin, testwait and ompsessions of the daemon module, and programfile, testexec, fileerr and pgdsn of the envoy module.",
       "no_connection_call": "The package's test files call no Connect, sql.Open, pgx or pool function. Of the linked module packages only ompsessions links pgx, and pgdsn, which parses a DSN with pgconn, is linked through ompsessions alone. The test files use ompsessions only for its three constants StorageVariable, DSNFileVariable and DSNFileName, and call nothing in ompsessions, pgdsn or pgx. Their other calls into linked packages go to fixtureenv, fixturegit, testexec and testwait, which link no PostgreSQL client. Their postgres:// URLs are environment values a test sets and compares as text, and their one listener is an httptest server on loopback that a jj push must not reach.",
@@ -43,10 +53,6 @@
   "fake_spans": [
     {
       "id": "statement-outcome-admin-t1",
-      "pins": [
-        "b78cebbcb298c58f59f312090032aefbf1ed6fc1",
-        "181946b206d5d1a7d4be53ddc86d0b152ea31437"
-      ],
       "package": "packages/daemon/internal/testpg/testdb",
       "type": "*testdb.statementOutcomeAdmin",
       "tie": "writes",
@@ -57,27 +63,58 @@
         "run 48337880218 attempt 1 (after side of cut T1-WAL_LOG, pin 181946b2), job 148426435970: 1796831264242740388-9373-9384.jsonl, line 32: testdb.test's drop span of legion_statement_outcomes, test empty, at the synctest bubble's virtual time 946684800; statements 0 and 1 failed with 55006 at outcome_fixture.c",
         "run 48337880218 attempt 2 (after side of cut T1-WAL_LOG, pin 181946b2), job 148640923543: 1796849628292597953-8988-8997.jsonl, line 32: testdb.test's drop span of legion_statement_outcomes, test empty, at the synctest bubble's virtual time 946684800; statements 0 and 1 failed with 55006 at outcome_fixture.c"
       ],
-      "recorder": {
-        "packages/daemon/internal/testpg/testdb/testdb.go": {
-          "dropDatabase": "e6c75f019f641916f0735e27830cec26e08c7b57b89ae8ff43210854c727c6a6",
-          "readWrites": "7b4d8277968bcad8a7fd38c6f286ed9bd12b3d71682dba330270612793c74678",
-          "notRead": "ec26a0401b262d415ca469b95832f7496a6298623ac7171b462cafb32a36b6b9"
-        }
-      },
-      "fake": {
-        "packages/daemon/internal/testpg/testdb/database_cost_test.go": {
-          "statementOutcomeAdmin": "aa61801ff034747155c7c55e12b0c07b3fd5d5b90bd5a9b8c7b33b0cc2f51b4a",
-          "statementOutcomeAdmin.Exec": "d98e1081c20f39cffd807c9f44f48a4237d74b29dbc7099802b614d78f107f86",
-          "statementOutcomeAdmin.QueryRow": "4494e8e88d9dfa2448a24e5495ea32559ea27bedc284d4b2497aa66885b27a22"
+      "pins": {
+        "b78cebbcb298c58f59f312090032aefbf1ed6fc1": {
+          "recorder": {
+            "packages/daemon/internal/testpg/testdb/testdb.go": {
+              "dropDatabase": "e6c75f019f641916f0735e27830cec26e08c7b57b89ae8ff43210854c727c6a6",
+              "readWrites": "7b4d8277968bcad8a7fd38c6f286ed9bd12b3d71682dba330270612793c74678",
+              "notRead": "ec26a0401b262d415ca469b95832f7496a6298623ac7171b462cafb32a36b6b9"
+            }
+          },
+          "fake": {
+            "packages/daemon/internal/testpg/testdb/database_cost_test.go": {
+              "statementOutcomeAdmin": "aa61801ff034747155c7c55e12b0c07b3fd5d5b90bd5a9b8c7b33b0cc2f51b4a",
+              "statementOutcomeAdmin.Exec": "d98e1081c20f39cffd807c9f44f48a4237d74b29dbc7099802b614d78f107f86",
+              "statementOutcomeAdmin.QueryRow": "4494e8e88d9dfa2448a24e5495ea32559ea27bedc284d4b2497aa66885b27a22"
+            },
+            "packages/daemon/internal/testpg/testdb/drop_test.go": {
+              "heldDropRow": "fe317ee9ababb231e3913d03c26e656533f1a0fb92ff0c47f968e121d39f2947",
+              "heldDropRow.Scan": "e914234ec7ec15862c745ed349042e7e0b82adea2d8123490281d2931faf5e1b",
+              "heldBackend": "d70038832dd5bf5c7055d9e2d7b196a8408a20dab3554c7809fc6df4e3ad474e"
+            }
+          },
+          "users": {
+            "packages/daemon/internal/testpg/testdb/database_cost_test.go": {
+              "TestDropRecordsTwoRefusalsAndSuccessInOneHelperSpan": "a9c779fa0d6ca5efa3da2ff7b39276e1ed7f9ce2819b6cf523ddd22224f59da3"
+            }
+          }
         },
-        "packages/daemon/internal/testpg/testdb/drop_test.go": {
-          "heldDropRow": "fe317ee9ababb231e3913d03c26e656533f1a0fb92ff0c47f968e121d39f2947",
-          "heldDropRow.Scan": "e914234ec7ec15862c745ed349042e7e0b82adea2d8123490281d2931faf5e1b"
-        }
-      },
-      "users": {
-        "packages/daemon/internal/testpg/testdb/database_cost_test.go": {
-          "TestDropRecordsTwoRefusalsAndSuccessInOneHelperSpan": "a9c779fa0d6ca5efa3da2ff7b39276e1ed7f9ce2819b6cf523ddd22224f59da3"
+        "181946b206d5d1a7d4be53ddc86d0b152ea31437": {
+          "recorder": {
+            "packages/daemon/internal/testpg/testdb/testdb.go": {
+              "dropDatabase": "e6c75f019f641916f0735e27830cec26e08c7b57b89ae8ff43210854c727c6a6",
+              "readWrites": "7b4d8277968bcad8a7fd38c6f286ed9bd12b3d71682dba330270612793c74678",
+              "notRead": "ec26a0401b262d415ca469b95832f7496a6298623ac7171b462cafb32a36b6b9"
+            }
+          },
+          "fake": {
+            "packages/daemon/internal/testpg/testdb/database_cost_test.go": {
+              "statementOutcomeAdmin": "aa61801ff034747155c7c55e12b0c07b3fd5d5b90bd5a9b8c7b33b0cc2f51b4a",
+              "statementOutcomeAdmin.Exec": "d98e1081c20f39cffd807c9f44f48a4237d74b29dbc7099802b614d78f107f86",
+              "statementOutcomeAdmin.QueryRow": "4494e8e88d9dfa2448a24e5495ea32559ea27bedc284d4b2497aa66885b27a22"
+            },
+            "packages/daemon/internal/testpg/testdb/drop_test.go": {
+              "heldDropRow": "fe317ee9ababb231e3913d03c26e656533f1a0fb92ff0c47f968e121d39f2947",
+              "heldDropRow.Scan": "e914234ec7ec15862c745ed349042e7e0b82adea2d8123490281d2931faf5e1b",
+              "heldBackend": "d70038832dd5bf5c7055d9e2d7b196a8408a20dab3554c7809fc6df4e3ad474e"
+            }
+          },
+          "users": {
+            "packages/daemon/internal/testpg/testdb/database_cost_test.go": {
+              "TestDropRecordsTwoRefusalsAndSuccessInOneHelperSpan": "a9c779fa0d6ca5efa3da2ff7b39276e1ed7f9ce2819b6cf523ddd22224f59da3"
+            }
+          }
         }
       },
       "declared_in_test_file": "statementOutcomeAdmin is declared in database_cost_test.go, a _test.go file of package testdb, with the Exec and QueryRow of testdb.Execer, which Drop takes.",
@@ -87,10 +124,6 @@
     },
     {
       "id": "held-drop-admin-t1",
-      "pins": [
-        "b78cebbcb298c58f59f312090032aefbf1ed6fc1",
-        "181946b206d5d1a7d4be53ddc86d0b152ea31437"
-      ],
       "package": "packages/daemon/internal/testpg/testdb",
       "type": "*testdb.heldDropAdmin",
       "tie": "writes",
@@ -101,27 +134,64 @@
         "run 48337880218 attempt 1 (after side of cut T1-WAL_LOG, pin 181946b2), job 148426435970: 1796831264242740388-9373-9384.jsonl, lines 40 and 41: testdb.test's two drop spans of legion_drop_holder, test empty; statements 0 and 1 of the first and statement 0 of the second failed",
         "run 48337880218 attempt 2 (after side of cut T1-WAL_LOG, pin 181946b2), job 148640923543: 1796849628292597953-8988-8997.jsonl, lines 40 and 41: testdb.test's two drop spans of legion_drop_holder, test empty; statements 0 and 1 of the first and statement 0 of the second failed"
       ],
-      "recorder": {
-        "packages/daemon/internal/testpg/testdb/testdb.go": {
-          "dropDatabase": "e6c75f019f641916f0735e27830cec26e08c7b57b89ae8ff43210854c727c6a6",
-          "readWrites": "7b4d8277968bcad8a7fd38c6f286ed9bd12b3d71682dba330270612793c74678",
-          "notRead": "ec26a0401b262d415ca469b95832f7496a6298623ac7171b462cafb32a36b6b9"
-        }
-      },
-      "fake": {
-        "packages/daemon/internal/testpg/testdb/drop_test.go": {
-          "heldDropAdmin": "6432a2c320d5aec1f51b90c37109d33bc0bf0c5699c162a175c5796c047091e2",
-          "heldDropAdmin.Exec": "81ab183dbab18bd99987b8df470d4a0b1e1c741487207b378b0838209dc15974",
-          "heldDropAdmin.QueryRow": "1930673220ef05b69aeb52aa070a2792ae63d11efcb7adf7da96ac0e42555953",
-          "heldDropRow": "fe317ee9ababb231e3913d03c26e656533f1a0fb92ff0c47f968e121d39f2947",
-          "heldDropRow.Scan": "e914234ec7ec15862c745ed349042e7e0b82adea2d8123490281d2931faf5e1b"
-        }
-      },
-      "users": {
-        "packages/daemon/internal/testpg/testdb/drop_test.go": {
-          "TestDropNamesTheHolderWhenTheLastDropAttemptEndsWithItsContext": "398127a556d1d6b4e8510da05e0d3929d3efa7e978e55e4a7c6f1d419ac4c81f",
-          "TestDropFailsByNameWhenStuckBeforeItsSecondAttempt": "cd7c38992a8f16a254f6084d711c079ad78686b3c51b40d3b5d68a2ae76ed9ec",
-          "requireHolderDiagnostic": "0e3d191096dad223445475e85d4023477686eec77b373fe36fb5a5067bb2919c"
+      "pins": {
+        "b78cebbcb298c58f59f312090032aefbf1ed6fc1": {
+          "recorder": {
+            "packages/daemon/internal/testpg/testdb/testdb.go": {
+              "dropDatabase": "e6c75f019f641916f0735e27830cec26e08c7b57b89ae8ff43210854c727c6a6",
+              "readWrites": "7b4d8277968bcad8a7fd38c6f286ed9bd12b3d71682dba330270612793c74678",
+              "notRead": "ec26a0401b262d415ca469b95832f7496a6298623ac7171b462cafb32a36b6b9"
+            }
+          },
+          "fake": {
+            "packages/daemon/internal/testpg/testdb/drop_test.go": {
+              "heldDropAdmin": "6432a2c320d5aec1f51b90c37109d33bc0bf0c5699c162a175c5796c047091e2",
+              "heldDropAdmin.Exec": "81ab183dbab18bd99987b8df470d4a0b1e1c741487207b378b0838209dc15974",
+              "heldDropAdmin.QueryRow": "1930673220ef05b69aeb52aa070a2792ae63d11efcb7adf7da96ac0e42555953",
+              "heldDropRow": "fe317ee9ababb231e3913d03c26e656533f1a0fb92ff0c47f968e121d39f2947",
+              "heldDropRow.Scan": "e914234ec7ec15862c745ed349042e7e0b82adea2d8123490281d2931faf5e1b",
+              "heldBackend": "d70038832dd5bf5c7055d9e2d7b196a8408a20dab3554c7809fc6df4e3ad474e"
+            },
+            "packages/daemon/internal/testpg/testdb/testdb.go": {
+              "objectInUse": "39d4855584ce5fb1f994f64d04fe6203913e4fbfa44691be7b51534de22a10a1"
+            }
+          },
+          "users": {
+            "packages/daemon/internal/testpg/testdb/drop_test.go": {
+              "TestDropNamesTheHolderWhenTheLastDropAttemptEndsWithItsContext": "398127a556d1d6b4e8510da05e0d3929d3efa7e978e55e4a7c6f1d419ac4c81f",
+              "TestDropFailsByNameWhenStuckBeforeItsSecondAttempt": "cd7c38992a8f16a254f6084d711c079ad78686b3c51b40d3b5d68a2ae76ed9ec",
+              "requireHolderDiagnostic": "0e3d191096dad223445475e85d4023477686eec77b373fe36fb5a5067bb2919c"
+            }
+          }
+        },
+        "181946b206d5d1a7d4be53ddc86d0b152ea31437": {
+          "recorder": {
+            "packages/daemon/internal/testpg/testdb/testdb.go": {
+              "dropDatabase": "e6c75f019f641916f0735e27830cec26e08c7b57b89ae8ff43210854c727c6a6",
+              "readWrites": "7b4d8277968bcad8a7fd38c6f286ed9bd12b3d71682dba330270612793c74678",
+              "notRead": "ec26a0401b262d415ca469b95832f7496a6298623ac7171b462cafb32a36b6b9"
+            }
+          },
+          "fake": {
+            "packages/daemon/internal/testpg/testdb/drop_test.go": {
+              "heldDropAdmin": "6432a2c320d5aec1f51b90c37109d33bc0bf0c5699c162a175c5796c047091e2",
+              "heldDropAdmin.Exec": "81ab183dbab18bd99987b8df470d4a0b1e1c741487207b378b0838209dc15974",
+              "heldDropAdmin.QueryRow": "1930673220ef05b69aeb52aa070a2792ae63d11efcb7adf7da96ac0e42555953",
+              "heldDropRow": "fe317ee9ababb231e3913d03c26e656533f1a0fb92ff0c47f968e121d39f2947",
+              "heldDropRow.Scan": "e914234ec7ec15862c745ed349042e7e0b82adea2d8123490281d2931faf5e1b",
+              "heldBackend": "d70038832dd5bf5c7055d9e2d7b196a8408a20dab3554c7809fc6df4e3ad474e"
+            },
+            "packages/daemon/internal/testpg/testdb/testdb.go": {
+              "objectInUse": "39d4855584ce5fb1f994f64d04fe6203913e4fbfa44691be7b51534de22a10a1"
+            }
+          },
+          "users": {
+            "packages/daemon/internal/testpg/testdb/drop_test.go": {
+              "TestDropNamesTheHolderWhenTheLastDropAttemptEndsWithItsContext": "398127a556d1d6b4e8510da05e0d3929d3efa7e978e55e4a7c6f1d419ac4c81f",
+              "TestDropFailsByNameWhenStuckBeforeItsSecondAttempt": "cd7c38992a8f16a254f6084d711c079ad78686b3c51b40d3b5d68a2ae76ed9ec",
+              "requireHolderDiagnostic": "0e3d191096dad223445475e85d4023477686eec77b373fe36fb5a5067bb2919c"
+            }
+          }
         }
       },
       "declared_in_test_file": "heldDropAdmin is declared in drop_test.go, a _test.go file of package testdb, with the Exec and QueryRow of testdb.Execer, which Drop takes.",

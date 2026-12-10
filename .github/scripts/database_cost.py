@@ -170,17 +170,26 @@ work on no server, with no request and no failed outcome, when its entry shows t
 first is that the span is tied to a named fake: by its own `writes` diagnostic naming a fake
 Execer type, at a pin whose recorder writes it (tie `writes`, the recorder's code bound too), or by
 a real (not a synctest bubble's virtual) time inside a named test's run window in the binary's go
-test events while no other test of the binary ran (tie `window`; a test runs from its run event to
-its result, paused or not). The second is that the type is declared in a _test.go file and makes
-no network call. The entry binds the type's body and the body of each test that uses it by hash:
-every declaration of the package's test files that names the type is bound, and one of them is a
-test that constructs it. Each statement of such a span reads the server `no server:
+test events while no other test of the binary ran (tie `window`: every occurrence of every test, as
+its events give it, runs from its run event to its result, paused or not, and a test with an
+occurrence that has no start, or whose occurrences overlap, makes no tie). The second is that the
+type is declared in a _test.go file and makes no network call. The entry binds the type's body and
+the body of each test that uses it by hash: every declaration of the package's test files that
+names the type is bound, one of them is a test that constructs it (a composite literal whose own
+type is the type, `T{` or `&T{`, never `[]T{`, `[]*T{` or `map[K]T{`), and beside the type's
+methods and what they reach, each package-level const or var those bodies read is bound wherever it
+is declared. Each statement of such a span reads the server `no server:
 database_cost_no_server.json <entry>` and 0 requests and moves no lifetime; its seconds stay drop
 seconds. A span that names its server, or a statement of which names a PostgreSQL source file that
-a verified site names, is tied by no entry. The run's pin is its jobs' head_sha, one the entry
-names, and the bound files are read through --repo as the run's other source is: the pin's Git
-object where the reader pins one (a Bazel run), else the tree at --repo. An entry whose bound hash
-differs at the run's pin gives nothing, and every case it does not name stays a gap.
+a verified site names, is tied by no entry. An entry names each pin it holds at with the hashes of
+that pin's own source, and a run is checked only against its own pin's: its jobs' head_sha. Its
+bound files are read at that pin alone, never at another: the pin's Git object where the git
+repository at --repo holds its commit, else the plain tree at --repo only where every run the
+invocation reads (--into, --second, each --before and --after) has that one head_sha. So a
+caller passes as --repo a git repository holding each pin's commit; one plain tree serves only an
+invocation whose runs are all of that tree's pin, and an invocation that reads runs of two pins (a
+cut's two sides) with a plain tree gets no reading from the table. An entry whose bound hash differs
+at the run's pin gives nothing, and every case it does not name stays a gap.
 
 Explicit span servers, unique own-server windows, or a single established service identify
 the server. Ambiguity never selects the first service or a lifetime on another server.
@@ -885,6 +894,9 @@ class Repo:
         self.source_head: str | None = None
         # Whether each entry of NO_SERVER_FILE holds at a pin, by (pin, entry id): bound reads it once.
         self.bound_entries: dict[tuple[str, str], bool] = {}
+        # The head_sha of every run the invocation reads (invocation_heads), None where it is not known:
+        # pin_source reads the plain tree at --repo for a pin only where this is that pin alone.
+        self.run_heads: set[str] | None = None
 
 
     def pinned(self, head: str | None) -> "Repo":
@@ -1753,7 +1765,8 @@ class Execution:
         self.cached = False
         # Each test's entry: whether it ran and paused, its last result, elapsed and end, and its
         # occurrences, counted as kept_attempt counts them (a run that reaches no terminal event is
-        # `unfinished`), so a name that runs twice keeps both.
+        # `unfinished`), so a name that runs twice keeps both. Its runs keep each occurrence's start (its
+        # run event's Time) and end (its result's), None where the events give none.
         self.tests: dict[str, dict] = {}
         self.running: set[str] = set()
         self.first_cont: float | None = None
@@ -1848,11 +1861,13 @@ def read_event_file(job: Job, path: Path, rel: str, case: str | None,
                     execution.failed_build = True
                 if test:
                     entry = execution.tests.setdefault(test, {"ran": False, "paused": False, "result": None,
-                                                              "elapsed": None, "start": None, "end": None, "occurrences": Counter()})
+                                                              "elapsed": None, "start": None, "end": None, "occurrences": Counter(),
+                                                              "runs": []})
                     if action == "run":
                         entry["ran"] = True
                         entry["start"] = moment
                         entry["occurrences"]["unfinished"] += 1
+                        entry["runs"].append([moment, None])
                         execution.running.add(test)
                     elif action == "pause":
                         entry["paused"] = True
@@ -1864,7 +1879,10 @@ def read_event_file(job: Job, path: Path, rel: str, case: str | None,
                         entry["elapsed"] = event.get("Elapsed") if number(event.get("Elapsed")) else None
                         if test in execution.running:
                             entry["occurrences"]["unfinished"] -= 1
+                            entry["runs"][-1][1] = moment
                             execution.running.discard(test)
+                        else:
+                            entry["runs"].append([None, moment])
                         entry["occurrences"][action] += 1
                     continue
                 output = event.get("Output")
@@ -2500,21 +2518,33 @@ NO_SERVER_PREFIX = f"no server: {NO_SERVER_FILE} "
 # The PostgreSQL source files the verified sites name: a statement whose refusal names one came from a
 # server, so no entry ties its span to a fake.
 PG_SITE_FILES = frozenset(row[3] for row in PG_SITES["sites"])
-# A top-level func declaration (Type.Method for a method) or type declaration of a gofmt'd Go file.
+# A top-level func declaration (Type.Method for a method), type declaration, or const or var declaration
+# (a group's opening parenthesis, or the names of one spec) of a gofmt'd Go file.
 GO_DECLARATION = re.compile(r"(?m)^(?:func[ \t]+(?:\([ \t]*(?:\w+[ \t]+)?\*?[ \t]*(\w+)(?:\[[^\]\n]*\])?[ \t]*\)"
-                            r"[ \t]*)?(\w+)|type[ \t]+(\w+))")
+                            r"[ \t]*)?(\w+)|type[ \t]+(\w+)|(?:const|var)[ \t]+(\(|[A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)*))")
+# The names a spec of a const or var group starts with.
+GO_SPEC = re.compile(r"[ \t]*([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)*)")
+
+
+def git_at(repo: Repo, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(repo.origin_root), *args], capture_output=True)
+
+
+def pin_commit(repo: Repo, head: str) -> bool:
+    """Whether the git repository at --repo holds the pin's commit."""
+    return git_at(repo, "cat-file", "-e", f"{head}^{{commit}}").returncode == 0
 
 
 def pin_source(repo: Repo, head: str, rel: str) -> bytes | None:
-    """The bytes of rel at the run's pin, read through --repo as the reader reads the run's source: the
-    pin's Git object in the checkout a Bazel run's source is pinned from (Repo.pinned), else the tree at
-    --repo, which the reader reads as a pre-Bazel run's source. None where it holds no such file."""
-    if repo.source_head is not None:
-        if repo.source_head != head:
-            return None
-        done = subprocess.run(["git", "-C", str(repo.origin_root), "cat-file", "blob", f"{head}:{rel}"],
-                              capture_output=True)
+    """The bytes of rel at the run's pin (head), read through --repo and never at another pin: the pin's
+    Git object where the git repository at --repo holds that commit (for a Bazel run, the checkout
+    Repo.pinned pins its source from); else the plain tree at --repo, only where every run the
+    invocation reads has that head_sha, one --repo per pin (Repo.run_heads). None where neither gives it."""
+    if pin_commit(repo, head):
+        done = git_at(repo, "cat-file", "blob", f"{head}:{rel}")
         return done.stdout if done.returncode == 0 else None
+    if repo.run_heads != {head}:
+        return None
     try:
         return (repo.root / rel).read_bytes()
     except OSError:
@@ -2524,78 +2554,114 @@ def pin_source(repo: Repo, head: str, rel: str) -> bytes | None:
 def pin_test_files(repo: Repo, head: str, directory: str) -> list[str] | None:
     """Every _test.go file of directory at the run's pin, read as pin_source reads a file, or None where
     the pin is not read there."""
-    if repo.source_head is not None:
-        if repo.source_head != head:
-            return None
-        done = subprocess.run(["git", "-C", str(repo.origin_root), "ls-tree", "-z", "--full-name", head, "--",
-                               f"{directory}/"], capture_output=True)
+    if pin_commit(repo, head):
+        done = git_at(repo, "ls-tree", "-z", "--full-name", head, "--", f"{directory}/")
         if done.returncode:
             return None
         names = [path.decode("utf-8", "replace") for meta, _, path in
                  (record.partition(b"\t") for record in done.stdout.split(b"\0")) if meta.split()[1:2] == [b"blob"]]
-    else:
+    elif repo.run_heads == {head}:
         try:
             names = [f"{directory}/{entry.name}" for entry in (repo.root / directory).iterdir() if entry.is_file()]
         except OSError:
             return None
+    else:
+        return None
     return sorted(name for name in names if name.endswith("_test.go"))
 
 
 def go_code(text: str) -> str:
-    """Go source with each comment and each string and rune literal blanked, its newlines kept, so that
-    no brace or name inside one counts."""
+    """Go source with each comment, and the inside of each string and rune literal, blanked, its newlines
+    and the literals' delimiters kept, so that no brace or name inside one counts."""
     out, index = list(text), 0
     while index < len(text):
         if text.startswith("//", index):
-            end = text.find("\n", index)
+            first, end = index, text.find("\n", index)
         elif text.startswith("/*", index):
-            end = text.find("*/", index + 2)
+            first, end = index, text.find("*/", index + 2)
             end = end + 2 if end >= 0 else -1
         elif text[index] in "\"'":
-            end = index + 1
+            first, end = index + 1, index + 1
             while end < len(text) and text[end] not in (text[index], "\n"):
                 end += 2 if text[end] == "\\" else 1
-            end += 1
         elif text[index] == "`":
-            end = text.find("`", index + 1)
-            end = end + 1 if end >= 0 else -1
+            first, end = index + 1, text.find("`", index + 1)
         else:
             index += 1
             continue
         end = len(text) if end < 0 else min(end, len(text))
-        for blank in range(index, end):
+        for blank in range(first, end):
             if out[blank] != "\n":
                 out[blank] = " "
-        index = end
+        index = end + 1 if first > index else end
     return "".join(out)
 
 
+def go_statement_ends(code: str, newline: int) -> bool:
+    """Whether a newline of blanked Go code (go_code) ends a statement, as Go inserts a semicolon there:
+    after an identifier, keyword or literal, a closing bracket, ++ or --."""
+    line = code[code.rfind("\n", 0, newline) + 1:newline].rstrip()
+    return bool(line) and (line[-1].isalnum() or line[-1] in "_\"'`)]}" or line.endswith(("++", "--")))
+
+
 def go_declarations(code: str) -> dict[str, tuple[int, int] | None]:
-    """Each top-level func and type declaration of Go code that go_code blanked, by name (Type.Method for
-    a method): its span, from the start of its line to its closing brace, or to the end of its line
-    where its top level holds no brace. A name declared twice, or one with no end, maps to None."""
+    """Each top-level declaration of Go code that go_code blanked, by name, with its span from the start
+    of its line. A func (Type.Method for a method) or type runs to its closing brace, or to the end of
+    its line where its top level holds no brace. A const or var spec runs to the end of the line where
+    its statement ends; each name of a const or var group maps to the whole group, to its closing
+    parenthesis. A name declared twice, or one with no end, maps to None."""
     found: dict[str, tuple[int, int] | None] = {}
     for match in GO_DECLARATION.finditer(code):
-        name = match[3] or (f"{match[1]}.{match[2]}" if match[1] else match[2])
-        depth = braces = 0
-        end = None
-        for index in range(match.end(), len(code)):
-            char = code[index]
-            if char in "([":
-                depth += 1
-            elif char in ")]":
-                depth -= 1
-            elif depth == 0 and char == "{":
-                braces += 1
-            elif depth == 0 and char == "}":
-                braces -= 1
-                if braces == 0:
-                    end = index + 1
+        depth, end, names = 0, None, []
+        if match[4] is None:
+            names = [match[3] or (f"{match[1]}.{match[2]}" if match[1] else match[2])]
+            braces = 0
+            for index in range(match.end(), len(code)):
+                char = code[index]
+                if char in "([":
+                    depth += 1
+                elif char in ")]":
+                    depth -= 1
+                elif depth == 0 and char == "{":
+                    braces += 1
+                elif depth == 0 and char == "}":
+                    braces -= 1
+                    if braces == 0:
+                        end = index + 1
+                        break
+                elif depth == 0 and braces == 0 and char == "\n":
+                    end = index
                     break
-            elif depth == 0 and braces == 0 and char == "\n":
-                end = index
-                break
-        found[name] = None if name in found or end is None else (match.start(), end)
+        elif match[4] == "(":
+            depth, ended = 1, True
+            for index in range(match.end(), len(code)):
+                char = code[index]
+                if char in "([{":
+                    depth += 1
+                elif char in ")]}":
+                    depth -= 1
+                    if depth == 0:
+                        end = index + 1
+                        break
+                elif char == "\n" and depth == 1:
+                    if code.rfind("\n", 0, index) >= match.end() and code[code.rfind("\n", 0, index) + 1:index].strip():
+                        ended = go_statement_ends(code, index)
+                    spec = GO_SPEC.match(code, index + 1) if ended else None
+                    if spec:
+                        names += re.split(r"[ \t]*,[ \t]*", spec[1])
+        else:
+            names = re.split(r"[ \t]*,[ \t]*", match[4])
+            for index in range(match.end(), len(code)):
+                char = code[index]
+                if char in "([{":
+                    depth += 1
+                elif char in ")]}":
+                    depth -= 1
+                elif char == "\n" and depth == 0 and go_statement_ends(code, index):
+                    end = index
+                    break
+        for name in names:
+            found[name] = None if name in found or end is None else (match.start(), end)
     return found
 
 
@@ -2625,31 +2691,43 @@ def bound_bodies(repo: Repo, head: str, group: dict[str, dict[str, str]]) -> dic
     return out
 
 
-def binary_holds(repo: Repo, head: str, entry: dict) -> bool:
-    """Whether a `binaries` entry's test files are the package's every _test.go file at the pin, each
-    of the SHA-256 the entry binds, so an added, removed or changed test file gives nothing."""
+def binary_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
+    """Whether the test files a `binaries` entry binds for this pin are the package's every _test.go file
+    at the pin, each of its SHA-256 there, so an added, removed or changed test file gives nothing."""
     files = pin_test_files(repo, head, entry["package"])
-    return files == sorted(entry["test_files"]) and all(
+    return files == sorted(binding["test_files"]) and all(
         (data := pin_source(repo, head, rel)) is not None and hashlib.sha256(data).hexdigest() == digest
-        for rel, digest in entry["test_files"].items())
+        for rel, digest in binding["test_files"].items())
 
 
-def fake_holds(repo: Repo, head: str, entry: dict) -> bool:
-    """Whether a `fake_spans` entry holds at the pin: each body it binds (the fake type's declaration,
-    its methods and what they reach in `fake`; each declaration of the package's test files that
-    names the type in `users`; and, for a tie by `writes`, the recorder that writes that diagnostic)
-    has its SHA-256 there; the type is declared in one _test.go file of the package; every other
-    mention of it in the package's test files lies in a bound user, so every test that uses it is
-    bound; each user names it; and a bound test constructs it (a composite literal of it)."""
+def constructs(code: str, start: int, end: int, name: str) -> bool:
+    """Whether code[start:end] holds a composite literal whose own type is name, `name{...}` or
+    `&name{...}`: never one of which name is only the element or value type (`[]name{`, `[]*name{`,
+    `[N]name{`, `map[K]name{`), nor a qualified name or a func's result type before its body."""
+    for found in re.finditer(rf"\b{re.escape(name)}[ \t]*\{{", code[start:end]):
+        if not code[start:start + found.start()].rstrip().endswith(("]", "*", ".", ")")):
+            return True
+    return False
+
+
+def fake_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
+    """Whether a `fake_spans` entry holds at the pin, by what it binds for this pin: each body has its
+    SHA-256 there (in `fake`, the fake type's declaration, its methods, what they reach, and each
+    package-level const or var they read, each in a file of the package; in `users`, each declaration
+    of the package's test files that names the type; and, for a tie by `writes`, in `recorder`, the
+    code that writes that diagnostic); the type is declared in one _test.go file of the package; every
+    other mention of it in the package's test files lies in a bound body, so every test that uses it
+    is bound; each user names it; and a bound test constructs it (constructs)."""
     name = entry["type"].rpartition(".")[2]
-    word, literal = re.compile(rf"\b{re.escape(name)}\b"), re.compile(rf"\b{re.escape(name)}[ \t]*\{{")
+    word = re.compile(rf"\b{re.escape(name)}\b")
     files = pin_test_files(repo, head, entry["package"])
-    fake, users = bound_bodies(repo, head, entry["fake"]), bound_bodies(repo, head, entry["users"])
+    fake, users = bound_bodies(repo, head, binding["fake"]), bound_bodies(repo, head, binding["users"])
     if (files is None or fake is None or users is None or entry["type"] not in entry["writes"]
             or entry["tie"] not in ("writes", "window")
-            or (entry["tie"] == "writes" and bound_bodies(repo, head, entry["recorder"]) is None)
-            or not set(fake) | set(users) <= set(files)
-            or len([declared for _, spans in fake.values() for *_, declared in spans if declared == name]) != 1):
+            or (entry["tie"] == "writes" and bound_bodies(repo, head, binding["recorder"]) is None)
+            or not set(users) <= set(files) or any(posixpath.dirname(rel) != entry["package"] for rel in fake)
+            or [rel for rel, (_, spans) in fake.items() for *_, declared in spans if declared == name]
+            not in ([rel] for rel in files)):
         return False
     constructed = False
     for code, spans in users.values():
@@ -2657,7 +2735,7 @@ def fake_holds(repo: Repo, head: str, entry: dict) -> bool:
             if not word.search(code, start, end):
                 return False
             constructed = constructed or (user.startswith("Test") and "." not in user
-                                          and literal.search(code, start, end) is not None)
+                                          and constructs(code, start, end, name))
     if not constructed:
         return False
     for rel in files:
@@ -2682,12 +2760,13 @@ def fake_holds(repo: Repo, head: str, entry: dict) -> bool:
 
 def bound(repo: Repo, head: object, entry: dict, holds) -> bool:
     """Whether the entry gives its reading at the run's pin (head): a pin it names, at which holds finds
-    every hash it binds, read once for each pin."""
-    if not isinstance(head, str) or head not in entry["pins"]:
+    every hash the entry binds for that pin and for no other, read once for each pin."""
+    binding = entry["pins"].get(head) if isinstance(head, str) else None
+    if binding is None:
         return False
     key = (head, entry["id"])
     if key not in repo.bound_entries:
-        repo.bound_entries[key] = holds(repo, head, entry)
+        repo.bound_entries[key] = holds(repo, head, binding, entry)
     return repo.bound_entries[key]
 
 
@@ -2708,17 +2787,27 @@ def no_server_binary(execution: Execution) -> str | None:
 
 
 def alone_in_test(execution: Execution, span: dict, name: str) -> bool:
-    """Whether the span lies, by its real time, inside the one run of test name in the binary's go test
-    events (from its run event to its result), while no other test of the binary ran. A synctest
-    bubble's virtual time lies inside no such run."""
-    test = execution.tests.get(name)
+    """Whether the span lies, by its real time, inside a run of test name in the binary's go test events
+    (from its run event to its result), while no other test of the binary ran. It reads every occurrence
+    of every test, as read_event_file keeps them (runs): a test with an occurrence that has no start,
+    or whose occurrences overlap, makes no tie, and an occurrence with no result runs to the end. A
+    synctest bubble's virtual time lies inside no run."""
     a, b = span["start"], span_end(span)
-    if (not test or sum(test["occurrences"].values()) != 1 or not number(test["start"]) or not number(test["end"])
-            or not test["start"] <= a <= b <= test["end"] or top_test(span.get("test") or "") not in ("", name)):
+    if top_test(span.get("test") or "") not in ("", name):
         return False
-    return not any(top_test(other) != name and number(entry["start"]) and entry["start"] < b
-                   and a < (entry["end"] if number(entry["end"]) else math.inf)
-                   for other, entry in execution.tests.items())
+    inside = False
+    for test, entry in execution.tests.items():
+        runs = entry.get("runs")
+        if not runs or any(not number(start) for start, _ in runs):
+            return False
+        times = sorted((start, end if number(end) else math.inf) for start, end in runs)
+        if any(later[0] < earlier[1] for earlier, later in zip(times, times[1:])):
+            return False
+        if test == name:
+            inside = any(start <= a and b <= end < math.inf for start, end in times)
+        elif top_test(test) != name and any(start < b and a < end for start, end in times):
+            return False
+    return inside
 
 
 def no_server_spans(execution: Execution) -> dict[int, str]:
@@ -2726,10 +2815,10 @@ def no_server_spans(execution: Execution) -> dict[int, str]:
     fake at the run's pin, by its index, with the entry's id, so that it reads as work on no server,
     with no request and no failed outcome. An entry of tie `writes` ties a span whose own `writes`
     diagnostic is the entry's, naming the fake Execer type, where the pin's recorder that writes it is
-    bound; one of tie `window` ties a span alone_in_test puts in the run of a test the entry binds,
-    whose `writes`, where it has one, is the entry's. A span that names its server, or a statement of
-    which names a PostgreSQL source file a verified site names, came from a server, and no entry ties
-    it."""
+    bound; one of tie `window` ties a span alone_in_test puts in the run of a test the entry binds for
+    the run's pin, whose `writes`, where it has one, is the entry's. A span that names its server, or a
+    statement of which names a PostgreSQL source file a verified site names, came from a server, and no
+    entry ties it."""
     repo, head = execution.job.plan.repo, execution.job.head_sha
     entries = [entry for entry in NO_SERVER["fake_spans"]
                if execution.package == repo.import_path(entry["package"]) and bound(repo, head, entry, fake_holds)]
@@ -2745,7 +2834,8 @@ def no_server_spans(execution: Execution) -> dict[int, str]:
         for entry in entries:
             if ((entry["tie"] == "writes" and writes == entry["writes"])
                     or (entry["tie"] == "window" and writes in (None, entry["writes"]) and any(
-                        alone_in_test(execution, span, user) for users in entry["users"].values() for user in users
+                        alone_in_test(execution, span, user) for users in entry["pins"][head]["users"].values()
+                        for user in users
                         if user.startswith("Test") and "." not in user))):
                 tied[span["_index"]] = entry["id"]
                 break
@@ -4255,6 +4345,19 @@ class Document:
             "later error. Failed attempts are zero only at an exact source-bound build and ereport start site in "
             "`database_cost_pg_sites.json`. Its source binding is separate from the three runtime refusal observations.",
             "",
+            "Beside those zeros, `database_cost_no_server.json`, reviewed with it, gives two source-bound readings, "
+            "each only at a pin its entry names and where every hash it binds holds at that pin. A binary with no "
+            "request evidence reads 0 requests when its entry shows three things at the run's pin: its test binary "
+            "links no testdbcost; its test files hold no connection call (no Connect, sql.Open, pgx or pool call, and "
+            "no call into a linked package beyond constants and types); and no init in a module package it links "
+            "opens a connection. Other binaries' requests name that entry beside its 0. A drop span reads as work on "
+            "no server, with no request and no failed outcome, when its entry shows two things: the span is tied to a "
+            "named fake, by its own `writes` diagnostic naming a fake Execer type at a pin whose recorder writes it, "
+            "or by a real (not a synctest bubble's virtual) time inside a named test's run window in the binary's go "
+            "test events while no other test of the binary ran; and the type is declared in a _test.go file and makes "
+            "no network call. Its statements name the entry as their server. An entry whose bound hash differs at the "
+            "run's pin gives nothing, and every case it does not name stays a gap.",
+            "",
             "Other binaries' requests are L–U over each server's union window: wholly inside contributes to both "
             "bounds, edge-straddling only to U, once per statement. Equal bounds are exact. PostgreSQL records no "
             "internal request instant. Unknown relevant work is a gap, never zero.",
@@ -5001,6 +5104,29 @@ def run_dirs(path: str) -> list[Path]:
     return found
 
 
+def invocation_heads(args: argparse.Namespace) -> set[str] | None:
+    """The head_sha of every run the invocation reads (--into, --second, and each run of each --before
+    and --after), from its run.json and its jobs pages, or None where one names none or cannot be read
+    here: Repo.run_heads, which lets pin_source read a plain tree at --repo for one pin alone."""
+    try:
+        directories = [Path(args.into)] + ([Path(args.second)] if getattr(args, "second", None) else []) + [
+            directory for path in (getattr(args, "before", None) or []) + (getattr(args, "after", None) or [])
+            for directory in run_dirs(path)]
+        heads: set[str] = set()
+        for directory in directories:
+            meta = read_json(directory / "run.json") if (directory / "run.json").is_file() else {}
+            pages = [read_json(page) for page in sorted(directory.glob("jobs-page-*.json"))]
+            found = {head for head in [meta.get("head_sha") if isinstance(meta, dict) else None] + [
+                job.get("head_sha") for page in pages if isinstance(page, dict) for job in page.get("jobs") or []
+                if isinstance(job, dict)] if isinstance(head, str)}
+            if not found:
+                return None
+            heads |= found
+    except Failure:
+        return None
+    return heads
+
+
 def main_tip(what: str, runs: list[Path]) -> str:
     """The commit of main every run merged its head into: the first parent of the merge commit each
     run checked out, which read_checkout reads from each job-*.log the run holds that shows a merge
@@ -5376,6 +5502,7 @@ def measured_cut_times(cuts: list[dict]) -> dict[str, float]:
 
 def build_document(args: argparse.Namespace) -> tuple[Document, Model]:
     repo = Repo(args.repo)
+    repo.run_heads = invocation_heads(args)
     run = Run(args.into, repo, None)
     repo = run.repo
     users = Users(args.users, repo)

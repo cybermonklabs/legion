@@ -316,6 +316,9 @@ Second, a drop span reads as work on no server, with no request and no failed ou
 The first is that the span is tied to a named fake: by its own `writes` diagnostic naming a fake `Execer` type, at a pin whose recorder writes it, or by a real (not a `synctest` bubble's virtual) time inside a named test's run window in the binary's go test events while no other test of the binary ran.
 The second is that the type is declared in a `_test.go` file and makes no network call.
 The entry binds the type's body and the body of each test that uses it by hash, and each statement of the span reads the server `no server: database_cost_no_server.json <entry>`.
+A test of them must build the type with a composite literal of its own, `T{...}` or `&T{...}`, and the entry binds too each package-level constant or variable the fake's bodies read.
+A window tie reads every occurrence of every test: one with no start, or with occurrences that overlap, makes no tie.
+An entry carries, for each pin it names, the hashes of that pin's own source, and checks a run only against its own pin's: through a git repository at `--repo` that holds the pin's commit, or the plain tree at `--repo` only where every run the report reads is of that pin.
 An entry whose bound hash differs at the run's pin gives nothing, and every case it does not name stays a gap.
 So a helper's statements to a fake admin leave every server's request count only where an entry, reviewed beside the refusal table, binds the fake and each test that uses it at the run's pin ([the note](../../.github/ci-notes/ci-database-cost.md#statement-outcomes-and-phase-domains)).
 Other binaries' request figures are finite L–U bounds over union windows, not their overlapping-binary count.

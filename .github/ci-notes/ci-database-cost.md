@@ -297,12 +297,19 @@ The first is that the span is tied to a named fake: by its own `writes` diagnost
 The second is that the type is declared in a `_test.go` file and makes no network call.
 The entry binds the type's body and the body of each test that uses it by hash (`.github/scripts/database_cost.py#fake_holds`).
 Every declaration of the package's test files that names the type is bound, and one of them is a test that constructs it; a type that no test constructs gives nothing.
-An entry ties by `writes` only where it binds the recorder's code that writes the diagnostic, and by `window` with a test running from its run event to its result, paused or not.
+A construction is a composite literal whose own type is the type, `T{...}` or `&T{...}`; a slice, array, map or pointer-slice literal of it (`[]T{`, `[]*T{`, `map[K]T{`) is none (`.github/scripts/database_cost.py#constructs`).
+Beside the type's declaration, its methods and what they reach, the entry binds each package-level const or var those bodies read, wherever the pin declares it, such as `objectInUse` and `heldBackend`.
+An entry ties by `writes` only where it binds the recorder's code that writes the diagnostic.
+It ties by `window` reading every occurrence of every test from the binary's go test events, each from its run event to its result, paused or not: a test with an occurrence that has no start, or whose occurrences overlap, makes no tie (`.github/scripts/database_cost.py#alone_in_test`).
 A span that names its server, or a statement of which names a PostgreSQL source file that a verified site names, is tied by no entry and reads under the rules above.
 Each statement of a tied span reads the server `no server: database_cost_no_server.json <entry>` and 0 requests, and moves no lifetime (`.github/scripts/database_cost.py#no_server_spans`); its seconds stay drop seconds.
-The run's pin is its jobs' `head_sha`, and the bound files are read through `--repo` as the run's other source is: the pin's Git object where the reader pins one, else the tree at `--repo`.
+An entry names each pin it holds at with the hashes derived from that pin's own Git objects, and a run, by its jobs' `head_sha`, is checked only against its own pin's.
+Its bound files are read at that pin alone (`.github/scripts/database_cost.py#pin_source`): the pin's Git object where the git repository at `--repo` holds that commit, else the plain tree at `--repo` only where every run the invocation reads (`--into`, `--second`, each `--before` and `--after`) has that one `head_sha`.
+So a caller passes as `--repo` a git repository that holds each pin's commit, or, for an invocation whose runs are all of one pin, that pin's own tree.
+An invocation that reads runs of two pins with a plain tree gets no reading from the table: the T1 whole-trial command, which reads `b78cebbc` and `181946b2` with one `--repo`, needs a git repository holding both commits.
 An entry whose bound hash differs at the run's pin gives nothing, and every case it does not name stays a gap.
 The entries are the T1 pins' alone, `b78cebbc` before and `181946b2` after: the `fixtureenv` binary, and the fakes `statementOutcomeAdmin` and `heldDropAdmin`, each tied by its `writes` diagnostic.
+`testdb.go` is another blob at each of those pins, while every body the entries bind in it is the same at both.
 The head of #7215 holds neither fake, so no entry names it.
 
 Other binaries' logical requests use finite L–U bounds on each server and union window.
