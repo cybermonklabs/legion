@@ -409,7 +409,7 @@ export function AskBody({
     root,
     takesAnswer: answerTakesQuote(form, frame),
   });
-  const keyRoot = useAskCardScope(root, menu.actions);
+  const keyRoot = useAskCardScope(root, menu.actions, inInbox);
 
   // Inside `NoTooltips` the actions the body draws itself are the page's (`ON_PAGE`): Ask back
   // instead filled with the ink, and Cancel its header control's rule and muted words. Answer,

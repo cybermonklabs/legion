@@ -172,6 +172,36 @@ for (const width of WIDTHS) {
     });
   }
 
+  // On another ask of each surface, `b` over a picked option sends what the box holds as a
+  // question back in one press, and the action stays Answer. The pick leaves the focus on the
+  // picked option, inside the card, where the card's keys take `b`.
+  for (const surface of CHECKED) {
+    test(`on the ${surface} at ${width} px b over a picked option asks back in one press`, async ({
+      browser,
+    }) => {
+      await seedProject();
+      const seeded = await seedSurface(surface);
+      const alice = await asUser(browser, "alice");
+      try {
+        const page = await alice.newPage();
+        const card = await openCard(page, surface, seeded, seeded.askId, width);
+        const action = card.locator("[data-ask-action]");
+        const option = card.getByRole("radio", { name: /^Run it first/ });
+        await card.locator("[data-ask-answer]").fill("Which ledger moves first?");
+        await option.check();
+        await expect(action).toHaveText("Answer");
+        await option.focus();
+        await page.keyboard.press("b");
+        await expectAskedBack(seeded.askId, "Which ledger moves first?");
+        await expect(action).toHaveText("Answer");
+        await expect(option).toBeChecked();
+        await expect(card.locator("[data-ask-answer]")).toHaveValue("");
+      } finally {
+        await alice.close();
+      }
+    });
+  }
+
   for (const surface of APPROVAL_CHECKED) {
     test(`on the ${surface} at ${width} px an approval request asks back in one press until Approve is picked`, async ({
       browser,
