@@ -27,6 +27,7 @@ import {
   readStampOf,
   STAMP,
   type Stamp,
+  stampedEntries,
 } from "../../packages/contracts/scripts/contracts-stamp";
 import { caseProblems } from "./cases";
 import { copyListProblems } from "./copies";
@@ -131,6 +132,22 @@ function inputContents(
   return read;
 }
 
+/** The register as plan() is about to parse it: its directory's listing and the sha256 of each
+ * file there, whatever its type in the listing. The stamp's entries of the register
+ * (stampedEntries) are what that parse answers, so the register the stamp records must be this
+ * one (writeContracts). */
+function registerContents(root: string): InputContents {
+  const read: InputContents = { files: new Map(), listings: new Map() };
+  if (!statSync(join(root, REGISTER_DIR), { throwIfNoEntry: false })?.isDirectory()) return read;
+  const lines = listingLines(root, REGISTER_DIR, false);
+  for (const line of lines) {
+    const path = `${REGISTER_DIR}/${line.slice(2)}`;
+    if (isFile(root, path)) read.files.set(path, sha256Of(join(root, path)));
+  }
+  read.listings.set(REGISTER_DIR, lines);
+  return read;
+}
+
 /** Whether the generator a run would use is the one the stamp records: the same effective Go
  * settings and executable bytes, even after a binary is replaced at the same path or a cached
  * tree is copied onto another host. */
@@ -162,10 +179,12 @@ function reusable(root: string, inputs: GeneratorInputs, stamp: Stamp | undefine
 /** Writes every output into the tree, then the stamp of every input read and every output
  * written, so a later freshness check also sees an output that no longer holds what the run
  * wrote. Nothing is written when the register holds no entry, a step's inputs are wrong or a tool
- * is missing, and no stamp is written when an input changed while the steps ran: an input the
- * stamp records then holds other bytes than the outputs were made from. */
+ * is missing, and no stamp is written when an input changed while the steps ran, or the register
+ * since the command parsed it: an input the stamp records then holds other bytes than the
+ * outputs, or the stamp's entries of the register, were made from. */
 export function writeContracts(rootArg: string): string {
   const root = realpathSync(rootArg);
+  const parsed = registerContents(root);
   const { entries, steps, problems } = plan(root, PRODUCTION_REGISTER);
   if (problems.length > 0) throw new Error(formatProblems(problems, ""));
   if (entries.length === 0) throw new Error(NO_ENTRY);
@@ -229,24 +248,30 @@ export function writeContracts(rootArg: string): string {
   }
   // The stamp is read first and compared after, so an input that changes between the two reads
   // is either in the stamp, and compared, or seen by the next freshness check.
-  const stamp = readStampOf(root, [...files], listings, generator);
-  const changed: string[] = [];
+  const stamp = readStampOf(root, [...files], listings, stampedEntries(entries), generator);
+  const changed = new Set<string>();
   for (const [path, record] of Object.entries(stamp.files)) {
     if (outputs.has(path)) continue;
-    const earlier = readBefore.files.get(path);
-    if (earlier === undefined) changed.push(`${path} (added)`);
-    else if (earlier !== record.sha256) changed.push(path);
+    // A register file is compared with the bytes plan() parsed, which stamp.register comes from.
+    const earlier = parsed.files.get(path) ?? readBefore.files.get(path);
+    if (earlier === undefined) changed.add(`${path} (added)`);
+    else if (earlier !== record.sha256) changed.add(path);
+  }
+  if (
+    !isDeepStrictEqual(parsed.listings.get(REGISTER_DIR), listingLines(root, REGISTER_DIR, false))
+  ) {
+    changed.add(`listing of ${REGISTER_DIR}`);
   }
   for (const [dir, { recursive, names }] of Object.entries(stamp.listings)) {
     const earlier = readBefore.listings.get(dir) ?? [];
     if (!isDeepStrictEqual(earlier, listingWithoutOutputs(root, dir, recursive, outputs, names))) {
-      changed.push(`listing of ${dir}`);
+      changed.add(`listing of ${dir}`);
     }
   }
-  if (!sameToolchain(generatorInputs(root, steps), stamp)) changed.push("generator toolchain");
-  if (changed.length > 0) {
+  if (!sameToolchain(generatorInputs(root, steps), stamp)) changed.add("generator toolchain");
+  if (changed.size > 0) {
     throw new Error(
-      `an input changed while the command ran, so the outputs may come from its earlier bytes and no stamp was written: ${changed.join(", ")}. Run \`bun run contracts\` again.`
+      `an input changed while the command ran, so the outputs may come from its earlier bytes and no stamp was written: ${[...changed].join(", ")}. Run \`bun run contracts\` again.`
     );
   }
   return publishStamp(root, stamp);

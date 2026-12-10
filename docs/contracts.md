@@ -303,6 +303,7 @@ They fail, naming the file, where the committed file differs from the step's out
 - `bun run contracts` first checks `packages/contracts/generated/stamp.json`.
   When it proves every output fresh, the command runs no step, writes nothing and prints its usual success line.
   Otherwise it runs every step of the register in dependency order and writes every output into the tree, then the stamp of the inputs it read, the outputs it wrote and the directory listings it read.
+  The stamp also holds what the freshness check reads of each register entry: its file, and each step's output paths, `ts_closure` and input path patterns.
   The stamp records the generators' and command's TypeScript import closures, their package and compiler configurations, inherited configurations and the filename probes that select modules and configurations.
   It also records the emitter's complete repository Go compile and embed inputs, module and workspace metadata, and complete Go-package and embed-directory listings.
   An old or incomplete stamp cannot take the fast path.
@@ -310,9 +311,11 @@ They fail, naming the file, where the committed file differs from the step's out
   Only the write command makes those reads; the preload and Vite plugin validate the artifacts by their recorded keys and listings, without running or requiring Go.
   It needs `go` and `bun`, and names a missing one before any step runs.
   It reads its inputs before the steps run, and writes no stamp when an input or a directory listing it records changed while they ran, naming it, since the outputs may come from the earlier bytes (`scripts/contracts/run.ts#writeContracts`).
+  It hashes the register before it parses it, and writes no stamp when a register file or the register's listing changed after that, naming it, since the stamp's entries of the register come from that parse.
   An output that already holds its render is left alone, and a changed one is written whole and renamed into place, its temporary file outside every directory the stamp lists: a run beside another over the same inputs changes no output and no listing.
   Two runs at once over inputs that change while they run are not made safe beyond that: the run that sees the change writes no stamp.
-  Each package script that builds, type-checks or tests with an output (`bun test`, `bun build`, `vite build`, `tsc`) runs it first, and no install script generates anything.
+
+- Each package script that builds, type-checks or tests with an output (`bun test`, `bun build`, `vite build`, `tsc`) runs `bun run contracts` first, and no install script generates anything.
   Bazel's `//packages/contracts:generated` action runs the command once in a copy of `//:contracts_generation_inputs`, including the effective root Go workspace and the emitter's source-only Go/embed closure.
   Copied Bun consumers that declare those inputs, or the fixture inputs, receive the generated tree and stamp before their scripts run.
   Their own `bun run contracts` then takes the fast path.
@@ -327,6 +330,7 @@ They fail, naming the file, where the committed file differs from the step's out
   CI's `contracts / check` job runs it on the checkout as it came.
 
 - A `bun test` whose `bunfig.toml` names `packages/contracts/scripts/stamp-preload.ts` (the root's, and each package's whose tests read an output), and the dashboard's `vite build`, fail at once when an output is missing or the stamp no longer matches an input or an output, naming `bun run contracts` and each path that differs (`packages/contracts/scripts/contracts-stamp.ts#assertContractsFresh`).
+  While the register's files, its listing, and the register reader with the pins of its parsers hold what the stamp records, the check takes the register's entries from the stamp and parses no register file; otherwise it parses the register and names what it names from that.
 
 ## The generated layout
 

@@ -26,7 +26,12 @@ describe("readStampOf", () => {
         { dir: "pkg", recursive: false },
         { dir: "pkg", recursive: true },
       ];
-      const stamp = readStampOf(root, [], order === "one level first" ? twice : twice.reverse());
+      const stamp = readStampOf(
+        root,
+        [],
+        order === "one level first" ? twice : twice.reverse(),
+        []
+      );
       expect(stamp.listings).toEqual({
         pkg: { recursive: true, sha256: listingDigest(root, "pkg", true) },
       });
@@ -41,7 +46,8 @@ describe("readStampOf", () => {
       [
         { dir: "pkg/static", recursive: false },
         { dir: "pkg", recursive: false },
-      ]
+      ],
+      []
     );
     expect(Object.keys(stamp.listings)).toEqual(["pkg", "pkg/static"]);
   });

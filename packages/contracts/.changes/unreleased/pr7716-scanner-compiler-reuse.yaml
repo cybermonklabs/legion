@@ -59,6 +59,15 @@ body: |-
   generates nothing. Both Dispatch documents are generated whole under `generated/dispatch-api-v1`
   and `generated/dispatch-api-v2`.
 
+  The stamp `bun run contracts` writes is version 3. It also records what the freshness check
+  reads of each register entry: its file and each step's output paths, `ts_closure` and input
+  path patterns. The test preload and the dashboard's Vite build take those entries from the
+  stamp, and parse no register YAML, while the register files, the register's listing and the
+  register reader with its pins hold what the stamp records; otherwise they parse the register
+  and report what they reported before. A version 2 stamp is unreadable, so the next
+  `bun run contracts` writes every output and a new stamp. The command hashes the register before
+  it parses it and writes no stamp when the register changed after that, naming the file.
+
   The CI test inventory, `bazel/coverage-list.py`, reads a Bun script that runs one `bun test`
   after the contracts prefix its package's depth allows as `.github/scripts/bun_test_run.py` runs
   it: that `bun test` alone, with the step's or the target's own arguments. So the native step and

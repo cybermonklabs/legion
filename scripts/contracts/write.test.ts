@@ -230,7 +230,7 @@ describe("bun run contracts", () => {
       ino: now.ino.toString(),
     };
     stamp.inventory_sha256 = createHash("sha256")
-      .update(JSON.stringify([stamp.files, stamp.listings]))
+      .update(JSON.stringify([stamp.files, stamp.listings, stamp.register]))
       .digest("hex");
     writeFileSync(stampPath, `${JSON.stringify(stamp, null, 2)}\n`);
     expect(() => assertContractsFresh(root)).not.toThrow();
@@ -519,6 +519,45 @@ describe("bun run contracts", () => {
     expect(done.stderr).toContain("changed while the command ran");
     expect(done.stderr).toContain("packages/contracts/src/consts.ts");
     expect(readFileSync(join(root, "packages/contracts/generated/stamp.json"), "utf8")).toBe(stamp);
+  }, 120_000);
+
+  // The first `go` the command starts, which reads the toolchain after the register is parsed and
+  // before any other input is read, replaces a register file with one that registers another
+  // output. The stamp's entries of the register are what the parse answered, so the command
+  // writes no stamp and names the register file, and the freshness check reads the edited
+  // register, naming the output it adds.
+  test("a register file edited after the command parsed it is named, and no stamp is written", () => {
+    const root = suite.copy();
+    const stampPath = join(root, "packages/contracts/generated/stamp.json");
+    const stamp = readFileSync(stampPath, "utf8");
+    const register = "contracts/register/fixture-doc.yaml";
+    const added = "packages/contracts/generated/fixture-doc/added.json";
+    const bin = suite.scratch();
+    write(bin, "fixture-doc.yaml", readFileSync(join(root, register), "utf8"));
+    edit(
+      bin,
+      "fixture-doc.yaml",
+      `      - {path: ${DERIVED}}\n`,
+      `      - {path: ${DERIVED}}\n      - {path: ${added}}\n`
+    );
+    const go = hostTool("go");
+    if (go === null) throw new Error("go is not on PATH");
+    const marker = JSON.stringify(join(bin, "edited"));
+    write(
+      bin,
+      "go",
+      `#!/bin/sh\nif [ ! -e ${marker} ]; then\n  : > ${marker}\n  cp ${JSON.stringify(join(bin, "fixture-doc.yaml"))} ${JSON.stringify(join(root, register))}\nfi\nexec ${JSON.stringify(go)} "$@"\n`
+    );
+    chmodSync(join(bin, "go"), 0o755);
+    const done = suite.run(root, [], {
+      ...suite.environment,
+      PATH: `${bin}${delimiter}${suite.environment.PATH}`,
+    });
+    expect(done.exitCode).not.toBe(0);
+    expect(done.stderr).toContain("changed while the command ran");
+    expect(done.stderr).toContain(register);
+    expect(readFileSync(stampPath, "utf8")).toBe(stamp);
+    expect(() => assertContractsFresh(root)).toThrow(`missing ${added}`);
   }, 120_000);
 
   // Two package scripts started together run the command twice at once over one tree. With

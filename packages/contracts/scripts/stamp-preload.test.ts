@@ -160,6 +160,43 @@ describe("the stamp preload, under bun test", () => {
     failsNaming(bunTest(root), "changed packages/contracts/src/consts.ts");
   }, 120_000);
 
+  // The stamp holds what the check reads of the register, so while the register is the one it
+  // records the check reads that and parses no register file. An edit of the register is read
+  // from the register itself: the output the edit adds is named as missing and unrecorded.
+  test("a register file edited after the run fails, naming it and the output it now registers", () => {
+    const root = suite.copy();
+    const added = "packages/contracts/generated/fixture-doc/added.json";
+    edit(
+      root,
+      "contracts/register/fixture-doc.yaml",
+      `      - {path: ${DERIVED}}\n`,
+      `      - {path: ${DERIVED}}\n      - {path: ${added}}\n`
+    );
+    failsNaming(
+      bunTest(root),
+      "changed contracts/register/fixture-doc.yaml",
+      `missing ${added}`,
+      `unrecorded ${added}`
+    );
+  }, 120_000);
+
+  test("a file an input glob of the unchanged register matches, added after the run, fails, naming it as new", () => {
+    const root = suite.copy();
+    edit(
+      root,
+      "contracts/register/fixture-doc.yaml",
+      "paths: [doc/emitted.json]}",
+      'paths: [doc/emitted.json, "fixture-inputs/*.json"]}'
+    );
+    write(root, "fixture-inputs/a.json", "{}\n");
+    const written = suite.run(root, []);
+    expect(written.stderr).toBe("");
+    expect(written.exitCode).toBe(0);
+    expect(bunTest(root).exitCode).toBe(0);
+    write(root, "fixture-inputs/b.json", "{}\n");
+    failsNaming(bunTest(root), "new fixture-inputs/b.json");
+  }, 120_000);
+
   test("a Go file of the emitter's compile edited after the run fails, naming it", () => {
     const root = suite.copy();
     edit(root, "gomod/cmd/emit/main.go", "func main() {", "func main() { // edited");
