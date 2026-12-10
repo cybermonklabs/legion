@@ -243,8 +243,11 @@ const CodeBrokerTokenNotActive = "BROKER_TOKEN_NOT_ACTIVE"
 //   - an HTTP outage status (httpoutage.Is: any 5xx, 408, and every 429);
 //   - the 404 that says no live session holds the role and nothing was kept (ErrNoHolder,
 //     ErrHolderUnresponsive);
-//   - a complete 401 BROKER_TOKEN_NOT_ACTIVE whose exact presented broker token was actually
-//     dropped by cipherclient.NewTokenTransport (TokenInvalidated).
+//   - a complete 401 BROKER_TOKEN_NOT_ACTIVE whose exact presented broker token
+//     cipherclient.NewTokenTransport then had the client drop (TokenInvalidated): dropped, or
+//     already superseded, since Client.Drop keeps a newer token the client holds. Either way the
+//     refused token is not presented again by a request that reads the client's token after this
+//     refusal.
 //
 // Fixed-token, plain-transport, and absent-credential 401s, generic 401s, 403s, and all other
 // 4xx refusals remain final. A transport error or an answer whose body could not be read carries
