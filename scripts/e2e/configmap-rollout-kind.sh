@@ -213,6 +213,9 @@ daemon_n=0
 daemon_container=''
 daemon_log=''
 follower=''
+# How many times a fresh deployment has restarted NATS and the listener (reset_deployment), which
+# names the logs it keeps of the ones it replaced.
+bus_n=0
 # The project the run deploys, its key, its store's URL (set once Postgres runs), the stage it
 # deploys and the case its results are kept under.
 project=CMROLL
