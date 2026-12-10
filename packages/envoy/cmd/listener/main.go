@@ -842,17 +842,26 @@ type healthAnswer struct {
 // The route serves this handler behind the start's own answer (registerProbeRoutes): while the
 // listener's start waits out a refusal of its NATS credential, /healthz answers 503 naming the
 // refusal before this handler is asked (natsStart.healthz). Before the start's first refusal and
-// once the connect that met it has got in (natsStart.admitted), this handler answers, 200
-// "starting" until deps is set, 503 "waiting" while the start waits for a copied bucket it found
-// missing, or in the fresh naming mode the 503 "not_ready" above.
+// once the connect that met it has got in (natsStart.admitted), this handler answers until deps is
+// set: 503 "waiting" while the start waits for a required copied bucket it found missing, else in
+// the fresh naming mode the 503 "not_ready" above, else 200 "starting". It decides among them from
+// one read of the required buckets missing (missingBuckets.required), so a bucket created while it
+// answers cannot turn a due not_ready into starting. Once deps is set, listenerHealth answers.
 func healthzHandler(deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[bus.Client], issuers func(*listenerwire.Health)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		d := deps.Load()
+		if d := deps.Load(); d != nil {
+			writeHealth(w, listenerHealth(r.Context(), d, missing), issuers)
+			return
+		}
+		// A start still waiting for a required copied bucket has not reached the bind: waiting.
+		if names := missing.required(); len(names) > 0 {
+			writeHealth(w, waitingForBuckets(names), issuers)
+			return
+		}
 		// A fresh start whose sentinel refuses every call never binds its durable: say so rather
-		// than "starting" for as long as the bind retries. A start still waiting for a required
-		// copied bucket has not reached the bind, and answers waiting (listenerHealth).
-		if d == nil && starting != nil && len(missing.required()) == 0 {
+		// than "starting" for as long as the bind retries.
+		if starting != nil {
 			ctx, cancel := context.WithTimeout(r.Context(), healthzBudget)
 			defer cancel()
 			if body := startingSelectionHealth(ctx, starting.Load()); body != nil {
@@ -860,7 +869,7 @@ func healthzHandler(deps *atomic.Pointer[listenerDeps], missing *missingBuckets,
 				return
 			}
 		}
-		writeHealth(w, listenerHealth(r.Context(), d, missing), issuers)
+		writeHealth(w, healthAnswer{http.StatusOK, listenerwire.Health{Status: listenerwire.HealthStarting}}, issuers)
 	}
 }
 
@@ -876,16 +885,9 @@ func sessionSelectionHealth(ctx context.Context, d *listenerDeps) error {
 	return d.consumers.consumers.SelectionHealth(ctx)
 }
 
-// listenerHealth checks the listener's dependencies and copied buckets. Before main publishes d,
-// it reports whether the start is waiting for a required bucket. Bus checks share healthzBudget
-// on d's clock.
+// listenerHealth checks the dependencies and copied buckets of a listener whose deps main has
+// published (healthzHandler answers before that). Bus checks share healthzBudget on d's clock.
 func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBuckets) healthAnswer {
-	if d == nil {
-		if names := missing.required(); len(names) > 0 {
-			return waitingForBuckets(names)
-		}
-		return healthAnswer{http.StatusOK, listenerwire.Health{Status: listenerwire.HealthStarting}}
-	}
 	unhealthy := func(body listenerwire.Health) healthAnswer {
 		body.Status = listenerwire.HealthUnhealthy
 		return healthAnswer{http.StatusServiceUnavailable, body}
@@ -1633,7 +1635,8 @@ func main() {
 	// listener's start on NATS (Phase 5): /healthz answers 503 naming the last refusal of the
 	// credential while the start waits it out, and /livez answers 204 throughout. Before the durable
 	// binds /healthz reads the selection bucket's sentinel through startingClient, once that client
-	// connects.
+	// connects, except while the start waits for a required copied bucket, when it answers 503
+	// "waiting" and reads no sentinel.
 	var startingClient atomic.Pointer[bus.Client]
 	start := newNATSStart(listenerCredentialWait)
 	// The main client, role lane and session consumers all take these options through start.

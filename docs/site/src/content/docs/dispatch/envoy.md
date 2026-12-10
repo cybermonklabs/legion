@@ -1156,8 +1156,9 @@ that turns `/healthz` `503`, and `200 {"status":"serving"}` otherwise, again as 
 answers. It reads no store. It is the path for a balancer that sends requests to `/v1`, such as
 the edge listener's, since `/healthz` answers `200` `starting` from the listener's first answer
 while `/v1` still answers `503`: with `ENVOY_CONSUMER_NAMES` `fixed`, and with `fresh` once its
-bucket admits consumer calls; a fresh start that the bucket refuses answers `503` `not_ready`
-instead (the listener's `healthzHandler`). It also takes a listener whose bus is cut out of the
+bucket admits consumer calls; a start waiting for a required copied bucket answers `503` `waiting`
+naming it in `missing_buckets` instead, and a fresh start that the bucket refuses answers `503`
+`not_ready` (the listener's `healthzHandler`). It also takes a listener whose bus is cut out of the
 balancer's backends, which the pod's readiness does not: GKE's standalone network endpoint groups
 keep an endpoint whose readiness fails.
 

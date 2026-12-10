@@ -26,9 +26,9 @@ import (
 )
 
 // openListener marks conn as a fixture's (bustest.Fixture), so the open creates the CI bucket.
-// It opens the listener's store with the test's IO timeout clock, then the caller's options after
-// the listener's own (an explicit WithClock replaces the default for tests that move time), and
-// waits for its cache watcher, which a writer does not have.
+// It opens the listener's store with its own options (one copy, an hour's TTL, the test's IO
+// timeout clock) and then the caller's, so an explicit WithClock replaces the default for tests
+// that move time, and waits for its cache watcher, which a writer does not have.
 func openListener(t *testing.T, conn *natsgo.Conn, options ...cistore.Option) *cistore.Store {
 	t.Helper()
 	defaults := []cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))}
