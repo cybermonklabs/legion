@@ -749,6 +749,7 @@ go_test(
         "rig_daemon_case_repository_test.go",
         "rig_daemon_live_test.go",
         "rig_daemon_moments_test.go",
+        "rig_daemon_own_work_test.go",
         "rig_daemon_pane_test.go",
         "rig_daemon_test.go",
         "rig_daemon_world_pass_test.go",

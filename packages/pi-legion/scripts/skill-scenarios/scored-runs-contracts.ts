@@ -847,7 +847,9 @@ export type CellLine = z.infer<typeof CellLine>;
  * for every scored run; `intercept-report` serves the path check's one control. It names neither
  * the run's NATS nor its Postgres, whose URLs can carry a credential and which the entry takes from
  * its environment (RIG_TEXTS_NATS_URL, RIG_TEXTS_POSTGRES_URL): the run's directory and its stored
- * pack keep the request, and a request that names either is refused by the field's name. */
+ * pack keep the request, and a request that names either is refused by the field's name.
+ * `rolePromptCheckout`, the label checkout of a run whose daemon is a launcher checkout's (rig.sh
+ * forward_launcher), gives the real pane its role's texts from that label checkout. */
 export const RigDaemonRequest = z.strictObject({
   moment: z.enum([
     "retro",
@@ -855,16 +857,18 @@ export const RigDaemonRequest = z.strictObject({
     "notice",
     "accepting",
     "implementing",
+    "testing",
     "reviewing",
     "retro-closed",
     "retro-merged",
     "child-status",
   ]),
-  role: z.enum(["implementer", "merger", "architect", "reviewer"]),
+  role: z.enum(["implementer", "merger", "architect", "tester", "reviewer"]),
   issue: z.string(),
   steps: z.array(z.string()),
   world: z.string(),
   caseRepository: absolutePath.optional(),
+  rolePromptCheckout: absolutePath.optional(),
   dispatchUrl: z.string(),
   dispatchTokenFile: z.string(),
   envoyUrl: z.string(),

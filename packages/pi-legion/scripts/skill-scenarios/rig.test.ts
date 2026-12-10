@@ -187,6 +187,13 @@ function keyFile(mode: number): string {
   writeFileSync(file, "sk-ant-rig-test-0000000000000000\n", { mode });
   return file;
 }
+/** The make_omp_home a stand-in checkout's omp-home.sh defines: it makes the home's .omp alone. */
+const makeOmpHomeStandIn = 'make_omp_home() { mkdir -p "$1/.omp"; }\n';
+/** Writes TEXT to FILE below ROOT, with MODE, making the directories above it. */
+function putFile(root: string, file: string, text: string, mode = 0o644) {
+  mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+  writeFileSync(path.join(root, file), text, { mode });
+}
 function route(dir: string, env: Record<string, string>, model = "") {
   const result = childSpawn(
     { ...RIG_STEP, part: "rig.sh install_model_route" },
@@ -420,10 +427,7 @@ describe("a setup that fails after install_model_route", () => {
     for (const file of ["install-key-file-model-route.sh", "model-endpoint.sh", "omp-home.sh"]) {
       cpSync(path.join(root, "scripts/e2e/lib", file), path.join(co, "scripts/e2e/lib", file));
     }
-    appendFileSync(
-      path.join(co, "scripts/e2e/lib/omp-home.sh"),
-      'make_omp_home() { mkdir -p "$1/.omp"; }\n'
-    );
+    appendFileSync(path.join(co, "scripts/e2e/lib/omp-home.sh"), makeOmpHomeStandIn);
     writeFileSync(path.join(co, "scripts/e2e/lib/install-plugin-profile.sh"), "exit 0\n");
     return co;
   }
@@ -4173,10 +4177,7 @@ function jsonLines(file: string): Record<string, unknown>[] {
  */
 function labelRepo() {
   const repo = freshDir("label-repo");
-  const put = (file: string, text: string, mode = 0o644) => {
-    mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
-    writeFileSync(path.join(repo, file), text, { mode });
-  };
+  const put = (file: string, text: string, mode?: number) => putFile(repo, file, text, mode);
   git(repo, "init", "-q");
   put("a.txt", "a1\n");
   put("b.md", "keep\ndrop me\nkeep too\n");
@@ -4184,7 +4185,7 @@ function labelRepo() {
   put("f.txt", "f\n");
   put("g.txt", "say old here\n");
   put("scripts/e2e/lib/install-plugin-profile.sh", "#!/usr/bin/env bash\nexit 0\n", 0o755);
-  put("scripts/e2e/lib/omp-home.sh", 'make_omp_home() { mkdir -p "$1/.omp"; }\n');
+  put("scripts/e2e/lib/omp-home.sh", makeOmpHomeStandIn);
   put(".omp-pin", "github:example/oh-my-pi@1.2.3-4\n");
   put("packages/daemon/docker/worker.Dockerfile", `ARG OMP_SHA256=${"5".repeat(64)}\n`);
   put("skills/demo/SKILL.md", "# demo\n");
@@ -4660,6 +4661,295 @@ describe("label_tree", () => {
   });
 });
 
+// A launcher label's pane runs under the launcher checkout's daemon, which refuses a pi-legion that
+// declares another daemon API contract: `rig.sh profile <label> <checkout> --launcher <launcher>`
+// packs both plugins from a tree of the launcher's commit (plugin_tree), with the label's skills and
+// the label's own change to the legion tool's text. Each row runs rig.sh's cmd_profile on local
+// repositories that each start from the same main commit, their origin/main. Their installer is a
+// stand-in that copies to --dest what a pack of its checkout reads, so no Oh My Pi runs: the
+// checkout's root, its contract file, its skills, the root node_modules' marker, and for pi-legion
+// the two tool-text files, the shared one through the package's node_modules link, as the bundle
+// reaches it.
+describe("a launcher profile", () => {
+  const tools = "packages/pi-legion/src/tools.ts";
+  const phaseOps = "packages/pi-shared/src/legion-phase-ops.ts";
+  const contract = "packages/contracts/contract";
+  const dockerfile = "packages/daemon/docker/worker.Dockerfile";
+  const reviewerSentence = "The reviewer creates no commit and pushes nothing.\n";
+  const installer = [
+    "#!/usr/bin/env bash",
+    "set -euo pipefail",
+    'root=$(cd "$(dirname "$0")/../../.." && pwd -P)',
+    "while [ $# -gt 0 ]; do",
+    "  case $1 in --package) package=$2 ;; --dest) dest=$2 ;; esac",
+    "  shift 2",
+    "done",
+    'mkdir -p "$dest"',
+    'echo "$root" >"$dest/root"',
+    'cp "$root/packages/contracts/contract" "$dest/contract"',
+    'cp -R "$root/skills" "$dest/skills"',
+    'cp "$root/node_modules/marker" "$dest/node-modules"',
+    'if [ "$package" = pi-legion ]; then',
+    '  cp "$root/packages/pi-legion/src/tools.ts" "$dest/tools.ts"',
+    '  cp "$root/packages/pi-legion/node_modules/@legion/pi-shared/src/legion-phase-ops.ts" "$dest/legion-phase-ops.ts"',
+    "fi",
+    "",
+  ].join("\n");
+  /** Nine lines of the tool's text, each line N of CHANGED in place of main's. */
+  const toolText = (changed: Record<number, string> = {}) =>
+    Array.from({ length: 9 }, (_, i) => `${changed[i + 1] ?? `tool line ${i + 1}`}\n`).join("");
+  const phaseText = (sentence = reviewerSentence) => `op line 1\nop line 2\n${sentence}op line 4\n`;
+
+  /** A checkout NAME: a repository whose first commit, main and its origin/main, holds what
+   * cmd_profile reads of a checkout, the installer stand-in and the two tool-text files, and whose
+   * second commit writes OWN. Its node_modules, which git ignores, holds MARKER and pi-legion's
+   * relative link to the workspace package pi-shared, as bun's install writes them. */
+  function checkout(name: string, own: Record<string, string>, marker: string) {
+    const dir = realpathSync(freshDir(name));
+    const put = (file: string, text: string, mode?: number) => putFile(dir, file, text, mode);
+    git(dir, "init", "-q");
+    put(".gitignore", "node_modules/\n");
+    put("scripts/e2e/lib/install-plugin-profile.sh", installer, 0o755);
+    put("scripts/e2e/lib/omp-home.sh", makeOmpHomeStandIn);
+    put(".omp-pin", "github:example/oh-my-pi@1.2.3-4\n");
+    // The worker image's pin of the archive .omp-pin names, which cmd_profile records (pin-sha256).
+    put(dockerfile, `ARG OMP_SHA256=${"5".repeat(64)}\n`);
+    put(tools, toolText());
+    put(phaseOps, phaseText());
+    put(contract, "200\n");
+    put("skills/shared/SKILL.md", "# shared\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-qm", "main");
+    const main = git(dir, "rev-parse", "HEAD").trim();
+    git(dir, "update-ref", "refs/remotes/origin/main", main);
+    for (const [file, text] of Object.entries(own)) put(file, text);
+    git(dir, "add", "-A");
+    git(dir, "commit", "-qm", "own");
+    put("node_modules/marker", marker);
+    mkdirSync(path.join(dir, "packages/pi-legion/node_modules/@legion"), { recursive: true });
+    symlinkSync(
+      "../../../pi-shared",
+      path.join(dir, "packages/pi-legion/node_modules/@legion/pi-shared")
+    );
+    return { dir, main, head: git(dir, "rev-parse", "HEAD").trim() };
+  }
+  /** The launcher: its contract 298, its own first tool line and skill, and a pin and its worker
+   * image's digest of its own. CHANGED lines of the tool's text, and SENTENCE in the phase ops'
+   * text, are its own too. */
+  const launcher = (changed: Record<number, string> = {}, sentence = reviewerSentence) =>
+    checkout(
+      "profile-launcher",
+      {
+        [tools]: toolText({ 1: "tool line 1, the launcher's", ...changed }),
+        [phaseOps]: phaseText(sentence),
+        [contract]: "298\n",
+        ".omp-pin": "github:example/oh-my-pi@1.2.3-5\n",
+        [dockerfile]: `ARG OMP_SHA256=${"6".repeat(64)}\n`,
+        "skills/launcher-only/SKILL.md": "# launcher\n",
+      },
+      "the launcher's packages\n"
+    );
+  /** The label: its contract 311, its own sixth tool line, the reviewer's sentence taken out, and
+   * skills of its own, one of them changed in its working tree alone. */
+  function label() {
+    const made = checkout(
+      "profile-label",
+      {
+        [tools]: toolText({ 6: "tool line 6, the part's text" }),
+        [phaseOps]: phaseText(""),
+        [contract]: "311\n",
+        "skills/shared/SKILL.md": "# shared, the part's\n",
+        "skills/part-only/SKILL.md": "# part\n",
+      },
+      "the label's packages\n"
+    );
+    writeFileSync(path.join(made.dir, "skills/part-only/notes.md"), "not committed\n");
+    return made;
+  }
+  /** rig.sh's cmd_profile ARGS... with the stand-in model, under the work directory WORK. */
+  function profile(work: string, ...args: string[]) {
+    return bash(
+      [
+        defs(
+          "fail",
+          "label_dir",
+          "on_exit",
+          "drop_unready_keys",
+          "checkout_commit",
+          "plugin_tree",
+          "install_model_route",
+          "install_standin_route",
+          "route_config",
+          "route_model_line",
+          "cmd_profile"
+        ),
+        assignment("model_standin"),
+        assignment("model_standin_unrouted"),
+        "work=$1 maps=$1/maps",
+        "shift",
+        'cmd_profile "$@"',
+      ].join("\n"),
+      [work, ...args],
+      { SKILL_SCENARIOS_MODEL: "standin" }
+    );
+  }
+  /** Each file under DIR, by its path below DIR in byte order, with its text. */
+  function files(dir: string): Record<string, string> {
+    return Object.fromEntries(
+      (readdirSync(dir, { recursive: true }) as string[])
+        .filter((file) => statSync(path.join(dir, file)).isFile())
+        .sort()
+        .map((file) => [file, readFileSync(path.join(dir, file), "utf8")])
+    );
+  }
+  /** The `skills` line cmd_profile writes for the skills tree under CHECKOUT: sha256sum of each
+   * file of skills/, in byte order, then the sha256 of that list. */
+  const skillsLine = (checkout: string) =>
+    `skills ${createHash("sha256")
+      .update(
+        Object.keys(files(path.join(checkout, "skills")))
+          .map((file) => `${sha256(path.join(checkout, "skills", file))}  skills/${file}\n`)
+          .join("")
+      )
+      .digest("hex")}`;
+  /** What the stand-in installer copied of PLUGIN into the label's profile P. */
+  const installed = (P: string, plugin: string) => {
+    const read = (file: string) =>
+      existsSync(path.join(P, plugin, file))
+        ? readFileSync(path.join(P, plugin, file), "utf8")
+        : "";
+    return {
+      root: read("root").trim(),
+      contract: read("contract"),
+      nodeModules: read("node-modules"),
+      tools: read("tools.ts"),
+      phaseOps: read("legion-phase-ops.ts"),
+    };
+  };
+
+  // Catches: a launcher label's pane whose plugins come from the label's checkout, so the
+  // launcher's daemon refuses its claim for the contract; plugins packed with the launcher's
+  // skills or its text in place of the label's; a label change to a file beside the tool's text
+  // carried over; a shared module the bundle reaches in the launcher's checkout, not the patched
+  // tree; a pin, or a digest of it, that is not the one the plugins were installed with; and a
+  // tree made by changing the launcher's checkout, which the rig runs from.
+  test("a launcher profile packs the launcher's plugin code with the label's skills and its tool-text change", () => {
+    const work = realpathSync(freshDir("launcher-profile"));
+    const from = launcher();
+    const co = label();
+    const built = profile(work, "head", co.dir, "--launcher", from.dir);
+    expect({ code: built.code, stderr: built.stderr }).toEqual({ code: 0, stderr: "" });
+    const P = realpathSync(path.join(work, "maps/profiles/head"));
+    const tree = path.join(P, "plugins");
+    // The launcher's code and contract, the label's sixth tool line, and no reviewer's sentence.
+    expect(installed(P, "pi-legion")).toEqual({
+      root: tree,
+      contract: "298\n",
+      nodeModules: "the launcher's packages\n",
+      tools: toolText({ 1: "tool line 1, the launcher's", 6: "tool line 6, the part's text" }),
+      phaseOps: phaseText(""),
+    });
+    expect(installed(P, "pi-envoy")).toMatchObject({ root: tree, contract: "298\n" });
+    // The skills of the label's working tree, in both plugins, and none of the launcher's.
+    const skills = files(path.join(co.dir, "skills"));
+    expect(skills["part-only/notes.md"]).toBe("not committed\n");
+    expect(files(path.join(P, "pi-legion/skills"))).toEqual(skills);
+    expect(files(path.join(P, "pi-envoy/skills"))).toEqual(skills);
+    // The patch is the label's diff with no context from its merge base with origin/main.
+    const patch = git(co.dir, "diff", "-U0", co.main, "HEAD", "--", tools, phaseOps);
+    expect(readFileSync(path.join(P, "tool-text.patch"), "utf8")).toBe(patch);
+    const builtFrom = readFileSync(path.join(P, "built-from"), "utf8");
+    expect(builtFrom).toBe(
+      [
+        `checkout ${co.dir}`,
+        `commit ${co.head} parents=${co.main} dirty`,
+        skillsLine(co.dir),
+        `plugin-launcher ${from.head} parents=${from.main}`,
+        `plugin-tool-text ${createHash("sha256").update(patch).digest("hex")}`,
+        "model standin/standin-model",
+        "",
+      ].join("\n")
+    );
+    expect(built.stdout).toBe(builtFrom);
+    // The runs start the launcher's pin, the one its installer ran, held to its worker image's
+    // digest.
+    expect(readFileSync(path.join(P, "pin"), "utf8")).toBe("github:example/oh-my-pi@1.2.3-5\n");
+    expect(readFileSync(path.join(P, "pin-sha256"), "utf8")).toBe(`${"6".repeat(64)}\n`);
+    expect(existsSync(path.join(P, "ready"))).toBe(true);
+    // The launcher checkout is as it was: no change, no worktree.
+    expect(git(from.dir, "status", "--porcelain")).toBe("");
+    expect(git(from.dir, "rev-parse", "HEAD").trim()).toBe(from.head);
+    expect(git(from.dir, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+  });
+
+  // Catches: a label with no change to the tool's text that fails the profile, or a built-from
+  // that names a patch where none was applied.
+  test("a launcher label with no change to the tool's text packs the launcher's text, and built-from names none", () => {
+    const work = realpathSync(freshDir("launcher-profile-none"));
+    const from = launcher();
+    const co = label();
+    git(co.dir, "update-ref", "refs/remotes/origin/main", co.head);
+    const built = profile(work, "head", co.dir, "--launcher", from.dir);
+    expect({ code: built.code, stderr: built.stderr }).toEqual({ code: 0, stderr: "" });
+    const P = realpathSync(path.join(work, "maps/profiles/head"));
+    expect(installed(P, "pi-legion")).toMatchObject({
+      contract: "298\n",
+      tools: toolText({ 1: "tool line 1, the launcher's" }),
+      phaseOps: phaseText(),
+    });
+    expect(built.stdout.split("\n")).toContain("plugin-tool-text none");
+  });
+
+  // Catches: a scored run on the launcher's text where the label's change does not apply to it,
+  // and a refusal that does not name the file whose change failed.
+  test("a launcher label whose tool-text change does not apply to the launcher fails the profile, naming the file", () => {
+    const co = label();
+    for (const [file, from] of [
+      [tools, launcher({ 6: "tool line 6, the launcher's" })],
+      [phaseOps, launcher({}, "The launcher's own sentence.\n")],
+    ] as const) {
+      const work = realpathSync(freshDir("launcher-profile-refused"));
+      const built = profile(work, "head", co.dir, "--launcher", from.dir);
+      expect({ file, code: built.code }).toEqual({ file, code: 1 });
+      expect(built.stderr).toContain(
+        `the label's change to ${file} does not apply to the launcher's commit ${from.head}:`
+      );
+      const P = path.join(work, "maps/profiles/head");
+      expect(existsSync(path.join(P, "ready"))).toBe(false);
+      expect(existsSync(path.join(P, "pi-legion"))).toBe(false);
+    }
+  });
+
+  // Catches: a profile without --launcher that packs another checkout's plugins than its label's.
+  test("a profile without --launcher packs the label checkout's own plugins", () => {
+    const work = realpathSync(freshDir("label-profile"));
+    const co = label();
+    const built = profile(work, "base", co.dir);
+    expect({ code: built.code, stderr: built.stderr }).toEqual({ code: 0, stderr: "" });
+    const P = realpathSync(path.join(work, "maps/profiles/base"));
+    expect(installed(P, "pi-legion")).toEqual({
+      root: co.dir,
+      contract: "311\n",
+      nodeModules: "the label's packages\n",
+      tools: toolText({ 6: "tool line 6, the part's text" }),
+      phaseOps: phaseText(""),
+    });
+    expect(files(path.join(P, "pi-legion/skills"))).toEqual(files(path.join(co.dir, "skills")));
+    expect(readFileSync(path.join(P, "built-from"), "utf8")).toBe(
+      [
+        `checkout ${co.dir}`,
+        `commit ${co.head} parents=${co.main} dirty`,
+        skillsLine(co.dir),
+        "model standin/standin-model",
+        "",
+      ].join("\n")
+    );
+    expect(readFileSync(path.join(P, "pin"), "utf8")).toBe("github:example/oh-my-pi@1.2.3-4\n");
+    expect(readFileSync(path.join(P, "pin-sha256"), "utf8")).toBe(`${"5".repeat(64)}\n`);
+    expect(existsSync(path.join(P, "plugins"))).toBe(false);
+  });
+});
+
 describe("a label built with --no-launch-notices", () => {
   // Catches: a flag cmd_profile ignores, so the notice row's control label launches with the
   // world's notice and its control starts a turn; a label built without the flag that is marked
@@ -4707,7 +4997,7 @@ describe("a label built with --no-launch-notices", () => {
     expect({ code: refused.code, stderr: refused.stderr }).toEqual({
       code: 1,
       stderr:
-        "skill-scenarios: usage: rig.sh profile <label> <checkout> [--envoy-json <file>] [--no-launch-notices]\n",
+        "skill-scenarios: usage: rig.sh profile <label> <checkout> [--envoy-json <file>] [--no-launch-notices] [--launcher <launcher checkout>]\n",
     });
     expect(readdirSync(path.join(work, "maps", "profiles"))).not.toContain("unknown");
     expect(readdirSync(profiles).sort()).toEqual(before);
@@ -12814,6 +13104,8 @@ let labelOmpRelease: FakeRelease | undefined;
  * The Oh My Pi that rig_omp names records any run but `--version` in <work>/omp-ran. WORLD's files
  * go over madeWorld's. MODEL_LINE, when given, is the model line of the run's built-from in the
  * map (<work>/maps/built-from/<run>), and the label's profile then holds the stand-in route.
+ * LAUNCHER makes it a launcher run (forward_launcher): the label's checkout, whose own entry exits
+ * 9, and the launcher's, whose entry is STUB_ENTRY, each a git repository of one commit.
  */
 function labelRun(
   name: string,
@@ -12823,6 +13115,7 @@ function labelRun(
     env?: Record<string, string>;
     readyBound?: number;
     modelLine?: string;
+    launcher?: boolean;
   } = {}
 ) {
   labelOmpRelease ??= fakeRelease(LABEL_OMP, "1.2.3-4");
@@ -12833,6 +13126,21 @@ function labelRun(
   const entry = path.join(co, "packages/pi-legion/scripts/skill-scenarios/label-texts.sh");
   mkdirSync(path.dirname(entry), { recursive: true });
   writeFileSync(entry, STUB_ENTRY, { mode: 0o755 });
+  const launcher = options.launcher ? freshDir(`${name}-launcher`) : undefined;
+  if (launcher !== undefined) {
+    putFile(
+      launcher,
+      "packages/pi-legion/scripts/skill-scenarios/label-texts.sh",
+      STUB_ENTRY,
+      0o755
+    );
+    writeFileSync(entry, "#!/usr/bin/env bash\nexit 9\n", { mode: 0o755 });
+    for (const dir of [co, launcher]) {
+      git(dir, "init", "-q");
+      git(dir, "add", "-A");
+      git(dir, "commit", "-qm", "checkout");
+    }
+  }
   mkdirSync(path.join(work, "profiles/head/home/.omp/profiles/skills-head/agent"), {
     recursive: true,
   });
@@ -12864,6 +13172,8 @@ function labelRun(
     '. "$root/scripts/e2e/lib/rig.sh"',
     defs(
       "require_label_texts",
+      "checkout_commit",
+      "forward_launcher",
       "owner_only",
       "base_env",
       "standins",
@@ -12916,6 +13226,7 @@ function labelRun(
     SKILL_SCENARIOS_MODEL: "standin",
     // A run that never ends holds the row to the rig's bound, not the default 1500 s.
     SKILL_SCENARIOS_TIMEOUT: "20",
+    ...(launcher === undefined ? {} : { SKILL_SCENARIOS_LAUNCHER_CHECKOUT: launcher }),
     ...options.env,
   });
   const read = (file: string) =>
@@ -12925,6 +13236,7 @@ function labelRun(
     ...result,
     R,
     co,
+    launcher,
     work,
     omp,
     world: path.join(R, "case-world"),
@@ -13126,6 +13438,44 @@ describe("a world with daemon: label", () => {
     expect(other.stderr).toContain("the world forward-only/retro-defect is refused:");
     expect(other.stderr).toContain("daemon");
     expect(other.calls).toBe("");
+  });
+
+  // Catches: a launcher run that starts the label checkout's entry, so the label's daemon and not
+  // the launcher's runs the pane; a request that does not name the label checkout as the role
+  // texts' checkout, so the pane gets the launcher's role texts; and a built-from that records
+  // neither the launcher's commit nor the role texts'. Its control is the row above: a run with no
+  // launcher starts the label's entry, and its request names no rolePromptCheckout.
+  test("a launcher run starts the launcher's entry and gives the pane the label checkout's role texts", () => {
+    const route = "c".repeat(40);
+    const run = labelRun(
+      "label-launcher",
+      { statuses: [{ afterMs: 500, status: ended }] },
+      { launcher: true, env: { SKILL_SCENARIOS_ROUTE_COMMIT: route } }
+    );
+    expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(run.read("stub-argv")).toBe(
+      `daemon ${run.R}/daemon-request.json ${run.R}/ready.json ${run.R}/status.json ${run.R}/record.json\n`
+    );
+    expect(run.read("out.txt")).toBe("exit=0\n");
+    expect(JSON.parse(run.read("daemon-request.json"))).toMatchObject({
+      rolePromptCheckout: run.co,
+    });
+    const [launcherHead, roleHead] = [run.launcher ?? "", run.co].map((dir) =>
+      git(dir, "rev-parse", "HEAD").trim()
+    );
+    expect(run.builtFrom()).toBe(
+      [
+        `checkout ${run.co}`,
+        `commit ${"b".repeat(40)}`,
+        `launcher ${launcherHead} parents=`,
+        `role-texts ${roleHead} parents=`,
+        `case-base ${testCase.baseCommit}`,
+        `route ${route}`,
+        `case-commit ${testCase.commit}`,
+        `case-head ${testCase.headCommit}`,
+        "",
+      ].join("\n")
+    );
   });
 
   test("a case with a comment input enables Dispatch delivery before starting the daemon", () => {
@@ -13655,6 +14005,7 @@ describe("a world with daemon: label", () => {
             "scored_case_variable",
             "scored_case",
             "forward_world_name",
+            "forward_launcher",
             "run_name",
             "build_label_texts",
             "cmd_batch_scored"
@@ -13682,6 +14033,67 @@ describe("a world with daemon: label", () => {
     expect(batch({})).toMatchObject({
       code: 0,
       calls: "label_texts build\ncell forward-only head retro-defect 1\n",
+    });
+  });
+
+  // Catches: a launcher batch that loads its labels before it opens its launcher, so a launcher it
+  // cannot open fails only after the labels' profiles load; a forward-owner batch that takes a
+  // launcher, whose architect's texts the label daemon would compose as a step role's; and a
+  // launcher batch that checks and builds each label's texts in place of the launcher's, whose
+  // daemon runs the panes.
+  test("a launcher batch opens its launcher before it loads a label, and builds the launcher's texts", () => {
+    const batch = (scenario: string, launcher: string, loadLabel: string) => {
+      const calls = path.join(freshDir("launcher-batch"), "calls");
+      const result = bash(
+        [
+          defs(
+            "fail",
+            "note",
+            "is_scored_scenario",
+            "scored_case_variable",
+            "scored_case",
+            "forward_world_name",
+            "forward_launcher",
+            "run_name",
+            "build_label_texts",
+            "cmd_batch_scored"
+          ),
+          assignment("scored_scenarios"),
+          "calls=$1 here=$2",
+          loadLabel,
+          'require_label_texts() { printf "require_label_texts %s\\n" "$1" >>"$calls"; }',
+          "lock_services() { :; }",
+          "on_exit() { :; }",
+          "services_up() { :; }",
+          'batch_scored_cell() { printf "cell %s\\n" "$*" >>"$calls"; }',
+          'label_texts() { printf "label_texts %s at %s\\n" "$*" "$co" >>"$calls"; }',
+          `cmd_batch_scored ${scenario} 1 head`,
+        ].join("\n"),
+        [calls, scenarios],
+        {
+          SKILL_SCENARIOS_FORWARD_WORLD: "retro-defect",
+          SKILL_SCENARIOS_LAUNCHER_CHECKOUT: launcher,
+        }
+      );
+      return { ...result, calls: existsSync(calls) ? readFileSync(calls, "utf8") : "" };
+    };
+    const missingProfile = 'load_label() { fail "missing profile"; }';
+    const gone = path.join(freshDir("launcher-batch"), "gone");
+    const unopened = batch("forward-only", gone, missingProfile);
+    expect(unopened.code).toBe(1);
+    expect(unopened.stderr).toContain("cannot open the launcher checkout");
+    expect(unopened.stderr).not.toContain("missing profile");
+    const launcher = realpathSync(freshDir("batch-launcher"));
+    const owner = batch("forward-owner", launcher, missingProfile);
+    expect(owner.code).toBe(1);
+    expect(owner.stderr).toContain(
+      "SKILL_SCENARIOS_LAUNCHER_CHECKOUT is set, and forward-owner takes no launcher"
+    );
+    expect(owner.stderr).not.toContain("missing profile");
+    const loaded = "load_label() { co=/rig/label P=/rig/profiles/$1; }";
+    expect(batch("forward-only", launcher, loaded)).toMatchObject({
+      code: 0,
+      calls: `require_label_texts ${launcher}\nlabel_texts build at ${launcher}\ncell forward-only head retro-defect 1\n`,
     });
   });
 

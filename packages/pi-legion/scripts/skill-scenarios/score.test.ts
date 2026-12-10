@@ -5842,6 +5842,39 @@ describe("forwardOnly", () => {
     }
   });
 
+  // Catches: a launcher run (rig.sh forward_launcher) whose row the scorer cannot write, or writes
+  // as another run, scenario, label or case, because its built-from holds the launcher's and the
+  // role texts' identities beside its model line, or because its request names the role texts'
+  // checkout.
+  test("a launcher run's row names its run, scenario, label and case, scored on its label's model line", () => {
+    const name = "forward-only-retro-defect-head-92";
+    const run = stageScoredRetroDefectRun(name);
+    writeFileSync(
+      path.join(work, "maps", "built-from", name),
+      [
+        "checkout /checkouts/head",
+        `launcher ${"e".repeat(40)} parents=${"f".repeat(40)}`,
+        `role-texts ${head} parents=${"f".repeat(40)}`,
+        `case-base ${retroDefect.case.baseCommit}`,
+        "model standin/standin-model",
+        "",
+      ].join("\n")
+    );
+    writeFileSync(
+      path.join(run, "daemon-request.json"),
+      JSON.stringify({ home: path.join(run, "home"), rolePromptCheckout: "/checkouts/head" })
+    );
+    expect(scoreForwardRun(name).exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(path.join(run, "row.json"), "utf8"))).toMatchObject({
+      outcome: "scored",
+      run: name,
+      scenario: "forward-only",
+      label: "head",
+      case: retroDefect.case.id,
+      pass: true,
+    });
+  });
+
   test("a forward run scored from a copy can read its original label profile", () => {
     const name = "forward-only-retro-defect-head-91";
     const movedWork = path.join(homedir(), "moved-work");

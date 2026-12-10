@@ -4,6 +4,7 @@
 # agent actually wrote. Two checkouts under the same scenario compare two versions of a skill.
 #
 #   rig.sh profile   <label> <checkout> [--envoy-json <file>] [--no-launch-notices]
+#                    [--launcher <launcher checkout>]
 #                                                  build the isolated Oh My Pi home for a checkout;
 #                                                  <file>, a JSON object, is merged into the envoy.json
 #                                                  the label's sessions read. --no-launch-notices
@@ -14,7 +15,10 @@
 #                                                  infrastructure, and production never builds
 #                                                  such a label: rig.test.ts's notice row builds
 #                                                  one for its control, which publishes a notice of
-#                                                  its own to another role
+#                                                  its own to another role. --launcher packs the
+#                                                  label's plugins from the launcher's commit,
+#                                                  whose daemon runs the label's forward-only
+#                                                  panes (cmd_profile, plugin_tree)
 #   rig.sh live-read <label> <skill>...            one session reads every file of each skill
 #   rig.sh batch     <scenario> <runs> <label>...  starts the scratch services, runs 1..<runs> per
 #                                                  label (SKILL_SCENARIOS_PARALLEL at once), and
@@ -223,9 +227,10 @@
 #                   controller-p0-<family>-<label>-<n>. The stage is step3 (controller-p0.ts).
 #   forward-only, forward-owner
 #                   Scored scenarios whose agent is a real pane of the label's whole daemon: an
-#                   implementer, reviewer or merger (forward-only), or an architect (forward-owner),
-#                   in a world rebuilt from a case bundle. SKILL_SCENARIOS_FORWARD_WORLD names
-#                   the world, which the run's name carries: <scenario>-<world>-<label>-<n>.
+#                   implementer, tester, reviewer or merger (forward-only), or an architect
+#                   (forward-owner), in a world rebuilt from a case bundle.
+#                   SKILL_SCENARIOS_FORWARD_WORLD names the world, which the run's name carries:
+#                   <scenario>-<world>-<label>-<n>.
 #                   The run has no daemon stand-in, and the rig starts no Oh My Pi:
 #                   `label-texts.sh daemon` runs the label's TestRigDaemonLive, whose daemon
 #                   launches the pane (run_forward, below). Scored by forwardOnly, one run at a time
@@ -233,6 +238,9 @@
 #                   scored-job.sh selects the worlds of each label. The forward-only head also
 #                   runs merge-stacked, whose GitHub fixture exposes a non-default base.
 #                   A control with no manifest refuses before profiling or launch.
+#                   With SKILL_SCENARIOS_LAUNCHER_CHECKOUT, a forward-only run's daemon is that
+#                   launcher checkout's TestRigDaemonLive, and its pane's role texts are the label
+#                   checkout's (forward_launcher, run_forward).
 #
 # A scenario measures its rule only if a label whose skills lack the rule scores lower than one
 # whose skills state it. So every comparison carries an ablate label: a checkout of the head with
@@ -424,6 +432,12 @@
 #                                 --compile` (build_label_texts)
 #   SKILL_SCENARIOS_PATH_CONTROL   intercept: the request's paneDaemon is intercept-report, the
 #                                 path check's control (daemon_request)
+# For forward-only (forward-owner refuses SKILL_SCENARIOS_LAUNCHER_CHECKOUT, forward_launcher):
+#   SKILL_SCENARIOS_LAUNCHER_CHECKOUT  the launcher checkout, whose label-texts.sh daemon starts the
+#                                      daemon and its pane, apart from the label's role texts; its
+#                                      labels' profiles are built with `profile --launcher` of it
+#   SKILL_SCENARIOS_ROUTE_COMMIT       with a launcher: the model route's full SHA (required
+#                                      without a stand-in), which built-from records (run_forward)
 # For separate-pod:
 #   SKILL_SCENARIOS_SEPARATE_POD_KIND  the run's kind, root, child, implementer or tester (required)
 # For spec-writing and spec-rewrite:
@@ -924,12 +938,61 @@ checkout_commit() {
   printf '%s parents=%s%s\n' "$head" "${parents// /,}" "${status:+ dirty}"
 }
 
+# plugin_tree LAUNCHER COMMIT LABEL DIR PATCH makes DIR, the tree a launcher label's two plugins
+# are packed from (cmd_profile --launcher), so the pane's pi-legion declares the daemon API contract
+# of the launcher's daemon and not the label's:
+#   - COMMIT, the commit the launcher checkout LAUNCHER stands on, its files as `git archive` gives
+#     them, with LAUNCHER's installed packages, which a pack builds through
+#     (scripts/e2e/lib/pack-plugin.sh): its node_modules linked, and each package's node_modules
+#     copied. A package's node_modules holds relative links, so its link to another workspace
+#     package (@legion/pi-shared, say) reaches DIR's copy of that package and not LAUNCHER's;
+#   - its skills/ replaced whole by the label checkout LABEL's skills/, as LABEL's working tree
+#     holds them, so a control's label tree packs its own;
+#   - LABEL's own change to the `legion` tool's text: LABEL's diff with no lines of context from its
+#     merge base with origin/main to its HEAD, of packages/pi-legion/src/tools.ts and
+#     packages/pi-shared/src/legion-phase-ops.ts alone, written to PATCH and applied with
+#     `git apply --unidiff-zero`. A file whose change does not apply fails the tree, naming the
+#     file, so a scored run never runs on the launcher's text in silence. An empty PATCH is no
+#     change.
+# LAUNCHER is read and never written: the rig runs from it.
+plugin_tree() {
+  local launcher=$1 commit=$2 label=$3 dir=$4 patch=$5 base modules package file why
+  local -a files=(packages/pi-legion/src/tools.ts packages/pi-shared/src/legion-phase-ops.ts)
+  # DIR is no repository, and git apply must find none above it either: in a subdirectory of a
+  # repository it skips every path outside that subdirectory, and says nothing.
+  local -a apply=(env GIT_CEILING_DIRECTORIES="$(dirname -- "$dir")" git -C "$dir" apply --unidiff-zero)
+  [ -d "$launcher/node_modules" ] ||
+    fail "the launcher $launcher has no node_modules, which its plugins are packed through: run \`bun install --frozen-lockfile\` in it"
+  [ -d "$label/skills" ] || fail "the label checkout $label has no skills/"
+  mkdir -p "$dir"
+  git -C "$launcher" archive --format=tar "$commit" | tar -xf - -C "$dir" ||
+    fail "git archive could not give the files of the launcher's commit $commit"
+  ln -s "$launcher/node_modules" "$dir/node_modules"
+  for modules in "$launcher"/packages/*/node_modules; do
+    package=${modules%/node_modules}
+    package=${package##*/}
+    [ ! -d "$dir/packages/$package" ] || cp -a "$modules" "$dir/packages/$package/"
+  done
+  rm -rf "$dir/skills"
+  cp -a "$label/skills" "$dir/skills"
+  base=$(git -C "$label" merge-base HEAD origin/main) ||
+    fail "the label checkout $label has no merge base with origin/main, where its own change to the legion tool's text starts"
+  git -C "$label" diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ -U0 "$base" HEAD -- "${files[@]}" >"$patch" ||
+    fail "cannot read the label checkout's change to the legion tool's text"
+  [ -s "$patch" ] || return 0
+  for file in "${files[@]}"; do
+    why=$("${apply[@]}" --check --include="$file" "$patch" 2>&1) ||
+      fail "the label's change to $file does not apply to the launcher's commit $commit: ${why//$'\n'/ }"
+  done
+  "${apply[@]}" "$patch" || fail "the label's change to the legion tool's text does not apply to the launcher's commit $commit"
+}
+
 cmd_profile() {
-  local usage="usage: rig.sh profile <label> <checkout> [--envoy-json <file>] [--no-launch-notices]"
+  local usage="usage: rig.sh profile <label> <checkout> [--envoy-json <file>] [--no-launch-notices] [--launcher <launcher checkout>]"
   [ $# -ge 2 ] || fail "$usage"
   # Every label's Oh My Pi profile has the one name `skills`: the name is in each agent's
   # environment (OMP_PROFILE) and its HOME's paths, so a name per label would tell it its label.
-  local label=$1 checkout=$2 P co profile=skills envoy_json='' notices=world
+  local label=$1 checkout=$2 P co profile=skills envoy_json='' notices=world launcher=''
   shift 2
   while [ $# -gt 0 ]; do
     case $1 in
@@ -943,6 +1006,11 @@ cmd_profile() {
       notices=none
       shift
       ;;
+    --launcher)
+      [ $# -ge 2 ] && [ -n "$2" ] || fail "$usage"
+      launcher=$(cd "$2" && pwd -P) || fail "--launcher $2 is not a directory"
+      shift 2
+      ;;
     *) fail "$usage" ;;
     esac
   done
@@ -950,6 +1018,10 @@ cmd_profile() {
   [ -z "$P" ] || fail "$P, label $label's profile, exists; remove it to rebuild label $label"
   co=$(cd "$checkout" && pwd -P)
   [ -f "$co/scripts/e2e/lib/install-plugin-profile.sh" ] || fail "$co is not a Legion checkout"
+  if [ -n "$launcher" ]; then
+    [ "$launcher" != "$co" ] || fail "a label's checkout and its launcher need separate checkouts"
+    [ -f "$launcher/scripts/e2e/lib/install-plugin-profile.sh" ] || fail "the launcher $launcher is not a Legion checkout"
+  fi
   # A directory of a random name, which every agent of the label sees (its plugins live there), and
   # the map's link that names it.
   P=$work/profiles/$(openssl rand -hex 8)
@@ -960,15 +1032,27 @@ cmd_profile() {
   printf '%s\n' "$profile" >"$P/profile"
   # The rig's control label (the header's --no-launch-notices): launch_request reads the mark.
   [ "$notices" = world ] || : >"$P/no-launch-notices"
-  # What the label runs: the checkout's working-copy commit and a digest of its skills tree, the
-  # files the packed plugins stage into their dist/skills, listed in byte order (LC_ALL=C) so the
-  # digest is the same in every locale.
-  local commit installer_path=$PATH digest dockerfile=$co/packages/daemon/docker/worker.Dockerfile
+  # What the label runs: the checkout's working-copy commit and a digest of the skills tree its
+  # plugins are packed from, the files the packed plugins stage into their dist/skills, listed in
+  # byte order (LC_ALL=C) so the digest is the same in every locale. The plugins are packed from
+  # SRC: the label's checkout, or for a launcher label (--launcher) the tree of the launcher's
+  # commit that plugin_tree makes, which holds the label's skills, and which built-from names by the
+  # launcher's commit and the sha256 of the label's tool-text change applied to it. SRC's pin and
+  # its worker image's digest of that pin are the ones the label's runs start.
+  local commit installer_path=$PATH digest src=$co launcher_commit='' tool_text=none dockerfile
   commit=$(checkout_commit "$co") || fail "cannot read the commit of $co with jj or git"
+  if [ -n "$launcher" ]; then
+    launcher_commit=$(checkout_commit "$launcher") || fail "cannot read the commit of the launcher $launcher with jj or git"
+    src=$P/plugins
+    plugin_tree "$launcher" "${launcher_commit%% *}" "$co" "$src" "$P/tool-text.patch"
+    [ ! -s "$P/tool-text.patch" ] || tool_text=$(sha256sum <"$P/tool-text.patch" | cut -d' ' -f1)
+  fi
+  dockerfile=$src/packages/daemon/docker/worker.Dockerfile
   {
     printf 'checkout %s\n' "$co"
     printf 'commit %s\n' "$commit"
-    printf 'skills %s\n' "$(cd "$co" && find skills -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+    printf 'skills %s\n' "$(cd "$src" && find skills -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+    [ -z "$launcher" ] || printf 'plugin-launcher %s\nplugin-tool-text %s\n' "$launcher_commit" "$tool_text"
     [ -z "$envoy_json" ] || printf 'envoy-json %s\n' "$(jq -S . "$envoy_json" | sha256sum | cut -d' ' -f1)"
     [ "$notices" = world ] || printf 'launch-notices none\n'
     # A label tree's manifest and the files it names (cmd_label_tree's record beside the tree).
@@ -979,20 +1063,20 @@ cmd_profile() {
     source "$co/scripts/e2e/lib/omp-home.sh"
     make_omp_home "$P/home"
   )
-  # The sha256 of the release archive the checkout's .omp-pin names: its worker image's
+  # The sha256 of the release archive SRC's .omp-pin names: its worker image's
   # ARG OMP_SHA256, read as .github/actions/install-omp reads it. rig_omp holds SKILL_SCENARIOS_OMP
   # to it (pinned_omp_sha256, which refuses one that is not 64 lowercase hex).
   digest=$(sed -n 's/^ARG OMP_SHA256=//p' "$dockerfile") ||
-    fail "cannot read $dockerfile, whose ARG OMP_SHA256 is the digest of the archive $co/.omp-pin names"
-  # The label's installers run the Oh My Pi mise installed for its pin, or the one
-  # SKILL_SCENARIOS_OMP names, served to them as that install (omp_mise).
-  [ -z "${SKILL_SCENARIOS_OMP:-}" ] || installer_path=$(omp_mise "$(<"$co/.omp-pin")" "$digest"):$PATH
+    fail "cannot read $dockerfile, whose ARG OMP_SHA256 is the digest of the archive $src/.omp-pin names"
+  # SRC's installers run the Oh My Pi mise installed for SRC's pin, or the one SKILL_SCENARIOS_OMP
+  # names, served to them as that install (omp_mise); the label's runs start that pin (P/pin).
+  [ -z "${SKILL_SCENARIOS_OMP:-}" ] || installer_path=$(omp_mise "$(<"$src/.omp-pin")" "$digest"):$PATH
   # Both plugins: a tester-proof worker's pane loads the Legion extension, which exits a Legion
   # session that finds no Envoy plugin, and every plain session gets its Dispatch skills and tools
   # from the Envoy plugin.
-  PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$P/home" --dest "$P/pi-envoy" >"$P/install.log" 2>&1 ||
+  PATH=$installer_path bash "$src/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$P/home" --dest "$P/pi-envoy" >"$P/install.log" 2>&1 ||
     fail "install-plugin-profile.sh --package pi-envoy failed; see $P/install.log"
-  PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$P/home" --dest "$P/pi-legion" >>"$P/install.log" 2>&1 ||
+  PATH=$installer_path bash "$src/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$P/home" --dest "$P/pi-legion" >>"$P/install.log" 2>&1 ||
     fail "install-plugin-profile.sh --package pi-legion failed; see $P/install.log"
   # The envoy.json a session of the label reads: a named profile's $PI_CODING_AGENT_DIR/envoy.json
   # (envoyConfigPath, packages/envoy-client/src/envoy-config.ts), which Oh My Pi sets to the
@@ -1007,7 +1091,7 @@ cmd_profile() {
   install_model_route "$co" "$profile" "$P" "${LEGION_E2E_MODEL_PROVIDER_MODEL:-}" >>"$P/install.log" 2>&1 ||
     fail "the model route (${SKILL_SCENARIOS_MODEL:-${LEGION_E2E_MODEL_ROUTE:-gateway}}) could not be installed; see $P/install.log"
   route_model_line >>"$P/built-from"
-  cp "$co/.omp-pin" "$P/pin"
+  cp "$src/.omp-pin" "$P/pin"
   printf '%s\n' "$digest" >"$P/pin-sha256"
   [ -z "${SKILL_SCENARIOS_SUPERPOWERS:-}" ] || install_superpowers "$P" "$profile" "$(<"$P/pin")" "$(<"$P/pin-sha256")"
   touch "$P/ready"
@@ -3468,6 +3552,19 @@ forward_world_name() {
   printf '%s\n' "$value"
 }
 
+# forward_launcher SCENARIO prints the launcher checkout SKILL_SCENARIOS_LAUNCHER_CHECKOUT names,
+# as a real path, and nothing when it is unset. A forward-only run with a launcher takes its role
+# texts from the label checkout and its daemon from the launcher checkout, whose label-texts.sh
+# daemon launches the pane. forward-owner takes no launcher: the label daemon composes a launcher
+# pane's texts as a step role's (rigOwnWorkPrompt), and an architect's depend on its tree's root.
+forward_launcher() {
+  local launcher=${SKILL_SCENARIOS_LAUNCHER_CHECKOUT:-}
+  [ -n "$launcher" ] || return 0
+  [ "$1" = forward-only ] ||
+    fail "SKILL_SCENARIOS_LAUNCHER_CHECKOUT is set, and $1 takes no launcher: only a forward-only run's pane takes its role texts from its label apart from its daemon"
+  (cd "$launcher" && pwd -P) || fail "cannot open the launcher checkout $launcher"
+}
+
 # forward_holds SCHEMA FILE succeeds when FILE is JSON that the schema SCHEMA of
 # scored-runs-contracts.ts takes, and else prints the first issue, with its path, and fails.
 forward_holds() {
@@ -3497,7 +3594,8 @@ forward_holds() {
 # log, the pinned Oh My Pi, the run's HOME and the label's profile, the directory of the panes' own
 # output, and the run's directory, whose bin/ goes first on the real pane's PATH. paneDaemon is
 # `label`, and `intercept-report` only for the path check's control
-# (SKILL_SCENARIOS_PATH_CONTROL=intercept).
+# (SKILL_SCENARIOS_PATH_CONTROL=intercept). A launcher run's request names rolePromptCheckout, the
+# label checkout whose role texts its pane gets (run_forward's role_prompt_checkout).
 # The request names neither the batch's NATS nor its Postgres: either URL can carry a credential,
 # and the request stays in the run's directory and its stored pack (store_scored_run). run_forward
 # gives both to the entry in its environment alone, as RIG_TEXTS_NATS_URL and
@@ -3519,13 +3617,15 @@ daemon_request() {
     --arg ghLog "$R/calls.jsonl" \
     --arg omp "$omp" --arg home "$R/home" --arg profile "$profile" --arg paneLogs "$R/panes" \
     --arg caseRepository "${case_repository:-}" \
+    --arg rolePromptCheckout "${role_prompt_checkout:-}" \
     --arg paneDaemon "$pane_daemon" --arg runDir "$R" --arg envoyToken "$(service_value ENVOY_TOKEN_FILE)" '
     $w[0] as $w
     | {moment: $w.moment, role: $w.role, issue: $w.issue, steps: $w.steps, world: $world,
        dispatchUrl: $dispatch, dispatchTokenFile: $dispatchToken, envoyUrl: $envoy,
        ghLog: $ghLog, omp: $omp, home: $home, profile: $profile,
        paneLogs: $paneLogs, paneDaemon: $paneDaemon, runDir: $runDir, envoyTokenFile: $envoyToken}
-    | if $caseRepository == "" then . else . + {caseRepository: $caseRepository} end'
+    | if $caseRepository == "" then . else . + {caseRepository: $caseRepository} end
+    | if $rolePromptCheckout == "" then . else . + {rolePromptCheckout: $rolePromptCheckout} end'
 }
 
 # forward_ready waits, bounded (rpc_ready_bound), for the entry to write $R/ready.json, which it
@@ -3731,10 +3831,14 @@ fetch_case_repository() {
 # `exit=bound` with held.txt. seed.ts capture-forward reads back the issue's spec and approvals.
 # forward-stages gets `seed` once the forward tree is seeded and `walk` once ready.json holds,
 # which the label daemon writes only after its walk reached the case's moment; score.ts reads
-# them for a smoke run's stages.
+# them for a smoke run's stages. A forward-only run with a launcher (forward_launcher) starts the
+# launcher checkout's label-texts.sh daemon, whose request names the label checkout as
+# rolePromptCheckout, and the run's built-from records the launcher's commit, the role texts'
+# commit, the case's base and, without a stand-in, the model route's commit.
 run_forward() {
   local scenario=$2 dir=$R/case-world why head bound=${SKILL_SCENARIOS_TIMEOUT:-1500}
   local case_repository=$R/tmp/case-repository.git case_id kind
+  local launcher role_prompt_checkout='' launcher_commit role_commit
   local -a delivery=()
   if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ]; then
     case_repository=$co
@@ -3751,7 +3855,25 @@ run_forward() {
   case_id=$(jq -er .case.id "$dir/world.json")
   kind=$(jq -r '[.scenario, .world] | join("/")' "$dir/world.json")
   [ "$kind" = "$scenario/$3" ] || fail "case $case_id belongs to $kind, not $scenario/$3"
-  require_label_texts "$co" "$4"
+  launcher=$(forward_launcher "$scenario") || exit 1
+  if [ -n "$launcher" ]; then
+    role_prompt_checkout=$co
+    [ "$launcher" != "$co" ] || fail "a launcher run's role texts and its launcher need separate checkouts"
+    launcher_commit=$(checkout_commit "$launcher") || fail "cannot read the commit of the launcher $launcher with jj or git"
+    role_commit=$(checkout_commit "$co") || fail "cannot read the commit of the role texts' checkout $co with jj or git"
+    {
+      printf 'launcher %s\nrole-texts %s\n' "$launcher_commit" "$role_commit"
+      jq -r '.case | "case-base \(.baseCommit)"' "$dir/world.json"
+      if [ -z "${SKILL_SCENARIOS_MODEL:-}" ] || [ -n "${SKILL_SCENARIOS_ROUTE_COMMIT:-}" ]; then
+        [[ ${SKILL_SCENARIOS_ROUTE_COMMIT:-} =~ ^[0-9a-f]{40}$ ]] ||
+          fail "SKILL_SCENARIOS_ROUTE_COMMIT must be a full commit SHA"
+        printf 'route %s\n' "$SKILL_SCENARIOS_ROUTE_COMMIT"
+      fi
+    } >>"$maps/built-from/$1"
+  else
+    launcher=$co
+  fi
+  require_label_texts "$launcher" "$4"
   why=$(bun "$here/score.ts" forward-world "$dir" 2>&1) || fail "the world $scenario/$3 is refused: $why"
   cp "$dir/world.json" "$dir/anchors.json" "$dir/fixtures.json" "$R/"
   jq -r '.case | "case-commit \(.commit)", "case-head \(.headCommit)"' "$R/world.json" >>"$maps/built-from/$1"
@@ -3789,7 +3911,7 @@ run_forward() {
   # The two URLs go in the entry's environment alone, never in its argv, which every user of this
   # machine reads, nor in the request, which the run keeps (daemon_request).
   RIG_TEXTS_NATS_URL=$(service_value ENVOY_NATS_URL) RIG_TEXTS_POSTGRES_URL=$pg_url \
-    start_process entry bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" \
+    start_process entry bash "$launcher/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" \
     daemon "$R/daemon-request.json" "$R/ready.json" "$R/status.json" "$R/record.json"
   forward_ready
   # The label daemon writes ready only after its walk reached the case's moment.
@@ -4774,10 +4896,12 @@ cmd_check_stored() {
 # built once (build_label_texts), and one cell of COUNT scored runs for each label, of the
 # case the scenario's case variable names (scored_case: SKILL_SCENARIOS_OWNER_WALK_CASE for
 # owner-walk, SKILL_SCENARIOS_SEPARATE_POD_KIND for separate-pod, SKILL_SCENARIOS_FAMILY for
-# controller-p0, SKILL_SCENARIOS_FORWARD_WORLD for a forward scenario), one run at a time.
+# controller-p0, SKILL_SCENARIOS_FORWARD_WORLD for a forward scenario), one run at a time. A
+# forward-only batch with a launcher (forward_launcher) builds the launcher checkout's texts in
+# each label's place, and refuses a launcher it cannot open before it loads any label.
 cmd_batch_scored() {
   [ $# -ge 3 ] || fail "usage: rig.sh batch-scored <$scored_pattern> <count> <label>..."
-  local scenario=$1 count=$2 label case
+  local scenario=$1 count=$2 label case launcher=''
   is_scored_scenario "$scenario" ||
     fail "batch-scored runs a scored scenario, ${scored_scenarios[*]}, not '$scenario'"
   # Both at most 999999999: bash compares whole numbers up to 2^63-1, and a longer run of digits
@@ -4804,10 +4928,13 @@ cmd_batch_scored() {
   [[ ${SKILL_SCENARIOS_TURN_TIMEOUT-1} =~ ^[1-9][0-9]{0,8}$ ]] ||
     fail "SKILL_SCENARIOS_TURN_TIMEOUT '${SKILL_SCENARIOS_TURN_TIMEOUT}' is not a whole number from 1 to 999999999"
   case=$(scored_case "$scenario") || exit 1
+  if [ "$scenario" = forward-only ] || [ "$scenario" = forward-owner ]; then
+    launcher=$(forward_launcher "$scenario") || exit 1
+  fi
   shift 2
   for label in "$@"; do
     load_label "$label"
-    require_label_texts "$co" "$label"
+    require_label_texts "${launcher:-$co}" "$label"
     run_name "$scenario" "$case" "$label" 1 >/dev/null
   done
   lock_services
@@ -4816,7 +4943,7 @@ cmd_batch_scored() {
   services_up 1
   for label in "$@"; do
     load_label "$label"
-    build_label_texts
+    co=${launcher:-$co} build_label_texts
   done
   start=$(date +%s)
   for label in "$@"; do
