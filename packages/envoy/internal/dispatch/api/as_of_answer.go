@@ -140,8 +140,10 @@ func PanicOnMisnamedAbsentForTest() { misnamedAbsentPanics = true }
 // refusedAnswerHeaders are the headers of the answer that refuse replaces with its 500: the cut
 // and the members left out, which only an answer names, and the headers that the handler sets to
 // describe its body, which the 500 does not carry.
+// Dispatch-Document-Retired names the document's retirement state at the cut (getArtifact).
 var refusedAnswerHeaders = []string{
 	contracts.DispatchAsOfHeader, contracts.DispatchAsOfAbsentHeader,
+	contracts.DispatchDocumentRetiredHeader,
 	"Cache-Control", "Content-Disposition", "Content-Encoding", "Content-Length", "ETag",
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -38,6 +39,11 @@ func (p0BoundState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervis
 	bound, err := api.P0BoundStateTx(ctx, tx, "LEGION", new(p0CommandConfigured))
 	state.Admission.P0Bound = &bound
 	return state, nil, err
+}
+
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (p p0BoundState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
+	return p.State(ctx, tx)
 }
 
 // ObservedState answers the empty state for the observed view: the P0 bound commands read the

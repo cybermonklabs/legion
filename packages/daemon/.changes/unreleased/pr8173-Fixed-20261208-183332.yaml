@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The owner-steps client live proof installs its earlier client's workspace without lifecycle scripts, so dependency install hooks cannot fetch native binaries or Node headers.
+time: 2026-12-08T18:33:32Z
+custom:
+  Issue: pr8173
