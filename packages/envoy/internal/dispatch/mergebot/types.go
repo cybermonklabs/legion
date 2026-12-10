@@ -256,6 +256,7 @@ const (
 	StagingConflict        StagingVerdict = "conflict"
 	StagingBuildChanged    StagingVerdict = "build_changed"
 	StagingUnknown         StagingVerdict = "unknown"
+	StagingNotReady        StagingVerdict = "not_ready"
 )
 
 // Reasons a member leaves a staging.
