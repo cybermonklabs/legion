@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -106,6 +107,10 @@ type Options struct {
 	// hangs up an orphaned process group holding a stopped process (gVisor does) would otherwise end
 	// the test with it.
 	OwnProcessGroup bool
+	// Stdin is the listener's standard input; nil is the null device. A test build that reads
+	// commands there, as the census records' holds do, is given the read end of an os.Pipe, which
+	// the test closes once Start returns and writes its commands to the other end.
+	Stdin *os.File
 }
 
 // Listener is a listener process a test started, serving /v1 on the loopback port Port of URL.
@@ -153,6 +158,9 @@ func Start(t testing.TB, options Options) *Listener {
 	cmd.Env = append(cmd.Env, options.Env...)
 	if options.OwnProcessGroup {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
+	if options.Stdin != nil {
+		cmd.Stdin = options.Stdin
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
 	listener := &Listener{

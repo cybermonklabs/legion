@@ -164,13 +164,19 @@ const (
 
 // relayNotice is what the relay loop has been told about a session since it last took its events:
 // their flags; heard, the highest mark (sessionDelivery.mark) of the registrations with a new epoch
-// among them, which decides a restart (relayRun.restartedBefore); and woke, the highest mark of
+// among them, which decides a restart (relayRun.restartedBefore); woke, the highest mark of
 // every registration and role claim among them, which the wake of a running relay carries
-// (relayRun.wake).
+// (relayRun.wake); and floor, the latest floor of the session's consumer a registration among them
+// handed on (relayConsumerFloor), which a running relay takes (sessionRelays.floorOffered). A
+// notice that carries no floor leaves it. Two registrations of one session can hand theirs on in
+// another order than they read them, since each lets the session's lock go before it tells the
+// relay. The order does not matter: the relay takes a floor only of the consumer its latest start
+// left standing, and every floor that consumer reported stays true.
 type relayNotice struct {
 	event relayEvent
 	heard uint64
 	woke  uint64
+	floor relayConsumerFloor
 }
 
 // relayOutcome tells the relay whether to stop or how to wait before restarting at the ack floor.
@@ -909,26 +915,30 @@ func (m *sessionRelays) setOwned(owned bool) {
 // this listener, at heard, that registration's or claim's mark (sessionDelivery.mark). A relay that
 // ended starts again; one that waits to retry, or paused on a frame sent before heard, starts again
 // at once (relayRun.wake); and a new epoch restarts it at the ack floor, unless it restarted after
-// heard (relayRun.restartedBefore).
-func (m *sessionRelays) registered(sessionID string, epochChanged bool, heard uint64) {
+// heard (relayRun.restartedBefore). floor is what the registration read of the session's consumer
+// where it found it standing, the zero floor otherwise (relayConsumerFloor), which a relay that
+// goes on takes (apply).
+func (m *sessionRelays) registered(sessionID string, epochChanged bool, heard uint64, floor relayConsumerFloor) {
 	event := relayResume
 	if epochChanged {
 		event |= relayRestart
 	}
-	m.enqueue(sessionID, event, heard)
+	m.enqueue(sessionID, event, heard, floor)
 }
 
 // onChange hears every change to a session's cached entry.
 func (m *sessionRelays) onChange(sessionID string) {
 	if m.owned.Load() {
-		m.enqueue(sessionID, relayCheck, 0)
+		m.enqueue(sessionID, relayCheck, 0, relayConsumerFloor{})
 	}
 }
 
 // enqueue tells the loop event about sessionID, with heard, the mark of the registration or role
-// claim it is for, or 0. The flags merge with those the loop has not taken yet, and the highest mark
-// stays: a resume's as woke, a restart's as heard (relayNotice).
-func (m *sessionRelays) enqueue(sessionID string, event relayEvent, heard uint64) {
+// claim it is for, or 0, and floor, what a registration read of the session's consumer, or the zero
+// floor. The flags merge with those the loop has not taken yet, the highest mark stays: a resume's
+// as woke, a restart's as heard; and a floor replaces the one the loop has not taken yet, which
+// the zero floor leaves (relayNotice).
+func (m *sessionRelays) enqueue(sessionID string, event relayEvent, heard uint64, floor relayConsumerFloor) {
 	m.eventsMu.Lock()
 	if m.events == nil {
 		m.eventsMu.Unlock()
@@ -941,6 +951,9 @@ func (m *sessionRelays) enqueue(sessionID string, event relayEvent, heard uint64
 	}
 	if event&relayRestart != 0 {
 		notice.heard = max(notice.heard, heard)
+	}
+	if !floor.created.IsZero() {
+		notice.floor = floor
 	}
 	m.events[sessionID] = notice
 	m.eventsMu.Unlock()
@@ -1111,6 +1124,10 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 		run.cancel(relayCancelNewEpoch)
 		m.start(sessionID, run, cause, runReplacedNewEpoch)
 	case event&relayResume != 0:
+		// A run that goes on takes the floor a registration read of its consumer: its record
+		// prunes to it in the run's pass (floorOffered). A run that starts in its place drops it
+		// at its start (relayStarted).
+		m.floorOffered(run, notice.floor)
 		if !run.wake(notice.woke) {
 			// The run is returning on its own: a run in its place takes the registration.
 			m.start(sessionID, run, cause, runReplacedReturning)
@@ -1245,7 +1262,7 @@ func (m *sessionRelays) start(sessionID string, previous *relayRun, cause relayS
 		m.runExited(run, cause)
 		if heard, woken := run.exit(); woken && ctx.Err() == nil {
 			// The loop heard a registration while the run returned on its own.
-			m.enqueue(sessionID, relayResume, heard)
+			m.enqueue(sessionID, relayResume, heard, relayConsumerFloor{})
 		}
 		observeRunExit(ctx, cause)
 	})

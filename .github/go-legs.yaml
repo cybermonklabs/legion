@@ -290,6 +290,7 @@ packages/envoy:
       - internal/metrics
       - internal/metrics/metricstest
       - internal/censusstate
+      - servicedurables
       - internal/testport
       - natsversion/cmd/natsfloor
       - steprecord

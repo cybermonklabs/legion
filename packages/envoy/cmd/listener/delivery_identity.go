@@ -68,9 +68,29 @@ type relayRecord struct {
 	// sequences by stream identity.
 	identities map[relayIdentityKey]*relayIdentity
 	done       map[string]*seqRanges
+	// generation is when the server created the consumer the relay's latest successful start left
+	// standing (bus.SessionConsumerStart.ConsumerCreated), zero before the first. pending is a
+	// floor of that consumer a registration read since that start (floorOffered), which the record
+	// prunes its done ranges to once a frame shows the consumer delivered past it
+	// (floorPassedLocked); zero for none.
+	generation time.Time
+	pending    relayConsumerFloor
 	// open is the receipts the relay took and saw no completion for; awaiting is its framed
 	// messages with no receipt yet.
 	open, awaiting int
+}
+
+// relayConsumerFloor is what a registration's consumer call read of a session consumer it found
+// standing and left standing (bus.SessionConsumers.Ensure), which the session's relay may prune its
+// record's done ranges to in the middle of a pass (sessionRelays.floorOffered): the stream's
+// identity the registration read, when the server created the consumer, the stream sequence the
+// consumer had every message acknowledged through (ackFloor) and the last it had delivered
+// (delivered). The zero value is no floor, which a registration whose call created the consumer
+// and an edge role claim hand on; a call that failed hands on nothing.
+type relayConsumerFloor struct {
+	streamID            string
+	created             time.Time
+	ackFloor, delivered uint64
 }
 
 // relayIdentityKey names a stored message within one relay's record: the stream's identity and
@@ -104,8 +124,11 @@ type relayIdentity struct {
 	forgotten []string
 }
 
-// seqRanges is a sorted list of disjoint, non-adjacent ranges of stream sequences: a relay that
-// completes its messages in order holds one range.
+// seqRanges is a sorted list of disjoint, non-adjacent ranges of stream sequences. Two sequences
+// join one range only where they are adjacent in the stream, so a relay whose session completes
+// its messages in order still holds a range for each run of them that no other session's message
+// interrupts: a session whose messages fall between another's holds one range per completion until
+// a prune at the consumer's ack floor drops them (relayStarted, floorPassedLocked).
 type seqRanges []seqRange
 
 type seqRange struct{ first, last uint64 }
@@ -202,7 +225,10 @@ func (m *sessionRelays) relayFor(sessionID string, previous, run *relayRun, caus
 // relayStarted takes a successful consumer start of run into its relay's record: the boundary H
 // and the largest prior delivered position, and the done ranges the consumer can no longer hand
 // back go: those at or below the floor the start read, and those of another stream. A message the
-// record has not settled stays whatever its sequence. The relay's first start judges its move
+// record has not settled stays whatever its sequence. The record takes the consumer the start left
+// standing as its generation, and drops the floor a registration offered before the start
+// (floorOffered): the start pruned to a floor of its own, and a floor read of a consumer the start
+// replaced says nothing of the one standing now. The relay's first start judges its move
 // (judgeMove), from the session's machine mark, which it takes, the evidence of the bind whose
 // gain started the relay, and the consumer as the start read it before it kept or recreated it,
 // and counts the move it judged.
@@ -232,6 +258,7 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 		record.boundary = max(record.boundary, start.LastSeq)
 	}
 	record.priorDelivered = max(record.priorDelivered, start.PriorDelivered)
+	record.generation, record.pending = start.ConsumerCreated, relayConsumerFloor{}
 	for streamID, done := range record.done {
 		if start.StreamID != "" && streamID != start.StreamID {
 			delete(record.done, streamID)
@@ -266,9 +293,65 @@ func (m *sessionRelays) startRecordHold(r relayStartRecord) {
 	}
 }
 
+// floorOffered takes floor, what a registration of run's session read of its consumer
+// (relayConsumerFloor), as the pending floor of run's relay, where it is a floor of the consumer
+// the relay's latest start left standing: one the server created at the instant that start reported
+// (relayRecord.generation). It drops a floor of no consumer, one of another consumer of the same
+// name, which frames of the consumer the start left standing can still be queued behind, and any
+// floor of a relay no start of which succeeded.
+//
+// A floor of the same stream as the one pending is dropped too, and the pending one kept until a
+// frame crosses it: the first message the consumer delivered after that read crosses it, while
+// each later read names a delivered position the pass may not have reached yet. Taking every
+// heartbeat's floor in place of the one pending would move the crossing ahead of a pass that lags
+// its consumer by a heartbeat's deliveries at each heartbeat, and no floor would ever be applied.
+// The floor kept is no less true for being older, since the consumer delivers nothing at or below
+// its ack floor again, and the next registration after it is applied offers a newer one. A floor
+// of another stream replaces the one pending, which no frame of the pass's stream would cross.
+// Nothing is pruned here: the record prunes to the floor once a frame shows the consumer delivered
+// past it (floorPassedLocked). A start after it drops it (relayStarted).
+func (m *sessionRelays) floorOffered(run *relayRun, floor relayConsumerFloor) {
+	if floor.created.IsZero() {
+		return
+	}
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	record := run.relay
+	if record == nil || record.ended || !floor.created.Equal(record.generation) {
+		return
+	}
+	if !record.pending.created.IsZero() && record.pending.streamID == floor.streamID {
+		return
+	}
+	record.pending = floor
+}
+
+// floorPassedLocked prunes record to its pending floor once key, a message of that floor's stream
+// the relay's pass took, lies above both the floor's ack floor and the last sequence the consumer
+// had delivered when the registration read it: the done ranges of that stream at or below the ack
+// floor go, and so does the pending floor. The consumer hands on no message at or below its ack
+// floor again, and every copy of one that it delivered before the registration's read reaches the
+// pass ahead of key, since the server delivers in order and the pull hands on what it received in
+// order (bus.SessionPull): so each such copy was judged against those ranges before they went. A
+// completion above the ack floor stays done, since the consumer can still deliver it again, and
+// no unsettled message leaves the record, whatever its sequence: the presence observer settles one
+// the stream removed.
+func (record *relayRecord) floorPassedLocked(key relayIdentityKey) {
+	floor := record.pending
+	if floor.created.IsZero() || key.streamID != floor.streamID || key.seq <= max(floor.delivered, floor.ackFloor) {
+		return
+	}
+	if done := record.done[key.streamID]; done != nil {
+		done.dropThrough(floor.ackFloor)
+	}
+	record.pending = relayConsumerFloor{}
+}
+
 // identityLocked is the record's identity of key, made when the record holds none, and nil when
-// the record settled the message already.
+// the record settled the message already. A message past the record's pending floor prunes the
+// record to that floor first (floorPassedLocked).
 func (record *relayRecord) identityLocked(key relayIdentityKey) *relayIdentity {
+	record.floorPassedLocked(key)
 	if identity, ok := record.identities[key]; ok {
 		return identity
 	}
