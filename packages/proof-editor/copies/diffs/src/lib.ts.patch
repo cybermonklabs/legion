@@ -199,7 +199,7 @@
 +  setEditorInsertHost,
 +} from "./file-insertion";
 +import { foldAnchor } from "./fold-anchor";
-+import { hardBreakHandlers } from "./hard-break-before-html";
++import { hardBreakHandlers, keepSpacesAfterBreak } from "./hard-break-before-html";
 +import { insertMenuPlugin } from "./insert-menu";
 +import { linkBoxPlugin } from "./link-box";
 +import { configureListTab, listTabPlugin } from "./list-tab";
@@ -983,13 +983,15 @@
      .config((ctx) => {
        ctx.update(remarkStringifyOptionsCtx, (prev) => ({
          ...prev,
-@@ -329,24 +936,50 @@ export async function createProofEditor(
+@@ -329,24 +936,52 @@ export async function createProofEditor(
            ...(prev.handlers ?? {}),
            proofMark: proofMarkHandler,
            dispatchMark: dispatchMarkHandler,
 +          // A hard break keeps its line ending before inline HTML, and after a backslash is two
 +          // spaces and a line ending, as the Go renderer writes it (./hard-break-before-html.ts).
 +          ...hardBreakHandlers,
++          // Encodes whitespace alone on a hard break's line (./hard-break-before-html.ts).
++          text: keepSpacesAfterBreak(prev.handlers?.text),
          },
 +        // A blank line goes between an item's paragraph holding text and a sublist right after it
 +        // that cannot interrupt it (./empty-list-paragraph.ts).
@@ -1039,7 +1041,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +987,215 @@ export async function createProofEditor(
+@@ -354,91 +989,215 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1298,7 +1300,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1205,147 @@ export async function createProofEditor(
+@@ -448,16 +1207,147 @@ export async function createProofEditor(
        }
        return null;
      },

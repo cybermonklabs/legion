@@ -273,41 +273,40 @@ for (const [markdown, written, emptied] of emptySubItemRows) {
   });
 }
 
-// An emptied task followed by a code block, a quote or a footnote definition is written as the
-// preset writes it, though no Markdown reads the emptied task back as a task:
-// `nonInterruptingSublistJoin` and `withSpreadSubItemsOnMarkerLine` (src/empty-list-paragraph.ts)
-// both leave a task as the preset writes it, so each writer gives the preset's exact bytes. The
-// first six rows are the six tight documents of compare-writers.ts's
-// `emptied-task-items-before-a-block` entry: three tasks as a task list's second item and three as
-// the first sub-item under words. The last three rows leave the nested task spread, so they also
-// fail if a writer drops the task's empty paragraph. In them the preset puts a blank line after
-// that paragraph, then inserts the task box after the marker's newline: the box's line ends in a
-// space, and the block starts on the following line.
+// An emptied task followed by a code block, a quote or a footnote definition is written as a plain
+// item (`isEmptiedTaskBeforeBlock` in src/empty-list-paragraph.ts), as the Go renderer writes every
+// task whose first paragraph is empty: remark's task writer would put the task's box at the start
+// of the line after the bare marker, and both readers would read the box and the block outside the
+// item. No Markdown reads an empty task back as a task, so the engine must read each writing back
+// as a plain item that holds the task's empty paragraph and then its block, the code with its text.
+// The first six rows are the six tight documents of compare-writers.ts's
+// `emptied-task-items-before-a-block` entry: three tasks as a task list's second item, written as a
+// bare marker with the block on the line after it, and three as the first sub-item under words,
+// written so after a blank line, since a bare marker interrupts no paragraph. The last three rows
+// leave the nested task spread: each writer writes its block on the sub-item's marker line, as it
+// writes a plain spread first sub-item under words (`withSpreadSubItemsOnMarkerLine`). Each writer
+// gives the exact bytes `written`.
 const emptiedTaskBlockRows: readonly (readonly [
   markdown: string,
   written: string,
   spread?: boolean,
 ])[] = [
-  ["- [ ] A\n- [ ] X\n  ```\n  x\n  ```\n", "* [ ] A\n*\n[ ]   ```\n  x\n  ```\n"],
-  ["- [ ] B\n- [ ] X\n  > q\n", "* [ ] B\n*\n[ ]   > q\n"],
-  ["- [ ] C[^n]\n- [ ] X\n  [^n]: note\n", "* [ ] C[^n]\n*\n[ ]   [^n]: note\n"],
-  ["- P\n  - [ ] X\n    ```\n    x\n    ```\n", "* P\n  *\n  [ ]   ```\n    x\n    ```\n"],
-  ["- P\n  - [ ] X\n    > q\n", "* P\n  *\n  [ ]   > q\n"],
-  ["- P[^m]\n  - [ ] X\n    [^m]: note\n", "* P[^m]\n  *\n  [ ]   [^m]: note\n"],
-  [
-    "- P\n  - [ ] X\n\n    ```\n    x\n    ```\n",
-    "* P\n  *\n  [ ] \n    ```\n    x\n    ```\n",
-    true,
-  ],
-  ["- P\n  - [ ] X\n\n    > q\n", "* P\n  *\n  [ ] \n    > q\n", true],
-  ["- P[^m]\n  - [ ] X\n\n    [^m]: note\n", "* P[^m]\n  *\n  [ ] \n    [^m]: note\n", true],
+  ["- [ ] A\n- [ ] X\n  ```\n  x\n  ```\n", "* [ ] A\n*\n  ```\n  x\n  ```\n"],
+  ["- [ ] B\n- [ ] X\n  > q\n", "* [ ] B\n*\n  > q\n"],
+  ["- [ ] C[^n]\n- [ ] X\n  [^n]: note\n", "* [ ] C[^n]\n*\n  [^n]: note\n"],
+  ["- P\n  - [ ] X\n    ```\n    x\n    ```\n", "* P\n\n  *\n    ```\n    x\n    ```\n"],
+  ["- P\n  - [ ] X\n    > q\n", "* P\n\n  *\n    > q\n"],
+  ["- P[^m]\n  - [ ] X\n    [^m]: note\n", "* P[^m]\n\n  *\n    [^m]: note\n"],
+  ["- P\n  - [ ] X\n\n    ```\n    x\n    ```\n", "* P\n  * ```\n    x\n    ```\n", true],
+  ["- P\n  - [ ] X\n\n    > q\n", "* P\n  * > q\n", true],
+  ["- P[^m]\n  - [ ] X\n\n    [^m]: note\n", "* P[^m]\n  * [^m]: note\n", true],
 ];
 for (const [markdown, written, spread = false] of emptiedTaskBlockRows) {
-  test(`an emptied ${spread ? "spread " : "tight "}task before a block keeps its writing: ${JSON.stringify(markdown)}`, async () => {
+  test(`an emptied ${spread ? "spread " : "tight "}task before a block is written as a plain item: ${JSON.stringify(markdown)}`, async () => {
     const engine = await createHeadlessProof();
     const parsed = engine.parseMarkdown(markdown).toJSON() as Json;
     const read = engine.schema.nodeFromJSON(spread ? parsed : tight(parsed));
-    const [doc] = emptyTask(read, "X");
+    const [doc, items] = emptyTask(read, "X");
     const item = doc.firstChild?.lastChild;
     const sublist = item?.lastChild;
     const task = sublist?.type.name === "bullet_list" ? sublist.firstChild : item;
@@ -323,6 +322,9 @@ for (const [markdown, written, spread = false] of emptiedTaskBlockRows) {
       },
       { proofMarks: false }
     );
+    const reopened = engine.parseMarkdown(written);
+    expect(shape(reopened)).toEqual(shape(doc));
+    expect(itemTree(reopened)).toEqual(items);
   });
 }
 

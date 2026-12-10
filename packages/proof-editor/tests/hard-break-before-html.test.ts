@@ -49,6 +49,14 @@
  * judges the line the break opens or a later line of the HTML, and each must write exactly the
  * markdown of its row, the HTML as it is.
  *
+ * Then a heading of level 1, 2 and 3 holding the text `Zed` and then one, two or three hard breaks,
+ * which each writer must write as `#`, `##` or `###` and `Zed`, the breaks as nothing, and the
+ * headless engine must read back as that heading holding `Zed` alone; and such a heading of hard
+ * breaks alone, which each writer must write as the empty heading. And a paragraph of the text
+ * `Zed`, a hard break and a space, at the top level, in a bullet list item and in a quote, which
+ * the live editor must write as the headless engine does, the space as `&#x20;`, and the engine
+ * must read back as the tree.
+ *
  * The last tests hold both writers to Go's writing of every row of the grid Go's test of the rule
  * writes (`TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine`, in
  * packages/envoy/internal/dispatch/pmdoc), or to the writing that test gives for them where they
@@ -663,6 +671,88 @@ for (const [name, block, written] of blockRows) {
       expect(await bothWritings(engine, tree)).toEqual([written[index], written[index]]);
     });
   }
+}
+
+/** A doc of one heading of level `level`, holding `content`, or nothing where it is undefined. */
+function headingDoc(level: number, content?: readonly DocumentJSON[]): DocumentJSON {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "heading",
+        attrs: { level },
+        ...(content === undefined ? {} : { content: [...content] }),
+      },
+    ],
+  };
+}
+
+// A heading's final run of hard breaks is written as nothing (`headingHandler` in
+// src/hard-break-before-html.ts), so the heading is written ATX at its level and reads back as a
+// heading holding its words alone. Each break is `breakNode`, whose `isInline` is false, as
+// Shift+Enter makes it. Milkdown's heading writer drops the heading's last break itself, so a run
+// of one is written so without that handler too; with a run of two or more left to it, remark
+// writes a heading of level 1 or 2 setext, a backslash after `Zed` that both readers read as a
+// paragraph's text, and one of level 3 with a trailing space.
+for (const level of [1, 2, 3]) {
+  for (const count of [1, 2, 3]) {
+    test(`both writers write nothing for a final run of ${count} hard breaks in a heading of level ${level}`, async () => {
+      const engine = await createHeadlessProof();
+      const written = `${"#".repeat(level)} Zed\n`;
+      const breaks = Array.from({ length: count }, () => breakNode);
+      const tree = headingDoc(level, [textNode("Zed"), ...breaks]);
+      expect(await bothWritings(engine, tree)).toEqual([written, written]);
+      expect(withoutBlockIds(engine.parseMarkdown(written).toJSON() as DocumentJSON)).toEqual(
+        withoutBlockIds(
+          documentFromJSON(
+            engine.schema,
+            headingDoc(level, [textNode("Zed")])
+          ).toJSON() as DocumentJSON
+        )
+      );
+    });
+  }
+}
+
+// A heading of hard breaks alone, all of them its final run, is written as the empty heading.
+for (const level of [1, 2, 3]) {
+  for (const count of [1, 2, 3]) {
+    test(`both writers write a heading of level ${level} holding ${count} hard breaks alone as the empty heading`, async () => {
+      const engine = await createHeadlessProof();
+      const empty = `${"#".repeat(level)}\n`;
+      const breaks = Array.from({ length: count }, () => breakNode);
+      expect(await bothWritings(engine, headingDoc(level))).toEqual([empty, empty]);
+      expect(await bothWritings(engine, headingDoc(level, breaks))).toEqual([empty, empty]);
+    });
+  }
+}
+
+// The text `Zed`, a hard break and a space, as Shift+Enter and a space leave a paragraph: the
+// break's line holds the space alone, which Milkdown's `text` handler writes as it is, a blank line
+// that ends the paragraph, and its backslash then reads back as text. The live editor writes the
+// space through `state.safe` (`keepSpacesAfterBreak` in src/hard-break-before-html.ts), as the
+// headless engine's default `text` handler does, `&#x20;`, and the engine reads both writings back
+// as the tree. Any hard breaks after the space are the final run and are written as nothing.
+for (const where of ["at the top level", "in a bullet list item", "in a quote"] as const) {
+  test(`both writers keep a hard break that only a space follows ${where}`, async () => {
+    const engine = await createHeadlessProof();
+    const held = rowTree(engine, where, [textNode("Zed"), breakNode, textNode(" ")]);
+    const wanted = withoutBlockIds(documentFromJSON(engine.schema, held).toJSON() as DocumentJSON);
+    for (const count of [0, 1, 2]) {
+      const tree = withParagraph(held, (content) => [
+        ...content,
+        ...Array.from({ length: count }, () => breakNode),
+      ]);
+      const [headless, live] = await bothWritings(engine, tree);
+      expect(headless).toBe(writtenIn(where, "Zed\\\n&#x20;\n"));
+      expect(live).toBe(headless);
+      for (const markdown of [headless, live ?? ""]) {
+        expect(withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON)).toEqual(
+          wanted
+        );
+      }
+    }
+  });
 }
 
 /** Inline nodes of the grid, as Go's test writes them. */

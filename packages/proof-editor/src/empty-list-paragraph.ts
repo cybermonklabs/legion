@@ -36,21 +36,34 @@ function isListType(name: string | undefined): boolean {
   return name === "bullet_list" || name === "ordered_list";
 }
 
-/** `item` without its first child, the empty paragraph it opens with. */
+/** `item` without its first child, the empty paragraph it opens with, written as a plain item if
+ *  it was a task (`isEmptiedTaskBeforeBlock`). A sub-item can lose its empty paragraph before its
+ *  own runner sees it (`withSpreadSubItemsOnMarkerLine`), so that path clears `checked` here. */
 function withoutEmptyParagraph(item: ProseMirrorNode): ProseMirrorNode {
-  return item.copy(item.content.cut(item.child(0).nodeSize));
+  const content = item.content.cut(item.child(0).nodeSize);
+  return item.attrs.checked == null
+    ? item.copy(content)
+    : item.type.create({ ...item.attrs, checked: null }, content, item.marks);
 }
 
-/** Whether `item` is a task whose first child is an empty paragraph and whose second child is a
- *  bullet list, an ordered list or a heading: the shape Tab makes when it moves an item into an
- *  emptied task, and the shape a task over a heading takes when its words are deleted. */
-function isEmptiedTaskOverSublistOrHeading(item: ProseMirrorNode): boolean {
-  const second = item.maybeChild(1)?.type.name;
-  return (
-    item.attrs.checked != null &&
-    opensWithEmptyParagraph(item) &&
-    (isListType(second) || second === "heading")
-  );
+/** Whether `item` is a task that holds another block after a first paragraph written as nothing:
+ *  the shape a task takes when its words are deleted, and the shape Tab makes when it moves an
+ *  item into such a task. Milkdown's paragraph writer drops its last hard break, even a soft line
+ *  break (`serializeText` in @milkdown/preset-commonmark); any earlier soft break writes text,
+ *  while hard breaks alone are written as nothing (`isEmptyParagraph`). */
+function isEmptiedTaskBeforeBlock(item: ProseMirrorNode): boolean {
+  if (item.attrs.checked == null || item.childCount < 2) return false;
+  const first = item.firstChild;
+  if (first?.type.name !== "paragraph") return false;
+  for (let index = 0; index < first.childCount; index++) {
+    const child = first.child(index);
+    if (
+      child.type.name !== "hardbreak" ||
+      (child.attrs.isInline === true && index < first.childCount - 1)
+    )
+      return false;
+  }
+  return true;
 }
 
 /**
@@ -78,11 +91,13 @@ function isEmptiedTaskOverSublistOrHeading(item: ProseMirrorNode): boolean {
  * as a rule.
  *
  * A task is no exception.
- * `sublistOnMarkerLineSchema` writes a task whose first child is an empty paragraph and whose
- * second child is a bullet list, an ordered list or a heading as a plain item, so this rule takes
- * it as any other item, also as the first item of a sublist.
+ * `sublistOnMarkerLineSchema` writes a task that holds another block after an empty first
+ * paragraph as a plain item (`isEmptiedTaskBeforeBlock`), whatever that block is, so this rule
+ * and every other rule of this module take it as any other item, also as the first item of a
+ * sublist.
  * A task's box cannot stand before a line break: remark's task writer puts the box after the
- * marker, and with nothing after the marker the box lands at the start of the next line.
+ * marker, and with nothing after the marker the box lands at the start of the next line, where
+ * both readers read it, and the block after it, outside the item.
  * No Markdown reads an empty task back as a task.
  * The Go renderer writes every task whose first paragraph is empty as a plain item, whatever
  * follows that paragraph (render.go, `list`).
@@ -99,7 +114,7 @@ function isEmptiedTaskOverSublistOrHeading(item: ProseMirrorNode): boolean {
  * Before any other block, such as a code block or a footnote definition, an empty first paragraph
  * keeps a bare marker line, with the block on the line after it: `nonInterruptingSublistJoin`
  * writes no blank line between them, and a blank line before the marker when the item opens a
- * sublist under an item's words, but for a task.
+ * sublist under an item's words.
  */
 function writesSecondBlockOnMarkerLine(item: ProseMirrorNode): boolean {
   if (!opensWithEmptyParagraph(item)) return false;
@@ -187,17 +202,16 @@ function opensListRightAfterTable(state: unknown, item: ProseMirrorNode): boolea
 
 /**
  * Whether `item`, the first item of a sublist right after a paragraph that holds words, is spread
- * and holds an empty paragraph and then a block other than a paragraph or a list, and is not a
- * task.
+ * and holds an empty paragraph and then a block other than a paragraph or a list.
  * Left as it is, it would write its marker alone on its line, which interrupts no paragraph, so
  * `nonInterruptingSublistJoin` would put a blank line between the words and the sublist.
- * A task is left as the preset writes it (`nonInterruptingSublistJoin` says why).
+ * A task is no exception: `withoutEmptyParagraph` clears its checked state too, so it reaches
+ * remark as a plain item even when its empty paragraph is cut before its own runner sees it.
  */
 function spreadAndOpensWithBlock(item: ProseMirrorNode): boolean {
   const second = item.maybeChild(1)?.type.name;
   return (
     item.attrs.spread === true &&
-    item.attrs.checked == null &&
     opensWithEmptyParagraph(item) &&
     second !== undefined &&
     second !== "paragraph" &&
@@ -242,9 +256,9 @@ function withSpreadSubItemsOnMarkerLine(item: ProseMirrorNode): ProseMirrorNode 
 
 /**
  * The task-aware list item, with four changes to how it is written.
- * A task whose first child is an empty paragraph and whose second child is a bullet list, an
- * ordered list or a heading is written as a plain item (`writesSecondBlockOnMarkerLine` says why);
- * every other task is written as the preset writes it.
+ * A task that holds another block after an empty first paragraph is written as a plain item
+ * (`isEmptiedTaskBeforeBlock`; `writesSecondBlockOnMarkerLine` says why), which the changes below
+ * then take as any other item; every other task is written as the preset writes it.
  * Where `writesSecondBlockOnMarkerLine` holds, it hands remark the item without its empty first
  * paragraph, and remark writes the heading or the sublist's first line after the item's marker,
  * as in `* ## x`, `* x\\\n  a\n  -` and `* P\n  * * B`.
@@ -267,7 +281,7 @@ export const sublistOnMarkerLineSchema = extendListItemSchemaForTask.extendSchem
       toMarkdown: {
         ...spec.toMarkdown,
         runner(state, node) {
-          const item = isEmptiedTaskOverSublistOrHeading(node)
+          const item = isEmptiedTaskBeforeBlock(node)
             ? node.type.create({ ...node.attrs, checked: null }, node.content, node.marks)
             : node;
           const written =
@@ -409,8 +423,8 @@ function continuesTable(block: FlowNode): boolean {
  * packages/envoy/internal/dispatch/pmdoc/render.go).
  * Before a paragraph, the empty one is not kept: `*\n  y` reads back as an item that opens with
  * `y`, as Go's `- y` does.
- * A task is left as the preset writes it: remark's task writer puts its box at the start of the
- * line after the marker, and no Markdown reads an empty task back as a task.
+ * A task is no exception: `sublistOnMarkerLineSchema` hands remark every task that holds a block
+ * after a first paragraph written as nothing as a plain item (`isEmptiedTaskBeforeBlock`).
  *
  * Between a quote or a list that ends in a paragraph holding text (`endsInParagraph`) and a block
  * that cannot open on the line right after it (`opensAfterContainer`), it writes one blank line,
@@ -440,8 +454,9 @@ function continuesTable(block: FlowNode): boolean {
  * On the line after the paragraph's text, such a list would read back as more of that text, or
  * with `-` as a setext underline that makes the paragraph a heading.
  * The blank line keeps the list a list, and the item then reads back spread.
- * A task followed by a block takes no blank line, and is written as remark writes it (the rule
- * above says why).
+ * A task's item is of that kind too: remark's task writer writes its box only before words, so an
+ * empty task is a bare marker, and `sublistOnMarkerLineSchema` hands remark a task that holds a
+ * block after its empty paragraph as a plain item.
  * It copies part of `itemBlocks` in the Go renderer, with `opensAfterParagraphAlone` from
  * render_list_spacing.go for its two lists. The block before the list must be the paragraph
  * itself: a list opens on the line after a quote or a list whatever its first line holds
@@ -460,7 +475,7 @@ function continuesTable(block: FlowNode): boolean {
 export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
   if (parent.type !== "listItem") return;
   if (isEmptyMdastParagraph(left)) {
-    if (parent.children[0] === left && typeof parent.checked !== "boolean") return 0;
+    if (parent.children[0] === left) return 0;
     return;
   }
   if (left.type === "table" && continuesTable(right)) return 1;
@@ -479,8 +494,8 @@ export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
   // blank line.
   const first = right.children.at(0);
   const opening = first?.children.at(0);
-  if (!isEmptyMdastParagraph(opening)) return;
-  // A task item writes its box only before words, so an empty one is a bare marker too. Before a
-  // block, a task's box stands at the start of the next line: the exception the doc comment names.
-  if (first?.children.at(1) === undefined || typeof first?.checked !== "boolean") return 1;
+  // A task item writes its box only before words, so an empty one is a bare marker too, and
+  // `sublistOnMarkerLineSchema` hands remark one that holds a block after its empty paragraph as
+  // a plain item.
+  if (isEmptyMdastParagraph(opening)) return 1;
 };

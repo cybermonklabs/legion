@@ -48,16 +48,31 @@
  * written as the empty paragraph, and the node before a final run as at the paragraph's end: a
  * trailing space or backslash escaped, inline HTML judged as the paragraph's last node.
  *
- * A heading of level 1 or 2 that holds a break is written setext, its lines as a paragraph's, so
- * the rules above for a break before inline HTML hold in it as in a paragraph; a heading is no
- * paragraph, so no final run of breaks in it is written as nothing here. In a heading of level 3
- * to 6 and in a table cell, both handlers write a break before inline HTML, and the HTML, as the
- * defaults do: the rules above for inline HTML hold only on the lines `htmlOnBreakLines` finds, a
- * set the Go renderer defines the same way. Where a line ending cannot stand (a table cell, an ATX
- * heading), the default writes a space for the break, and no two spaces replace it.
+ * So is a heading's final run, of which the preset too drops only the last break: the `heading`
+ * handler hands remark's default the heading without it (`headingHandler`). With a break left in
+ * it, the default writes a heading of level 1 or 2 setext, its final break a backslash after the
+ * heading's text, which both readers read as text of a paragraph, and one of level 3 to 6 with a
+ * space at its end for the break. A heading of hard breaks alone is so written as the empty heading.
+ * A heading of level 1 or 2 that holds a break before another inline node is written setext, its
+ * lines as a paragraph's, so the rules above for a break before inline HTML hold in it as in a
+ * paragraph. In a heading of level 3 to 6 and in a table cell, both handlers write a break before
+ * inline HTML, and the HTML, as the defaults do: the rules above for inline HTML hold only on the
+ * lines `htmlOnBreakLines` finds, a set the Go renderer defines the same way. Where a line ending
+ * cannot stand (a table cell, an ATX heading), the default writes a space for the break, and no two
+ * spaces replace it.
+ *
+ * A text of whitespace alone right after a hard break, with no node but hard breaks after it in its
+ * parent, stands alone on the line the break opens, since those breaks are written as nothing.
+ * Milkdown's `text` handler, which the live editor keeps (`remarkHandlers.text` in @milkdown/core),
+ * writes a text that ends in whitespace as it is, so that line is blank: it ends the paragraph, and
+ * both readers read the break's backslash as text. `keepSpacesAfterBreak` writes such a text as
+ * remark's default `text` handler does, through `state.safe`, which writes the whitespace that
+ * touches a line ending as character references (`&#x20;`), as the headless engine, which keeps
+ * that default, writes it; every other text keeps the handler it wraps.
  * Writer only: a parse runs no handler.
- * `./lib` and `./lib-headless` spread `hardBreakHandlers`, which holds both and a `root` handler
- * that writes as the default does, in their markdown writer's `handlers`.
+ * `./lib` and `./lib-headless` spread `hardBreakHandlers`, which holds both, the `heading` handler
+ * and a `root` handler that writes as the default does, in their markdown writer's `handlers`, and
+ * `./lib` sets `keepSpacesAfterBreak` as its writer's `text` handler.
  */
 
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
@@ -70,8 +85,10 @@ import { applyParseRemarkPlugins } from "./remark-plugins.js";
 type Parent = NonNullable<Parameters<Handle>[1]>;
 type Phrasing = Parent["children"][number];
 type Break = Parameters<typeof defaultHandlers.break>[0];
+type Heading = Parameters<typeof defaultHandlers.heading>[0];
 type Html = Parameters<typeof defaultHandlers.html>[0];
 type Root = Parameters<typeof defaultHandlers.root>[0];
+type Text = Parameters<typeof defaultHandlers.text>[0];
 
 /** CommonMark opens no block on a line indented four columns past its container's content, and
  *  the indented code such a line would be cannot interrupt a paragraph. */
@@ -220,9 +237,11 @@ interface TreeNode {
  *  remark writes for it. remark writes a heading of level 1 or 2 that holds a break setext, its
  *  lines as a paragraph's, and a heading of level 3 to 6 ATX, on one line
  *  (`formatHeadingAsSetext` in mdast-util-to-markdown), so neither such a heading nor a table cell
- *  holds any. The Go renderer's `htmlOnBreakLines`
- *  (packages/envoy/internal/dispatch/pmdoc/render_html_line.go) is the same definition over Go's
- *  tree; this one reads the editor's tree, where a mark is a parent of what it holds, in one walk. */
+ *  holds any. No HTML stands after a heading's final run of breaks, which the `heading` handler
+ *  leaves out, so a heading it then writes ATX holds none either. The Go renderer's
+ *  `htmlOnBreakLines` (packages/envoy/internal/dispatch/pmdoc/render_html_line.go) is the same
+ *  definition over Go's tree; this one reads the editor's tree, where a mark is a parent of what
+ *  it holds, in one walk. */
 function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
   const found = new Set<TreeNode>();
   let open = false;
@@ -252,17 +271,22 @@ function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
  *  (`htmlOnBreakLines`): none where the writing starts below the tree's root. */
 const breakLineHtml = new WeakMap<State, ReadonlySet<TreeNode>>();
 
+/** The tree each writer state writes, where the writing starts at the tree's root. */
+const writtenRoot = new WeakMap<State, TreeNode>();
+
 /** remark-stringify `root` handler: the default, after it reads which html nodes of the tree stand
- *  on the line a hard break opens (`breakLineHtml`). */
+ *  on the line a hard break opens (`breakLineHtml`) and keeps the tree (`writtenRoot`). */
 function rootHandler(node: Root, parent: Parent | undefined, state: State, info: Info): string {
   breakLineHtml.set(state, htmlOnBreakLines(node));
+  writtenRoot.set(state, node);
   return defaultHandlers.root(node, parent, state, info);
 }
 
 /** Whether nothing follows the first line of the inline HTML at `index` among `parent`'s children,
  *  whose value is `value`, on that line: the value holds a line ending, which ends that line, or
  *  the HTML ends its paragraph but for a final run of hard breaks (`onlyBreaksFrom`), which writes
- *  nothing, or is the last child of its heading, or the text after it opens with a line ending.
+ *  nothing, or is the last child of its heading as the `heading` handler hands it on, without the
+ *  heading's final run of breaks, or the text after it opens with a line ending.
  *  Only HTML on the line a hard break opens is asked about (`breaksLineBeforeHtml`), where a
  *  heading is one of level 1 or 2, written setext, whose underline stands on the next line. The
  *  handler is handed the HTML's own phrasing parent, and the last child of an emphasis, strong,
@@ -439,11 +463,94 @@ function htmlAfterBreakHandler(
 }
 htmlAfterBreakHandler.peek = defaultHandlers.html.peek;
 
+/** remark-stringify `heading` handler: the default, handed the heading without its final run of
+ *  hard breaks, every break after its last other inline node, which is so written as nothing. Left
+ *  in, the run would make the default write a heading of level 1 or 2 setext, its breaks as
+ *  backslashes after its text, and one of level 3 to 6 with a trailing space. The heading handed on
+ *  holds the same nodes but the run, so the html nodes `htmlOnBreakLines` found in it are the ones
+ *  the `break` and `html` handlers look up there. Milkdown's serializer leaves `children` off a
+ *  heading that holds nothing. */
+function headingHandler(
+  node: Heading,
+  parent: Parent | undefined,
+  state: State,
+  info: Info
+): string {
+  const children = node.children ?? [];
+  let end = children.length;
+  while (end > 0 && children[end - 1]?.type === "break") end--;
+  const written = end === children.length ? node : { ...node, children: children.slice(0, end) };
+  return defaultHandlers.heading(written, parent, state, info);
+}
+
 /** The `break` and `html` handlers of a markdown writer, which work only together: before inline
  *  HTML the break leaves its line ending for the HTML to write. The `root` handler finds the HTML
- *  on the lines hard breaks open. */
+ *  on the lines hard breaks open, and keeps the tree `keepSpacesAfterBreak` reads; the `heading`
+ *  handler leaves out a heading's final run of breaks. */
 export const hardBreakHandlers = {
   root: rootHandler,
+  heading: headingHandler,
   break: breakBeforeHtmlHandler,
   html: htmlAfterBreakHandler,
 };
+
+/** A value of whitespace alone, which Milkdown's `text` handler writes as it is. */
+const WHITESPACE = /^\s+$/;
+
+/** Each text of `root` that holds whitespace alone, stands right after a hard break node and has
+ *  no node but hard breaks after it in its parent. */
+function spacesAfterBreaks(root: TreeNode): ReadonlySet<TreeNode> {
+  const found = new Set<TreeNode>();
+  const visit = (node: TreeNode): void => {
+    const children = node.children ?? [];
+    let onlyBreaksAfter = true;
+    for (let index = children.length - 1; index >= 0; index--) {
+      const child = children[index];
+      if (
+        onlyBreaksAfter &&
+        child?.type === "text" &&
+        typeof child.value === "string" &&
+        WHITESPACE.test(child.value) &&
+        children[index - 1]?.type === "break"
+      ) {
+        found.add(child);
+      }
+      onlyBreaksAfter &&= child?.type === "break";
+      if (child !== undefined) visit(child);
+    }
+  };
+  visit(root);
+  return found;
+}
+
+/** The texts `keepSpacesAfterBreak` writes through `state.safe`, by the writer's state
+ *  (`spacesAfterBreaks` of `writtenRoot`), found when it is first handed a text of whitespace
+ *  alone: none where the writing starts below the tree's root. */
+const spacesAfterBreakTexts = new WeakMap<State, ReadonlySet<TreeNode>>();
+
+/**
+ * remark-stringify `text` handler: `previous` (else remark's default), but for a text of
+ * whitespace alone that stands right after a hard break, with no node but hard breaks after it in
+ * its parent, which remark's default `text` handler writes, through `state.safe`, as the headless
+ * engine writes it: `&#x20;` for a space that touches a line ending, so the line the break opens
+ * is not blank. Such a text is looked up in the tree the writer state writes (`writtenRoot`), not
+ * in the parent the handler is handed: `lineBefore` writes a paragraph's children before inline
+ * HTML again under a parent of those alone, where a text right before the HTML stands last.
+ * `./lib` passes it the `text` handler of Milkdown's writer options, which writes a text that ends
+ * in whitespace as it is.
+ */
+export function keepSpacesAfterBreak(previous: Handle | undefined): Handle {
+  const text = previous ?? defaultHandlers.text;
+  return (node: Text, parent: Parent | undefined, state: State, info: Info): string => {
+    if (!WHITESPACE.test(node.value)) return text(node, parent, state, info);
+    let found = spacesAfterBreakTexts.get(state);
+    if (found === undefined) {
+      const root = writtenRoot.get(state);
+      found = root === undefined ? new Set() : spacesAfterBreaks(root);
+      spacesAfterBreakTexts.set(state, found);
+    }
+    return found.has(node)
+      ? defaultHandlers.text(node, parent, state, info)
+      : text(node, parent, state, info);
+  };
+}

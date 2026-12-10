@@ -155,7 +155,7 @@ import {
   setEditorInsertHost,
 } from "./file-insertion";
 import { foldAnchor } from "./fold-anchor";
-import { hardBreakHandlers } from "./hard-break-before-html";
+import { hardBreakHandlers, keepSpacesAfterBreak } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
 import { linkBoxPlugin } from "./link-box";
 import { configureListTab, listTabPlugin } from "./list-tab";
@@ -939,6 +939,8 @@ async function theConstruction(
           // A hard break keeps its line ending before inline HTML, and after a backslash is two
           // spaces and a line ending, as the Go renderer writes it (./hard-break-before-html.ts).
           ...hardBreakHandlers,
+          // Encodes whitespace alone on a hard break's line (./hard-break-before-html.ts).
+          text: keepSpacesAfterBreak(prev.handlers?.text),
         },
         // A blank line goes between an item's paragraph holding text and a sublist right after it
         // that cannot interrupt it (./empty-list-paragraph.ts).
