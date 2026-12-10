@@ -9,8 +9,7 @@
   an issue given `implementer reviewer tester` launches its steps in that order and walks them to its merge;
   One control finishes the default walk, checks its rows, deletes those rows, and requires the same check to fail.
   Another deletes an issue's plan rows before its gate opens.
-  The refusal controls give a plan with an undefined role and the plan `tester implementer`.
-  Both plans are refused `409 PLAN_REFUSED`.
+  The refusal control gives a plan with a role nobody defines, which is refused `409 PLAN_REFUSED`.
   No GitHub, no cluster
 
 ```sh
@@ -50,7 +49,6 @@ The owner writes with the real `dispatch` CLI under bun in the architect's sessi
 | `control-default-rows-deleted` | the third issue, given no plan, finishes the default walk and passes `defaultRowsHold`; then `deletePlanRows` deletes that issue's rows from `plan_steps`, `plan_tasks` and `issue_plans` | the same `defaultRowsHold` check passes before deletion and fails afterward, saying that issue's `issue_plans` rows are `[]` | that check passes whatever the store holds |
 | `control-refused` | `register_plan` of a plan whose task `a` names `implementer checker` | `409 PLAN_REFUSED` with the reason `step 2 of task a names the role checker, which neither the deployment nor the plan defines.`, and no plan rows | the route takes a role nobody defines |
 | `control-no-plan-rows` | the fourth issue given the plan `implementer reviewer`, with its rows deleted before its spec is registered | it starts a planner, and the check of `walk-implementer-reviewer` fails on it, naming planning as its first step | that check passes on an issue that walks today's line |
-| `control-tester-first` | `register_plan` of the fifth issue's plan whose task `a` names `tester implementer`, while it stands at admitted | `409 PLAN_REFUSED` with the one reason `step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet.`, and no plan rows | the route takes a step that reads a pull request no step before it opens |
 | `walk-any-order` | the fifth issue given the plan `implementer reviewer tester`, its spec approved and registered; the walk of the plan: the implementer's completion, a person's approving review, the tester's pass, the retro, GitHub's merge | its implementer, its reviewer and its tester first launched in that order, then its merger; `dispatch steps --issue <KEY>` as the person prints the header `<KEY>: 5 steps in 1 tasks`, task `a`'s step 1 implementer, step 2 reviewer and step 3 tester, then the retro and the merge, each ended `passed` with an agent | the walk runs the steps in the order of the default steps rather than the plan's, or the route refuses a plan in another order |
 
 The default-row control runs `walkDefault` to the merge before it deletes any rows.

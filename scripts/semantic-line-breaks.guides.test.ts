@@ -345,6 +345,7 @@ const HISTORICAL_HEADINGS = [
   "Rolling back the release that holds every worker while a merge forward is owed",
   "Rolling back the release that names the checks a merge forward waits on",
   "Rolling back the release whose owner's plan picks the steps",
+  "Rolling back the release whose owner does a step of any role",
   "Rolling back the release that gives each owner the deployment's plan guidance",
   "Rolling back the release that records each task's needs",
   "Rolling back the release whose experiment sets how each issue is done",

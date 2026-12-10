@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+    The `legion` tool's `complete_step` is the architect's report of a step of its own issue whose
+    key is owner, or of its retro (`issue`, `step`, `summary`, and the verdict, `return_to`,
+    `plan_rating` and `plan_reason` that step's completion carries). It names the run it reports by
+    the `task` and the `run` of the newest `owner-step` notice of that step the session was shown,
+    or the ones the agent gives, and sends nothing where neither names them. A step is named by its
+    place, 1 for the first and 0 for the retro, whose report carries `plan_rating` and
+    `plan_reason`. A review step's report (the reviewer's step, the acceptance) carries the
+    `commit` the agent reviewed, and is refused with none; a step of a role the deployment or the
+    plan defines, which runs at `step`, carries the `commit` the agent names, or else the commit the
+    workspace stands on; any other step's, the retro's among them, carries the report its role would
+    make and refuses a `commit` the agent names, before any read where the notice or the retro names
+    the place. Where no step of the owner's stands, a `commit` the agent names goes to the daemon,
+    whose answer the tool gives. A `commit` that is not 40 lower-case hexadecimal characters, and a
+    `plan_rating`, `plan_reason` or `return_to` that `handoff_complete` would refuse, are refused by
+    name before anything is read or sent. What the report reads is captured once, at the call,
+    before any read of the daemon, so a report retried while the daemon restarts sends the same run
+    and commit, and a repeat of a report the daemon took changes nothing (`OWNER_STEP_NOT_RUNNING`,
+    or `HANDOFF_ALREADY_RECORDED` where the run stays open).
+time: 2026-11-29T12:24:03Z
+custom:
+    Issue: INFRA-4382

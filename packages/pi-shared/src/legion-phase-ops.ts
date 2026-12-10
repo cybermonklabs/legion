@@ -137,47 +137,68 @@ const lookID = requiredString("handoff_complete", "look_id");
  * what a report of a look sends instead. */
 const LOOK_REPORT_RULE = "Send check_opened_at and look_id from the task of the look.";
 
-/** The refusal of a `plan_rating` that is not one of the scale's whole numbers. */
-const PLAN_RATING_REFUSAL = `handoff_complete's plan_rating is a whole number from ${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}`;
+/** The operations that carry a step's completion: a phase worker's `handoff_complete`, and
+ * pi-legion's `complete_step`, the owner's report of a step of its own (`CompleteStepFields`). */
+type CompletionOp = "handoff_complete" | "complete_step";
 
-/** `handoff_complete`'s `plan_rating`: the rating of the plan the issue ran, which the agent that
- * does the retro gives in the completion that ends the retro, from 1 (the plan cost the work) to 5
- * (the plan fit the work) (`LegionHandoffCompleteRequest`'s `planRating`, which goes on the wire).
- * The scale is the contract's own (`legionPlanRatingScale`), which the contract test holds to the
- * daemon's. */
-const planRating = legionPlanRatingScale(
-  z.number({ error: PLAN_RATING_REFUSAL }),
-  PLAN_RATING_REFUSAL
-);
+/** `op`'s `plan_rating`: the rating of the plan the issue ran, which the agent that does the retro
+ * gives in the completion that ends the retro, from 1 (the plan cost the work) to 5 (the plan fit
+ * the work) (`LegionHandoffCompleteRequest`'s `planRating`, which goes on the wire). Any other
+ * value is refused naming the operation. The scale is the contract's own
+ * (`legionPlanRatingScale`), which the contract test holds to the daemon's. */
+function planRating(op: CompletionOp) {
+  const refusal = `${op}'s plan_rating is a whole number from ${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}`;
+  return legionPlanRatingScale(z.number({ error: refusal }), refusal);
+}
 
 /** The most characters of a `plan_reason` as this tool's sentences write it: 2,000, the contract's
  * `LEGION_PLAN_REASON_MAX`. */
 const PLAN_REASON_MOST = LEGION_PLAN_REASON_MAX.toLocaleString("en-US");
 
-/** The refusal of a `plan_reason` that is missing or blank. */
-const PLAN_REASON_REQUIRED = "handoff_complete requires plan_reason";
-
-/** `handoff_complete`'s `plan_reason`: why the plan earned its rating (`planReason` on the wire). A
- * blank one is refused as missing, blank as the daemon's strings.TrimSpace reads it rather than by
+/** `op`'s `plan_reason`: why the plan earned its rating (`planReason` on the wire). A blank one is
+ * refused as missing, blank as the daemon's strings.TrimSpace reads it rather than by
  * JavaScript's trim, which the tool's other fields read (requiredString), and that refusal is its
  * only one; a reason that is not blank holds at most `LEGION_PLAN_REASON_MAX` characters, counted
  * in code points as the daemon counts them. Both are the contract's rules
  * (`legionPlanReasonRules`), read here so that this tool refuses exactly the reasons the daemon
- * refuses, by the field's name rather than as the request schema's parse failure; the daemon's
- * case golden holds the two to each other. */
-const planReason = legionPlanReasonRules(z.string({ error: PLAN_REASON_REQUIRED }), {
-  blank: PLAN_REASON_REQUIRED,
-  long: `handoff_complete's plan_reason holds at most ${PLAN_REASON_MOST} characters`,
-});
+ * refuses, by the operation and the field's name rather than as the request schema's parse
+ * failure; the daemon's case golden holds the two to each other. */
+function planReason(op: CompletionOp) {
+  const required = `${op} requires plan_reason`;
+  return legionPlanReasonRules(z.string({ error: required }), {
+    blank: required,
+    long: `${op}'s plan_reason holds at most ${PLAN_REASON_MOST} characters`,
+  });
+}
 
 /** `op`'s `return_to`: the step of the issue's running task that a step that failed, or a move
  * back, names for its task to return to, by its place in the task, 1 for its first (the
- * `returnTo` of `LegionHandoffCompleteRequest` and of `LegionPhaseBackwardRequest`, which goes on
- * the wire). Anything else is refused naming the operation. */
-function returnTo(op: "handoff_complete" | "request_backward_move") {
+ * `returnTo` of `LegionHandoffCompleteRequest`, of `LegionCompleteStepRequest` and of
+ * `LegionPhaseBackwardRequest`, which goes on the wire). Anything else is refused naming the
+ * operation. */
+function returnTo(op: CompletionOp | "request_backward_move") {
   const error = `${op}'s return_to is a whole number of 1 or more: the place of a step of your task, 1 for its first`;
   return z.number({ error }).int({ error }).min(1, { error });
 }
+
+/** The fields of pi-legion's `complete_step` that a step's completion carries as
+ * `handoff_complete` carries them: the rating of the plan, its reason and the step a failed step's
+ * task returns to, each held to `handoff_complete`'s rules and refused naming `complete_step`, so
+ * the owner's report is refused before anything is read or a grant minted, not by the request
+ * schema's parse after its report is built. Its parse holds these three fields alone. */
+export const CompleteStepFields = z.object({
+  plan_rating: planRating("complete_step").optional(),
+  plan_reason: planReason("complete_step").optional(),
+  return_to: returnTo("complete_step").optional(),
+});
+
+/** The refusal of a plan's rating sent without its reason (`lone` `"rating"`), or of its reason
+ * sent without the rating (`"reason"`), as `legionPlanRatingLoneField` names the one that came
+ * alone: the one wording `handoff_complete` and pi-legion's `complete_step` refuse it in. */
+export const planRatingLoneRefusal = (op: CompletionOp, lone: "rating" | "reason"): string =>
+  lone === "rating"
+    ? `${op} names plan_rating without plan_reason: send the rating of the plan with one sentence of why, the two together`
+    : `${op} names plan_reason without plan_rating: send the reason with the rating of the plan, a whole number from ${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}, the two together`;
 
 /** The refusal of a `task` on `request_backward_move` that is no task id: not a string, or blank. */
 const BACKWARD_TASK_REFUSAL =
@@ -243,8 +264,8 @@ export const PhaseOpArguments = z.discriminatedUnion(
       wake_at: nextLook.optional(),
       check_opened_at: checkOpening.optional(),
       look_id: lookID.optional(),
-      plan_rating: planRating.optional(),
-      plan_reason: planReason.optional(),
+      plan_rating: planRating("handoff_complete").optional(),
+      plan_reason: planReason("handoff_complete").optional(),
       return_to: returnTo("handoff_complete").optional(),
     })
       // A rating of the plan carries its reason, and the daemon takes neither alone
@@ -252,16 +273,11 @@ export const PhaseOpArguments = z.discriminatedUnion(
       // refused with the call's other problems, naming the one missing.
       .refine(
         (args) => legionPlanRatingLoneField(args.plan_rating, args.plan_reason) !== "rating",
-        {
-          error:
-            "handoff_complete names plan_rating without plan_reason: send the rating of the plan with one sentence of why, the two together",
-        }
+        { error: planRatingLoneRefusal("handoff_complete", "rating") }
       )
       .refine(
         (args) => legionPlanRatingLoneField(args.plan_rating, args.plan_reason) !== "reason",
-        {
-          error: `handoff_complete names plan_reason without plan_rating: send the reason with the rating of the plan, a whole number from ${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}, the two together`,
-        }
+        { error: planRatingLoneRefusal("handoff_complete", "reason") }
       ),
     operation("request_backward_move", {
       // The issue the move names: an architect's move names the issue it returns from accepting
@@ -754,6 +770,14 @@ export async function executePhaseOp(
           );
         }
       }
+      // The fresh agent of acceptance names the commit it reviewed, which this tool takes from
+      // nowhere else: the workspace can move between the review and the call. So its completion
+      // with none is refused before any request.
+      if (claim.role === "acceptance" && !namesCheck(args) && args.commit === undefined) {
+        throw new Error(
+          "handoff_complete of acceptance names the commit you reviewed in commit, its full 40-character SHA: the daemon records it as the commit the step's next run reads, and this tool takes none from the workspace, which can move under you. Nothing was sent"
+        );
+      }
       // The rating of the plan is built here, where the call was parsed: `PhaseOpArguments`' pair
       // refines hold the two fields together, so this is where the two become the one value the
       // completion carries, under the daemon's names, or nothing.
@@ -1085,9 +1109,6 @@ async function completeHandoff(
       verdict: "",
       ...rating,
     };
-  }
-  if (claim.role === "acceptance" && args.commit === undefined) {
-    throw new Error("handoff_complete of acceptance requires commit, the SHA you actually reviewed");
   }
   const report =
     claim.role === "acceptance"

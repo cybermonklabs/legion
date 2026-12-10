@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+    The `legion` tool's `handoff_complete` takes an optional `commit`, 40 lower-case hexadecimal
+    characters: the fresh agent of a plan's `acceptance` names the commit it reviewed, and its
+    completion with none is refused before any request. A worker's `request_backward_move` sends the
+    `commit` it names. What a completion's report reads is captured once, at the call, before any
+    read of the daemon, and a retried attempt renews only its grant, so a working copy or a handoff
+    record that moves between attempts does not change what the report carries.
+time: 2026-11-30T00:25:00Z
+custom:
+    Issue: INFRA-4382

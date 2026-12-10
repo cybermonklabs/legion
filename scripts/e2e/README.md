@@ -145,6 +145,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [review-range.sh](docs/review-range.md)
 
+## [owner-does-step.sh](docs/owner-does-step.md)
+
 ## [owner-steps.sh](docs/owner-steps.md)
 
 ## [look-names-its-check.sh](docs/look-names-its-check.md)

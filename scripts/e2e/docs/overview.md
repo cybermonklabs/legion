@@ -48,4 +48,12 @@ Every stage proof marks each process it starts with `LEGION_E2E_RUN=$work` once 
 a person's shell or `tail -f` working under the run's directory is never signalled or waited on.
 A host that runs them needs GNU findutils 4.9 or later (`find -files0-from`, which Ubuntu 24.04 ships and 22.04's 4.8 does not): with an older `find` the port-holder read (`listening_holders`) and the leftovers check (`refuse_leftovers`) exit 2 at every call.
 
+A proof whose document names no plan an owner gives runs each issue on the project's default steps, `planner implementer tester reviewer acceptance:owner`, or, where its driver seeds an issue with no plan rows, on today's line, which has the same steps in the same order.
+So where a script's document names a planner, the implementer and its pull request, a tester, a reviewer whose review on GitHub decides its round, the architect's acceptance, the implementer's retro or the merge, it names a step of that plan.
+On those steps the architect's one step of its own is the acceptance, whose App is the review App, the architect's own.
+So where a script's document names the App a role acts as, it holds of those steps.
+There the implementer and the merger act as the implement App, and every other role as the review App.
+Under another plan the owner can do any step itself, told by an `owner-step` notice and reporting it with `complete_step`, and an issue with no pull request is done when its retro ends, with no merge, as [`owner-does-step.sh`](./owner-does-step.md#owner-does-stepsh) proves.
+A step `acceptance` with no key is a fresh agent of the role `acceptance`.
+
 Each item in [the script documents](./) names a script, then what it proves.

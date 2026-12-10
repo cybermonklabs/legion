@@ -2090,6 +2090,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       readonly issue?: IssueKey;
       /** The phase the daemon's record of REPO-43 stands in: retro, unless given. */
       readonly phase?: string;
+      /** The role the daemon's record of REPO-43 names as working its place: none, unless given. */
+      readonly placeRole?: string;
       readonly branch?: readonly unknown[];
       /** The daemon's answer to `POST /legion/v1/handoff/complete`: success unless given. */
       readonly complete?: () => Response;
@@ -2129,6 +2131,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
             key: "REPO-43",
             generation: 2,
             phase: options.phase ?? "retro",
+            ...(options.placeRole === undefined ? {} : { placeRole: options.placeRole }),
             status: "in_progress",
             repo: "acme/widgets",
             defaultBranch: "main",
@@ -3361,17 +3364,23 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       });
     });
 
-    // The owner of an acceptance is the architect of the issue whose acceptance it is. Its session
-    // arms the phase reminder after a WAITING answer, as a phase worker's does, so its report holds
-    // the time of its next reminder, which the daemon reads before it tells the owner its
-    // acceptance again. An architect at another place reports no such time. The control is a build
-    // that reports no time for any architect: the row at accepting fails.
-    for (const [phase, wake] of [
-      ["accepting", expect.any(String)],
-      ["retro", null],
+    // The owner of a step is the architect of the issue whose step it is. Its session arms the
+    // phase reminder after a WAITING answer, as a phase worker's does, so its report holds the time
+    // of its next reminder, which the daemon reads before it tells the owner its step again: at the
+    // place its issue's record names it working (`placeRole` architect), its own implementer step
+    // and its retro among them, and at an acceptance whose record names no such role. An architect
+    // at another place, one whose record names another role, reports no such time. The controls: a
+    // build that reports no time for any architect fails the row at accepting, and a build that
+    // reads the phase alone fails the rows at implementing and at retro with placeRole architect.
+    for (const [phase, placeRole, wake] of [
+      ["accepting", undefined, expect.any(String)],
+      ["retro", undefined, null],
+      ["retro", "architect", expect.any(String)],
+      ["implementing", "architect", expect.any(String)],
+      ["implementing", "implementer", null],
     ] as const) {
-      test(`an architect whose own issue stands in ${phase} reports ${wake === null ? "no time" : "the time of its next reminder"} after a WAITING answer`, async () => {
-        const architect = await bootStalling({ role: "architect", phase });
+      test(`an architect whose own issue stands in ${phase}${placeRole === undefined ? "" : ` worked by the ${placeRole}`} reports ${wake === null ? "no time" : "the time of its next reminder"} after a WAITING answer`, async () => {
+        const architect = await bootStalling({ role: "architect", phase, placeRole });
 
         expect(await architect.settles("WAITING: the children of REPO-43 merge")).toBeUndefined();
         expect(steered(architect)).toEqual([]);

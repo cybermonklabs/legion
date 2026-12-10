@@ -495,7 +495,9 @@ test("a handoff report the pane refuses posts nothing and mints nothing", async 
       { op: "handoff_complete", summary: "Done." },
     ),
   ).rejects.toThrow("LEGION-208 has no implement handoff in Dispatch")
-  expect(requests.map(({ path }) => path)).toEqual(["/legion/v1/issues/LEGION-208/record"])
+  // The pane captures what its report reads at the call, before any daemon request, so a capture
+  // that refuses reaches the daemon with nothing.
+  expect(requests.map(({ path }) => path)).toEqual([])
 })
 
 test("the MCP request's cancellation ends a handoff_complete waiting out a daemon restart", async () => {
@@ -680,7 +682,7 @@ test("read_release_records posts the claim's own credential and counts the windo
 
 test("refuses before the claim registered, an operation a phase worker has not, and a field its operation does not take", async () => {
   const { client, requests } = await daemon()
-  const handoffReport = async () => ({ commit: "c" })
+  const handoffReport = async () => async () => ({ commit: "c" })
   await expect(
     executeLegionTool(
       { daemon: client, claim: () => undefined, handoffReport, branchHead: noBranchHead },

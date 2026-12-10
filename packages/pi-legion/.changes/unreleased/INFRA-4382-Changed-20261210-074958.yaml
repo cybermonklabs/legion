@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+    An architect's session arms its phase reminder after a `WAITING` answer wherever its own issue
+    stands at a place it works itself: where the daemon's record of the issue names `placeRole`
+    `architect` (a step whose key is owner, the owner's retro, the owner's acceptance), and at the
+    acceptance of an issue whose record names no `placeRole`; a held issue is at no such place. Its
+    activity report then carries the time of its next reminder (`nextReminderAt`), which the daemon
+    reads before it tells the owner its step again. Before, only an issue in `accepting` armed it.
+time: 2026-12-10T07:49:58Z
+custom:
+    Issue: INFRA-4382

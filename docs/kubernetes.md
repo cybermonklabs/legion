@@ -3138,8 +3138,11 @@ The commits already stamped keep their line: it is in their messages, which noth
 
 **The phase entry (daemon API contract 94).**
 A release at contract 94 holds the work a role is owed as numbers of the record rather than as one token carried on one outbox row.
-Worker entries live on their stored runs in `step_starts`; the architect's entry remains on its `phases` row. Each keeps its entry number, task and raise time. `claims` carries `given_entry` and `served_entry`, the last queued entry and the entry the worker confirmed, with `pending_task_deliveries.entry` carrying the number from the start row to the claim.
-An issue of `GET /legion/v1/state` carries `phaseEntry` and `givenEntry` for the role of its current phase (`record.Issue.RunWorkerAt` in `internal/record/step_starts.go`). The daemon sends the entry's own work to every role whose claim stands below its entry, on each admission pass and a sweep each minute.
+Worker entries live on their stored runs in `step_starts`; the architect's entry remains on its `phases` row.
+Each keeps its entry number, task and raise time.
+`claims` carries `given_entry` and `served_entry`, the last queued entry and the entry the worker confirmed, with `pending_task_deliveries.entry` carrying the number from the start row to the claim.
+An issue of `GET /legion/v1/state` carries `phaseEntry` and `givenEntry` for the role of its current phase (`record.Issue.RunWorkerAt` in `internal/record/step_starts.go`).
+The daemon sends the entry's own work to every role whose claim stands below its entry, on each admission pass and a sweep each minute.
 Both keys are absent together for an issue in a phase no role works — `awaiting_person`, `awaiting_children`, `done` and `held` — and each is absent where it is 0 (`internal/api/state.go`), so an issue whose role the daemon holds no claim row of carries `phaseEntry` alone.
 A root at `admitted` carried neither key at contract 94, when that phase had no working role.
 From contract 146 that phase is the architect's, so such a root carries its architect's two numbers by the same rules, and the two times the next paragraph names by its own.

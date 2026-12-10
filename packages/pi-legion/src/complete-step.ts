@@ -2,18 +2,52 @@ import {
   LegionCompleteStepRequest,
   LegionIssueRecordResponse,
   type LegionPhase,
+  legionPlanRatingLoneField,
   legionReviewedCommit,
 } from "@legion/contracts/legion-api";
 import { type DaemonRestartRetry, type LegionDaemonClient, retryWhileDaemonRestarts } from "@legion/pi-shared/daemon-client";
 import type { HandoffRecordFields, HandoffReport, HandoffReporter } from "@legion/pi-shared/handoff-record";
-import { type ClaimCapability, mintClaimGrant } from "@legion/pi-shared/legion-phase-ops";
+import {
+  type ClaimCapability,
+  CompleteStepFields,
+  mintClaimGrant,
+  planRatingLoneRefusal,
+} from "@legion/pi-shared/legion-phase-ops";
 import { newestOwnerStep } from "./owner-step-notice";
 
+/** The role the place of each phase runs as where a step of the owner's can stand, so the report
+ * carries what a completion by that role would carry; at the retro the implementer. At `step` the
+ * role is the issue's `stepRole`, or the one its owner-step notice names; every other phase runs no
+ * step of the owner's. */
 const roleAt: Readonly<Partial<Record<LegionPhase, string>>> = {
   planning: "planner", implementing: "implementer", testing: "tester", reviewing: "reviewer", accepting: "acceptance", retro: "implementer",
 };
 
-/** Captures task/run and report evidence once. A restart renews only the grant. */
+/** The phases whose step of the owner's is of the type review: its report names the commit the
+ * owner reviewed, never one read from the workspace, which can move under the agent. */
+const reviews = (phase: LegionPhase): boolean => phase === "reviewing" || phase === "accepting";
+
+const REVIEW_COMMIT_REQUIRED =
+  "complete_step of a review step names the commit you reviewed (commit): the daemon records it as the commit the step's next run reads from, and this tool takes none from the workspace, which can move under you. Nothing was sent";
+
+/** The refusal of a commit the agent names at a place of the owner's outside the review phases and
+ * `step`, whose report names the commit its handoff record and its workspace name. */
+const commitNotTaken = (phase: string): string =>
+  `complete_step of a step of the phase ${phase} reports the commit handoff_complete would report there, the head its handoff record names or the commit the workspace stands on, and takes none of yours: send it again without commit. Nothing was sent`;
+
+/** Whether the report of the place a phase and its role name refuses a commit the agent names: a
+ * place of the owner's outside the review phases and `step`, the retro's among them. A phase that
+ * runs no step of the owner's (held among them) names no role, and the daemon answers its report. */
+const refusesCommit = (phase: LegionPhase, role: string | undefined): boolean =>
+  role !== undefined && !reviews(phase) && phase !== "step";
+
+/** Posts the owner's report of a step of its own (`complete_step`). Every field is checked before
+ * anything is read. The report is built once and a restart renews only the grant: where the
+ * owner-step notice names the step's phase and role, from evidence captured at the call before any
+ * daemon read; where it names none, from evidence captured at the call and selected by the issue's
+ * record. A named commit is refused before any read where the place refuses one and is known
+ * without the record (the retro, step 0, or a notice's phase), and after the record read but before
+ * any grant otherwise. */
 export async function completeOwnerStep(
   client: LegionDaemonClient,
   claim: ClaimCapability,
@@ -24,25 +58,44 @@ export async function completeOwnerStep(
 ): Promise<Record<string, never>> {
   const issue = input.issue;
   const step = input.step;
-  if (issue !== claim.issue) throw new Error(`complete_step reports only this architect's own issue ${claim.issue}`);
+  if (typeof issue !== "string" || issue.trim() === "") throw new Error(`complete_step requires issue, ${claim.issue}, the issue this session is the architect of`);
+  if (issue !== claim.issue) throw new Error(`complete_step reports a step of ${claim.issue}, the issue this session is the architect of. ${issue}'s steps are its own architect's`);
   if (typeof step !== "number" || !Number.isSafeInteger(step) || step < 0) throw new Error("complete_step requires step, a whole number from 0 (retro) or 1 (first step)");
   if (input.task !== undefined && (typeof input.task !== "string" || input.task.trim() === "")) throw new Error("complete_step's task is the nonblank task id its owner-step names");
   if (input.run !== undefined && (typeof input.run !== "number" || !Number.isSafeInteger(input.run) || input.run < 0)) throw new Error("complete_step's run is a whole number from 0, as its owner-step names");
+  const named = input.commit;
+  if (named !== undefined && (typeof named !== "string" || !legionReviewedCommit.safeParse(named).success)) {
+    throw new Error("complete_step's commit is the commit you name, 40 lower-case hexadecimal characters as GitHub spells a head. Nothing was sent");
+  }
+  const commit = typeof named === "string" ? named : undefined;
+  const fields = CompleteStepFields.safeParse(input);
+  if (!fields.success) throw new Error(fields.error.issues.map((problem) => problem.message).join("; "));
+  if (fields.data.return_to !== undefined && input.verdict !== "fail") {
+    throw new Error("complete_step names return_to without the verdict fail. Only the report of a step that failed names the step its task returns to. Send it again without return_to");
+  }
+  const lone = legionPlanRatingLoneField(fields.data.plan_rating, fields.data.plan_reason);
+  if (lone !== undefined) throw new Error(planRatingLoneRefusal("complete_step", lone));
   const told = newestOwnerStep(entries, issue, step);
   const task = input.task ?? told?.task;
   const run = input.run ?? told?.run;
-  if (task === undefined || run === undefined) throw new Error("complete_step requires task and run from the owner-step notice; nothing was sent");
-  if (input.commit !== undefined && !legionReviewedCommit.safeParse(input.commit).success) throw new Error("complete_step's commit is the full lower-case SHA you read; nothing was sent");
+  if (task === undefined || run === undefined) {
+    throw new Error(`complete_step names the run it reports by its task and its run, which the step's owner-step notice names (its ownerStep's task and starts), and no owner-step of step ${step} of ${issue} reached this session: give task and run as that notice names them. Nothing was sent`);
+  }
+  // The retro (step 0) reports its rating and no commit.
+  if (step === 0 && commit !== undefined) throw new Error(commitNotTaken("retro"));
   let phase: LegionPhase | undefined = LegionIssueRecordResponse.shape.completionPhase
     .unwrap()
     .options.find((value) => value === told?.phase);
   let role = told?.role ?? (phase === undefined ? undefined : roleAt[phase]);
-  if (step !== 0 && (phase === "reviewing" || phase === "accepting") && input.commit === undefined) {
-    throw new Error("complete_step of a review step requires commit, the SHA you reviewed; it never reads a later workspace head");
+  if (step !== 0 && phase !== undefined) {
+    if (commit !== undefined && refusesCommit(phase, role)) throw new Error(commitNotTaken(phase));
+    if (reviews(phase) && commit === undefined) throw new Error(REVIEW_COMMIT_REQUIRED);
   }
-  // An unknown acted role captures every possible writer before the daemon read.
-  // A known review keeps the explicit reviewed commit, never a later workspace head.
-  const captured = step === 0 || phase === "accepting" || (phase !== undefined && role === undefined)
+  // An unknown acted role captures every possible writer before the daemon read. A known review
+  // keeps the explicit reviewed commit, never a later workspace head, and a step at `step` that
+  // names its commit reads nothing.
+  const captured = step === 0 || phase === "accepting" || (phase === "step" && commit !== undefined) ||
+    (phase !== undefined && role === undefined)
     ? undefined
     : await reporter(phase === undefined ? undefined : role);
   let record: HandoffRecordFields | undefined = phase === undefined ? undefined : {
@@ -54,17 +107,22 @@ export async function completeOwnerStep(
     record = answer;
     phase = answer.completionPhase ?? answer.phase;
     role = phase === "step" ? answer.stepRole : roleAt[phase];
+    if (commit !== undefined && refusesCommit(phase, role)) throw new Error(commitNotTaken(phase));
+    if (reviews(phase) && commit === undefined) throw new Error(REVIEW_COMMIT_REQUIRED);
   }
   let report: HandoffReport = {};
   if (step !== 0 && phase !== undefined && record !== undefined) {
-    if (phase === "reviewing" || phase === "accepting") {
-      if (typeof input.commit !== "string") throw new Error("complete_step of a review step requires commit, the SHA you reviewed; it never reads a later workspace head");
+    if (reviews(phase)) {
       if (phase === "reviewing" && role !== undefined && captured !== undefined) report = await captured(record, role);
-      report = { ...report, commit: input.commit };
+      report = { ...report, commit };
+    } else if (phase === "step" && commit !== undefined) {
+      report = { commit };
     } else if (role !== undefined && captured !== undefined) {
       report = await captured(record, role);
-      if (phase === "step" && typeof input.commit === "string") report = { ...report, commit: input.commit };
-      else if (input.commit !== undefined) throw new Error("this step reports its handoff commit; leave commit out");
+    } else if (commit !== undefined) {
+      // No place of the owner's stands here: the daemon answers the report, naming where the task
+      // stands.
+      report = { commit };
     }
   }
   const body = LegionCompleteStepRequest.parse({

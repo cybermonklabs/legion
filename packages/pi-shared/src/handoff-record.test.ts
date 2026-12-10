@@ -16,6 +16,7 @@ import {
   versionControlNames,
 } from "@legion/test-fixtures/version-control-environment";
 import {
+  captureHandoffReport,
   findHandoffReport,
   findPushedBranchHead,
   type HandoffReport,
@@ -165,7 +166,8 @@ test("every other completion reports the commit the workspace stands on, and rea
 });
 
 // A role of the deployment completes the step it works, `step`, which ends with no handoff record,
-// so it reports the commit its workspace stands on wherever its issue stands.
+// so it reports the commit its workspace stands on wherever its issue stands, the daemon naming
+// `step` as the phase its completion is of.
 test("a role of the deployment reports the commit the workspace stands on, and reads no record", async () => {
   for (const [phase, role] of [
     ["step", "checker"],
@@ -174,7 +176,9 @@ test("a role of the deployment reports the commit the workspace stands on, and r
   ] as const) {
     const { jj, calls } = fakeJj();
     const { latestHandoff, reads } = recordingDispatch();
-    await expect(findHandoffReport({ phase, role, env, jj, latestHandoff })).resolves.toEqual({
+    await expect(
+      findHandoffReport({ phase, completionPhase: "step", role, env, jj, latestHandoff })
+    ).resolves.toEqual({
       commit: STANDING,
     });
     expect(calls).toEqual([["log", "-r", "@-", "--no-graph", "-T", "commit_id"]]);
@@ -649,6 +653,65 @@ test("a phase the role left with no record reports @- and no record, for the dae
     expect(reads).toEqual([`LEGION-208 ${word}`]);
     expect(calls).toEqual([READ_STANDING]);
   }
+});
+
+// The capture a completion makes before its phase is known (legion-phase-ops' handoff_complete,
+// pi-legion's complete_step with no owner-step notice): captured with no role, then resolved for
+// a role at a phase it left with the phase its completion is of, it answers what
+// findHandoffReport answers there, for a role with a file-backed phase whose newest record names a
+// head, names none or is not there, for a role with no such phase, and for the fresh agent of
+// acceptance; captured for a role with no file-backed phase it reads the commit the workspace
+// stands on alone.
+test("the reads with no phase are the report of the phase the role left and @- alone", async () => {
+  const answers = [
+    ["a record naming its head", async () => RECORD],
+    ["a record naming no head", async () => ({ ...RECORD, body: body() })],
+    [
+      "no record",
+      async () => {
+        throw new DispatchServiceError("HANDOFF_NOT_FOUND", 404, "no handoff");
+      },
+    ],
+  ] as const;
+  const left = [
+    ["tester", "held", "testing"],
+    ["planner", "testing", "planning"],
+    ["reviewer", "implementing", "reviewing"],
+    ["implementer", "testing", "implementing"],
+    ["merger", "retro", "merging"],
+    ["architect", "accepting", "accepting"],
+    ["checker", "testing", "step"],
+    ["acceptance", "testing", "accepting"],
+  ] as const;
+  for (const [what, answer] of answers) {
+    for (const [role, at, completionPhase] of left) {
+      const resolve = await captureHandoffReport({
+        env,
+        jj: fakeJj(false).jj,
+        latestHandoff: fakeLatestHandoff(answer).latestHandoff,
+      });
+      const phased = await findHandoffReport({
+        phase: at,
+        completionPhase,
+        role,
+        env,
+        jj: fakeJj(false).jj,
+        latestHandoff: fakeLatestHandoff(answer).latestHandoff,
+      });
+      await expect(
+        resolve({ phase: at, completionPhase }, role),
+        `${role}, ${what}`
+      ).resolves.toEqual(phased);
+    }
+  }
+  const { jj, calls } = fakeJj();
+  const { latestHandoff, reads } = recordingDispatch();
+  const resolve = await captureHandoffReport({ env, jj, latestHandoff }, "checker");
+  await expect(resolve({ phase: "step", stepRole: "checker" }, "checker")).resolves.toEqual({
+    commit: STANDING,
+  });
+  expect(reads).toEqual([]);
+  expect(calls).toEqual([READ_STANDING]);
 });
 
 test("an implementer whose @- is not on its branch at origin is refused naming the push and the record", async () => {

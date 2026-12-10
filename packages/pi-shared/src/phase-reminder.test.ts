@@ -13,6 +13,7 @@ import {
   createPhaseReminder,
   type EnvoyPublish,
   ompReminderSender,
+  ownerWorksItsPlace,
   type PhaseReminder,
 } from "./phase-reminder";
 import { type PhaseStallEntry, phaseStallEntryFrom, reminderText } from "./phase-stall";
@@ -501,6 +502,56 @@ test("the role own open phase is reminded", async () => {
 
   expect(sent).toEqual([reminderText("Still testing.", TESTING)]);
   expect(daemon.stateReads()).toBe(0);
+});
+
+// An architect's session arms the phase reminder where its own issue stands at a place it works
+// itself, by the record's `placeRole` (daemon API entry 20261208191456 (place-role)): `architect`
+// at a step of the owner's of any role, as at `implementer:owner` in implementing, at the owner's
+// retro, and at the owner's acceptance on plan rows. A record with no `placeRole`, an issue with no
+// plan rows, reads the phase: its acceptance is the owner's, and no other phase. A `placeRole` that
+// names another role, a phase worker's or a fresh agent of acceptance's, is no place of the
+// owner's, whatever the phase, and a held issue is at no place. The control is the rule of the
+// phase alone (`phase === "accepting"`), which reads the owner's `implementer:owner` step and its
+// retro as none of its own.
+test("an architect's own place is the one its issue's placeRole names, and accepting with none", () => {
+  const rows: { record: Parameters<typeof ownerWorksItsPlace>[0]; works: boolean; why: string }[] =
+    [
+      {
+        record: { phase: "implementing", placeRole: "architect" },
+        works: true,
+        why: "the owner's implementer:owner step",
+      },
+      {
+        record: { phase: "accepting", placeRole: "architect" },
+        works: true,
+        why: "the owner's acceptance on plan rows",
+      },
+      { record: { phase: "retro", placeRole: "architect" }, works: true, why: "the owner's retro" },
+      {
+        record: { phase: "accepting" },
+        works: true,
+        why: "the acceptance of an issue with no plan rows",
+      },
+      {
+        record: { phase: "implementing", placeRole: "implementer" },
+        works: false,
+        why: "an implementer's step",
+      },
+      {
+        record: { phase: "accepting", placeRole: "acceptance" },
+        works: false,
+        why: "a fresh agent's acceptance",
+      },
+      { record: { phase: "implementing" }, works: false, why: "implementing with no plan rows" },
+      {
+        record: { phase: "held", placeRole: "architect" },
+        works: false,
+        why: "a held owner's step",
+      },
+    ];
+  for (const { record, works, why } of rows) {
+    expect({ why, works: ownerWorksItsPlace(record) }).toEqual({ why, works });
+  }
 });
 
 // R7: a read that runs past its bound reminds no one, at the settle or at a timer. The request it

@@ -23,6 +23,7 @@ import {
   LegionChildRequest,
   LegionClaimRequest,
   LegionCompactResponse,
+  LegionCompleteStepRequest,
   LegionControllerCredentialResponse,
   LegionControllerGrantRequest,
   LegionControllerRegisterResponse,
@@ -2464,6 +2465,31 @@ test("a backward move may name its issue", () => {
   expect(LegionPhaseBackwardRequest.safeParse({ ...move, issue: "" }).success).toBeFalse();
 });
 
+// The daemon API entry 20261208191539 (review-commit): sign_off and request_backward_move take an
+// optional `commit`, the head the caller read, 40 lower-case hexadecimal characters, and a commit
+// of any other shape is refused, as the daemon refuses it (`INVALID_COMMIT`).
+test("sign_off and request_backward_move take an optional commit spelled as a head", () => {
+  const head = "c0ffee".padEnd(40, "0");
+  const malformed = ["", head.slice(1), head.toUpperCase(), `${head}0`, "g".repeat(40), 40];
+  const move = {
+    grantId: "grant-208",
+    to: "implementing",
+    reason: "the proof is thin",
+    issue: "LEGION-208",
+  };
+  expect(LegionPhaseBackwardRequest.safeParse(move).success).toBeTrue();
+  expect(LegionPhaseBackwardRequest.safeParse({ ...move, commit: head }).success).toBeTrue();
+  for (const commit of malformed) {
+    expect(LegionPhaseBackwardRequest.safeParse({ ...move, commit }).success).toBeFalse();
+  }
+  const signOff = { grantId: "grant-208", issue: "LEGION-208" };
+  expect(LegionSignOffRequest.safeParse(signOff).success).toBeTrue();
+  expect(LegionSignOffRequest.safeParse({ ...signOff, commit: head }).success).toBeTrue();
+  for (const commit of malformed) {
+    expect(LegionSignOffRequest.safeParse({ ...signOff, commit }).success).toBeFalse();
+  }
+});
+
 // Check c4: every schema the module exports whose name does not end in `Response` is a body the
 // plugin sends or a part of one, and each refuses a body carrying a key it does not name — at its
 // own level and at every object below it. The roster is derived from the module's exports, so a
@@ -2614,6 +2640,19 @@ test("every request the plugin sends parses and names its required fields", () =
     ],
     ["signoff", LegionSignOffRequest, { grantId: "grant-208", issue: "LEGION-208" }],
     [
+      "step complete",
+      LegionCompleteStepRequest,
+      {
+        grantId: "grant-208",
+        issue: "LEGION-208",
+        step: 1,
+        task: "a",
+        run: 1,
+        summary: "The suite passes.",
+        verdict: "pass",
+      },
+    ],
+    [
       "root close",
       LegionRootCloseRequest,
       { grantId: "grant-208", issue: "LEGION-208", reason: "no change" },
@@ -2683,6 +2722,81 @@ test("every request the plugin sends parses and names its required fields", () =
     expect(
       schema.safeParse(missing).success,
       `${name} refuses a missing required field`
+    ).toBeFalse();
+  }
+});
+
+// The owner's report names its grant, its issue, the step by its place, the run by its task and its
+// count of starts as the step's owner-step notice names them, and its summary, each required; step
+// 0 is the retro, which reports the rating of the plan and no verdict, and run 0 a run the upgrade
+// opened with no count, a place or a run below 0 names nothing, and what the report adds is a
+// completion's, under its rules: the verdict pass or fail, returnTo with a fail alone, the rating of
+// the plan with its reason, and the commit as GitHub spells a head, 40 lower-case hexadecimal
+// characters.
+test("the owner's report of its step names its grant, issue, step, task, run and summary", () => {
+  const report = {
+    grantId: "grant-208",
+    issue: "LEGION-208",
+    step: 2,
+    task: "a",
+    run: 2,
+    summary: "A requirement is unmet.",
+    verdict: "fail",
+    commit: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    returnTo: 1,
+  };
+  expect(LegionCompleteStepRequest.safeParse(report).success).toBeTrue();
+  for (const fields of [
+    ["grantId"],
+    ["issue"],
+    ["step"],
+    ["task"],
+    ["run"],
+    ["task", "run"],
+    ["summary"],
+  ]) {
+    const missing: Record<string, unknown> = { ...report };
+    for (const field of fields) delete missing[field];
+    expect(
+      LegionCompleteStepRequest.safeParse(missing).success,
+      `${fields.join(" and ")} is required`
+    ).toBeFalse();
+  }
+  const uncounted = {
+    grantId: "grant-208",
+    issue: "LEGION-208",
+    step: 5,
+    task: "default",
+    run: 0,
+    summary: "It does what the issue asks.",
+    verdict: "pass",
+    commit: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+  };
+  expect(LegionCompleteStepRequest.safeParse(uncounted).success).toBeTrue();
+  const retro = {
+    ...report,
+    step: 0,
+    verdict: undefined,
+    returnTo: undefined,
+    planRating: 4,
+    planReason: "The steps fit the work.",
+  };
+  expect(LegionCompleteStepRequest.safeParse(retro).success).toBeTrue();
+  for (const refused of [
+    { ...report, step: -1 },
+    { ...report, step: 1.5 },
+    { ...report, run: -1 },
+    { ...report, task: "" },
+    { ...report, verdict: "pending" },
+    { ...report, verdict: "pass" },
+    { ...uncounted, planRating: 4 },
+    { ...report, commit: "4b825dc642cb" },
+    { ...report, commit: "4B825DC642CB6EB9A060E54BF8D69288FBEE4904" },
+    { ...report, commit: "" },
+  ]) {
+    expect(
+      LegionCompleteStepRequest.safeParse(refused).success,
+      JSON.stringify(refused)
     ).toBeFalse();
   }
 });

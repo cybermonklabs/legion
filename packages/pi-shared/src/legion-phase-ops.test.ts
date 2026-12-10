@@ -8,7 +8,13 @@ import { z } from "zod";
 import { PlanRatingCases } from "../../contracts/src/plan-rating-cases";
 import { stateAtPhase } from "../test/daemon-state";
 import { createLegionDaemonClient } from "./daemon-client";
-import { findHandoffReport, type HandoffReport, type JjRunner } from "./handoff-record";
+import {
+  captureHandoffReport,
+  findHandoffReport,
+  type HandoffReport,
+  type HandoffReporter,
+  type JjRunner,
+} from "./handoff-record";
 import {
   type ClaimCapability,
   executePhaseOp,
@@ -90,7 +96,9 @@ type DaemonRefusal = { readonly status: number; readonly code: string; readonly 
  * that carries `planRating`, and `report` what the pane reports for the phase it finds: `REPORT`,
  * or the commit alone that a phase with no handoff record reports (handoff-record's
  * standingReport). Each lookup is recorded as the issue's phase and the role, and the phase the
- * daemon named for the claim's completion after `of` where it named one. */
+ * daemon named for the claim's completion after `of` where it named one. `outage`, when given,
+ * refuses the connection of the first request to its route, as a restarting daemon does, after
+ * running its `before`. */
 function runtime(
   claim: ClaimCapability = implementer,
   state: Record<string, unknown> = daemonFixture("state.json"),
@@ -99,11 +107,13 @@ function runtime(
     report = REPORT,
     completionPhases = {},
     daemonContract = CONTRACT,
+    outage,
   }: {
     ratingRefusal?: DaemonRefusal;
     report?: HandoffReport;
     completionPhases?: Readonly<Record<string, LegionPhase>>;
     daemonContract?: number | null;
+    outage?: { readonly route: string; readonly before: () => void };
   } = {}
 ) {
   const routes: string[] = [];
@@ -120,6 +130,16 @@ function runtime(
     const url = new URL(input.toString());
     const route = url.pathname;
     routes.push(route);
+    if (
+      outage !== undefined &&
+      route === outage.route &&
+      routes.indexOf(route) === routes.length - 1
+    ) {
+      outage.before();
+      throw Object.assign(new Error("Unable to connect. Is the computer able to access the url?"), {
+        code: "ConnectionRefused",
+      });
+    }
     if (route === "/healthz") {
       return Response.json(
         {},
@@ -858,6 +878,226 @@ test("a deployment role's completion sends its verdict and the commit it stands 
     verdict: "pass",
     commit: standing,
   });
+});
+
+/** The pane's environment every capture below reads its jj and its issue branch from. */
+const PANE_ENV = { LEGION_WORKSPACE: "/workspace", LEGION_ISSUE: "LEGION-208" };
+
+/** The tester's pane on `tester acceptance:owner`: its newest test record, whose version and head
+ * the case moves (`write`), read through the real capture (`captureHandoffReport`), and a
+ * workspace whose `@-` the capture asks for and no report of the tester uses: its failure stays
+ * unused. */
+function testersPane(head: string) {
+  let record = {
+    id: "7c2e9a1f-3b4d-4e5f-8a6b-1c2d3e4f5a6b",
+    version: 1,
+    body: JSON.stringify({ head }),
+  };
+  const handoffReport: HandoffReporter = (role, issue) =>
+    captureHandoffReport(
+      {
+        env: PANE_ENV,
+        jj: async () => {
+          throw new Error("no workspace read expected of the tester's report");
+        },
+        latestHandoff: async () => record,
+      },
+      role,
+      issue
+    );
+  return {
+    write: (next: string) => {
+      record = { ...record, version: record.version + 1, body: JSON.stringify({ head: next }) };
+    },
+    handoffReport,
+  };
+}
+
+// A worker's handoff_complete is built once, at the call: the tester's on `tester acceptance:owner`
+// reports its record version 1 at head X, its first attempt does not reach the daemon, and version
+// 2 at head Y is written before the retry, which still sends version 1 and X. The retry renews its
+// grant alone. The same holds where the first read of the issue's record is the one that fails
+// while the daemon restarts, before any report would be built from that record: the report's
+// evidence was captured at the call, before any read of the daemon.
+test("a retried handoff_complete sends the report its call built, whichever request the restart failed", async () => {
+  const x = "1".repeat(40);
+  const y = "2".repeat(40);
+  for (const failing of ["/legion/v1/handoff/complete", "/legion/v1/issues/LEGION-208/record"]) {
+    const pane = testersPane(x);
+    const { ops, routes, posted } = runtime({ ...implementer, role: "tester" }, stateAtPhase("testing"), {
+      outage: { route: failing, before: () => pane.write(y) },
+    });
+    const waits: number[] = [];
+    await executePhaseOp(
+      {
+        ...ops,
+        handoffReport: pane.handoffReport,
+        restart: { now: () => 0, sleep: async (ms) => void waits.push(ms) },
+      },
+      { op: "handoff_complete", summary: "Tests pass.", verdict: "pass" }
+    );
+    expect(waits).toHaveLength(1);
+    expect(routes.filter((route) => route === failing)).toHaveLength(2);
+    expect(posted.at(-1)).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "Tests pass.",
+      verdict: "pass",
+      commit: x,
+      handoffId: "7c2e9a1f-3b4d-4e5f-8a6b-1c2d3e4f5a6b",
+      handoffVersion: 1,
+    });
+  }
+});
+
+// The implementer's report takes the commit its workspace stands on, `@-`, in implementing, where
+// its record must name that commit, and in its retro, where that commit is the report. So `@-` is
+// read at the call, before any read of the daemon, and only the choice of the implement record or
+// none waits for the issue's phase: where the first read of the issue's record fails while the
+// daemon restarts and the working copy moves from X to Y before the retry, the retried request
+// carries X, with the record that names X in implementing and alone in the retro.
+test("the implementer's retried handoff_complete sends the commit its workspace stood on at the call", async () => {
+  const x = "1".repeat(40);
+  const y = "2".repeat(40);
+  const record = {
+    id: "7c2e9a1f-3b4d-4e5f-8a6b-1c2d3e4f5a6b",
+    version: 1,
+    body: JSON.stringify({ head: x }),
+  };
+  for (const phase of ["implementing", "retro"] as const) {
+    let stands = x;
+    const { ops, routes, posted } = runtime(implementer, stateAtPhase(phase), {
+      outage: {
+        route: "/legion/v1/issues/LEGION-208/record",
+        before: () => {
+          stands = y;
+        },
+      },
+    });
+    const waits: number[] = [];
+    await executePhaseOp(
+      {
+        ...ops,
+        handoffReport: (role, issue) =>
+          captureHandoffReport(
+            {
+              env: PANE_ENV,
+              // `@-` is the working copy's parent as it stands; any other read is the push check,
+              // whose answer is the branch's tip at origin, which carries every commit here.
+              jj: async (args) => (args[2] === "@-" ? stands : y),
+              latestHandoff: async () => record,
+            },
+            role,
+            issue
+          ),
+        restart: { now: () => 0, sleep: async (ms) => void waits.push(ms) },
+      },
+      { op: "handoff_complete", summary: "Done." }
+    );
+    expect(waits).toHaveLength(1);
+    expect(routes.filter((route) => route === "/legion/v1/issues/LEGION-208/record")).toHaveLength(
+      2
+    );
+    expect(posted.at(-1)).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "Done.",
+      verdict: "",
+      commit: x,
+      ...(phase === "implementing" ? { handoffId: record.id, handoffVersion: 1 } : {}),
+    });
+  }
+});
+
+// The implementer's `@-` is read at the call, and a report that never uses it never fails on it: a
+// late completion of implementing, which the daemon's record names as of implementing
+// (`completionPhase`) while the issue moved on to testing, reviewing or accepting, sends its
+// implement record's head and uses no `@-` (handoff-record's left-phase rule). So a workspace
+// whose jj cannot answer still completes there. Where the report does use `@-`, in the retro, the
+// failure is thrown at the attempt and nothing is posted.
+test("the implementer's completion fails on its @- read only where its report uses @-", async () => {
+  const x = "1".repeat(40);
+  const record = {
+    id: "7c2e9a1f-3b4d-4e5f-8a6b-1c2d3e4f5a6b",
+    version: 1,
+    body: JSON.stringify({ head: x }),
+  };
+  const failure =
+    "jj log -r @- --no-graph -T commit_id failed: Error: The lockfile at '/workspace/.jj/working_copy/working_copy.lock' might need manual deletion";
+  const pane = (ops: PhaseOpRuntime): PhaseOpRuntime => ({
+    ...ops,
+    handoffReport: (role, issue) =>
+      captureHandoffReport(
+        {
+          env: PANE_ENV,
+          jj: async () => {
+            throw new Error(failure);
+          },
+          latestHandoff: async () => record,
+        },
+        role,
+        issue
+      ),
+  });
+  for (const phase of ["testing", "reviewing", "accepting"] as const) {
+    const { ops, posted } = runtime(implementer, stateAtPhase(phase), {
+      completionPhases: { [implementer.claimToken]: "implementing" },
+    });
+    await executePhaseOp(pane(ops), { op: "handoff_complete", summary: "Done." });
+    expect(posted.at(-1), phase).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "Done.",
+      verdict: "",
+      commit: x,
+      handoffId: record.id,
+      handoffVersion: 1,
+    });
+  }
+  const retro = runtime(implementer, stateAtPhase("retro"));
+  await expect(
+    executePhaseOp(pane(retro.ops), { op: "handoff_complete", summary: "Retro done." })
+  ).rejects.toThrow(failure);
+  expect(retro.routes).not.toContain("/legion/v1/handoff/complete");
+});
+
+// The fresh agent of acceptance names the commit it reviewed, X, in handoff_complete's commit, and
+// that commit is posted though the working copy moved to Y before the call: the tool reads no
+// commit of such a step from the workspace. With no commit it sends nothing and says the commit
+// reviewed is required.
+test("the fresh agent of acceptance's handoff_complete posts the commit it names, and sends nothing with none", async () => {
+  const x = "1".repeat(40);
+  const acceptance = { ...implementer, role: "acceptance" };
+  const workspace = async () => "2".repeat(40);
+  const named = runtime(acceptance, stateAtPhase("accepting"));
+  await executePhaseOp(
+    {
+      ...named.ops,
+      handoffReport: (role, issue) =>
+        captureHandoffReport(
+          {
+            env: PANE_ENV,
+            jj: workspace,
+            latestHandoff: async () => {
+              throw new Error("the fresh agent of acceptance writes no handoff record");
+            },
+          },
+          role,
+          issue
+        ),
+    },
+    { op: "handoff_complete", summary: "Accepted.", verdict: "pass", commit: x }
+  );
+  expect(named.posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Accepted.",
+    verdict: "pass",
+    commit: x,
+  });
+
+  const none = runtime(acceptance, stateAtPhase("accepting"));
+  await expect(
+    executePhaseOp(none.ops, { op: "handoff_complete", summary: "Accepted.", verdict: "pass" })
+  ).rejects.toThrow("names the commit you reviewed in commit");
+  expect(none.routes).toEqual([]);
+  expect(none.lookups).toEqual([]);
 });
 
 // The roles of a deployment: a move back may name the step it returns to, `return_to`, which goes
