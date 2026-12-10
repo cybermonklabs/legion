@@ -1198,10 +1198,11 @@ func (s *stallAtTheCleanup) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQ
 // outlives the answer: the forwarder is released only by its own cleanup, after the checks below,
 // and those checks fail a call that came back with nothing of its cleanup still held.
 //
-// diagnoseHolders runs on a fake clock, which arms both of its bounds and fires neither until the
-// test moves it. Once the forwarder holds the cleanup, one of the armed deadlines must lie within
-// three seconds of the fake's moment, and the test then moves the fake those three seconds: the
-// cleanup's own bound is what ends the call, and no load on the machine can make it miss.
+// diagnoseHolders runs under the zero Deadline, production's, on a fake clock, which arms both of
+// its bounds at their durations and fires neither until the test moves it. Once the forwarder
+// holds the cleanup, one of the armed deadlines must lie within three seconds of the fake's
+// moment, and the test then moves the fake those three seconds: the cleanup's own bound is what
+// ends the call, and no load on the machine can make it miss.
 func TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1243,7 +1244,7 @@ func TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish(t *testing.T) {
 	const bound = 3 * time.Second
 	fake := clocktest.New(time.Unix(0, 0).UTC())
 	done := make(chan []string, 1)
-	go func() { done <- diagnoseHolders(ctx, fake, dial, []Session{{PID: pid}}) }()
+	go func() { done <- diagnoseHolders(ctx, fake, clock.Deadline{}, dial, []Session{{PID: pid}}) }()
 	testwait.Until(t, "the forwarder to hold the bytes of the diagnosis's cleanup", func() (bool, bool) {
 		held := forwarder.holding()
 		if !held {

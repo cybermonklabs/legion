@@ -126,7 +126,8 @@ const indexBuildMemory = `select set_config('maintenance_work_mem',
 // the runner is already reporting a failed migration and someone is waiting on that report. The
 // rollback and the close are one round trip each on a connection already open, so a second is far
 // longer than either needs. The timer starts when the cleanup does, so diagnoseHolders returns
-// within LockTimeout and a second however slow the diagnosis itself was. Both bounds run on the
+// within LockTimeout and a second however slow the diagnosis itself was, unless the Locking's
+// Deadline gives both bounds an end of its own (Locking.Deadline). Both bounds run on the
 // Locking's Clock, so a test that holds the cleanup open moves its fake clock past this one rather
 // than waiting it out.
 const diagnosisCleanupTimeout = 1 * time.Second
@@ -147,19 +148,21 @@ const queryCanceled = "57014"
 // non-transactional migration's concurrent index build or drop, and of the drop of a build's
 // leftover, runs under; RetryBudget, how much time the attempts that end in a lock timeout and the
 // pauses between attempts may spend before the runner stops trying (RetryLockTimeouts), and so,
-// for a run (ForRun), when the lock watch cuts a wait that holds readers; and Clock, which the
-// runner's own timers run on (the pause between attempts and the reading of what the budget has
-// spent, the cut, the lock watch's readings, and the bounds of a holder's diagnosis and of
-// ExecNonTransactional's restore). Each function of the package that sets or reads the runner's
-// lock_timeout is a method of Locking and reads its Timeout or its IndexBuildTimeout, and the
-// exported package function of the same name runs the zero Locking,
+// for a run (ForRun), when the lock watch cuts a wait that holds readers; Deadline, the end the
+// bounds of a holder's diagnosis and of ExecNonTransactional's restore take in place of their
+// durations; and Clock, which the runner's own timers run on (the pause between attempts and the
+// reading of what the budget has spent, the cut, the lock watch's readings, and the bounds of a
+// holder's diagnosis and of ExecNonTransactional's restore). Each function of the package that
+// sets or reads the runner's lock_timeout is a method of Locking and reads its Timeout or its
+// IndexBuildTimeout, and the exported package function of the same name runs the zero Locking,
 // which is production's: LockTimeout and IndexBuildLockTimeout, retried within
-// LockTimeoutRetryBudget, on clock.Real(). So a caller that holds one Locking gives its runner and
-// its census the same bounds. A test gives a shorter Timeout or IndexBuildTimeout, which Postgres
-// counts as it counts production's, a shorter RetryBudget, so that a runner whose every attempt
-// times out gives up within the test, and a clocktest.Fake, on which the runner's timers fire only
-// where the test moves it: a lock watch on a fake that the test never moves never reads, so it
-// never dials, and the cut never comes there.
+// LockTimeoutRetryBudget, each bound at its own duration, on clock.Real(). So a caller that holds
+// one Locking gives its runner and its census the same bounds. A test gives a shorter Timeout or
+// IndexBuildTimeout, which Postgres counts as it counts production's, a shorter RetryBudget, so
+// that a runner whose every attempt times out gives up within the test, a Deadline at the moment
+// its own waits give up, so that a loaded server only slows the diagnosis and the restore, and a
+// clocktest.Fake, on which the runner's timers fire only where the test moves it: a lock watch on
+// a fake that the test never moves never reads, so it never dials, and the cut never comes there.
 //
 // A Timeout or an IndexBuildTimeout is zero, which is LockTimeout or IndexBuildLockTimeout, or else
 // a whole number of milliseconds from 1 to 2147483647 (maxLockTimeout). Pin, PinSession, Exec,
@@ -202,6 +205,14 @@ type Locking struct {
 	// watch of Exec and ExecNonTransactional cancels a wait of the runner's backend that holds
 	// readers (cancelWaitQuery) while it can read; every other wait keeps its own bound.
 	RetryBudget time.Duration
+	// Deadline is the end that three bounds of the runner take in place of their durations: the
+	// restore of the session's settings after ExecNonTransactional's statement and the rollback
+	// and close that end a holder's diagnosis, each bounded by diagnosisCleanupTimeout, and the
+	// diagnosis's reads, bounded by LockTimeout. Each is armed on Clock as
+	// clock.Deadline.WithTimeout arms it: the zero value, production's, keeps each its own
+	// duration; a moment, such as the one at which a test's waits give up, ends each there; and
+	// no end arms none of them. No other bound of the runner, and nothing of the census, reads it.
+	Deadline clock.Deadline
 	// Clock is what the runner's timers run on, and what the time the budget spends is read on;
 	// nil is clock.Real().
 	Clock clock.Clock
@@ -1038,8 +1049,8 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 		timedOut.RunDeadline, timedOut.RetryBudget = true, l.retryBudget()
 	}
 	if wait != nil {
-		c, holders := l.clock(), wait.Holders
-		timedOut.diagnose = func(ctx context.Context) []string { return diagnoseHolders(ctx, c, dial, holders) }
+		c, d, holders := l.clock(), l.Deadline, wait.Holders
+		timedOut.diagnose = func(ctx context.Context) []string { return diagnoseHolders(ctx, c, d, dial, holders) }
 	}
 	return timedOut
 }
@@ -1059,10 +1070,11 @@ func isStatementTimeout(pgErr *pgconn.PgError) bool {
 // transaction's locks. RetryLockTimeouts and RetryVersionTableLockTimeouts call it after each
 // attempt has returned; a runner that calls Exec outside them calls it once the attempt's
 // transaction has rolled back. The diagnosis runs within LockTimeout, and its cleanup within
-// diagnosisCleanupTimeout, on the Locking's Clock (diagnoseHolders). An error that an attempt wraps
-// around the *LockTimeoutError before this runs must render its message when it is read, not when
-// it is made: fmt.Errorf writes its message once, at the call, before the diagnosis exists, so a
-// wrap of that kind would leave the diagnoses out of every message read from it.
+// diagnosisCleanupTimeout, or each by the Locking's Deadline, on the Locking's Clock
+// (diagnoseHolders). An error that an attempt wraps around the *LockTimeoutError before this runs
+// must render its message when it is read, not when it is made: fmt.Errorf writes its message
+// once, at the call, before the diagnosis exists, so a wrap of that kind would leave the diagnoses
+// out of every message read from it.
 func DiagnoseLockTimeout(ctx context.Context, err error) {
 	var timedOut *LockTimeoutError
 	if !errors.As(err, &timedOut) || timedOut.diagnose == nil {
@@ -1078,14 +1090,16 @@ func DiagnoseLockTimeout(ctx context.Context, err error) {
 // time it runs (DiagnoseLockTimeout), and a diagnosis that cannot be had must not hold the runner
 // up. A connection that cannot be had is one diagnosis saying why. Rolling that transaction back
 // and closing that connection run on a context of their own, bounded by diagnosisCleanupTimeout on
-// c, so neither holds the runner up either. c is the runner's Locking's Clock. The bound is
-// LockTimeout whatever that Locking's Timeout: it bounds the diagnosis's reads, not a lock wait,
-// and a test's shorter Timeout would cut the diagnoses the test reads.
-func diagnoseHolders(ctx context.Context, c clock.Clock, dial func(context.Context) (*pgx.Conn, error), holders []Session) []string {
+// c, so neither holds the runner up either. c is the runner's Locking's Clock, and d its Deadline,
+// which gives both bounds an end of its own in place of LockTimeout and diagnosisCleanupTimeout,
+// armed on c (Locking.Deadline); the zero d keeps both durations. The bound is LockTimeout
+// whatever that Locking's Timeout: it bounds the diagnosis's reads, not a lock wait, and a test's
+// shorter Timeout would cut the diagnoses the test reads.
+func diagnoseHolders(ctx context.Context, c clock.Clock, d clock.Deadline, dial func(context.Context) (*pgx.Conn, error), holders []Session) []string {
 	if len(holders) == 0 {
 		return nil
 	}
-	ctx, cancel := c.WithTimeout(ctx, LockTimeout)
+	ctx, cancel := d.WithTimeout(c, ctx, LockTimeout)
 	defer cancel()
 	conn, err := dial(ctx)
 	if err != nil {
@@ -1096,7 +1110,7 @@ func diagnoseHolders(ctx context.Context, c clock.Clock, dial func(context.Conte
 	// together.
 	var tx pgx.Tx
 	defer func() {
-		cleanupCtx, cancel := c.WithTimeout(context.WithoutCancel(ctx), diagnosisCleanupTimeout)
+		cleanupCtx, cancel := d.WithTimeout(c, context.WithoutCancel(ctx), diagnosisCleanupTimeout)
 		defer cancel()
 		if tx != nil {
 			_ = tx.Rollback(cleanupCtx)

@@ -55,6 +55,9 @@ type Store struct {
 	// bounds the close of a connection the runner ends (closeBounded). Its IndexBuildTimeout is the
 	// lock_timeout each lock wait of a concurrent build or drop, and of the drop of a build's
 	// leftover, runs under. Its RetryBudget is what a run's timed-out attempts and pauses may spend.
+	// Its Deadline is the end that the bound on the restore of a concurrent build's or drop's
+	// session settings and the bounds of a holder's diagnosis take in place of their durations
+	// (pgmigrate.Locking.Deadline), which storetest sets (SetLockingDeadlineForTest).
 	// Its Clock is the clock of the runner's pause between two attempts, of what the run's budget
 	// spends and of the attempt's cut, its lock watch, the bounds of a holder's diagnosis and the
 	// bound on the restore of a concurrent build's or drop's session settings, which pgmigrate reads

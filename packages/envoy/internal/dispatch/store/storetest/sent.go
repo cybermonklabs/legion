@@ -138,8 +138,8 @@ func (r *SentStatements) blindTo(what string) {
 // sent: the pool's connections, and the lease and listener connections opened from its
 // configuration (store.Pool.Leases, store.Pool.Listener). It opens no encrypted connection, since
 // sent could not read one: a server that requires encryption refuses the connection, and the test
-// fails rather than reading nothing. The store has a migrationClock of its own
-// (withMigrationClock).
+// fails rather than reading nothing. The store takes t's give-up as its migrations' deadline
+// (withTestDeadline).
 func SentStore(t testing.TB, database *store.Store, sent *SentStatements) *store.Store {
 	t.Helper()
 	sending := &store.Store{Pool: reopenedPool(t, database.Pool, func(config *pgxpool.Config) {
@@ -159,7 +159,7 @@ func SentStore(t testing.TB, database *store.Store, sent *SentStatements) *store
 			return newSendingConn(conn, sent), nil
 		}
 	})}
-	return withMigrationClock(t, sending)
+	return withTestDeadline(t, sending)
 }
 
 // The codes of the packets a client may send before its startup packet, in place of the protocol
