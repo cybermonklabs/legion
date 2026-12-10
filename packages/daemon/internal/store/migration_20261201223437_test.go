@@ -355,12 +355,9 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
-// the rows the release before cannot decode and keeps every other. Thirty-eight migrations stand
-// above this one by stamp. The test migrates the store through
-// 20261207001429_production_check_of_each_merge by stamp, so it holds thirty-five of them and lacks
-// only 20261207052802_status_write_ids, 20261208143936_step_commits and
-// 20261209121943_production_close_notice. The answer records' seven (answerRecordVersions) carry
-// no way back.
+// the rows the release before cannot decode and keeps every other. The test migrates the store
+// through 20261207001429_production_check_of_each_merge by stamp. The answer records' seven
+// (answerRecordVersions) carry no way back.
 // Stamps do not give release order. Of the newer releases this fixture holds, their ways back
 // run before this one's as the guide orders them: 20261206031656_next_change_follows_repo's, which
 // drops issues.next_change_follows_repo, next_change_start_number, next_change_start_base and
