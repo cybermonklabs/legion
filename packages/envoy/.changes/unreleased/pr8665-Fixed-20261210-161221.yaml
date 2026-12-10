@@ -13,4 +13,4 @@ body: |-
   block.
 time: 2026-12-10T16:12:21Z
 custom:
-    Issue: version-line-feeds
+    Issue: pr8665

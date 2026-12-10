@@ -258,12 +258,12 @@ func (s *Service) VersionAskedText(ctx context.Context, artifactID, markdown str
 	return s.servedText(ctx, artifactID, AskedText{Markdown: markdown}, tree, withBlocks, kept)
 }
 
-// servedText is text, whose markdown tree was read back from, as the text routes serve it, from
-// the tree the read serves (servedAskTree): where withBlocks, that tree's rendering and its
-// blocks; else its markdown as text holds it, rendered from that tree again only where an ask
-// block of it held an attribute the read takes off; and the asks of that tree (textAsks). The
-// token is text's, and its kept form is text's markdown as its caller gave it, a version's stored
-// text, line endings and all.
+// servedText is text, whose markdown, or its line-feed copy (pmdoc.LineFeeds), tree was read back
+// from, as the text routes serve it, from the tree the read serves (servedAskTree): where
+// withBlocks, that tree's rendering and its blocks; else its markdown as text holds it, rendered
+// from that tree again only where an ask block of it held an attribute the read takes off; and the
+// asks of that tree (textAsks). The token is text's, and its kept form is text's markdown as its
+// caller gave it, a version's stored text, line endings and all.
 func (s *Service) servedText(ctx context.Context, artifactID string, text AskedText, tree *pmdoc.Node, withBlocks, kept bool) (AskedText, error) {
 	// kept for one release: stored-ask-state
 	text.Kept = text.Markdown

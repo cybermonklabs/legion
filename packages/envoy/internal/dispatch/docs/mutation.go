@@ -1699,9 +1699,9 @@ var versionBlockIDNamespace = uuid.MustParse("3bd9c1cc-463e-4926-b80f-547a645608
 // its own (pmdoc.ParseRenderingWithBlockIDs), then rendered once into its markdown and its blocks
 // (documentBlocks). The markdown it answers is that rendering, which the blocks' byte ranges index.
 // The parse reads stored with each CR LF and each lone carriage return written as a line feed
-// (pmdoc.LineFeeds), as pmdoc.VersionSource reads a version: both end a line for every reader of a
-// document, while the parser ends one at a line feed alone, and a version an older write stored
-// can hold them, so its typed block's opening line would keep a carriage return the parser
+// (pmdoc.LineFeeds), as pmdoc.VersionSource reads a version: both end a line in CommonMark and in
+// the browser editor, while the parser ends one at a line feed alone, and a version an older write
+// stored can hold them, so its typed block's opening line would keep a carriage return the parser
 // refuses. A version with line feeds alone is parsed as stored, with no copy.
 // A block whose stored text names its id keeps it, and only a typed block's opening line can name
 // one. The mint names the id of every other block from the stored text, line endings and all: its

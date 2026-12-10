@@ -48,7 +48,7 @@ func crlf(text string) string { return strings.ReplaceAll(text, "\n", "\r\n") }
 func loneCRs(text string) string { return strings.ReplaceAll(text, "\n", "\r") }
 
 // lineEndingsCase is a version as a write could once store it, with carriage returns, and the
-// same version with line feeds alone, which every read of a document reads it as.
+// same version with line feeds alone, which VersionRenderingBlocks and VersionAskedText read it as.
 type lineEndingsCase struct {
 	name, stored, lineFed string
 }
@@ -178,10 +178,10 @@ func TestTheBlockIDsAVersionMintsAreNamedFromItsStoredBytes(t *testing.T) {
 // A version stored with CR LF line endings, or with lone carriage returns, reads as the text routes
 // serve it (VersionAskedText) as the same version with line feeds alone reads. With its blocks it
 // answers the same blocks, the same rendering but for the ids minted for the blocks that name
-// none, and the same asks, in the kept form too. Without them, a version whose ask block holds no
-// attribute the read takes off is served as it is stored, and one whose ask block holds one is
-// rendered again, as its copy with line feeds alone is but for the minted ids. Each read keeps the
-// stored bytes, line endings and all, as its kept text.
+// none, and the same asks, and so does the CR LF version in the kept form. Without them, a version
+// whose ask block holds no attribute the read takes off is served as it is stored, and the CR LF
+// version whose ask block holds one is rendered again, as its copy with line feeds alone is but
+// for the minted ids. Each read keeps the stored bytes, line endings and all, as its kept text.
 func TestAVersionWithCarriageReturnsReadsItsTextAsItsLineFeedCopy(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -202,6 +202,7 @@ func TestAVersionWithCarriageReturnsReadsItsTextAsItsLineFeedCopy(t *testing.T) 
 		{name: "lone cr, with blocks", stored: loneCRs(lineEndingsTypedFirst), lineFed: lineEndingsTypedFirst, withBlocks: true},
 		{name: "crlf, with blocks, kept form", stored: crlf(lineEndingsVersion), lineFed: lineEndingsVersion, withBlocks: true, kept: true},
 		{name: "crlf, without blocks", stored: crlf(lineEndingsVersion), lineFed: lineEndingsVersion},
+		{name: "lone cr, without blocks", stored: loneCRs(lineEndingsTypedFirst), lineFed: lineEndingsTypedFirst},
 		{name: "crlf with a server-owned ask attribute, without blocks", stored: crlf(held), lineFed: held, rendered: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
