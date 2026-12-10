@@ -16,9 +16,10 @@
 #           document's own node and of that lens, its pre-mortem conversion, the Rewrite of its
 #           block ask and an issue ask anchored to it, and a Define of its words and of its block
 #           ask's, the lists with and without include_deleted=true, the issue read, the keyword
-#           and the meaning search, a read at a past time, the reference targets, the events, an
-#           upload under the deleted name, a second delete and a second restore, and the restore by
-#           the API and by the command, which brings the document back whole.
+#           search and the meaning search at a past time, a read at a past time, the reference
+#           targets, the events, an upload under the deleted name, a second delete and a second
+#           restore, and the restore by the API and by the command, which brings the document back
+#           whole.
 #   asks    c-asks: what the delete and the restore do to the asks: the delete withdraws the
 #           document's open block asks and open approval requests (resolution kind
 #           document_deleted) and leaves an answered ask answered; a copy of a block ask in
@@ -1475,8 +1476,9 @@ row_issue_read() {
 }
 
 # The words a search row's document holds, which no other document of the run holds: the keyword
-# search finds it by the first, and the meaning search by the passage, whose words the dev embedder
-# hashes (packages/envoy/internal/dispatch/embed/dev.go), so a query of them reaches its window.
+# search finds it by the first, and the meaning search at a past time (below) by the passage, whose
+# words the dev embedder hashes (packages/envoy/internal/dispatch/embed/dev.go), so a query of them
+# reaches its window.
 search_text() {
   printf '# Field notes of %s\n\nThe %s survey counted marbled quoll burrows beside the saltbush %s ridge, where the fennel lanterns hum.\n' \
     "$row" "$1" "$1"
@@ -1494,25 +1496,50 @@ keyword_finds() {
   [[ "$(jq -r --arg d "$2" 'any(.items[]; .kind == "document" and .id == $d)' "$work/body")" == "$3" ]]
 }
 
-# meaning_finds QUERY ID: the search for QUERY in the row's project finds a block of the document
-# ID by meaning: block_id is what the meaning list sets on a document's hit, and the keyword list
-# sets none (block-graph.sh, A9).
+# The search by meaning is a search at a past time, at a cut taken after the row's last write: after
+# the upload's windows are embedded, after the delete, and after the restore. Since main's #8502
+# (INFRA-8556), "Meaning search of the present reads no comment or document window"
+# (packages/envoy/cmd/dispatch/README.md): every meaning statement of the present leaves the
+# document arm out, and finds a document by its words alone. "A search at a past time (`as_of`)
+# still reads comment and document windows by meaning", so only a search at a cut can find the
+# document by meaning or leave it out: at a cut after the delete it reads the delete's mark, and at
+# one after the restore it reads none. /api/v1 alone searches at a cut: /api/v2 declares no as_of
+# (400 QUERY_KEY_UNKNOWN), so its search is read at the present.
+
+# search_at QUERY CUT: the search for QUERY in the row's project at the cut CUT, at /api/v1. A
+# search at a cut that the keyword fill has not reached answers 409 AS_OF_SEARCH_NOT_FILLED, and the
+# fill's reach stays 1 s behind the database's clock, so the search is sent again every half second,
+# for up to 30 s, while it answers that; the caller reads the last answer.
+search_at() {
+  local deadline=$((SECONDS + 30))
+  while :; do
+    get "/api/v1/search?q=$(q "$1")&project=$project&as_of=$(q "$2")"
+    [[ "$status" == 409 && "$(jq -r '.code // ""' "$work/body" 2>/dev/null)" == AS_OF_SEARCH_NOT_FILLED ]] || return 0
+    ((SECONDS < deadline)) || return 0
+    sleep 0.5
+  done
+}
+
+# meaning_finds QUERY ID CUT: the search for QUERY in the row's project at the cut CUT finds a
+# block of the document ID by meaning: block_id is what the meaning list sets on a document's hit,
+# and the keyword list sets none (block-graph.sh, A9).
 meaning_finds() {
-  get "/api/v1/search?q=$(q "$1")&project=$project"
+  search_at "$1" "$3"
   [[ "$status" == 200 ]] || return 1
   jq -e --arg d "$2" 'any(.results[]; .kind == "document" and .id == $d and .block_id != null)' \
     "$work/body" >/dev/null
 }
 
-# meaning_leaves_out QUERY ID: the search for QUERY at /api/v1 and /api/v2 holds no hit of ID.
+# meaning_leaves_out QUERY ID CUT: the search for QUERY at /api/v1 at the cut CUT, and at /api/v2 at
+# the present, holds no hit of ID.
 meaning_leaves_out() {
-  get "/api/v1/search?q=$(q "$1")&project=$project"
-  want_status 200 "$row" "search by meaning after the delete"
-  expect "$row" "the search by meaning leaves the deleted document out" false \
+  search_at "$1" "$3"
+  want_status 200 "$row" "search by meaning at a cut after the delete"
+  expect "$row" "the search by meaning at a cut after the delete leaves the deleted document out" false \
     --arg d "$2" 'any(.results[]; .kind == "document" and .id == $d)'
   get "/api/v2/search-results?q=$(q "$1")&project=$project"
-  want_status 200 "$row" "search /api/v2 by meaning after the delete"
-  expect "$row" "the /api/v2 search by meaning leaves the deleted document out" false \
+  want_status 200 "$row" "search /api/v2 at the present after the delete"
+  expect "$row" "the /api/v2 search at the present leaves the deleted document out" false \
     --arg d "$2" 'any(.items[]; .kind == "document" and .id == $d)'
 }
 
@@ -1552,17 +1579,20 @@ row_keyword_search() {
   wait_until "the keyword search at /api/v1 and /api/v2 leaves field-notes.md out" 5 keyword_finds "$word" "$doc_id" false
 }
 
-# meaning-search: the meaning search leaves the deleted document out.
+# meaning-search: the meaning search, at a past time after the delete, leaves the deleted document
+# out; the same search at a cut after the upload's windows were embedded finds it.
 row_meaning_search() {
   tree
   embedder
   local word="tarnwick${number}"
   upload "issue:$key" field-notes.md "$(search_text "$word")"
   wait_until "every block of field-notes.md is embedded" 180 blocks_embedded "$doc_id"
-  wait_until "the search by meaning finds a block of field-notes.md" 180 meaning_finds "$(search_query "$word")" "$doc_id"
+  clock
+  wait_until "the search by meaning finds a block of field-notes.md" 30 meaning_finds "$(search_query "$word")" "$doc_id" "$cut"
   checks
   delete_doc v1 agent "$doc_id" field-notes.md
-  meaning_leaves_out "$(search_query "$word")" "$doc_id"
+  clock
+  meaning_leaves_out "$(search_query "$word")" "$doc_id" "$cut"
 }
 
 # route-table: DELETE /api/v1/artifacts/{id} deletes the document of c-delete, and a project's
@@ -1829,7 +1859,9 @@ row_second_restore() {
 }
 
 # search-again: after the restore, the keyword search and the search by meaning find the document
-# again, as before the delete.
+# again, as before the delete; the search by meaning at a past time, a cut after the restore, as
+# the one before the delete is at a cut after the upload's windows were embedded and the one after
+# the delete at a cut after the delete.
 row_search_again() {
   tree
   embedder
@@ -1837,14 +1869,17 @@ row_search_again() {
   upload "issue:$key" field-notes.md "$(search_text "$word")"
   wait_until "the keyword search finds field-notes.md" 60 keyword_finds "$word" "$doc_id" true
   wait_until "every block of field-notes.md is embedded" 180 blocks_embedded "$doc_id"
-  wait_until "the search by meaning finds a block of field-notes.md" 180 meaning_finds "$(search_query "$word")" "$doc_id"
+  clock
+  wait_until "the search by meaning finds a block of field-notes.md" 30 meaning_finds "$(search_query "$word")" "$doc_id" "$cut"
   checks
   delete_doc v1 agent "$doc_id" field-notes.md
   wait_until "the keyword search leaves field-notes.md out" 5 keyword_finds "$word" "$doc_id" false
-  meaning_leaves_out "$(search_query "$word")" "$doc_id"
+  clock
+  meaning_leaves_out "$(search_query "$word")" "$doc_id" "$cut"
   restore_doc v1 agent "$doc_id" field-notes.md
   wait_until "the keyword search at /api/v1 and /api/v2 finds field-notes.md again" 30 keyword_finds "$word" "$doc_id" true
-  wait_until "the search by meaning finds field-notes.md again" 30 meaning_finds "$(search_query "$word")" "$doc_id"
+  clock
+  wait_until "the search by meaning finds field-notes.md again" 30 meaning_finds "$(search_query "$word")" "$doc_id" "$cut"
 }
 
 # --- the rows of c-asks ----------------------------------------------------------------------------

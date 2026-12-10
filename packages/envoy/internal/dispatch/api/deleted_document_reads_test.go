@@ -947,28 +947,53 @@ func hasDocumentHit(response model.SearchResponse, id string, meaning bool) bool
 }
 
 // TestTheSearchArmsLeaveOutADeletedDocument: a document found by the keyword arm and by the
-// meaning arm is found by neither once it is deleted, at /api/v1 and /api/v2, and both find it
-// again once it is restored, with nothing written to the index in between.
+// meaning arm is found by neither once it is deleted, and both find it again once it is restored,
+// with nothing written to the index in between. The keyword arm is read at the present, at /api/v1
+// and /api/v2. The meaning arm is read at a past time, at a cut taken after the last write: since
+// main's #8502 (INFRA-8556), "Meaning search of the present reads no comment or document window"
+// (every meaning statement of the present leaves the document arm out,
+// searchMeaningUnindexedKinds), and "A search at a past time (`as_of`) still reads comment and
+// document windows by meaning" (cmd/dispatch/README.md). So only a meaning search at a cut can find
+// the document or leave it out: at a cut after the delete its document arm reads the delete's mark
+// from the artifacts shadow (searchAsOfMeaningBody's document_row) and leaves the document out, and
+// at a cut after the restore it finds it again. Only /api/v1 searches at a cut: /api/v2 declares no
+// as_of (400 QUERY_KEY_UNKNOWN).
 func TestTheSearchArmsLeaveOutADeletedDocument(t *testing.T) {
 	t.Parallel()
 	const meaningWord = "wibbleflorp"
 	embedder := &wordEmbedder{word: meaningWord}
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	// The margin goes on the store the server reads before the first request reads it, so each
+	// search at a cut waits that much less on the database's clock (fillTextVersionsPast).
+	database.TextVersionsReachMargin = asOfReachMargin
 	issue := createInteractionIssue(t, handler, "DELS", "Searches of a deleted document", "The spec.\n")
 	document := uploadSearchDocument(t, handler, issue.Key, "field-notes.md",
 		"# Field notes\n\nThe "+deletedSearchWord+" counted the burrows.\n\nA "+meaningWord+" of the ridge.\n")
 	windowOwedOwners(t, deps)
 	processAllPending(t, database, embedder)
 
+	// meaningAtACut is the meaning search at a cut taken once every write so far has settled, read
+	// once the keyword table's fill, which a search at a cut reads, has reached the cut.
+	meaningAtACut := func(when string) model.SearchResponse {
+		t.Helper()
+		settleServed(t, served)
+		cut := databaseCut(t, database)
+		fillTextVersionsPast(t, database, cut)
+		answer := searchResponse(t, handler, url.Values{"q": {meaningWord}, asOfParameter: {cut.String()}}.Encode())
+		if answer.Degraded != "" {
+			t.Fatalf("%s the search at the cut %s answered degraded %q: its meaning arms did not run", when, cut, answer.Degraded)
+		}
+		return answer
+	}
 	find := func(when string, want bool) {
 		t.Helper()
 		keyword := searchResponse(t, handler, "q="+deletedSearchWord+"&keywords_only=true")
 		if hasDocumentHit(keyword, document.ID, false) != want {
 			t.Errorf("%s the keyword arm finds the document %t, want %t: %+v", when, !want, want, keyword.Results)
 		}
-		meaning := searchResponse(t, handler, "q="+meaningWord)
+		meaning := meaningAtACut(when)
 		if hasDocumentHit(meaning, document.ID, true) != want {
-			t.Errorf("%s the meaning arm finds the document %t, want %t: %+v", when, !want, want, meaning.Results)
+			t.Errorf("%s the meaning arm at a cut after it finds the document %t, want %t: %+v", when, !want, want, meaning.Results)
 		}
 		v2 := dispatchRequest(t, handler, http.MethodGet, "/api/v2/search-results?q="+deletedSearchWord, nil, "alice")
 		if v2.Code != http.StatusOK || documentHit(v2.Body.Bytes(), deletedSubject{artifact: document}) != want {
