@@ -2323,6 +2323,9 @@ module workflow {
   // R13, R23 and the Design: the retro ends on its own; neither the merge nor the close waits for it. A finding of the
   // retro is a defect of the open issue (`finding`, which spends the run's defects); after the close it goes to the
   // project's controller and reopens nothing (R23: "A retro that ends after its issue closed sends its findings").
+  // A retro end with no finding after the close is no move here: it changes only `retroRunning`, which neither `close`
+  // nor `manualClose` reads, so `endRetro(t, false)` taken before the close reaches the same state. A request that
+  // restarts the closed issue's work ends the retro with its run (`ordinaryRun`).
   pure def canEndRetro(w: WorkflowState, t: int, finding: bool): bool = w.retroRunning.contains(t) and
     (if (issueClosed(w, mergeIssue(w, t))) finding and w.left.defects > 0 else not(finding) or w.left.defects > 0)
   action endRetro(t, finding) = all {
