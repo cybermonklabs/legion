@@ -8,21 +8,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// DueRows is a lane's list of its issue's due rows, which the lane makes at each wake: once for
-// each row it runs, once more to find none, and at the sweep's wake of every lane that still holds
-// a row. pgx prepares the list's statement once on each connection, and PostgreSQL plans a prepared
-// statement for its arguments five times and then takes the statement's generic plan wherever that
-// plan costs no more. So the list of one issue can reuse a plan on a connection, rather than being
-// planned at every call, only if its generic plan reads the outbox by the issue it names. Each
-// connection warms on its own, and an invalidation or a new connection plans again.
-//
-// Over an outbox of 1,000 issues each holding a start that waits for its slot, beside rows backing
-// off and rows due, ten lists of different issues in one transaction (one connection, one prepared
-// statement) take the generic plan at least once, and that plan reads outbox through an Index Cond
-// on the issue its list names.
-func TestTheListOfOneIssuesDueRowsIsPlannedOnceAndReadsByItsIssue(t *testing.T) {
+// A lane lists one batch at a time until none remain (dueRowsOfIssueSQL). Over 1,000 issues with
+// starts awaiting slots, plus rows backing off and rows due, ten lists on one connection use a
+// generic plan at least once. That plan reads the requested issue through outbox_issue.
+func TestTheListOfOneIssuesDueRowsReusesAGenericPlanThatReadsByItsIssue(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
@@ -51,35 +44,38 @@ func TestTheListOfOneIssuesDueRowsIsPlannedOnceAndReadsByItsIssue(t *testing.T) 
 				t.Fatalf("DueRows(%s): %v", issue(i), err)
 			}
 		}
-		var name string
 		var generic, custom int64
-		if err := tx.QueryRow(ctx, `select name, generic_plans, custom_plans from pg_prepared_statements
-			where statement like 'select ' || $1 || '%' and statement like '%order by next_at, id'`,
-			outboxColumns).Scan(&name, &generic, &custom); err != nil {
+		if err := tx.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements
+			where statement = $1`, string(dueRowsOfIssueSQL)).Scan(&generic, &custom); err != nil {
 			t.Fatalf("read the prepared list of due rows: %v", err)
 		}
 		if generic == 0 {
 			t.Errorf("ten lists of one issue's due rows took %d custom plans and no generic plan: each list is planned again", custom)
 		}
-		if _, err := tx.Exec(ctx, `set local plan_cache_mode = force_generic_plan`); err != nil {
-			t.Fatal(err)
+		meter := pgplan.New(t, "outbox")
+		if _, err := records.DueRows(ctx, meter.Tx(tx), "LEGION", issue(3), nil, now); err != nil {
+			t.Fatalf("measure DueRows(%s): %v", issue(3), err)
 		}
-		args := outboxDueArgs(now, "LEGION", issue(3), kindNames(nil))
-		placeholders := make([]string, len(args))
-		for i := range args {
-			placeholders[i] = fmt.Sprintf("$%d", i+1)
+		statements := meter.Statements()
+		if len(statements) != 1 {
+			t.Fatalf("meter measured %d statements; want one", len(statements))
 		}
-		rows, err := tx.Query(ctx, `explain execute `+pgx.Identifier{name}.Sanitize()+`(`+strings.Join(placeholders, ", ")+`)`,
-			append([]any{pgx.QueryExecModeSimpleProtocol}, args...)...)
-		if err != nil {
-			t.Fatalf("explain the generic plan of the list: %v", err)
+		found := false
+		for _, measured := range statements[0].Measured {
+			if measured.Form != pgplan.Generic {
+				continue
+			}
+			for _, scan := range pgplan.IndexScans(t, measured.Plan, "outbox") {
+				if scan.Index == "outbox_issue" && strings.Contains(scan.IndexCond, "issue = $") {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("generic plan does not read outbox_issue by issue:\n%s", pgplan.Outline(t, measured.Plan))
+			}
 		}
-		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatalf("read the generic plan of the list: %v", err)
-		}
-		if plan := strings.Join(lines, "\n"); !strings.Contains(plan, "Index Cond: (issue = $") {
-			t.Errorf("the generic plan of the list of one issue's due rows is\n%s\nwant it to read outbox through an Index Cond on the issue", plan)
+		if !found {
+			t.Error("no generic plan reads outbox_issue by issue")
 		}
 	})
 }

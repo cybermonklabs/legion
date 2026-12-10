@@ -6133,11 +6133,10 @@ func kindNames(kinds []OutboxKind) []string {
 // claims only an id a list gave it, because a lease taken on another project's row is what would
 // take it from its own daemon.
 func (s *Postgres) DueRows(ctx context.Context, tx pgx.Tx, project, issue string, kinds []OutboxKind, now time.Time) ([]OutboxRow, error) {
-	statement, own := dueRowsSQL, []any{project, kindNames(kinds)}
+	statement, args := dueRowsSQL, outboxDueArgs(now, project, kindNames(kinds))
 	if issue != "" {
-		statement, own = dueRowsOfIssueSQL, []any{project, issue, own[1]}
+		statement, args = dueRowsOfIssueSQL, append(args, issue)
 	}
-	args := outboxDueArgs(now, own...)
 	rows, err := tx.Query(ctx, string(statement), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list due outbox rows: %w", err)
@@ -6157,29 +6156,25 @@ func (s *Postgres) DueRows(ctx context.Context, tx pgx.Tx, project, issue string
 	return due, nil
 }
 
-// dueRowsSQL is DueRows' statement for every issue of the project, built once from the outbox's
-// rules (outboxClaimable). Its project scope, `split_part(outbox.issue, '-', 1) = $8`, is the rule
-// every write of a row by key takes from the other side (claim.KeyOfProject): a daemon writes no
-// row keyed by another project's issue, because only that project's daemon runs it here.
-var dueRowsSQL builtSQL = `select ` + outboxColumns + ` from outbox
+// dueRowsHead is shared by both DueRows statements. Its project scope,
+// `split_part(outbox.issue, '-', 1) = $8`, keeps each daemon's reads in its own project
+// (claim.KeyOfProject); $9 selects kinds.
+var dueRowsHead builtSQL = `select ` + outboxColumns + ` from outbox
 		where split_part(outbox.issue, '-', 1) = $8
 		and (cardinality($9::text[]) = 0 or outbox.kind = any($9::text[]))
-		and ` + outboxClaimable + `
-		order by next_at, id`
+		and ` + outboxClaimable
 
-// dueRowsOfIssueSQL is DueRows' statement for one issue, $9, with dueRowsSQL's project scope: the
-// list every lane makes at each wake. It is a statement of its own, rather than dueRowsSQL with a
-// test of whether an issue is named, because pgx prepares it once on a connection and PostgreSQL
-// takes a prepared statement's generic plan after five executions only where that plan costs no
-// more than the plans it made for the arguments. A test of whether $9 is empty leaves the generic
-// plan no index condition on issue, so it reads every due row of the project, and PostgreSQL
-// planned the list again at every call; with `outbox.issue = $9` its generic plan reads the
-// issue's entries of outbox_issue, so after its first executions a connection can reuse that plan.
-var dueRowsOfIssueSQL builtSQL = `select ` + outboxColumns + ` from outbox
-		where outbox.issue = $9::text and split_part(outbox.issue, '-', 1) = $8
-		and (cardinality($10::text[]) = 0 or outbox.kind = any($10::text[]))
-		and ` + outboxClaimable + `
-		order by next_at, id`
+// dueRowsSQL lists due rows for every issue of the project.
+var dueRowsSQL = dueRowsHead + ` order by next_at, id`
+
+// dueRowsOfIssueSQL lists due rows for one issue, $10, with the same project scope. In pgx's
+// default cache_statement mode, pgx prepares it once on a connection, and PostgreSQL takes a
+// prepared statement's generic plan after five executions only where that plan costs no more than
+// the plans it made for the arguments. A test of whether $10 is empty leaves the generic plan no
+// index condition on issue, so it reads every due row of the project and PostgreSQL would plan the
+// list again at every call. With `outbox.issue = $10` its generic plan reads the issue's entries of
+// outbox_issue, so after its first executions a connection can reuse that plan.
+var dueRowsOfIssueSQL = dueRowsHead + ` and outbox.issue = $10::text order by next_at, id`
 
 // ClaimRow leases row id for leaseFor from now, if a lane may still run it at now: it is in the
 // outbox, due, under no live lease, in order, and no other lifecycle row of its issue is running

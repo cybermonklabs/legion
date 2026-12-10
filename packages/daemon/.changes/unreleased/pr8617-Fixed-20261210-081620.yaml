@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
     A lane's list of its issue's due outbox rows has a statement of its own, which names the issue
-    as `outbox.issue = $9`. The one statement the list shared with the project-wide list tested
+    as `outbox.issue = $10`. The one statement the list shared with the project-wide list tested
     whether an issue was named, so its generic plan read every due row of the project and
     PostgreSQL planned the list again at every call; now, after its first executions on a
     connection, the list can reuse a generic plan that reads only its issue's rows. Every lane
@@ -9,4 +9,4 @@ body: |-
     every 30 s.
 time: 2026-12-10T08:16:20Z
 custom:
-    Issue: outbox-due-plan
+    Issue: pr8617
