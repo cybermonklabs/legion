@@ -55,8 +55,15 @@ func refusedBy(err error, code, constraint string) bool {
 // is still queued after, including close_read and merge_read on record.LaneDocuments and
 // close_wait_publish on record.LaneBoard. The migration writes the list whole: a list that leaves
 // out one kind of the list it stands above
-// (20261201223438_merged_new_work) refuses that kind's rows from the migration on. A kind that is
-// none is still refused. A name given twice in one generation is refused by the table's own key.
+// (20261201223438_merged_new_work) refuses that kind's rows from the migration on. The test asks
+// each kind of the check migrated through migrations.TaskCopies and no later migration:
+// migrations.OutboxKinds, above it, fills outbox_kinds with forty-one kinds of its own, so a kind
+// this list leaves out is admitted again at the head. It asks each kind again after every embedded
+// migration (Migrate). A kind that is none is still refused. A name given twice in one generation
+// is refused by the table's own key.
+//
+// The control: this migration's list without merge_read, whose merge_read row is refused migrated
+// through migrations.TaskCopies, though migrations.OutboxKinds admits the kind again.
 func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -117,8 +124,25 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 		t.Fatalf("clear the rows queued before the migration: %v", err)
 	}
 
+	// Migrated through migrations.TaskCopies and no later migration, the check is this migration's
+	// list alone: migrations.OutboxKinds, above it, fills outbox_kinds with a list of its own, which
+	// admits again any kind this one leaves out.
+	migrateThrough(t, store, migrations.TaskCopies)
+	admitted := append(before, string(record.OutboxKindTaskBranch))
+	for _, kind := range admitted {
+		if err := queue(kind); err != nil {
+			t.Fatalf("queue a %s row migrated through %d and no later migration: %v, want the check it writes to admit every kind the check before it admitted, and task_branch",
+				kind, migrations.TaskCopies, err)
+		}
+	}
+	// The rows queued at the migration go before the migrations above it, for the same one row per
+	// project of gated_steps_publish and project_controller_publish.
+	if _, err := store.Pool().Exec(ctx, `delete from outbox where issue = 'LEGION-208' and kind = any($1)`, admitted); err != nil {
+		t.Fatalf("clear the rows queued at the migration: %v", err)
+	}
+
 	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the task copies: %v", err)
+		t.Fatalf("migrate through every embedded migration above the task copies: %v", err)
 	}
 	var tasks []record.PlanTask
 	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -144,7 +168,7 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 		where issue = 'LEGION-208' and generation = 1 and task = 'b'`).Scan(&conflicts); err != nil || conflicts == nil {
 		t.Fatalf("task b's join_conflicts after the migration = %#v, %v; want '{}', not null", conflicts, err)
 	}
-	for _, kind := range append(before, string(record.OutboxKindTaskBranch)) {
+	for _, kind := range admitted {
 		if err := queue(kind); err != nil {
 			t.Errorf("queue a %s row after the migration: %v", kind, err)
 		}
