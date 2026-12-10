@@ -16,7 +16,9 @@ body: |-
   collection, including chunk writes, conditional refusals and abandoned answers:
   envoy_interest_reaper_stopped_total, envoy_interest_reaper_deleted_total,
   envoy_interest_chunks_collected_total, envoy_known_session_refreshes_total and
-  envoy_known_session_chunks_collected_total. Locally refused writes are not counted.
+  envoy_known_session_chunks_collected_total. A write is not counted when the
+  bucket handle refuses its key before sending it. A write that NATS refuses
+  during a reconnect is still counted.
 time: 2026-12-09T21:25:43Z
 custom:
   Issue: session-heartbeat-retention
