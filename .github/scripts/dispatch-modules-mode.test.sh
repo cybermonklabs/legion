@@ -168,6 +168,8 @@ checkout() {
 
 # choose <dir> <event>: runs the script in <dir> as a run of <event> would; sets out (stdout),
 # err (stderr) and status. Under `timeout`, so a fetch that hung fails its case instead of the job.
+# An empty <event> is a run with no event: the script reads ${GITHUB_EVENT_NAME:?}, which takes an
+# empty value for an unset one.
 choose() {
   set +e
   out=$(cd "$1" && GITHUB_EVENT_NAME=$2 timeout 60 "$script" 2> "$work/err")
@@ -273,20 +275,9 @@ check "and prints no check" "$(is "$out" "")"
 check "and names the commit" \
   "$(contains "$err" "^::error file=.github/scripts/dispatch-modules-mode.sh::$root, the commit this pull_request run checked out, has no first parent this checkout can read, ")"
 
-# choose_no_base <dir>: runs the script in <dir> with the no-base fact of a run outside CI,
-# CI_COMPARISON_KIND=none, and GITHUB_EVENT_NAME unset, which choose always sets; sets out, err
-# and status as choose does.
-choose_no_base() {
-  set +e
-  out=$(cd "$1" && env -u GITHUB_EVENT_NAME CI_COMPARISON_KIND=none timeout 60 "$script" 2> "$work/err")
-  status=$?
-  set -e
-  err=$(cat "$work/err")
-}
-
 echo "case: a run with no base and no event runs check, on a change a pull request would hold to check --exact"
 dir=$(checkout pr-list)
-choose_no_base "$dir"
+CI_COMPARISON_KIND=none choose "$dir" ''
 check "it answers" "$(is "$status" 0)"
 check "it prints check" "$(is "$out" check)"
 check "it names why" \
@@ -313,10 +304,7 @@ for kind in commit '' NONE; do
 done
 
 echo "case: a run with neither an event nor the no-base fact still fails"
-set +e
-out=$(cd "$dir" && env -u GITHUB_EVENT_NAME timeout 60 "$script" 2> "$work/err")
-status=$?
-set -e
+choose "$dir" ''
 check "it does not answer" "$(is "$(is "$status" 0)" false)"
 check "it prints no check" "$(is "$out" '')"
 

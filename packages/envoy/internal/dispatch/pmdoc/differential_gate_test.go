@@ -13,27 +13,23 @@ package pmdoc
 // document Go cannot hold.
 //
 // With no base (PMDOC_DIFF_NO_BASE=1, which gen/differential.sh sets under the no-base fact
-// CI_COMPARISON_KIND=none) there is no base revision: the comparison reads the head's
-// dump alone, runs the gates that read the head alone (the head's panics, the engine readings Go's
-// schema refuses and the two cross-reader gates) and the head's own report, and prints each gate
-// that compares the head with the base as a NO-BASE line that judges nothing.
+// CI_COMPARISON_KIND=none, .github/ci-notes/ci.md#the-commit-a-change-is-measured-against) there
+// is no base revision: the comparison reads the head's dump alone and judges each document by
+// every gate and report but those of flagAgainstBase, which compare the head with the base and
+// which it prints as NO-BASE lines that judge nothing.
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // diffSide is what one revision does with one document.
@@ -80,6 +76,51 @@ func judge(dump diffDump, source *Node, reading diffRenderings) diffSide {
 // differs reports whether two renderings differ, one missing counting as a difference.
 func differs(base, head *string) bool {
 	return base == nil || head == nil || *base != *head
+}
+
+// flagAgainstBase flags each gate and report that compares what the head does with one document
+// with what the base does, which a run with no base (PMDOC_DIFF_NO_BASE=1) has nothing to compare
+// with, so TestDifferentialCompare calls it only with a base. writerRefuses is whether the head's
+// writer refuses the rendering it would store (refusesItsRendering).
+func flagAgainstBase(sides [2]diffSide, writerRefuses bool, flag func(class string, sides [2]diffSide)) {
+	base, head := sides[0], sides[1]
+	switch {
+	case base.correct && !head.correct:
+		flag("regression", sides)
+	case !base.stores && head.stores && !head.correct:
+		flag("misread", sides)
+	case !base.correct && head.correct:
+		flag("fixed", sides)
+	}
+	// A fixed point base kept of a document it read otherwise than the editor is a misread kept
+	// stable; it is counted apart, and only one of a document base read as the editor gates.
+	switch lost := base.dump.FixedPoint && !head.dump.FixedPoint; {
+	case lost && base.ReadsAsEngine:
+		flag("lost fixed point", sides)
+	case lost:
+		flag("lost fixed point of a misread", sides)
+	}
+	if base.correct && differs(base.dump.Render, head.dump.Render) {
+		flag("churn", sides)
+	}
+	if base.renders && !head.renders {
+		flag("engine-tree regression", sides)
+	}
+	if base.renders && differs(base.dump.EngineRender, head.dump.EngineRender) {
+		flag("engine-tree churn", sides)
+	}
+	if !base.renders && head.renders {
+		flag("engine-tree fixed", sides)
+	}
+	if !base.engineOnly && head.engineOnly {
+		flag("new engine-only read-back", sides)
+	}
+	switch {
+	case writerRefuses && base.stores:
+		flag("newly refused by the writer", sides)
+	case base.stores && !head.stores:
+		flag("newly refused", sides)
+	}
 }
 
 // refusesItsRendering reports whether this revision refuses the write of markdown for the
@@ -198,7 +239,8 @@ func TestDifferentialCompare(t *testing.T) {
 		shown := diffTree(shownRead.MD)
 		var sides [2]diffSide
 		for index := range sides {
-			if dumps[index] == nil {
+			// A run with no base has no base side, index 0, to read.
+			if noBase && index == 0 {
 				continue
 			}
 			var dump diffDump
@@ -230,7 +272,7 @@ func TestDifferentialCompare(t *testing.T) {
 			}
 		}
 		for index, name := range []string{"base", "head"} {
-			if dumps[index] == nil {
+			if noBase && index == 0 {
 				continue
 			}
 			side := sides[index]
@@ -267,47 +309,10 @@ func TestDifferentialCompare(t *testing.T) {
 		if writerRefuses {
 			flag("refused by the writer", sides)
 		}
-		// Everything below compares the head with the base, which a run with no base has not.
-		if noBase {
-			continue
-		}
-		base := sides[0]
-		switch {
-		case base.correct && !head.correct:
-			flag("regression", sides)
-		case !base.stores && head.stores && !head.correct:
-			flag("misread", sides)
-		case !base.correct && head.correct:
-			flag("fixed", sides)
-		}
-		// A fixed point base kept of a document it read otherwise than the editor is a misread kept
-		// stable; it is counted apart, and only one of a document base read as the editor gates.
-		switch lost := base.dump.FixedPoint && !head.dump.FixedPoint; {
-		case lost && base.ReadsAsEngine:
-			flag("lost fixed point", sides)
-		case lost:
-			flag("lost fixed point of a misread", sides)
-		}
-		if base.correct && differs(base.dump.Render, head.dump.Render) {
-			flag("churn", sides)
-		}
-		if base.renders && !head.renders {
-			flag("engine-tree regression", sides)
-		}
-		if base.renders && differs(base.dump.EngineRender, head.dump.EngineRender) {
-			flag("engine-tree churn", sides)
-		}
-		if !base.renders && head.renders {
-			flag("engine-tree fixed", sides)
-		}
-		if !base.engineOnly && head.engineOnly {
-			flag("new engine-only read-back", sides)
-		}
-		switch {
-		case writerRefuses && base.stores:
-			flag("newly refused by the writer", sides)
-		case base.stores && !head.stores:
-			flag("newly refused", sides)
+		// The gates that compare the head with the base, which a run with no base has none to
+		// compare with; a gate added after this call judges a document in both.
+		if !noBase {
+			flagAgainstBase(sides, writerRefuses, flag)
 		}
 	}
 
@@ -328,18 +333,18 @@ func TestDifferentialCompare(t *testing.T) {
 		label, key      string
 		rendering, base bool
 	}{
-		{"regressions (base stores correctly, head does not)", "regression", false, true},
-		{"misreads (base refuses, head stores what reads back otherwise)", "misread", false, true},
-		{"churn (base stores correctly, head's bytes differ)", "churn", true, true},
-		{"engine-tree regressions (base renders the engine's tree correctly, head does not)", "engine-tree regression", false, true},
-		{"engine-tree churn (base renders the engine's tree correctly, head's bytes differ)", "engine-tree churn", true, true},
-		{"head panics (recovered or not)", "head panic", false, false},
-		{"head panics in the gate's re-read of a refused write", "head panic in the gate's re-read", false, false},
-		{"lost fixed points (base reads the markdown as the engine and writes it back as read, head does not)", "lost fixed point", true, true},
-		{"newly refused by the writer (base stores, head refuses the rendering it would store)", "newly refused by the writer", false, true},
-		{"engine readings Go's schema refuses (FromJSON cannot hold what the engine read)", "engine reading Go's schema refuses", false, false},
-		{"display readings unlike the read-only engine's (the head alone, block ids ignored)", "display differs from the read-only engine", false, false},
-		{"version readings unlike the editing engine's (the head alone, block ids ignored)", "version differs from the editing engine", false, false},
+		{label: "regressions (base stores correctly, head does not)", key: "regression", base: true},
+		{label: "misreads (base refuses, head stores what reads back otherwise)", key: "misread", base: true},
+		{label: "churn (base stores correctly, head's bytes differ)", key: "churn", rendering: true, base: true},
+		{label: "engine-tree regressions (base renders the engine's tree correctly, head does not)", key: "engine-tree regression", base: true},
+		{label: "engine-tree churn (base renders the engine's tree correctly, head's bytes differ)", key: "engine-tree churn", rendering: true, base: true},
+		{label: "head panics (recovered or not)", key: "head panic"},
+		{label: "head panics in the gate's re-read of a refused write", key: "head panic in the gate's re-read"},
+		{label: "lost fixed points (base reads the markdown as the engine and writes it back as read, head does not)", key: "lost fixed point", rendering: true, base: true},
+		{label: "newly refused by the writer (base stores, head refuses the rendering it would store)", key: "newly refused by the writer", base: true},
+		{label: "engine readings Go's schema refuses (FromJSON cannot hold what the engine read)", key: "engine reading Go's schema refuses"},
+		{label: "display readings unlike the read-only engine's (the head alone, block ids ignored)", key: "display differs from the read-only engine"},
+		{label: "version readings unlike the editing engine's (the head alone, block ids ignored)", key: "version differs from the editing engine"},
 	}
 	for _, line := range gates {
 		if noBase && line.base {
@@ -361,8 +366,8 @@ func TestDifferentialCompare(t *testing.T) {
 		label, key string
 		base       bool
 	}{
-		{"refused by the writer (head reads it as the engine, and refuses the rendering it would store)", "refused by the writer", false},
-		{"newly refused (base stores, head does not, other than newly refused by the writer)", "newly refused", true},
+		{label: "refused by the writer (head reads it as the engine, and refuses the rendering it would store)", key: "refused by the writer"},
+		{label: "newly refused (base stores, head does not, other than newly refused by the writer)", key: "newly refused", base: true},
 	} {
 		if noBase && line.base {
 			noBaseLine(line.label)
@@ -382,12 +387,14 @@ func TestDifferentialCompare(t *testing.T) {
 }
 
 // TestDifferentialCompareWithNoBase runs the comparison in a child of this binary as
-// gen/differential.sh runs it under the no-base fact, over a head dump alone of documents the
-// engine could not read. With one clean document it passes, saying it has no base, with a GATE
-// line for each gate that reads the head alone and a NO-BASE line for each that compares the head
-// with a base. A second document whose dump records a panic fails the head-panic gate with no
-// base, and its report record holds the head and no base. The no-base fact beside a base, or of
-// another value, fails the comparison.
+// gen/differential.sh runs it under the no-base fact, over a head dump alone. With one clean
+// document, which the engine could not read, it passes, saying it has no base, with a GATE line
+// for each gate that reads the head alone and a NO-BASE line for each that compares the head with
+// a base. Beside it, each of three documents fails a gate with no base, and the report holds it
+// alone, under that gate's class, with the head and no base: one whose dump records a panic (the
+// head-panic gate), one whose engine reading Go's schema refuses (the schema-refuses gate) and one
+// whose display read differs from the read-only engine's (a cross-reader gate). The no-base fact
+// beside a base, or of another value, fails the comparison.
 func TestDifferentialCompareWithNoBase(t *testing.T) {
 	for _, name := range []string{"PMDOC_DIFF_NO_BASE", "PMDOC_DIFF_BASE", "PMDOC_DIFF_BASE_ENGINE"} {
 		if _, set := os.LookupEnv(name); set {
@@ -402,21 +409,30 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 		}
 		return path
 	}
-	documents := []string{"clean", "panics"}
-	files := func(n int) []string {
+	paragraph := func(text string) string {
+		return fmt.Sprintf(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":%q}]}]}`, text)
+	}
+	// files writes the comparison's inputs for the documents ids under names starting prefix.
+	// The engine reads none of them but schema-refused, whose reading Go's schema refuses.
+	files := func(prefix string, ids ...string) []string {
 		var corpus, engine, readOnly, dumps, readings []string
-		for _, id := range documents[:n] {
-			corpus = append(corpus, fmt.Sprintf(`{"id":%q,"md":"text\n"}`, id))
-			engine = append(engine, fmt.Sprintf(`{"id":%q,"md":{"err":"the engine cannot read it"}}`, id))
-			readOnly = append(readOnly, fmt.Sprintf(`{"id":%q,"md_readonly":null}`, id))
-			panics := ""
-			if id == "panics" {
-				panics = `,"panics":["parse"]`
+		for _, id := range ids {
+			read, shown, dumped := `{"err":"the engine cannot read it"}`, "null", ""
+			switch id {
+			case "panics":
+				dumped = `,"panics":["parse"]`
+			case "schema-refused":
+				read = `{"pm":{"type":"no_such_node"}}`
+			case "display-differs":
+				shown, dumped = `{"pm":`+paragraph("shown")+`}`, `,"display":`+paragraph("displayed")
 			}
-			dumps = append(dumps, fmt.Sprintf(`{"id":%q,"render":null,"reads_back":false,"fixed_point":false,"engine_render":null,"engine_reads_back":false%s}`, id, panics))
+			corpus = append(corpus, fmt.Sprintf(`{"id":%q,"md":"text\n"}`, id))
+			engine = append(engine, fmt.Sprintf(`{"id":%q,"md":%s}`, id, read))
+			readOnly = append(readOnly, fmt.Sprintf(`{"id":%q,"md_readonly":%s}`, id, shown))
+			dumps = append(dumps, fmt.Sprintf(`{"id":%q,"render":null,"reads_back":false,"fixed_point":false,"engine_render":null,"engine_reads_back":false%s}`, id, dumped))
 			readings = append(readings, fmt.Sprintf(`{"id":%q,"render":null,"engine_render":null}`, id))
 		}
-		prefix := fmt.Sprintf("%d-", n)
+		prefix += "-"
 		return []string{
 			"PMDOC_DIFF_CORPUS=" + write(prefix+"corpus.jsonl", corpus...),
 			"PMDOC_DIFF_ENGINE=" + write(prefix+"engine.jsonl", engine...),
@@ -437,7 +453,7 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 		return count
 	}
 
-	clean := files(1)
+	clean := files("clean", "clean")
 	out, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^TestDifferentialCompare$", append(clean, "PMDOC_DIFF_NO_BASE=1")...)
 	if err != nil {
 		t.Fatalf("the comparison with no base of a clean head failed: %v\n%s%s", err, out, stderr)
@@ -451,70 +467,43 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 		t.Errorf("the comparison with no base printed no line saying so (%q):\n%s", want, out)
 	}
 
-	out, stderr, err = testwait.RunChild(t, os.Args[0], 0, "^TestDifferentialCompare$", append(files(2), "PMDOC_DIFF_NO_BASE=1")...)
-	if err == nil {
-		t.Fatalf("the comparison with no base passed a head that panics:\n%s%s", out, stderr)
-	}
-	raw, readErr := os.ReadFile(filepath.Join(dir, "2-report.jsonl"))
-	if readErr != nil {
-		t.Fatal(readErr)
-	}
-	var records []map[string]any
-	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
-		var record map[string]any
-		if err := json.Unmarshal([]byte(line), &record); err != nil {
-			t.Fatalf("report line %q: %v", line, err)
+	for _, failing := range []struct{ id, class string }{
+		{id: "panics", class: "head panic"},
+		{id: "schema-refused", class: "engine reading Go's schema refuses"},
+		{id: "display-differs", class: "display differs from the read-only engine"},
+	} {
+		out, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^TestDifferentialCompare$", append(files(failing.id, "clean", failing.id), "PMDOC_DIFF_NO_BASE=1")...)
+		if err == nil {
+			t.Errorf("the comparison with no base passed %s, which fails %q:\n%s%s", failing.id, failing.class, out, stderr)
+			continue
 		}
-		records = append(records, record)
-	}
-	if len(records) != 1 || records[0]["class"] != "head panic" || records[0]["id"] != "panics" {
-		t.Fatalf("the report with no base holds %v, want the one head panic", records)
-	}
-	if _, ok := records[0]["base"]; ok {
-		t.Errorf("the report with no base records a base: %v", records[0])
+		raw, err := os.ReadFile(filepath.Join(dir, failing.id+"-report.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var records []map[string]any
+		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+			var record map[string]any
+			if err := json.Unmarshal([]byte(line), &record); err != nil {
+				t.Fatalf("%s: report line %q: %v", failing.id, line, err)
+			}
+			records = append(records, record)
+		}
+		if len(records) != 1 || records[0]["class"] != failing.class || records[0]["id"] != failing.id {
+			t.Errorf("the report with no base of %s holds %v, want its one %q", failing.id, records, failing.class)
+			continue
+		}
+		if _, ok := records[0]["base"]; ok {
+			t.Errorf("the report with no base records a base: %v", records[0])
+		}
 	}
 
 	for _, extra := range [][]string{
-		{"PMDOC_DIFF_NO_BASE=1", "PMDOC_DIFF_BASE=" + filepath.Join(dir, "1-head.jsonl")},
-		{"PMDOC_DIFF_NO_BASE=yes", "PMDOC_DIFF_BASE=" + filepath.Join(dir, "1-head.jsonl"), "PMDOC_DIFF_BASE_ENGINE=" + filepath.Join(dir, "1-head-engine.jsonl")},
+		{"PMDOC_DIFF_NO_BASE=1", "PMDOC_DIFF_BASE=" + filepath.Join(dir, "clean-head.jsonl")},
+		{"PMDOC_DIFF_NO_BASE=yes", "PMDOC_DIFF_BASE=" + filepath.Join(dir, "clean-head.jsonl"), "PMDOC_DIFF_BASE_ENGINE=" + filepath.Join(dir, "clean-head-engine.jsonl")},
 	} {
 		if out, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^TestDifferentialCompare$", append(clean, extra...)...); err == nil || lines(out, "GATE ") != 0 {
 			t.Errorf("with %q the comparison exited %v and printed:\n%s%s", extra, err, out, stderr)
-		}
-	}
-}
-
-// TestDifferentialScriptTakesTheNoBaseFactAlone runs gen/differential.sh, from the checkout, as a
-// run outside CI would: before it reads the corpus or builds a revision it refuses
-// CI_COMPARISON_KIND of another value and the no-base fact beside --base, given even empty, each
-// by name and with exit 2, and a run with neither still needs --base. A --base the checkout does
-// not hold and an --out of the test's own keep a script that read past its arguments from
-// building or writing anything else.
-func TestDifferentialScriptTakesTheNoBaseFactAlone(t *testing.T) {
-	script := testcheckout.In(t, filepath.Join("gen", "differential.sh"))
-	const base = "no-such-revision-of-this-test"
-	for _, tc := range []struct {
-		fact    []string
-		args    []string
-		refusal string
-	}{
-		{args: nil, refusal: "differential.sh: --base <rev> is required\n"},
-		{fact: []string{"CI_COMPARISON_KIND=none"}, args: []string{"--base", base}, refusal: "differential.sh: --base '" + base + "' names a base, and CI_COMPARISON_KIND=none says this run has none\n"},
-		{fact: []string{"CI_COMPARISON_KIND=none"}, args: []string{"--base", ""}, refusal: "differential.sh: --base '' names a base, and CI_COMPARISON_KIND=none says this run has none\n"},
-		{fact: []string{"CI_COMPARISON_KIND=commit"}, args: []string{"--base", base}, refusal: "differential.sh: CI_COMPARISON_KIND is 'commit': a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND\n"},
-		{fact: []string{"CI_COMPARISON_KIND="}, args: nil, refusal: "differential.sh: CI_COMPARISON_KIND is '': a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND\n"},
-		{fact: []string{"CI_COMPARISON_KIND=NONE"}, args: nil, refusal: "differential.sh: CI_COMPARISON_KIND is 'NONE': a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND\n"},
-	} {
-		cmd := exec.CommandContext(t.Context(), "bash", append([]string{script, "--out", t.TempDir()}, tc.args...)...)
-		cmd.Env = append(slices.DeleteFunc(os.Environ(), func(variable string) bool {
-			return strings.HasPrefix(variable, "CI_COMPARISON_KIND=")
-		}), tc.fact...)
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		err := cmd.Run()
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 2 || stdout.Len() != 0 || stderr.String() != tc.refusal {
-			t.Errorf("%q differential.sh %q: %v, stdout %q, stderr %q; want exit 2 and %q", tc.fact, tc.args, err, &stdout, &stderr, tc.refusal)
 		}
 	}
 }

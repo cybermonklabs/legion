@@ -17,12 +17,11 @@
 // or a store compared nothing, and 2 when the check could not be taken. Built and run, as above,
 // it keeps those codes; `go run` reports every failure as exit 1.
 //
-// CI_COMPARISON_KIND=none is the explicit no-base fact of a run outside CI that has no base to
-// compare with. With no base no migration can be compared and none is invented: it loads this
-// tree's set of each store, as a comparison does, prints that the store has no base to compare
-// with and exits 0, or 2 where a set does not load. The fact beside --base, given even empty,
-// exits 2, and so does CI_COMPARISON_KIND of another value; a blank --base without the fact
-// exits 2 as ever.
+// With the no-base fact CI_COMPARISON_KIND=none
+// (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against) no migration can be compared
+// and none is invented: it loads this tree's set of each store, as a comparison does, prints that
+// the store has no base to compare with and exits 0, or 2 where a set does not load. Each refusal
+// of the fact exits 2, and so does a blank --base without the fact, as ever.
 package main
 
 import (

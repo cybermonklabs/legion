@@ -16,10 +16,9 @@
 #     packages/envoy/internal/dispatch/tables/lint-packages.txt: check --exact.
 #   * pull_request, any other change: check.
 #   * merge_group and every other event: check.
-#   * a run with no base (CI_COMPARISON_KIND=none, the explicit no-base fact of a run outside CI
-#     that has no base to compare with): check, whatever the event. With no base there is no
-#     change to read, so the script reads no event, fetches nothing and never chooses
-#     check --exact.
+#   * a run with no base (the no-base fact CI_COMPARISON_KIND=none,
+#     .github/ci-notes/ci.md#the-commit-a-change-is-measured-against): check, whatever the event.
+#     With no base there is no change to read, so it never chooses check --exact.
 # A manifest's name alone is no move: without registry_test.go at the head nothing holds the tree
 # to the map, and a pull request that adds a manifest would skip check --exact.
 #
@@ -31,11 +30,10 @@
 # let a change to an output pass on its decisions alone. Any other command that fails exits with
 # that command's status, so the step fails closed.
 #
-# Its inputs: CI_COMPARISON_KIND, the no-base fact, which a run with a base never sets, and which
-# the script refuses with exit 2 where it is set to anything but none; and GITHUB_EVENT_NAME, the
-# event, as Actions sets it. Stdout holds `check --exact` or `check` and nothing else. Every
-# message goes to stderr: the line that names the choice and why, a refusal as an ::error line,
-# and git's own output.
+# Its inputs: CI_COMPARISON_KIND, the no-base fact, of which any value but none exits 2; and
+# GITHUB_EVENT_NAME, the event, as Actions sets it. Stdout holds `check --exact` or `check` and
+# nothing else. Every message goes to stderr: the line that names the choice and why, a refusal as
+# an ::error line, and git's own output.
 #
 # Run inside the checkout: .github/scripts/dispatch-modules-mode.sh
 # Its tests are in dispatch-modules-mode.test.sh, which ci.yaml's test job runs.

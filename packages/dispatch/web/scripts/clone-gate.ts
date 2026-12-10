@@ -51,15 +51,15 @@
  *     and on a `workflow_dispatch` that names none; and on a local run (no GITHUB_EVENT_NAME)
  *     `git merge-base HEAD origin/main`. A pull request's or a dispatch's base commit that the
  *     checkout lacks is fetched from origin, one commit deep and without blobs. A base with no
- *     baseline passes. CI_COMPARISON_KIND=none is the explicit no-base fact of a run outside CI
- *     that has no base to compare with: then the gate reads no base, no event and no event file
- *     and runs no `git merge-base`, the ratchet compares nothing and says so, and the scan, the
- *     marks and the head's own baseline are checked as ever. The fact beside `--base`, and
- *     CI_COMPARISON_KIND of another value, are faults.
+ *     baseline passes. With the no-base fact CI_COMPARISON_KIND=none
+ *     (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against) the ratchet compares
+ *     nothing and says so, and the scan, the marks and the head's own baseline are checked as
+ *     ever.
  *
  * `--update-baseline` first rewrites the baseline from the tree on disk (jscpd's own
- * `--update-baseline`), then runs the three parts, so the ratchet still refuses a baseline that
- * grew. Run it after removing a copy and commit the file it writes; never edit the file by hand.
+ * `--update-baseline`), then runs the three parts, so in a run with a base the ratchet still
+ * refuses a baseline that grew; in a run with no base the ratchet compares nothing. Run it after
+ * removing a copy and commit the file it writes; never edit the file by hand.
  *
  * It exits 0 when every part passes, 1 when a part failed (a fault, a read that failed, or a scan
  * that read no file), and 2 with a usage line on an argument it does not know.

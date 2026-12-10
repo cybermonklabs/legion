@@ -59,13 +59,11 @@
 # base instead and no event is read: a merge group's run sets it, and a test, or an author, checks
 # a commit of a scratch repository with it. The head is HEAD, read as committed, not off the disk.
 #
-# CI_COMPARISON_KIND=none is the explicit no-base fact of a run outside CI that has no base to
-# compare with, such as a contributor's local run. With it the check reads no base, no event and
-# no merge ref, and fetches nothing: rules 1, 2, 5 and 6, which compare the change with its base,
-# print that they have none and refuse nothing, and rules 3 and 4, which read HEAD alone, and the
-# read of L run as ever. It then exits 0 where HEAD passes them and 1 where it does not. It
-# refuses CI_COMPARISON_KIND of another value, and the fact beside DAEMON_API_CONTRACT_BASE, which
-# names a base.
+# With the no-base fact CI_COMPARISON_KIND=none
+# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), rules 1, 2, 5 and 6, which
+# compare the change with its base, print that they have none and refuse nothing; rules 3 and 4,
+# which read HEAD alone, and the read of L run as ever. The check then exits 0 where HEAD passes
+# them and 1 where it does not.
 #
 # Every read is of git objects. CI's checkout is one commit deep, so where a pull request's base
 # commit is absent the check fetches it from origin, one commit deep and without blobs

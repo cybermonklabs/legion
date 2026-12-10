@@ -20,12 +20,13 @@
 # the display read is for. The read-only engine reads what DisplayLatest must read
 # (engine-readonly.jsonl), and the editing engine what DisplayVersion must.
 #
-# CI_COMPARISON_KIND=none is the explicit no-base fact of a run outside CI that has no base to
-# compare with. With it the script archives and builds no base revision and dumps the head alone;
-# the comparison (PMDOC_DIFF_NO_BASE=1) runs the gates that read the head alone, the head's
-# panics, the engine readings Go's schema refuses and the two cross-reader gates, and names each
-# base-against-head gate as having no base, judging nothing there. The fact beside --base, given
-# even empty, exits 2, and so does CI_COMPARISON_KIND of another value.
+# With the no-base fact CI_COMPARISON_KIND=none
+# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against) the script archives and builds
+# no base revision and dumps the head alone; the comparison (PMDOC_DIFF_NO_BASE=1) runs the gates
+# that read the head alone, the head's panics, the engine readings Go's schema refuses and the two
+# cross-reader gates, and names each base-against-head gate as having no base, judging nothing
+# there. Each refusal of the fact exits 2 before the script reads the corpus or builds anything
+# (differential.test.sh).
 #
 # Needs go, bun and jq, and `bun install` run in the repository.
 set -euo pipefail

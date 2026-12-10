@@ -506,7 +506,7 @@ checkout() {
 }
 
 # run_event <checkout> <event name>: runs the real script in the checkout as CI runs it, with the
-# payload at <checkout>.json. Sets out and status.
+# payload at <checkout>.json; an empty event name is a run with no event. Sets out and status.
 run_event() {
   set +e
   out=$(env -u DAEMON_API_CONTRACT_BASE GITHUB_EVENT_NAME="$2" GITHUB_EVENT_PATH="$1.json" \
@@ -580,19 +580,6 @@ check "a checkout that is no merge ref: exits 1" "$(is "$status" 1)"
 check "a checkout that is no merge ref: says so" \
   "$(contains "$out" "HEAD names 1 parent(s), so this checkout is not the merge ref GitHub builds a pull request's run on")"
 
-# run_no_base <root> [<variable>=<value>...]: runs the check as a run outside CI with no base runs
-# it, with CI_COMPARISON_KIND=none, no DAEMON_API_CONTRACT_BASE and no event, beside the variables
-# given. Sets out and status.
-run_no_base() {
-  local root=$1
-  shift
-  set +e
-  out=$(env -u DAEMON_API_CONTRACT_BASE -u GITHUB_EVENT_NAME CI_COMPARISON_KIND=none "$@" \
-    "$root/.github/scripts/check-daemon-api-contract.sh" 2>&1)
-  status=$?
-  set -e
-}
-
 echo "case: no base, a change its base would refuse passes at HEAD, naming the missing base"
 root=$(repository no-base-compared)
 put "$root" "$api/version.go" "$(version_go '' $'//\n// 3: a numbered entry added after L.')"
@@ -601,7 +588,7 @@ commit "$root"
 run_check "$root"
 refused "the same change against its base"
 check "rules 1 and 5 refuse it against its base" "$(is "$(grep -c '^::error file=' <<<"$out")" 2)"
-run_no_base "$root"
+CI_COMPARISON_KIND=none run_event "$root" ''
 check "with no base: exits 0" "$(is "$status" 0)"
 check "with no base: refuses nothing" "$(is "$(grep -c '^::error' <<<"$out")" 0)"
 check "with no base: says the comparisons have no base" \
@@ -614,7 +601,7 @@ echo "case: no base, rule 3 still refuses a fixture with no entry at HEAD"
 root=$(repository no-base-orphan)
 put "$root" "$fixtures/contracts/20261126000000_orphan.json" '{}'
 commit "$root"
-run_no_base "$root"
+CI_COMPARISON_KIND=none run_event "$root" ''
 refused "a fixture with no entry, with no base"
 check "refuses the fixture alone" \
   "$(is "$(grep '^::error file=' <<<"$out" | cut -d: -f3)" "error file=$fixtures/contracts/20261126000000_orphan.json")"
@@ -624,7 +611,7 @@ echo "case: no base, rule 4 still refuses a committed number at HEAD"
 root=$(repository no-base-number)
 put "$root" "$fixtures/version.json" '{"daemonApiVersion": 3}'
 commit "$root"
-run_no_base "$root"
+CI_COMPARISON_KIND=none run_event "$root" ''
 refused "a version.json, with no base"
 check "refuses the file alone" "$(is "$(grep '^::error file=' <<<"$out" | cut -d: -f3)" "error file=$fixtures/version.json")"
 
@@ -632,7 +619,7 @@ echo "case: no base, L still cannot be missing at HEAD"
 root=$(repository no-base-no-released)
 git -C "$root" rm -q "$fixtures/released-contracts.json"
 commit "$root"
-run_no_base "$root"
+CI_COMPARISON_KIND=none run_event "$root" ''
 check "exits 1" "$(is "$status" 1)"
 check "names released-contracts.json" \
   "$(contains "$out" "^::error file=$fixtures/released-contracts.json::could not read L at HEAD")"
@@ -650,7 +637,7 @@ check "the merge ref's first parent is still absent" \
 echo "case: the no-base fact beside a base, and CI_COMPARISON_KIND of another value, are refused"
 root=$(repository no-base-refusals)
 commit "$root"
-run_no_base "$root" DAEMON_API_CONTRACT_BASE=base
+CI_COMPARISON_KIND=none run_check "$root"
 check "the fact beside DAEMON_API_CONTRACT_BASE: exits 1" "$(is "$status" 1)"
 check "the fact beside DAEMON_API_CONTRACT_BASE: says a run has its base or none" \
   "$(contains "$out" '::this run names the base DAEMON_API_CONTRACT_BASE (base) and the no-base fact CI_COMPARISON_KIND=none: a run has its base or none$')"
