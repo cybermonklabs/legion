@@ -131,6 +131,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 			return false, nil
 		}
 		if hasHalf && len(selected.Members) == 0 {
+			if selected.CoolingDown {
+				continue
+			}
 			if _, err := b.Stagings.ConsumeStagingHalf(ctx, repo, split.ID, half); err != nil {
 				return false, err
 			}
@@ -155,6 +158,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 			}
 			if len(selected.Members) == 0 {
 				if !readFailed {
+					if selected.CoolingDown {
+						continue
+					}
 					if _, err := b.Stagings.ConsumeStagingHalf(ctx, repo, split.ID, half); err != nil {
 						return false, err
 					}
