@@ -2073,32 +2073,6 @@ function leftAlone(
   );
 }
 
-/** Whether a list edit's own native command runs now. The browser fires `beforeinput` for that
- *  command too, as `insertText`, and that input is the edit's, never typing to take
- *  (`listenListTyping`). */
-let listCommandRuns = false;
-
-/** Whether a list edit's own native command runs now, for a host that records each edit's input
- *  type: the command can stand in for a paste or a drop, whose type the host keeps. */
-export function listEditRuns(): boolean {
-  return listCommandRuns;
-}
-
-/** Runs the native `command` on the box's selection, `insertText` with `text` or `delete`, as one
- *  edit whose undo the browser keeps, and returns whether the browser made it. */
-function listCommand(
-  field: HTMLTextAreaElement,
-  command: "delete" | "insertText",
-  text?: string
-): boolean {
-  listCommandRuns = true;
-  try {
-    return field.ownerDocument.execCommand(command, false, text);
-  } finally {
-    listCommandRuns = false;
-  }
-}
-
 /** Whether the browser would truncate the whole edit at the box's `maxLength`. */
 function exceedsMaxLength(field: HTMLTextAreaElement, edit: SourceEdit): boolean {
   const maxLength = field.maxLength;
@@ -2120,7 +2094,9 @@ function makeListEdit(field: HTMLTextAreaElement, edit: NewlineEdit): boolean {
   // alone included, closes that typing first, so undo restores the words typed before the edit.
   field.setSelectionRange(edit.start, edit.end);
   const made =
-    edit.text === "" ? listCommand(field, "delete") : listCommand(field, "insertText", edit.text);
+    edit.text === ""
+      ? field.ownerDocument.execCommand("delete")
+      : field.ownerDocument.execCommand("insertText", false, edit.text);
   if (!made) {
     field.setSelectionRange(selectionStart, selectionEnd);
     return false;
@@ -2182,7 +2158,7 @@ export function textareaListKey(
   }
   // Selecting a range separates consecutive native commands into individual undo steps.
   field.setSelectionRange(edit.start, edit.end);
-  const inserted = listCommand(field, "insertText", edit.replacement);
+  const inserted = field.ownerDocument.execCommand("insertText", false, edit.replacement);
   if (inserted) {
     field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd), selectionDirection);
     moveTheBox(field, scrollTop - field.scrollTop);
@@ -2245,11 +2221,11 @@ function inputWords(event: InputEvent): string | undefined {
  *  edit for them there, the box makes it (`makeListEdit`) in place of the browser's own input. An
  *  edit that adds nothing, as for blanks alone, makes no command, so it adds no undo step, and
  *  the input is cancelled with the text and the caret as they were. Any other input is the
- *  browser's: an input of another kind, of a composition or over a selection, the input of a list
- *  edit's own command (`listCommand`), any input in a box that takes no typing now, and one past
- *  the box's `maxLength`, which the browser's own input cuts to what fits. */
+ *  browser's: an input of another kind, of a composition or over a selection, any input in a box
+ *  that takes no typing now, and one past the box's `maxLength`, which the browser's own input
+ *  cuts to what fits. */
 function typeWords(event: InputEvent, field: HTMLTextAreaElement): void {
-  if (listCommandRuns || !WORDS_INPUTS.has(event.inputType)) return;
+  if (!WORDS_INPUTS.has(event.inputType)) return;
   const { selectionStart, selectionEnd } = field;
   if (selectionStart !== selectionEnd || leftAlone(event, field)) return;
   const data = inputWords(event);

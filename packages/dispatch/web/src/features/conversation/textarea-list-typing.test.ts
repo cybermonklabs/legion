@@ -555,9 +555,9 @@ function withListTyping(
 
 // The first character typed there, or before the outer item's words on their line, goes in at the
 // start of those words, with the inner marker's new line and indent, as one native insertText, and
-// the box takes it in place of the browser's own typing; the command's own `beforeinput` is the
-// command's and is not taken again. The caret then stands after the typed character, where the
-// next characters are the browser's own typing. `|` marks the caret before and after the typing.
+// the box takes it in place of the browser's own typing. The caret then stands after the typed
+// character, where the next characters are the browser's own typing. `|` marks the caret before
+// and after the typing.
 for (const [before, command, after] of [
   ["- Alpha\n|- - Bravo", "Z\n  ", "- Alpha\n- Z|\n  - Bravo"],
   ["- Alpha\n-| - Bravo", "Z\n  ", "- Alpha\n- Z|\n  - Bravo"],

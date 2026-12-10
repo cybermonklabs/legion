@@ -1,7 +1,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { type DispatchWritingBoxRow, dispatchWritingBox } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -288,10 +288,48 @@ test("a door opens in a link's address, and a party picked there is its bare add
   }
 });
 
+/** The block spans of `before`, which holds Zed's block (`b1`), a blank line and then a list
+ *  (`b2`), mapped through each change the host read (`mapSpans`). */
+function spansAfter(before: string, changes: readonly MentionFieldChange[]): BlockSpans {
+  let spans: BlockSpans = {
+    held: [],
+    live: [
+      { end: "Zed".length, id: "b1", start: 0 },
+      { end: before.length, id: "b2", start: "Zed\n\n".length },
+    ],
+  };
+  let value = before;
+  for (const change of changes) {
+    spans = mapSpans(spans, value, change.body, change.range, change.inputType);
+    value = change.body;
+  }
+  return spans;
+}
+
+/** Moves `start`..`end` to `at` of the remaining text, with a drag deletion followed by a drop.
+ *  The drop's `beforeinput` leaves the selection at the source; its `input` selects the dropped
+ *  words. The prototype value setter bypasses React's tracker so it reads each native edit. */
+function dragWords(field: HTMLTextAreaElement, start: number, end: number, at: number): void {
+  const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+  if (setValue === undefined) throw new Error("A textarea has no value setter to write with");
+  const data = field.value.slice(start, end);
+  const dragged = { bubbles: true, inputType: "deleteByDrag" };
+  field.setSelectionRange(start, end);
+  if (!field.dispatchEvent(new InputEvent("beforeinput", { ...dragged, cancelable: true }))) return;
+  setValue.call(field, field.value.slice(0, start) + field.value.slice(end));
+  field.setSelectionRange(start, start);
+  field.dispatchEvent(new InputEvent("input", dragged));
+  const dropped = { bubbles: true, data, inputType: "insertFromDrop" };
+  if (!field.dispatchEvent(new InputEvent("beforeinput", { ...dropped, cancelable: true }))) return;
+  setValue.call(field, field.value.slice(0, at) + data + field.value.slice(at));
+  field.setSelectionRange(at, at + data.length);
+  field.dispatchEvent(new InputEvent("input", dropped));
+}
+
 // A block whose words were cut and are pasted before the inner marker of a line of two markers,
-// where the list's own command writes them in place of the paste, still comes back: the field
-// records that command's edit as the paste it stands in for, which is what `mapSpans` puts a held
-// block back for.
+// where the list's own command writes them in place of the paste, still comes back. The command
+// fires no `beforeinput`, so the paste's record names the change it makes, and a paste is what
+// `mapSpans` puts a held block back for.
 test("a block's words cut and pasted before the inner marker of a line of two markers keep the block", async () => {
   const before = "Zed\n\n- Alpha\n- - Bravo";
   const changes: MentionFieldChange[] = [];
@@ -309,23 +347,40 @@ test("a block's words cut and pasted before the inner marker of a line of two ma
     await user.paste("Zed");
     expect(field.value).toBe("- Alpha\n- Zed\n  - Bravo");
     expect(changes.map((change) => change.inputType)).toEqual(["deleteByCut", "insertFromPaste"]);
-    let spans: BlockSpans = {
-      held: [],
-      live: [
-        { end: "Zed".length, id: "b1", start: 0 },
-        { end: before.length, id: "b2", start: "Zed\n\n".length },
-      ],
-    };
-    let value = before;
-    for (const change of changes) {
-      spans = mapSpans(spans, value, change.body, change.range, change.inputType);
-      value = change.body;
-    }
+    const spans = spansAfter(before, changes);
     expect(spans.held).toEqual([]);
     expect(spans.live).toContainEqual({
       end: "- Alpha\n- Zed".length,
       id: "b1",
       start: "- Alpha\n- ".length,
+    });
+  } finally {
+    restoreCommand();
+    restore();
+  }
+});
+
+// The list command changes the dropped text before React reads the drop. The original drop
+// record must survive, and its source selection must fall back to the text diff for span mapping.
+test("a block's words dragged before the inner marker of a line of two markers keep the block", async () => {
+  const before = "Zed\n\n- Alpha\n- - Bravo";
+  const changes: MentionFieldChange[] = [];
+  const user = userEvent.setup();
+  const { restore } = renderField(undefined, false, { body: before, changes });
+  const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+  const { restore: restoreCommand } = standInExecCommand(field);
+  try {
+    await user.click(field);
+    act(() => dragWords(field, 0, "Zed".length, "\n\n- Alpha\n- ".length));
+    expect(field.value).toBe("\n\n- Alpha\n- Zed\n  - Bravo");
+    expect(changes.map((change) => change.inputType)).toEqual(["deleteByDrag", "insertFromDrop"]);
+    expect(changes[1]?.range).toEqual({ end: 0, start: 0 });
+    const spans = spansAfter(before, changes);
+    expect(spans.held).toEqual([]);
+    expect(spans.live).toContainEqual({
+      end: "\n\n- Alpha\n- Zed".length,
+      id: "b1",
+      start: "\n\n- Alpha\n- ".length,
     });
   } finally {
     restoreCommand();

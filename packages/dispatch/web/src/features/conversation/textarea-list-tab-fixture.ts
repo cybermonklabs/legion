@@ -22,13 +22,13 @@ export function applyEdit(
   return text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
 }
 
-/** Puts in `document.execCommand`, which happy-dom lacks, a stand-in that does to `field` what the
- *  browser's insertText and delete do. An insertText fires its own `beforeinput` on the field
- *  first, and a listener that cancels it stops the command. Otherwise the text, none for delete,
- *  takes the selection's place, the caret goes after it, and the field fires `input`. The text is
- *  written with the element's own `value` setter, under any a framework puts on the field, as the
- *  browser's edit is, so React reads the `input` as a change. Returns the commands it ran and the
- *  step that takes it out. */
+/** Stands in for `document.execCommand`, which happy-dom lacks. Each command replaces the
+ *  selection, puts the caret after its text and fires one non-cancelable `input`, no `beforeinput`.
+ *  The WPT `input-events/input-events-exec-command.html` asserts insertText's event type and data
+ *  and the absence of `beforeinput`. It does not test delete; its `deleteContentBackward` input
+ *  here follows Chromium. The element's own `value` setter writes under React's setter, as a
+ *  native edit does, so React reads the `input` as a change. Returns the recorded commands and
+ *  the step that restores the original command. */
 export function standInExecCommand(field: HTMLTextAreaElement) {
   const commands: (readonly [string, string | undefined])[] = [];
   const original = document.execCommand;
@@ -38,14 +38,20 @@ export function standInExecCommand(field: HTMLTextAreaElement) {
     configurable: true,
     value: (command: string, _showUi?: boolean, value?: string) => {
       commands.push([command, value]);
-      const inputType = command === "insertText" ? "insertText" : "deleteContentBackward";
-      const input = new InputEvent("beforeinput", { cancelable: true, data: value, inputType });
-      if (command === "insertText" && !field.dispatchEvent(input)) return false;
       const { selectionEnd, selectionStart, value: before } = field;
-      const text = value ?? "";
+      const text = command === "insertText" ? (value ?? "") : "";
       setValue.call(field, before.slice(0, selectionStart) + text + before.slice(selectionEnd));
       field.setSelectionRange(selectionStart + text.length, selectionStart + text.length);
-      field.dispatchEvent(new InputEvent("input", { bubbles: true, data: value, inputType }));
+      const inputType = command === "insertText" ? "insertText" : "deleteContentBackward";
+      const input = new InputEvent("input", {
+        bubbles: true,
+        cancelable: false,
+        data: text,
+        inputType,
+      });
+      // happy-dom turns null data into "", unlike the browser's deletion event.
+      if (command === "delete") Object.defineProperty(input, "data", { value: null });
+      field.dispatchEvent(input);
       return true;
     },
   });
