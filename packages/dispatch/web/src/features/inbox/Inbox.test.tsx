@@ -101,6 +101,7 @@ import {
   installInboxApiMocks,
   issueAsk,
   mockAskReads,
+  secretRequest,
   withWaitingOnPerson,
 } from "./inbox-fixture";
 import {
@@ -717,20 +718,6 @@ test("below 1280 px with no row open, `y` reads as moving nobody on a thread row
     getInbox.mockRestore();
   }
 });
-
-function secretRequest(overrides: Partial<CredentialPendingRow> = {}): CredentialPendingRow {
-  return {
-    approve_url: "https://secrets.example.com/approve/record-1",
-    dispatch_scopes: null,
-    identifiers: ["DEMO_API_KEY"],
-    kind: "agent_secret",
-    reason: "",
-    record_id: "record-1",
-    requested_at: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
-    session: { enrollment: null, request: null },
-    ...overrides,
-  };
-}
 
 test("a credential request alone is listed and counted by the Blocked on you control, and nothing says nothing needs you", async () => {
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
@@ -8712,8 +8699,8 @@ test("?item= naming a row in a band the reader folded opens the band for this vi
 // (`pane-selection.ts`), at its nearest edge by the least scroll, against the window's and each
 // box's visible edges (`scrollToNearest`), the rule the selection bar lands by. Here the eighth
 // row stands 700 to 800 px down a 768 px window, so `j` onto it from the seventh scrolls the
-// window by the 32 px the window's bottom edge cuts it by, and the focus stays where the reader
-// had it.
+// window by the 32 px the window's bottom edge cuts it by. Focus moves from the seventh row to
+// the eighth before selection, without scrolling.
 test("j onto a row the window's bottom edge cuts, beside the reading column, shows that row whole by the cut alone", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
@@ -8734,14 +8721,14 @@ test("j onto a row the window's bottom edge cuts, beside the reading column, sho
     await user.click(shortRow(seventh));
     await waitFor(() => expect(selectedIds()).toEqual([seventh]));
     expect(window.scrollY).toBe(0);
-    const focused = document.activeElement;
+    expect(shortRow(seventh)).toHaveFocus();
 
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual([eighth]));
     await afterFrameAndTasks();
     expect(window.scrollY).toBe(cut);
     expect(shortRow(eighth).getBoundingClientRect().bottom).toBe(window.innerHeight);
-    expect(document.activeElement).toBe(focused);
+    expect(shortRow(eighth)).toHaveFocus();
   } finally {
     unmount();
     laidOut();
@@ -8776,9 +8763,24 @@ test("j and k move the selection down and up the list, the address following eac
     await user.keyboard("k");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
     expect(address()).toBe("/?item=ask-a");
-    // The last row has nothing below it, and the first nothing above it.
-    await user.keyboard("k");
-    await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
+    // Neither end has a destination, with or without Shift, even with focus in the column.
+    for (const [id, key] of [
+      ["ask-a", "k"],
+      ["ask-b", "j"],
+    ] as const) {
+      await user.click(shortRow(id));
+      await user.keyboard("x");
+      const marked = rowIds().map((row) => (markOf(row) as HTMLInputElement).checked);
+      const scroller = screen.getByTestId("inbox-pane-scroller");
+      act(() => scroller.focus());
+      for (const press of [key, `{Shift>}${key}{/Shift}`]) {
+        await user.keyboard(press);
+        expect(selectedIds()).toEqual([id]);
+        expect(address()).toBe(`/?item=${id}`);
+        expect(scroller).toHaveFocus();
+        expect(rowIds().map((row) => (markOf(row) as HTMLInputElement).checked)).toEqual(marked);
+      }
+    }
   } finally {
     unmount();
     narrow();
@@ -9882,12 +9884,10 @@ test("l reads the column, and Escape returns the focus to the row l was pressed 
       ["inbox", "search", ["f"]],
     ]);
 
-    // The focus is on the first row and `j` moves the selection off it without moving the
-    // focus, so the row `l` is pressed on is not the row the column is showing.
-    shortRow("ask-a").focus();
+    // Enter the column from a different row than the one it displays.
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
-    expect(shortRow("ask-a")).toHaveFocus();
+    shortRow("ask-a").focus();
 
     const scroller = () => screen.getByTestId("inbox-pane-scroller");
     await user.keyboard("l");
@@ -9898,14 +9898,12 @@ test("l reads the column, and Escape returns the focus to the row l was pressed 
     expect(shortRow("ask-a")).toHaveFocus();
     expect(selectedIds()).toEqual(["ask-b"]);
 
-    // A step taken from inside the column leaves it first, so the focus lands on the selected
-    // row rather than on a node the step may unmount - and the record `l` made goes with it,
-    // leaving Escape the plain list key it is from a row.
+    // A step from inside the column focuses its destination and drops the return record.
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
     await user.keyboard("k");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
-    expect(shortRow("ask-b")).toHaveFocus();
+    expect(shortRow("ask-a")).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(document.body).toHaveFocus();
   } finally {
@@ -9936,9 +9934,9 @@ test("the search box and a row each take the focus out of the column and drop th
 
     // The column is showing ask-b while the focus is on ask-a, so the row `l` records is not
     // the row the column is showing.
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
 
@@ -9989,9 +9987,9 @@ test("a window or tab blur keeps the record: the reader has not left the column"
 
     // The column is showing ask-b while the focus is on ask-a, so the row `l` records is not
     // the row the column is showing and the two ways back are told apart.
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
 
@@ -10031,9 +10029,9 @@ test("a focus that leaves the column for the body alone drops the record", async
 
     // The column is showing ask-b while the focus is on ask-a, so the row `l` records is not
     // the row the column is showing and the two ways back are told apart.
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
 
@@ -10104,9 +10102,9 @@ test("an unmount inside the column keeps the record: the focus falls to the body
 
     // The column shows ask-b while the focus is on ask-a, so the row `l` records is not the row
     // the column is showing.
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
 
@@ -10191,9 +10189,9 @@ test("a focus landing outside the column drops the record an unmount inside it l
 
     // The same column and the same record as the row above, left standing by the same unmount
     // inside it, with the focus on the body.
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     const assign = await within(screen.getByTestId("inbox-pane")).findByRole("button", {
       name: "Assign CORE-2 to me",
@@ -10279,9 +10277,9 @@ test("l back into a column an unmount dropped the focus out of leaves the record
 
     // The same column and the same record as the two rows above: ask-a is the row `l` is
     // pressed on, ask-b the question the column shows.
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     const assign = await within(screen.getByTestId("inbox-pane")).findByRole("button", {
       name: "Assign CORE-2 to me",
@@ -10348,9 +10346,9 @@ test("a second l from inside the column leaves the record on the row the reader 
     await screen.findByTestId("inbox-pane");
     const scroller = () => screen.getByTestId("inbox-pane-scroller");
 
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
 
@@ -10511,9 +10509,9 @@ test("an answer given from the column drops the record: Escape lands on the ques
 
     // The column shows ask-b while the focus is on ask-a, so the row `l` records is neither the
     // question being answered nor a row the answer takes off the list.
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
 
@@ -10565,9 +10563,9 @@ test("a snooze under h drops the record: Escape lands on the question the column
 
     // The column shows ask-b while the focus is on ask-a, so the row `l` records is not the
     // question being deferred.
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
 
@@ -10621,9 +10619,9 @@ test("a question the server withdraws drops the record: Escape lands on the one 
 
     // The column shows ask-b while the focus is on ask-a, so the row `l` records is a row the
     // withdrawal leaves exactly where it was.
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
 
@@ -10672,9 +10670,9 @@ test("the column going when the Inbox narrows drops the record, where nothing el
 
     // The column shows ask-b while the focus is on ask-a, so the row `l` records is not the row
     // the column is showing.
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     expect(address()).toBe("/?item=ask-b");
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
@@ -10727,9 +10725,9 @@ test("the focus moving inside the column keeps the record: Escape still returns 
     const scroller = () => screen.getByTestId("inbox-pane-scroller");
 
     // The column shows ask-b while the focus is on ask-a, so the two ways back are told apart.
-    shortRow("ask-a").focus();
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
 
@@ -10771,21 +10769,18 @@ test("a k taken from inside the column drops the record: Escape lands on the que
     await screen.findByTestId("inbox-pane");
     const scroller = () => screen.getByTestId("inbox-pane-scroller");
 
-    // Two steps with the focus on ask-a put the column on ask-c, so the row `l` records is two
-    // rows away from the one the step below lands on.
-    shortRow("ask-a").focus();
+    // Enter from ask-a while the column shows ask-c, distinct from both ends of the next step.
     await user.keyboard("j");
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-c"]));
+    shortRow("ask-a").focus();
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
 
-    // The ordinary step out of the column: it hands the focus to the selected row first and
-    // then steps the selection, so the reader stands on a row in the list with the column one
-    // question further up.
+    // A step out of the column puts focus on the same row as the new selection.
     await user.keyboard("k");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
-    expect(shortRow("ask-c")).toHaveFocus();
+    expect(shortRow("ask-b")).toHaveFocus();
 
     // Back in the column the way a click takes the reader, with no `l` to record a row: Escape
     // owes them the question the column is showing, the record the step ended naming a question
@@ -14825,6 +14820,7 @@ function openDismissed(
     <MemoryRouter initialEntries={[where === "drawer" ? "/agents" : "/?show=dismissed"]}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
+          <RouteProbe />
           <main>{where === "drawer" ? <DismissedDrawer /> : <Inbox />}</main>
         </KeymapProvider>
       </QueryClientProvider>
@@ -15100,6 +15096,232 @@ describe("the Dismissed window", () => {
     }
   });
 
+  test.each([
+    {
+      cancelled: false,
+      change: "a second j takes the focus on to the row it selects",
+      key: "j",
+    },
+    {
+      cancelled: false,
+      change: "k back keeps the focus on the row it returns to",
+      key: "k",
+    },
+    {
+      cancelled: true,
+      change: "a row the reader focused between keeps the focus",
+      key: "j",
+    },
+  ] as const)(
+    "beside the list, a step taken before the window draws the row the step before it selected: $change",
+    async ({ cancelled, key }) => {
+      const view = openDismissed(() => [dismissedThreads(80)]);
+      const user = userEvent.setup();
+      try {
+        await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
+        await endWindowScroll();
+        const drawn = rowIds();
+        const origin = drawn.at(-1) ?? "";
+        const n = Number(origin.slice("reply:d".length));
+        const first = dismissedId(n + 1);
+        const second = dismissedId(n + 2);
+        const other = drawn.at(-2) ?? "";
+        await user.click(shortRow(origin));
+        expect(shortRow(origin)).toHaveFocus();
+        expect(rowIds()).not.toContain(first);
+        expect(rowIds()).not.toContain(second);
+        await user.keyboard("j");
+        expect(address()).toContain(encodeURIComponent(first));
+        expect(rowIds()).not.toContain(first);
+        expect(rowIds()).not.toContain(second);
+        if (cancelled) act(() => shortRow(other).focus({ preventScroll: true }));
+        await user.keyboard(key);
+        const selected = key === "k" ? origin : second;
+        const focused = cancelled ? other : selected;
+        expect(address()).toContain(encodeURIComponent(selected));
+        if (key === "k") expect(shortRow(origin)).toHaveFocus();
+        if (cancelled) expect(shortRow(other)).toHaveFocus();
+        const box = view.box();
+        await scrollDismissed(box, box.scrollTop);
+        await afterFrameAndTasks();
+        expect(selectedIds()).toEqual([selected]);
+        expect(shortRow(focused)).toHaveFocus();
+        const rect = shortRow(focused).getBoundingClientRect();
+        expect(rect.top).toBeGreaterThanOrEqual(0);
+        expect(rect.bottom).toBeLessThanOrEqual(DISMISSED_BOX_PX);
+      } finally {
+        view.close();
+      }
+    }
+  );
+
+  test.each([
+    { blurred: false, change: "j,j focuses the second destination", key: "j" },
+    {
+      blurred: false,
+      change: "j,k keeps focus on the original row immediately and after draw",
+      key: "k",
+    },
+    { blurred: true, change: "j, blur origin, j starts at the first row", key: "j" },
+  ] as const)(
+    "in list mode, a step taken before the window draws: $change",
+    async ({ blurred, key }) => {
+      const view = openDismissed(() => [dismissedThreads(80)], "narrow page");
+      const user = userEvent.setup();
+      try {
+        await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
+        await endWindowScroll();
+        if (blurred) {
+          // The first row must need a draw, not only focus on a row left in the old window.
+          await scrollDismissed(window, 22 * DISMISSED_STRIDE_PX);
+          expect(rowIds()).not.toContain(dismissedId(1));
+        }
+        const origin = rowIds().at(-1) ?? "";
+        const n = Number(origin.slice("reply:d".length));
+        const first = dismissedId(n + 1);
+        const second = dismissedId(n + 2);
+        act(() => shortRow(origin).focus({ preventScroll: true }));
+        await user.keyboard("j");
+        expect(rowIds()).not.toContain(first);
+        expect(rowIds()).not.toContain(second);
+        if (blurred) {
+          // Only ownership can refuse the stale target before a render reads the blur.
+          const before = window.scrollY;
+          act(() => {
+            shortRow(origin).blur();
+            fireEvent.keyDown(document.body, { key: "j" });
+          });
+          expect(window.scrollY).toBeLessThan(before);
+          expect(document.body).toHaveFocus();
+          expect(rowIds()).not.toContain(dismissedId(1));
+        } else {
+          await user.keyboard(key);
+        }
+        const target = blurred ? dismissedId(1) : key === "k" ? origin : second;
+        if (key === "k") expect(shortRow(target)).toHaveFocus();
+        await scrollDismissed(window, window.scrollY);
+        await afterFrameAndTasks();
+        expect(selectedIds()).toEqual([]);
+        expect(shortRow(target)).toHaveFocus();
+        const rect = shortRow(target).getBoundingClientRect();
+        expect(rect.top).toBeGreaterThanOrEqual(0);
+        expect(rect.bottom).toBeLessThanOrEqual(DISMISSED_BOX_PX);
+      } finally {
+        view.close();
+      }
+    }
+  );
+
+  test("in list mode, j,j,Shift+j,Shift+k before the window draws keeps the intended range and endpoint", async () => {
+    const view = openDismissed(() => [dismissedThreads(80)], "narrow page");
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
+      await endWindowScroll();
+      const endpoint = rowIds().at(-1) ?? "";
+      const n = Number(endpoint.slice("reply:d".length));
+      const anchor = dismissedId(n - 2);
+      act(() => shortRow(anchor).focus({ preventScroll: true }));
+      await user.keyboard("xjj");
+      expect(shortRow(endpoint)).toHaveFocus();
+      expect(rowIds()).not.toContain(dismissedId(n + 1));
+      await user.keyboard("{Shift>}j{/Shift}");
+      expect(rowIds()).not.toContain(dismissedId(n + 1));
+      await user.keyboard("{Shift>}k{/Shift}");
+      const range = [anchor, dismissedId(n - 1), endpoint];
+      expect(shortRow(endpoint)).toHaveFocus();
+      expect(range.map((id) => (markOf(id) as HTMLInputElement).checked)).toEqual([
+        true,
+        true,
+        true,
+      ]);
+      await scrollDismissed(window, window.scrollY);
+      await afterFrameAndTasks();
+      expect(selectedIds()).toEqual([]);
+      expect(shortRow(endpoint)).toHaveFocus();
+      expect(rowIds().filter((id) => (markOf(id) as HTMLInputElement).checked)).toEqual(range);
+      const rect = shortRow(endpoint).getBoundingClientRect();
+      expect(rect.top).toBeGreaterThanOrEqual(0);
+      expect(rect.bottom).toBeLessThanOrEqual(DISMISSED_BOX_PX);
+    } finally {
+      view.close();
+    }
+  });
+
+  test("beside the list, Escape,j before the window draws re-owns the column request from the list's own stop", async () => {
+    const view = openDismissed(() => [dismissedThreads(80)]);
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(5)));
+      const origin = dismissedId(5);
+      const next = dismissedId(6);
+      await user.click(shortRow(origin));
+      await user.keyboard("l");
+      const scroller = screen.getByTestId("inbox-pane-scroller");
+      expect(scroller).toHaveFocus();
+      const box = view.box();
+      await scrollDismissed(box, 60 * DISMISSED_STRIDE_PX);
+      expect(rowIds()).not.toContain(origin);
+      expect(rowIds()).not.toContain(next);
+      expect(scroller).toHaveFocus();
+      await user.keyboard("{Escape}");
+      expect(scroller).toHaveFocus();
+      expect(rowIds()).not.toContain(origin);
+      expect(rowIds()).not.toContain(next);
+      await user.keyboard("j");
+      expect(box).toHaveFocus();
+      expect(rowIds()).not.toContain(origin);
+      expect(rowIds()).not.toContain(next);
+      expect(address()).toContain(encodeURIComponent(next));
+      await scrollDismissed(box, box.scrollTop);
+      await afterFrameAndTasks();
+      expect(selectedIds()).toEqual([next]);
+      expect(shortRow(next)).toHaveFocus();
+      const rect = shortRow(next).getBoundingClientRect();
+      expect(rect.top).toBeGreaterThanOrEqual(0);
+      expect(rect.bottom).toBeLessThanOrEqual(DISMISSED_BOX_PX);
+    } finally {
+      view.close();
+    }
+  });
+
+  test.each(["page", "narrow page"] as const)(
+    "%s: Shift+j before the window draws extends the range at selection or list-focus landing",
+    async (where) => {
+      const view = openDismissed(() => [dismissedThreads(80)], where);
+      const user = userEvent.setup();
+      try {
+        await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
+        await endWindowScroll();
+        const origin = rowIds().at(-1) ?? "";
+        const n = Number(origin.slice("reply:d".length));
+        const next = dismissedId(n + 1);
+        await user.click(markOf(dismissedId(1)));
+        if (where === "page") await user.click(shortRow(origin));
+        else act(() => shortRow(origin).focus({ preventScroll: true }));
+        expect(rowIds()).not.toContain(next);
+        await user.keyboard("{Shift>}j{/Shift}");
+        expect(rowIds()).not.toContain(next);
+        expect(screen.getByText(`${where === "page" ? n + 1 : 1} selected`)).toBeInTheDocument();
+        if (where === "page") expect(address()).toContain(encodeURIComponent(next));
+        const scroller = where === "page" ? view.box() : window;
+        await scrollDismissed(
+          scroller,
+          scroller instanceof HTMLElement ? scroller.scrollTop : scroller.scrollY
+        );
+        await afterFrameAndTasks();
+        expect(selectedIds()).toEqual(where === "page" ? [next] : []);
+        expect(shortRow(next)).toHaveFocus();
+        expect(screen.getByText(`${n + 1} selected`)).toBeInTheDocument();
+        const rect = shortRow(next).getBoundingClientRect();
+        expect(rect.top).toBeGreaterThanOrEqual(0);
+        expect(rect.bottom).toBeLessThanOrEqual(DISMISSED_BOX_PX);
+      } finally {
+        view.close();
+      }
+    }
+  );
+
   test("`j` from the row in hand at the window's end draws the next row and brings it into view", async () => {
     const view = openDismissed(() => [dismissedThreads(40)]);
     const user = userEvent.setup();
@@ -15121,6 +15343,7 @@ describe("the Dismissed window", () => {
       act(() => box.dispatchEvent(new Event("scroll")));
       await endWindowScroll();
       await waitFor(() => expect(selectedIds()).toEqual([after]));
+      expect(shortRow(after)).toHaveFocus();
       const row = shortRow(after).getBoundingClientRect();
       expect(row.top).toBeGreaterThanOrEqual(0);
       expect(row.bottom).toBeLessThanOrEqual(DISMISSED_BOX_PX);
