@@ -10,11 +10,22 @@ _TEST_SCRIPT = "bun run build:contracts && bun run test:web web/src --path-ignor
 
 _SAME_TEST_SCRIPT = same_test_script("packages/dispatch", _TEST_SCRIPT)
 
-# What every target of the package reads: its own files, the workspace packages it imports, the
-# block schema the web app imports from pmdoc (web/src/features/doc/schema.ts) with the fixture
-# table beside it, and the notices script web/vite.config.ts imports (which the scripts program,
-# web/tsconfig.scripts.json, lists). Not what a local run writes: the builds' dist and the
-# typecheck's .tsbuild.
+# The files of other packages that every target of the package reads: the workspace packages the
+# package imports, the block schema the web app imports from pmdoc (web/src/features/doc/schema.ts)
+# with the fixture table beside it, and the notices script web/vite.config.ts imports (which the
+# scripts program, web/tsconfig.scripts.json, lists).
+_LANE_LABELS = [
+    "//packages/cipher-client:srcs",
+    "//packages/contracts:srcs",
+    "//packages/envoy-client:test_support",
+    "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
+    "//packages/proof-editor:srcs",
+    "//packages/test-fixtures:srcs",
+    "//scripts:third-party-notices.ts",
+]
+
+# What every target of the package reads: its own files and _LANE_LABELS. Not what a local run
+# writes: the builds' dist and the typecheck's .tsbuild.
 _LANE_DATA = glob(
     ["**"],
     exclude = [
@@ -26,15 +37,7 @@ _LANE_DATA = glob(
         "e2e/test-results/**",
         "web/dist/**",
     ],
-) + [
-    "//packages/cipher-client:srcs",
-    "//packages/contracts:srcs",
-    "//packages/envoy-client:test_support",
-    "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
-    "//packages/proof-editor:srcs",
-    "//packages/test-fixtures:srcs",
-    "//scripts:third-party-notices.ts",
-]
+) + _LANE_LABELS
 
 # The web lanes' data, the same for both: what every target reads, every test file of web/ (the
 # files a lane does not run stay in its copy), what surface-lists.test.ts reads beside them
@@ -203,10 +206,11 @@ bun_script_test(
 )
 
 # What the web app's build (:build) reads from the sources, without the Bun toolchain and the
-# install repository the runner adds: the browser legs, the docs site's build and
-# dispatch-two-builds-same's build of this tree (//.github/ci/jobs:dispatch-two-builds-same_steps)
-# run the build in the checkout with the job's own bun and node_modules, so they name these files
-# (and //:bun_install_inputs) and not the target, whose data would fetch @bun and install @bun_deps.
+# install repository the runner adds: the browser legs (through :e2e_inputs, which holds these files
+# but the package's guides), the docs site's build and dispatch-two-builds-same's build of this tree
+# (//.github/ci/jobs:dispatch-two-builds-same_steps) run the build in the checkout with the job's
+# own bun and node_modules, so they name these files (and //:bun_install_inputs) and not the target,
+# whose data would fetch @bun and install @bun_deps.
 filegroup(
     name = "build_inputs",
     srcs = _BUILD_DATA,
@@ -216,27 +220,44 @@ filegroup(
     ],
 )
 
+# The files of this package that no browser leg reads: the package's own guides beside this file
+# (AGENTS.md, README.md). No spec, harness module, suite script or step of the browser workflow
+# (dispatch-browser.yaml) opens one, and the web build's Tailwind scans the build's root alone
+# (web/, web/vite.config.ts), so a change to one of them alone starts no leg.
+_E2E_UNREAD = ["*.md"]
+
+# What the browser legs read of this package, every file but _E2E_UNREAD's (the web app's build
+# inputs, :build_inputs, and every test file among them), and the files of other packages that
+# every target reads. :all_files and :build_inputs hold the guides too, so the legs' data
+# (:e2e_data) name this and neither of them.
+filegroup(
+    name = "e2e_inputs",
+    srcs = glob(
+        ["**"],
+        exclude = _E2E_UNREAD,
+    ) + _LANE_LABELS,
+)
+
 # The browser suite's legs (dispatch-browser.yaml), as targets: one a leg of each of
 # the workflow's matrices and one a job of a single leg, each running that leg's step from this
 # directory of the checkout, outside the sandbox, in its job's container or on its runner with the
 # Postgres image, the file store and the browsers the job's earlier steps set up. Their data are
-# what the legs read: this package (the specs, e2e/playwright.config.ts, the harness and the web
-# sources), the web app's build inputs (:build_inputs), the Go sources of the server's binaries
-# (//packages/envoy:dispatch_e2e_binaries, a go_srcs target, which compiles nothing), the
-# install, and the files of other packages the suite opens; a leg's suite script beside it. Both
-# lanes' shard legs (full and pull-request, whose legs run the reference rows too) name this one
-# list, so a change reaches both lanes' legs together and no lane's legs read a file the other's
-# do not. The unit passes what the steps take from the job (--test_env):
-# DISPATCH_E2E_PG_CONNECTIONS, which the binaries job's `connections` output sets and the legs
-# take as an argument; GITHUB_WORKSPACE and RUNNER_TEMP,
-# which the suite scripts read the placed binaries and write their reports under; the file store's
-# address; DISPATCH_E2E_PG_IMAGE and DISPATCH_E2E_PG_STALL_DIR for the docker-backed legs.
+# what the legs read: this package's files but _E2E_UNREAD (the specs, e2e/playwright.config.ts,
+# the harness and the web sources; :e2e_inputs, which holds the web app's build inputs too), the
+# Go sources of the server's binaries (//packages/envoy:dispatch_e2e_binaries, a go_srcs target,
+# which compiles nothing), the install, and the files of other packages the suite opens; a leg's
+# suite script beside it. Both lanes' shard legs (full and pull-request, whose legs run the
+# reference rows too) name this one list, so a change reaches both lanes' legs together and no
+# lane's legs read a file the other's do not. The unit passes what the steps take from the job
+# (--test_env): DISPATCH_E2E_PG_CONNECTIONS, which the binaries job's `connections` output sets
+# and the legs take as an argument; GITHUB_WORKSPACE and RUNNER_TEMP, which the suite scripts read
+# the placed binaries and write their reports under; the file store's address;
+# DISPATCH_E2E_PG_IMAGE and DISPATCH_E2E_PG_STALL_DIR for the docker-backed legs.
 filegroup(
     name = "e2e_data",
     testonly = True,
     srcs = [
-        ":all_files",
-        ":build_inputs",
+        ":e2e_inputs",
         "//:bun_install_inputs",
         "//:go_work",
         "//packages/contracts:api_documents",
