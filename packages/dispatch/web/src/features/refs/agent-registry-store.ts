@@ -227,7 +227,10 @@ class RegistryPage extends Subscribed {
     this.#stale = false;
     const chunks: (readonly string[])[] = [];
     for (let at = 0; at < this.#values.length; at += KNOWN_SESSIONS_MAX) {
-      const next = this.#values.slice(at, at + KNOWN_SESSIONS_MAX);
+      // Sorted after the cut, which leaves each name in its chunk, so one set of names is one
+      // query key and one address in whatever order the page named them: a browser revalidates
+      // only the address it cached.
+      const next = this.#values.slice(at, at + KNOWN_SESSIONS_MAX).sort();
       const previous = this.#chunks[chunks.length];
       chunks.push(previous !== undefined && sameValues(previous, next) ? previous : next);
     }
@@ -553,7 +556,8 @@ export async function readAgentStates(
     // A route's hold can leave new names outside the last cut, but a press must read them too.
     const outside = values.filter((value) => !chunked.has(value));
     for (let at = 0; at < outside.length; at += KNOWN_SESSIONS_MAX) {
-      chunks.push(outside.slice(at, at + KNOWN_SESSIONS_MAX));
+      // Sorted as the page sorts its own chunks, so these names too are one key and one address.
+      chunks.push(outside.slice(at, at + KNOWN_SESSIONS_MAX).sort());
     }
     const answers = await Promise.all(
       chunks.map((chunk) => client.fetchQuery({ ...agentStatesQuery(chunk), staleTime: 0 }))

@@ -67,8 +67,9 @@ export { readAgentStates } from "./agent-registry-store";
  * party typed a letter at a time leaves nothing of its prefixes in the set. The set is asked in
  * chunks of at most `KNOWN_SESSIONS_MAX` values, the first chunk filled first, so a new name
  * changes only the last chunk's request, and a list that mounts and unmounts rows as it scrolls
- * changes none. Its answer holds a live session's state with no `last_seen`, so a heartbeat
- * changes no answer.
+ * changes none. Each chunk is asked with its values sorted, so one set of names is one request
+ * whatever order the page named them in. Its answer holds a live session's state with no
+ * `last_seen`, so a heartbeat changes no answer.
  *
  * The full list (`GET /api/v1/agents`, `useAgentRows`) is read only by a reader of every session -
  * the Agents page, the machines' pages, the pickers and the compose dialogs - and only while it is

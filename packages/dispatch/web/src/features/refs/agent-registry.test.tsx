@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { onlineManager } from "@tanstack/react-query";
+import { expect, spyOn, test } from "bun:test";
+import { onlineManager, QueryClient } from "@tanstack/react-query";
 import { act, screen } from "@testing-library/react";
 import { type ReactNode, StrictMode, useMemo } from "react";
 import { Route, Routes, useLocation } from "react-router-dom";
@@ -7,7 +7,7 @@ import { tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { NOW, page, session } from "../../__tests__/registry-page";
 import { seedChunk, statesOf } from "../../__tests__/registry-states";
-import { ApiError, NetworkError } from "../../api/client";
+import { ApiError, api, createApiClient, NetworkError } from "../../api/client";
 import type { Agent, AgentStateRow } from "../../api/types";
 import { CachedAuthor } from "../conversation/CachedAuthor";
 import { actorLabelText, useAgentText, useCachedAgentText } from "./AgentName";
@@ -16,10 +16,12 @@ import {
   CachedNaming,
   DraftNaming,
   namesValues,
+  type RegistryNames,
   readAgentStates,
   useAgentRegistry,
   useAgentRows,
 } from "./agent-registry";
+import { registryOf } from "./agent-registry-store";
 import { mentionOptions } from "./party-options";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { roleHolders } from "./role-holders";
@@ -82,7 +84,7 @@ test("a states reader mounts: its chunk is read once, then polled each 15 s", as
   }
 });
 
-test("a second reader names another id: the chunk's request names both, the first id first, and the old request is polled no more", async () => {
+test("a second reader names another id: the chunk's request names both, sorted, and the old request is polled no more", async () => {
   const listed = [session("s-1"), session("s-2")];
   const view = page(() => listed);
   try {
@@ -264,6 +266,52 @@ test("101 ids are read in two chunks, the first of 100 and the second of one, an
   } finally {
     view.end();
   }
+});
+
+/** The states reads a press of `names` sends on a client of its own: each chunk's query key, and
+ *  the address the api client sends for it (`createApiClient` over a stubbed fetch). `held`: a
+ *  route's hold keeps the page from cutting, so the press chunks its names outside the last cut. */
+async function pressedChunks(names: RegistryNames, held: boolean) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const addresses: string[] = [];
+  const sender = createApiClient(async (input) => {
+    addresses.push(input.toString());
+    return Response.json({ items: [], limit: 100, offset: 0, total: 0 });
+  });
+  const states = spyOn(api, "listAgentStates").mockImplementation((sessions, roles) =>
+    sender.listAgentStates(sessions, roles)
+  );
+  const release = held ? registryOf(client).page.awaitHold() : undefined;
+  try {
+    await readAgentStates(client, names);
+    const keys = client
+      .getQueryCache()
+      .findAll({ queryKey: ["agent-states"] })
+      .map((query) => query.queryKey);
+    return { addresses, keys };
+  } finally {
+    release?.();
+    states.mockRestore();
+    client.clear();
+  }
+}
+
+test("one set of names, named in two orders, reads each chunk under one query key at one address, whether the page cut it or a press chunked it outside a held cut", async () => {
+  const ids = Array.from({ length: 101 }, (_, index) => `s-${String(index).padStart(3, "0")}`);
+  // Either way the first 100 sessions fill the first chunk, and s-100 and both roles the second.
+  const oneWay = { roles: ["reviewer", "implementer"], sessions: ids };
+  const otherWay = {
+    roles: ["implementer", "reviewer"],
+    sessions: [...ids.slice(0, 100).reverse(), ...ids.slice(100)],
+  };
+  const cut = await pressedChunks(oneWay, false);
+  expect(cut.keys).toHaveLength(2);
+  expect(cut.addresses).toHaveLength(2);
+  expect(await pressedChunks(otherWay, false)).toEqual(cut);
+  const outside = await pressedChunks(oneWay, true);
+  expect(outside.keys).toHaveLength(2);
+  expect(outside.addresses).toHaveLength(2);
+  expect(await pressedChunks(otherWay, true)).toEqual(outside);
 });
 
 test("a full-list reader mounts: the full list is polled, no chunk is, and every state reads from it; it unmounts: the chunks are polled again and the full list is not", async () => {
