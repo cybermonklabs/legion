@@ -272,8 +272,8 @@ func TestKeyReadsTheSetOnceForConcurrentCallers(t *testing.T) {
 
 // A key set that fails at once, read while no set has ever been read, is read once per
 // FailureSpacing however many tokens arrive: every other caller in that time is answered the
-// failure with no read. Once the spacing has passed, the next caller reads again, and a set that
-// answers is kept.
+// failure with no read, even once the key set answers again. Once the spacing has passed, the next
+// caller reads again, and a set that answers is kept.
 func TestAKeySetThatFailsAtOnceIsReadOncePerSpacing(t *testing.T) {
 	issuer := oidctest.New(t)
 	keys, _ := keysFor(t, issuer, "exchange-key")
@@ -291,6 +291,9 @@ func TestAKeySetThatFailsAtOnceIsReadOncePerSpacing(t *testing.T) {
 	}
 
 	issuer.FailKeys(0)
+	if _, err := keys.Key(context.Background(), "exchange-key", testAlgorithm); !errors.Is(err, ErrKeySet) || !strings.Contains(err.Error(), "500") {
+		t.Fatalf("Key within FailureSpacing, the key set answering again = %v, want the failed read's ErrKeySet, naming its 500", err)
+	}
 	time.Sleep(keys.FailureSpacing + 100*time.Millisecond)
 	if _, err := keys.Key(context.Background(), "exchange-key", testAlgorithm); err != nil {
 		t.Fatalf("Key once the spacing has passed and the key set answers: %v", err)

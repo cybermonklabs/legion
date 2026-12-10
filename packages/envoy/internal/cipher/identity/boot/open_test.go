@@ -99,12 +99,13 @@ func TestOpenAnswersTheGoogleExchangeAudienceOnlyWhereAMachineIsListed(t *testin
 // account, project or instance name appears in a test.
 const exampleVMAccount = "example-fleet@example-project.iam.gserviceaccount.com"
 
-// vmEnv is the broker's environment with the cluster's issuer and, when audience is set, one VM
-// service: example-fleet, run by exampleVMAccount in example-project as example-vm-*, with
-// Google's own issuer, which the google provider reads for BROKER_GOOGLE_OIDC_ISSUER unset.
-func vmEnv(audience string) map[string]string {
+// vmEnv is the broker's environment with cluster as its one cluster issuer, a bare URL, and, when
+// audience is set, one VM service: example-fleet, run by exampleVMAccount in example-project as
+// example-vm-*, with Google's own issuer, which the google provider reads for
+// BROKER_GOOGLE_OIDC_ISSUER unset.
+func vmEnv(cluster, audience string) map[string]string {
 	env := map[string]string{
-		"BROKER_K8S_OIDC_ISSUER": "https://cluster.example", "BROKER_K8S_OIDC_AUDIENCE": "example-broker-pod",
+		"BROKER_K8S_OIDC_ISSUER": cluster, "BROKER_K8S_OIDC_AUDIENCE": "example-broker-pod",
 		"BROKER_EXCHANGE_K8S_AUDIENCE": "example-broker-exchange",
 	}
 	if audience != "" {
@@ -116,7 +117,22 @@ func vmEnv(audience string) map[string]string {
 	return env
 }
 
-// discovery supplies a key source without reading an issuer.
+// localCluster is a cluster issuer this process serves, for a row whose boot reads the clusters'
+// issuers over HTTP: a placeholder host would leave that read waiting on a name no resolver holds.
+func localCluster(t *testing.T) (*oidctest.Issuer, *oidctest.Key) {
+	t.Helper()
+	cluster := oidctest.New(t)
+	return cluster, cluster.PublishKey(t, "cluster-key")
+}
+
+// localClusterURL is the URL of a localCluster, for a row that mints none of its tokens.
+func localClusterURL(t *testing.T) string {
+	t.Helper()
+	cluster, _ := localCluster(t)
+	return cluster.URL()
+}
+
+// discovery is a KeysFunc that answers a key source of its own for each issuer, reading nothing.
 type discovery struct{}
 
 func (*discovery) keysFor(context.Context, string) (*oidc.Keys, error) {
@@ -131,13 +147,28 @@ func captureLog(t *testing.T) *bytes.Buffer {
 	return &logged
 }
 
-// With no Google audience the broker logs nothing about Google.
+// TestWithNoGoogleAudienceTheBrokerDiscoversOneIssuer: with one bare cluster issuer URL and no
+// Google audience, the broker reads that one issuer at boot and logs one line naming its URL and
+// that it was read; builds the pod verifier over it, which verifies that issuer's tokens and names
+// the issuer's empty name; and logs nothing about Google.
 func TestWithNoGoogleAudienceTheBrokerDiscoversOneIssuer(t *testing.T) {
 	logged := captureLog(t)
+	cluster, clusterKey := localCluster(t)
 	d := &discovery{}
-	_, err := boot.Open(context.Background(), settingsOf(t, vmEnv("")), d.keysFor)
+	b, err := boot.Open(t.Context(), settingsOf(t, vmEnv(cluster.URL(), "")), d.keysFor)
 	if err != nil {
 		t.Fatal(err)
+	}
+	wantLine := `msg="broker: kubernetes issuer" url=` + cluster.URL() + ` read=true`
+	if lines := strings.Count(logged.String(), `msg="broker: kubernetes issuer"`); lines != 1 || !strings.Contains(logged.String(), wantLine) {
+		t.Fatalf("log = %q, want one line holding %q: the one issuer, read at boot", logged, wantLine)
+	}
+	if b.Pods == nil {
+		t.Fatal("Pods = nil; want a pod verifier for the cluster's issuer")
+	}
+	token := cluster.Mint(t, clusterKey, cluster.Claims("system:serviceaccount:example:example-sa", "example-broker-pod"))
+	if claims, err := b.Pods.VerifyAccount(context.Background(), token); err != nil || claims.Subject != "system:serviceaccount:example:example-sa" || claims.Issuer != "" {
+		t.Fatalf("the pod verifier on a token of the cluster's issuer = %+v, %v; want it verified, naming the issuer's empty name", claims, err)
 	}
 	if strings.Contains(strings.ToLower(logged.String()), "google") {
 		t.Fatalf("log with no Google audience names Google:\n%s", logged)
@@ -149,7 +180,7 @@ func TestWithNoGoogleAudienceTheBrokerDiscoversOneIssuer(t *testing.T) {
 func TestAGoogleAudienceDiscoversGooglesIssuer(t *testing.T) {
 	logged := captureLog(t)
 	d := &discovery{}
-	_, err := boot.Open(context.Background(), settingsOf(t, vmEnv("example-vm-audience")), d.keysFor)
+	_, err := boot.Open(t.Context(), settingsOf(t, vmEnv(localClusterURL(t), "example-vm-audience")), d.keysFor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,8 +196,8 @@ func TestAStandInIssuerIsDiscoveredInGooglesPlace(t *testing.T) {
 	logged := captureLog(t)
 	d := &discovery{}
 	const standIn = "http://127.0.0.1:18080"
-	env := withEnv(vmEnv("example-vm-audience"), map[string]string{"BROKER_GOOGLE_OIDC_ISSUER": standIn})
-	_, err := boot.Open(context.Background(), settingsOf(t, env), d.keysFor)
+	env := withEnv(vmEnv(localClusterURL(t), "example-vm-audience"), map[string]string{"BROKER_GOOGLE_OIDC_ISSUER": standIn})
+	_, err := boot.Open(t.Context(), settingsOf(t, env), d.keysFor)
 	if err != nil {
 		t.Fatal(err)
 	}

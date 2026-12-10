@@ -295,6 +295,7 @@ GROUPS = [
         "TestAnInProcessResendThatWaitsOutAReconnectNamesIt",
         "TestAnOrphanedDeferralSlotIsReclaimedAtItsExpiry",
         "TestAnOutboxCopyWhoseHourEndsIsToldToDispatch",
+        "TestAnUnansweredRegistrationLossKeepsTheUnansweredRepairOutcome",
         "TestAnUnknownRepositoryAnswerWithholdsOnlyGitHubFrames",
         "TestAnUnreadableInterestRecordIsAnsweredAsUnreadable",
         "TestAnUnsignedWebhookBodyIsRefusedBeforeItIsParsed",
