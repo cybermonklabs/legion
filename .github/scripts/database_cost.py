@@ -470,7 +470,10 @@ document names that the artifacts lack fails as a row the artifacts do not give.
 
 The method. The document writes, from each attempt's run.json, jobs pages, workflow plan, events
 and logs, never from fixed text: the run's event, head and attempt; each read job's workload,
-the WORKLOAD variables its workflow, job or a step that ran sets, valued for the run's event;
+the WORKLOAD variables its workflow, job or a step that ran sets, valued for the run's event as
+GitHub evaluates their expressions, an operand after the one that decides a `||` or `&&` unread
+(lane_value), and `not read` where a value that decides them, such as the job's inputs, is in no
+record of the run;
 each cache restore (restore_rows: an actions/cache restore, a setup-go whose cache input is not
 false, or a local action whose steps the reader cannot read, an unknown) of each job it measures,
 required, and of each other job whose log the run holds, read from its step's group of the log as
@@ -502,8 +505,8 @@ result exits 1, naming the attempts; none exits 0. No execution of the package i
 Exit 2 is a usage error (a --users-head that is no commit among them), an unreadable input (a
 users.txt line with no rule, runs of a cut, or of kept, that do not name one main tip among them,
 or whose measured job is no measurement or lacks evidence, or whose execution ran no binary), or
-a gh call that failed outright, with the reason on stderr. Standard library
-only, gh, and git for a pinned run's source.
+a gh call that failed outright, with the reason on stderr. The standard library, PyYAML (which
+ci_router_outputs.py, the expression reader, imports), gh, and git for a pinned run's source.
 """
 
 import argparse
@@ -527,6 +530,7 @@ from urllib.parse import urlsplit
 # No __pycache__ beside the scripts this one loads: it writes nothing but collect's files.
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ci_router_outputs  # noqa: E402
 import go_cpu_record  # noqa: E402
 import database_cost_bazel  # noqa: E402
 
@@ -663,10 +667,9 @@ NO_RESTORE = "no restore step"
 NO_JOB_LOG = "not read: the run holds no log of the job"
 
 # The variables of a job's environment that set how much of a test's workload it runs, each with what
-# it counts; an empty value leaves the count the Go source holds. LANE is the one expression the
-# workflows give them, `${{ github.event_name == '<event>' && '<value>' || '<other>' }}`.
+# it counts; an empty value leaves the count the Go source holds. A value's ${{ }} expressions are
+# evaluated as GitHub evaluates them (Lane) over what the run's own records give.
 WORKLOAD = (("LEGION_KEPT_PROPERTY_RUNS", "kept-property seeds"), ("LEGION_RUN_FUZZ_ITERS", "fuzz iterations"))
-LANE = re.compile(r"\$\{\{\s*github\.event_name\s*==\s*'([^']*)'\s*&&\s*'([^']*)'\s*\|\|\s*'([^']*)'\s*\}\}")
 UNSET_WORKLOAD = "unset: the Go source's own count"
 
 COLUMNS = (
@@ -1712,19 +1715,82 @@ def restore_gap(row: dict) -> str:
     return f"{what}: {row['outcome']}"
 
 
+class Lane(ci_router_outputs.Evaluator):
+    """The router's evaluator over a run's recorded context, with GitHub's short circuit: the
+    operand after a `||` whose left is truthy, or after a `&&` whose left is falsy, is parsed and
+    never read, as actions/runner's Or and And stop at the operand that decides
+    (src/Sdk/Expressions/Sdk/Operators/Or.cs and And.cs). The router's own reads every operand,
+    so a value the run's records do not give, on a side that cannot change the result, would
+    refuse it. A repository variable is not known here, where the router reads one as unset."""
+
+    def __init__(self, context):
+        super().__init__(context)
+        self.skipping = 0
+
+    def either(self):
+        left = self.both()
+        while self.peek() == "||":
+            self.take()
+            if ci_router_outputs.truthy(left):
+                self.skip(self.both)
+            else:
+                left = self.both()
+        return left
+
+    def both(self):
+        left = self.compare()
+        while self.peek() == "&&":
+            self.take()
+            if ci_router_outputs.truthy(left):
+                left = self.compare()
+            else:
+                self.skip(self.compare)
+        return left
+
+    def skip(self, operand):
+        self.skipping += 1
+        try:
+            operand()
+        finally:
+            self.skipping -= 1
+
+    def lookup(self, path):
+        if self.skipping:
+            return None
+        if path.split(".", 1)[0].lower() == "vars":
+            raise ci_router_outputs.Unresolved("no record of the run gives the repository's variables")
+        return super().lookup(path)
+
+    def call(self, function):
+        if not self.skipping:
+            return super().call(function)
+        self.take("(")
+        if self.peek() != ")":
+            self.either()
+            while self.peek() == ",":
+                self.take()
+                self.either()
+        self.take(")")
+        return None
+
+
 def lane_value(value: object, event: object) -> str:
-    """A workload variable's value for the run's event: its text, LANE's choice by the event, or
-    UNSET_WORKLOAD for an empty one; `not read: <why>` for another expression, or for LANE where the
-    run's event is not known."""
+    """A workload variable's value for the run: its text, the value its ${{ }} expressions take
+    (Lane) where the run's event (run.json) is all they read of the run that decides them, or
+    UNSET_WORKLOAD for an empty one; `not read: <why>` where a value that decides them, the job's
+    inputs among them, is not recorded, or where the router's evaluator reads no such expression."""
     text = str(value).strip()
     if "${{" not in text:
         return text or UNSET_WORKLOAD
-    found = LANE.fullmatch(text)
-    if not found:
-        return f"not read: the reader evaluates no expression of this form: {text}"
-    if not isinstance(event, str) or not event:
-        return "not read: no run.json gives the run's event"
-    chosen = found.group(2) if event == found.group(1) else found.group(3)
+    github = ({"event_name": event} if isinstance(event, str) and event
+              else ci_router_outputs.Unknown("no run.json gives the run's event"))
+    inputs = ci_router_outputs.Unknown("the value depends on the job's inputs, which no record of the run gives")
+    try:
+        chosen = ci_router_outputs.text_of(ci_router_outputs.interpolate(text, Lane({"github": github, "inputs": inputs})))
+    except ci_router_outputs.Unresolved as error:
+        return f"not read: {error}: {text}"
+    except ci_router_outputs.Refused as error:
+        return f"not read: the reader evaluates no expression of this form: {text} ({error})"
     return chosen or UNSET_WORKLOAD
 
 

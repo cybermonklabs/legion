@@ -98,9 +98,11 @@ output shapes of the CI before Bazel chose the jobs' work):
 'bazel-bep-*'` put in <dir>: each bazel-bep-<job>-<unit>-<leg>/bep.json that
 .github/actions/bazel-test wrote, its job and unit read against the units (a job id and a unit
 name both hold dashes). Its testResult events are the targets the leg ran; its canonical command
-line, which holds the build settings each --config expands to (`--@@rules_go+//go/config:race=true`),
-says the tags and race those Go targets ran under. The tests each target holds are read from the
-head's graph, as --from-graph reads them (`bazel query` of those labels).
+line, which holds the build settings each --config expands to, each as Bazel writes a setting
+there (`--@@rules_go+//go/config:race=true`, `--@@rules_go+//go/config:tags=[memory]`), says the
+tags and race those Go targets ran under (canonical_go_mode). A leg whose file holds no canonical
+command line, or a setting in no such form, fails the list. The tests each target holds are read
+from the head's graph, as --from-graph reads them (`bazel query` of those labels).
 
 --from-graph: the head's list from its graph: `bazel query --output=streamed_jsonproto
 'tests("//...")'` (each test target's srcs, data and args) and `bazel/bazel-select.sh units`, the
@@ -193,9 +195,13 @@ RUNNER_STEP = re.compile(
     r"|Run [\w.-]+/[\w./-]+@\S+|Run \./\.github/actions/\S+"
 )
 
-# rules_go's race and tags build settings, as .bazelrc writes them (`--@rules_go//...`) and as a
-# BEP file's canonical command line does (`--@@rules_go+//...=true`).
-GO_SETTING = re.compile(r"--@@?rules_go\+?//go/config:(race|tags)(?:=(.*))?")
+# rules_go's race and tags build settings, as .bazelrc and a bazel-test step write them
+# (`--@rules_go//...`, `--no@rules_go//go/config:race`) and as a BEP file's canonical command line
+# does (`--@@rules_go+//...`).
+GO_SETTING = re.compile(r"--(no)?@@?rules_go\+?//go/config:(race|tags)(?:=(.*))?")
+# The words Bazel's BooleanConverter reads a boolean flag's value as, in any ASCII letter case.
+BAZEL_TRUE = ("true", "1", "yes", "t", "y")
+BAZEL_FALSE = ("false", "0", "no", "f", "n")
 BUN_RUNNER = "//bazel/bun:runner.sh"
 PYTHON_UNITTEST = "//bazel/sh:python-unittest.sh"
 HARNESS_RUNNER = "//bazel/sh:harness.sh"
@@ -467,20 +473,70 @@ def go_test(directory, tags, race):
     return f"{directory} tags={','.join(sorted(tags)) or '-'} race={'on' if race else 'off'}"
 
 
+def tag_set(words):
+    """The tag set of a tags list: Go reads no empty tag, nor an order of tags."""
+    return tuple(sorted(word for word in words if word))
+
+
 def go_mode(options):
-    """(tags, race) of a Go test run under these options, expanded: the last tags option wins, as
-    a build setting flag given twice does."""
+    """(tags, race) of a Go test run under these options, expanded (.bazelrc's and a bazel-test
+    step's flags), read as Bazel 8's StarlarkOptionsParser reads them: tags, a string list, splits
+    its value on commas; race, a boolean, takes the BooleanConverter's words, `--<race>` alone is
+    true and `--no<race>` false. The last option of each setting wins, as a build setting flag given
+    twice does. A form Bazel refuses (tags with no value, a value of race that is no boolean) is
+    Failed: no command ran under it."""
     tags = ()
     race = False
     for option in options:
         setting = GO_SETTING.fullmatch(option)
         if not setting:
             continue
-        if setting.group(1) == "tags":
-            tags = tuple(sorted(tag for tag in (setting.group(2) or "").split(",") if tag))
+        negated, name, value = setting.groups()
+        if negated and (name == "tags" or value is not None):
+            raise Failed(f"{option}: Bazel takes a no prefix only on a boolean setting without a value")
+        if name == "tags":
+            if value is None:
+                raise Failed(f"{option}: Bazel takes no string list setting without a value")
+            tags = tag_set(value.split(","))
+        elif negated:
+            race = False
+        elif value is None:
+            race = True
+        elif value.isascii() and value.lower() in BAZEL_TRUE + BAZEL_FALSE:
+            race = value.lower() in BAZEL_TRUE
         else:
-            race = setting.group(2) in (None, "true", "True", "1", "yes")
+            raise Failed(f"{option}: {value!r} is no boolean Bazel reads")
     return tags, race
+
+
+def canonical_go_mode(options):
+    """(tags, race) of a Go test run as its BEP file's canonical command line (read_bep) gives them.
+    Bazel 8's CommandLineEvent writes each Starlark setting that differs from its default once, at
+    its final value, as `--<canonical label>=<String.valueOf(value)>`: tags as a Java list,
+    `[memory]` or `[a, b]` (no tag holds a comma, the converter split on them), race as `true`. Its
+    --config entries are not expanded, since the settings they set are listed themselves, and a
+    setting it leaves out is at its default: no tags, race off. None (the file holds no canonical
+    command line), a setting listed twice and a value in no such form are Failed."""
+    if options is None:
+        raise Failed("the BEP file holds no canonical command line")
+    found = {}
+    for option in options:
+        setting = GO_SETTING.fullmatch(option)
+        if not setting:
+            continue
+        negated, name, value = setting.groups()
+        if negated or value is None or name in found:
+            raise Failed(f"{option}: no setting as a canonical command line writes one, once")
+        if name == "race":
+            if value not in ("true", "false"):
+                raise Failed(f"{option}: {value!r} is no boolean as a canonical command line writes one")
+            found[name] = value == "true"
+            continue
+        parts = value[1:-1].split(",") if len(value) >= 2 and value[0] == "[" and value[-1] == "]" else None
+        if parts is None or any(not part.startswith(" ") for part in parts[1:]):
+            raise Failed(f"{option}: {value!r} is no list as a canonical command line writes one")
+        found[name] = tag_set([parts[0]] + [part[1:] for part in parts[1:]])
+    return found.get("tags", ()), found.get("race", False)
 
 
 # --------------------------------------------------------------------------------- --from-run
@@ -1318,8 +1374,9 @@ def bep_legs(directory, units):
 
 def read_bep(path):
     """(the options of the command as Bazel ran it, the canonical command line, which holds the
-    build settings a --config expands to; the labels of its testResult events)."""
-    options = []
+    build settings a --config expands to, or None where the file holds no canonical command line;
+    the labels of its testResult events)."""
+    options = None
     labels = set()
     with open(path, encoding="utf-8") as handle:
         for line in handle:
@@ -1345,7 +1402,10 @@ def from_bep(directory, checkout, units_file):
     rules = query_rules("set(" + " ".join(labels) + ")") if labels else {}
     listing = Listing()
     for (job, unit, leg), options, ran in legs:
-        mode = go_mode(options)
+        try:
+            mode = canonical_go_mode(options)
+        except Failed as error:
+            raise Failed(f"bazel-bep-{job}-{unit}-{leg}: {error}") from error
         for label in sorted(ran):
             if label not in rules:
                 listing.problems.append(f"bazel-bep-{job}-{unit}-{leg}: the head's graph has no {label}")

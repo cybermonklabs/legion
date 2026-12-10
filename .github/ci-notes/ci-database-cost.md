@@ -214,6 +214,7 @@ What the run was to execute comes from records that no terminal test event decid
 `collect` downloads `bazel-reached` and each leg artifact that the source's units and the run's concrete jobs name.
 A job whose calls the source refuses keeps that refusal in `collected.json`'s `bazel-refused`, by job id, and `collect` goes on with the other jobs; `report` reads the same refusal as that job's lack.
 The reader writes no unit, matrix or pattern model of its own: the selector's `units` verb, `bazel/bazel_patterns.py`, the Go mode and BEP readers of `bazel/coverage-list.py` and the matrix and expression readers of `ci_router_outputs.py` give them.
+For a pin whose `coverage-list.py` has no `canonical_go_mode`, which read a canonical tags list (`[memory]`) as one tag with its brackets, the reader's own `coverage-list.py` reads the Go mode of the leg's BEP and of the pin's unit flags, which the pin's `.bazelrc` still expands (`.github/scripts/database_cost_bazel.py#Source`).
 The reader matches concrete job names by evaluating the pinned workflow's name expression over the selector's canonical matrix records and unit leg bounds.
 It evaluates a job's name only where a unit run of that job has a `bazel-test` step: a job with none, such as one whose unit is a step gate, uploads no leg artifact and gives no call.
 A dynamic share name that cannot be matched is a named gap, never an empty call list.
@@ -233,6 +234,11 @@ Each planned Go target needs a `targetConfigured` event and, for a test unit, re
 - a result with `cachedLocally`, a remote-cached execution or a summary with `totalNumCached` above 0 is cache-served, and a cached result is no fresh database measurement; the wrapper does not run on a cache hit and the action converts no reused log, so the reader names no missing CPU row, live timeline or post-converted file for it;
 
 - a duplicate or conflicting BEP record, a result with no completion event, and an incomplete shard or attempt sequence are each a named gap.
+
+Bazel 8.9.0's canonical command line writes each Starlark setting that differs from its default once, at its final value, as `--<canonical label>=<String.valueOf(value)>`: a tags list as Java writes a list (`--@@rules_go+//go/config:tags=[memory]`, `[a, b]` for two), and race as `true`.
+`bazel/coverage-list.py#canonical_go_mode` reads that form, and `bazel/coverage-list.py#go_mode` reads the unit's flags, expanded through `.bazelrc`, as Bazel's parser reads them: a tags value split on commas, Bazel's boolean words for race, `--no` before race, and the last option of a setting winning.
+Both drop empty tags and compare tags without regard to their order, so `[memory]` and `--@rules_go//go/config:tags=memory` are one mode, and a different tag or race setting is still a gap.
+A BEP file with no canonical command line, a setting listed twice there, or a value in no form Bazel writes or reads is a named gap, never the default mode.
 
 The wrapper writes each Go test executable's row `cpu/<row id>.json` and its live events `live/<row id>.jsonl`, which test2json timed while the binary ran.
 The reader joins them by the row id, then to one BEP result by unit, leg, target, `test_xml`, run, shard, attempt and the result's execution interval.

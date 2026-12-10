@@ -1,7 +1,9 @@
 """Read the selector's saved workload and BEP provenance, separately from live Go timelines.
 
 No Bazel command runs here. The selector's units verb, coverage-list's BEP/configuration
-readers and go_legs' native assignments are the producers' own interpretation of the source.
+readers and go_legs' native assignments are the producers' own interpretation of the source;
+for a pin whose coverage-list predates canonical_go_mode, the reader's own coverage-list reads
+the Go mode of its BEP and unit flags (Source.modes).
 """
 
 import importlib.util
@@ -16,6 +18,9 @@ import tarfile
 import tempfile
 from urllib.parse import unquote, urlsplit
 from collections import Counter
+
+# The checkout this reader runs from (Source.modes).
+READER = Path(__file__).resolve().parents[2]
 
 
 def load_module(path, name):
@@ -74,6 +79,15 @@ class Source:
             except self.patterns.UnitsFailed as error:
                 raise ValueError(str(error)) from error
             self.checkout = self.coverage.Checkout(root)
+            # The Go mode and BEP readers. A pin's coverage-list from before canonical_go_mode read a
+            # canonical command line's tags list (`[memory]`) as one tag named with its brackets, so
+            # for such a pin the reader's own decodes the BEP and the pin's expanded unit flags; the
+            # pin's .bazelrc and unit flags still say what each leg was to run.
+            self.modes = self.coverage
+            if not hasattr(self.coverage, 'canonical_go_mode'):
+                patterns = load_module(READER / 'bazel/bazel_patterns.py', 'database_cost_reader_patterns')
+                sys.modules['bazel_patterns'] = patterns
+                self.modes = load_module(READER / 'bazel/coverage-list.py', 'database_cost_reader_modes')
         finally:
             sys.path[:] = previous_path
             if previous_patterns is None:
@@ -283,7 +297,7 @@ class Leg:
             self.gap('missing BEP upload evidence (bep.json)')
             return
         try:
-            self.options, _ = self.source.coverage.read_bep(bep)
+            self.options, _ = self.source.modes.read_bep(bep)
             seen = {}
             configured_labels = set()
             for event in records(bep):
@@ -344,8 +358,12 @@ class Leg:
 
     def validate_options(self):
         expected = self.source.checkout.expand(self.call['flags'])
-        if self.source.coverage.go_mode(expected) != self.source.coverage.go_mode(self.options):
-            self.gap('BEP configuration identity (Go tags/race) differs from the source unit')
+        modes = self.source.modes
+        try:
+            if modes.go_mode(expected) != modes.canonical_go_mode(self.options):
+                self.gap('BEP configuration identity (Go tags/race) differs from the source unit')
+        except modes.Failed as error:
+            self.gap(f'BEP configuration identity (Go tags/race): {error}')
         if self.call['command'] != 'test':
             return
         # --config=ci reuses test results: each result's own cache provenance (validate_results),
@@ -356,7 +374,7 @@ class Leg:
             key = flag.partition('=')[0]
             # These change the actual test workload, not merely the build's tag/race mode.
             if key in ('--test_filter', '--runs_per_test', '--test_sharding_strategy', '--flaky_test_attempts'):
-                observed = [word for word in self.options if word.partition('=')[0] == key]
+                observed = [word for word in self.options or [] if word.partition('=')[0] == key]
                 if not observed or observed[-1] != flag:
                     self.gap(f'BEP workload configuration differs from the source: {flag}')
 
