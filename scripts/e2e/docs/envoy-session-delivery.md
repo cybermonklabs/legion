@@ -170,7 +170,7 @@ after a Dispatch process dies holding an outbox claim, the claimed event waits o
 The run exits 0 only when every count is the expected one and the order holds.
 For each wrong count, `wrong-counts.txt` lists every transcript line that carries the marker.
 
-`--build-from <rev>` builds the listener, pi-envoy (packed by that revision's own `lib/pack-plugin.sh`), claude-envoy and the `legion` bridge from `<rev>`, extracted with `git archive <rev> | tar -x` into the run's directory, its `bun install`, pack and claude-envoy build run with the `bun` on `PATH` (`c3d09eec` and `926040d9` pin Bun 1.3.14 and both install and pack under 1.4.4).
+`--build-from <rev>` builds the listener, pi-envoy (packed by that revision's own `lib/pack-plugin.sh`), claude-envoy and the `legion` bridge from `<rev>`, extracted with `git archive <rev> | tar -x` into the run's directory, its `bun install --frozen-lockfile --ignore-scripts`, pack and claude-envoy build run with the `bun` on `PATH` (`c3d09eec` and `926040d9` pin Bun 1.3.14 and both install and pack under 1.4.4).
 claude-envoy is that tree's `scripts/build.ts --out` build when its `build.ts` takes `--out`;
 a revision whose `build.ts` does not (`c3d09eec` and `926040d9` among them) is from before pull requests stopped committing `dist/`, and its committed `dist/` and `legion/` are used.
 natsd stays this checkout's, and Dispatch does too unless `--dispatch-from-build` is given.
