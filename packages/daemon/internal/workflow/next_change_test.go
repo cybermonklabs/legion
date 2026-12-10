@@ -1746,7 +1746,7 @@ func TestAProductionRecoveryRequiresItsMergeAndANewerAssessment(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
 	issue := record.Issue{Key: waitRoot, Generation: changeGeneration, NextChange: changeGeneration,
-		NextChangeFollows: waitRootNumber, Merge: record.Merge{Repo: waitRepo, Number: waitRootNumber, SHA: waitRootMerge}}
+		NextChangeFollows: waitRootNumber, NextChangeFollowsRepo: waitRepo, Merge: record.Merge{Repo: waitRepo, Number: waitRootNumber, SHA: waitRootMerge}}
 	defect := record.Defect{ID: 1, Kind: record.DefectKindProduction, Generation: waitGeneration,
 		CarriedBy: changeGeneration, Head: waitRootMerge, ReportedAt: now}
 	if err := putStoredWait(&issue, record.StoredWait{NextChange: &record.WaitChange{
@@ -1882,7 +1882,7 @@ func TestAProductionReassessmentRequiresItsCarriedFailureAtEveryFence(t *testing
 	t.Parallel()
 	now := time.Date(2026, 12, 8, 1, 0, 0, 0, time.UTC)
 	issue := record.Issue{Key: waitRoot, Phase: phase.Planning, Generation: changeGeneration,
-		NextChange: changeGeneration, NextChangeFollows: waitRootNumber,
+		NextChange: changeGeneration, NextChangeFollows: waitRootNumber, NextChangeFollowsRepo: waitRepo,
 		Merge: record.Merge{Repo: waitRepo, Number: waitRootNumber, SHA: waitRootMerge}}
 	check := record.ProductionCheck{Issue: waitRoot, Generation: changeGeneration, Repo: waitRepo,
 		Number: waitRootNumber, MergeSHA: waitRootMerge, OpenedAt: now, Looks: 1, LookOpen: true,
@@ -1893,7 +1893,10 @@ func TestAProductionReassessmentRequiresItsCarriedFailureAtEveryFence(t *testing
 		name       string
 		generation uint64
 		reasons    []record.WaitReason
-		want       bool
+		// followsRepo, where set, is the repository of the merge the change follows in place of
+		// the issue's own.
+		followsRepo string
+		want        bool
 	}{
 		{name: "current carried failure", generation: changeGeneration, reasons: []record.WaitReason{failure}, want: true},
 		{name: "a check row alone", generation: changeGeneration},
@@ -1904,10 +1907,17 @@ func TestAProductionReassessmentRequiresItsCarriedFailureAtEveryFence(t *testing
 		{name: "a failure of another merge", generation: changeGeneration, reasons: []record.WaitReason{
 			{ID: 1, Kind: record.DefectKindProduction, Head: waitLaterMerge},
 		}},
+		// A pull request is named by its repository and its number: a followed merge of a linked
+		// repository whose number the retained merge shares is not the merge this check assesses.
+		{name: "a followed merge of another repository with the same number", generation: changeGeneration,
+			reasons: []record.WaitReason{failure}, followsRepo: "acme/linked"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			current := issue
+			if tc.followsRepo != "" {
+				current.NextChangeFollowsRepo = tc.followsRepo
+			}
 			if err := putStoredWait(&current, record.StoredWait{NextChange: &record.WaitChange{
 				Generation: tc.generation, Reasons: tc.reasons,
 			}}); err != nil {
@@ -2016,7 +2026,7 @@ func TestAProductionReassessmentUsesACountedContainingMerge(t *testing.T) {
 			}
 			assertTarget := func(start record.SuperviseRequest) {
 				t.Helper()
-				if !strings.Contains(start.Task, fmt.Sprintf("Repository %s, pull request #%d, merge commit %s. Look 1", recorded.Repo, recorded.Number, recorded.SHA)) ||
+				if !strings.Contains(start.Task, fmt.Sprintf("Repository %s, pull request %s, merge commit %s. Look 1", recorded.Repo, prName(recorded.Repo, recorded.Number), recorded.SHA)) ||
 					!strings.Contains(start.Task, "Check c-after, when after_merge: record its result at a commit of the merge's branch that holds merge commit "+target+".") ||
 					!strings.Contains(start.Task, "Check c-default, when default_branch: record its result at a commit of the merge's branch that holds merge commit "+recorded.SHA+".") ||
 					strings.Contains(start.Task, "Production target: merge commit "+waitLaterMerge) != tc.counted {

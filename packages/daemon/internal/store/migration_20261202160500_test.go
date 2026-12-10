@@ -23,28 +23,12 @@ const branchRefusalsRelease = "the release that ends a branch row GitHub refuses
 // it: one transaction, here on a connection of its own. The store holds, for two projects, a
 // refusal of each issue's branch row and a branch-refused notice in each of the outbox's two notice
 // kinds, and beside them rows the release before reads: a notice and a controller notice of other
-// kinds, and a branch row. The migrations above this one are listed below.
-// The following is a version-order schema inventory, not a way-back execution sequence:
-// 20261203030000_merged_into_issue_base, the outbox kinds' 20261203030347,
-// 20261203085337_phase_step_key, 20261203110224_claim_session_agent,
-// 20261203131223_step_suspension_and_delivery_agent, 20261203182604_pod_resume_claim,
-// 20261203182606_release_suspends_claims, 20261204000100_task_held, 20261204000200_step_wait,
-// 20261204000201_waited_starts, 20261204000300_delivery_branch, 20261204000400_tree_run,
-// 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt,
-// 20261205154717_claim_starting_since, 20261205174728_release_cyber_policy_holds,
-// 20261205212853_claim_launch_failure_times, 20261205224500_pod_releases_issue_suspending,
-// 20261206053940_sign_off_wake, 20261207001429_production_check_of_each_merge,
-// 20261207052802_status_write_ids, 20261207090000_request_asker,
-// 20261208114023_production_check_result_floor and 20261208143936_step_commits.
-// The index of pod releases has no way back and stays. The store is migrated through the outbox
-// kinds and no migration above them, so none of phase_step_key, claim_session_agent,
-// step_suspension_and_delivery_agent, pod_resume_claim, release_suspends_claims, task_held,
-// step_wait, waited_starts, delivery_branch, tree_run, stacked_merge_snapshots, cap_prompt,
-// claim_starting_since, release_cyber_policy_holds, claim_launch_failure_times,
-// sign_off_wake, production_check_of_each_merge, status_write_ids, request_asker,
-// production_check_result_floor and step_commits, whose own ways back would run before theirs,
-// in the guide's order. The ways back of the two it holds run first, the
-// outbox kinds' and then
+// kinds, and a branch row.
+// The store is migrated through the outbox kinds' 20261203030347 and no migration above them, so it
+// holds two migrations above this one, 20261203030000_merged_into_issue_base and the outbox kinds'.
+// No later migration's way back runs here; in a real rollback each one the store recorded runs
+// before theirs, in the guide's order, and one with no way back, such as the index of pod
+// releases, stays. The ways back of the two it holds run first, the outbox kinds' and then
 // 20261203030000's, since the ways back of a rollback run newest first. This way back then deletes
 // the two branch-refused notices, which the release before does not decode, keeps every other row
 // of the outbox and every issue, drops the table and deletes the migration's version row. The store

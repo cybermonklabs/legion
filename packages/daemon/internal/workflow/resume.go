@@ -4,13 +4,16 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -71,7 +74,10 @@ import (
 // that read holds, before any start. The read writes nothing, and the repair writes none of the
 // pull requests, claims and queued starts the read takes beside the issues, so the read answers
 // what it would answer after the repair.
-func (e *Engine) booted(ctx context.Context, tx pgx.Tx, _ intake.DaemonBooted) (intake.Result, error) {
+func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted) (intake.Result, error) {
+	if err := e.takeBootLinks(ctx, tx, fact); err != nil {
+		return intake.Result{}, err
+	}
 	if err := e.sweepMerged(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
@@ -107,6 +113,123 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, _ intake.DaemonBooted) (
 			"phase", issue.Phase, "suspendedBy", held.SuspendedBy)
 	}
 	return intake.Result{}, nil
+}
+
+// AwaitBoot holds, until the fact of this process's boot, applied under source and eventID
+// (intake.DaemonBooted), has been applied, a merge in merging (closeMerged), the close of an issue
+// in verifying (judgeCloseNoting) and the opening of its production checks (openChecksInVerifying).
+// Facts apply while the boot still reads the running issues' links from Dispatch and GitHub, and
+// until that read lands the store lacks each link Dispatch gained while no daemon of this release
+// ran. A merge judged then would judge the issue's set without a pull request of it that may still
+// be open; a close made then would end the issue's work over that pull request, since the boot
+// takes no link of an issue that left the workflow; and a check opened then would open while that
+// pull request holds the close. The boot's fact takes those links first (takeBootLinks), and its
+// sweep then takes every merge held here and judges every issue in verifying, asking a read of
+// each, which opens its checks (sweepMerged, judgeEachVerifying). It is called once, before any
+// fact applies; an engine never told it holds nothing.
+func (e *Engine) AwaitBoot(source, eventID string) {
+	e.bootSource, e.bootEvent = source, eventID
+}
+
+// awaitsBoot says whether the boot AwaitBoot names is still to be applied as tx reads the store,
+// so whether a merge in merging, the close of an issue in verifying or the opening of its
+// production checks waits for it: its fact's mark commits with the fact (record.Store.Processed),
+// so the answer holds under the fact lock, and inside the boot's own transaction the fact is
+// already applied, since its mark is taken before its handlers run.
+func (e *Engine) awaitsBoot(ctx context.Context, tx pgx.Tx) (bool, error) {
+	if e.bootEvent == "" || e.bootTaken.Load() {
+		return false, nil
+	}
+	applied, err := e.store.Processed(ctx, tx, e.bootSource, e.bootEvent)
+	if err != nil {
+		return false, err
+	}
+	if applied {
+		store.OnCommit(ctx, func() { e.bootTaken.Store(true) })
+	}
+	return !applied, nil
+}
+
+// takeBootLinks applies the boot's read of each running issue's links from Dispatch
+// (fact.Links.Issues) and of each linked pull request from GitHub (fact.Links.Reads) before
+// sweepMerged judges any close (dispatch://INFRA-5910 decision 9): a link added or removed while
+// the daemon was down, or a linked pull request that opened, merged or closed while the daemon was
+// down, is recorded first, so the sweep never closes an issue over an open linked pull request and
+// closes one whose last open linked pull request merged or went. A link marked read with nothing
+// recorded (record.PullRequestLink.ClearedRead) records nothing of a pull request GitHub shows
+// merged or closed (pullRequestLinkRead, dispatch://INFRA-5910 D3), and no read records a merge or
+// a close GitHub made before the issue's run began (D6). An issue that left the workflow
+// meanwhile is skipped (D10: a done issue is never reopened by its links), and an issue whose
+// record already applied a Dispatch event newer than the boot's read keeps that newer event's
+// links. The issues' links are taken in the order of their keys, so an issue that took a link from
+// another while the daemon was down can be taken before the issue that held it, and takes the link
+// from that issue (takeLinks). A boot that read none (fact.Links nil) changes nothing.
+func (e *Engine) takeBootLinks(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted) error {
+	if fact.Links == nil {
+		return nil
+	}
+	boot := *fact.Links
+	read := map[PullRequestKey]bool{}
+	for _, r := range boot.Reads {
+		read[PullRequestKey{Repo: strings.ToLower(r.Repo), Number: r.Number}] = true
+	}
+	var updated []string
+	for _, key := range slices.Sorted(maps.Keys(boot.Issues)) {
+		booted := boot.Issues[key]
+		issue, err := e.store.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if issue == nil || !InWorkflow(*issue) {
+			continue
+		}
+		if booted.Seq != 0 && booted.Seq < issue.LastDispatchSeq {
+			continue
+		}
+		if _, err := e.takeLinks(ctx, tx, *issue, booted.Links, false); err != nil {
+			return err
+		}
+		updated = append(updated, key)
+	}
+	for _, r := range boot.Reads {
+		if _, err := e.pullRequestLinkRead(ctx, tx, r); err != nil {
+			return err
+		}
+	}
+	// Any link whose read the boot could not complete (for example a transient GitHub error) is
+	// queued for the outbox executor so it is read on backoff rather than left unread until the
+	// next boot. The boot read a link under the name Dispatch's URL carries, and a link of an
+	// issue's own repository by the other name of a configured rename is written in the issue's
+	// name (takeLinks), so the reads are looked up under both names of its pair (ghrepo.Under).
+	for _, key := range updated {
+		links, err := e.store.PullRequestLinksOf(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		for _, link := range links {
+			if wasRead, _ := ghrepo.Under(e.cfg.RepositoryRenames, link.Repo, func(name string) (bool, error) {
+				return read[PullRequestKey{Repo: strings.ToLower(name), Number: link.Number}], nil
+			}); wasRead {
+				continue
+			}
+			switch {
+			case link.Refused.OutOfSet():
+				continue
+			case !link.Refused.HoldsClose():
+				pr, err := linkedRow(ctx, e.store, e.cfg.RepositoryRenames, tx, link.Repo, link.Number)
+				if err != nil {
+					return err
+				}
+				if pr != nil {
+					continue
+				}
+			}
+			if err := e.enqueue(ctx, tx, key, record.PullRequestLinkRead{Repo: link.Repo, Number: link.Number}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // suspendedOwner is a claim that owns its issue's unfinished phase in a running tree and stands
@@ -301,13 +424,15 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // issue awaited it (booted): the merge of the pull request of its task that merges
 // (record.Store.MergePullRequestRow), which that task takes (pullRequestScope), so a merged pull
 // request of another task of its plan takes nothing. A release before left such an issue in
-// merging, waiting for the issues beneath it, and the boot moves it into verifying, whose close
+// merging, waiting for the issues beneath it, and so does a merge this process applied before its
+// boot's fact (AwaitBoot); the boot moves it into verifying, whose close
 // waits for those issues as a term (closeMerged; D16, door 4). Each is re-read before its move: a
 // child's close may have moved the merged issues above it. An issue it moves is told close-waits
 // once, at that move. The sweep skips merges recorded as merges into the branches of other issues'
-// pull requests (record.PullRequest.MergedIntoIssueBase). Then it reads again, completes the merge
-// snapshot of each issue in verifying whose snapshot is not complete (record.Merge.Complete) from
-// its merged row (completeSnapshotFromRow), since a release before could enter verifying with
+// pull requests (record.PullRequest.MergedIntoIssueBase), and moves nothing of an issue whose
+// merge a pull request of its set still holds (closeMerged). Then it reads again, completes the
+// merge snapshot of each issue in verifying whose snapshot is not complete (record.Merge.Complete)
+// from its merged row (completeSnapshotFromRow), since a release before could enter verifying with
 // none, and recovers eligible close and open-change judgments (judgeEachVerifying). A read whose
 // row a restart stopped runs again as the durable row it is. Recovery queues a read where none
 // waits and makes a waiting one due now. The read the boot asks of an issue whose snapshot its row
@@ -343,8 +468,12 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		if err != nil {
 			return err
 		}
-		if err := e.closeMerged(ctx, tx, s, pr); err != nil {
+		holds, err := e.closeMerged(ctx, tx, s, pr, nil)
+		if err != nil {
 			return err
+		}
+		if len(holds) > 0 {
+			continue
 		}
 		e.logOnCommit(ctx, "workflow: the boot takes the merge of an issue whose pull request merged before the upgrade", "issue", issue.Key,
 			"tree", issue.Tree, "pullRequest", pr.Number, "phase", issue.Phase)

@@ -900,7 +900,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	// A merged child parked while its check runs keeps its checking role and its pod, in
 	// verifying as at done (leave): the look finishes in the kept pod, and the check's close then
 	// retires the claim and frees the pod. The other claims are suspended as at any park. A park
-	// reads no path the check takes (checkPathAtClose), so a merge recorded into another issue's
+	// reads no path the check takes (checkPathsAtClose), so a merge recorded into another issue's
 	// branch with no merge time, whose stacked merges the close could not follow
 	// (stackedMergePath), keeps the running check the same way.
 	for _, tc := range []struct {
@@ -932,8 +932,12 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 					if merged, err = record.NewStore().MergePullRequestRow(t.Context(), tx, waitChild); err != nil || merged == nil {
 						return err
 					}
-					path, err = rig.engine.checkPathAtClose(t.Context(), tx, merged)
-					return err
+					paths, err := rig.engine.checkPathsAtClose(t.Context(), tx, []*record.PullRequest{merged})
+					if err != nil {
+						return err
+					}
+					path = paths[0]
+					return nil
 				})
 				if merged == nil || merged.State != record.PullRequestMerged || !merged.MergedIntoIssueBase || path.carrier != nil || path.waitFor != "" {
 					t.Fatalf("%s's merge pull request = %+v with the close's path %+v, want a merge into another issue's branch whose recorded merges cannot be followed",

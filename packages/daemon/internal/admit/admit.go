@@ -1381,7 +1381,7 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 		// entry was accepted on its step's row. The rules read no store, so the pull request that
 		// says so is read here, and only for a worker a rule has already named, never for every
 		// issue of the project.
-		owed, err := workflow.PhaseWorkerOwedTurn(ctx, a.store, tx, held.issue, held.row)
+		owed, err := workflow.PhaseWorkerOwedTurn(ctx, a.store, a.engine.RepositoryRenames(), tx, held.issue, held.row)
 		if err != nil {
 			return nil, err
 		}
@@ -4423,7 +4423,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		// owners are decided, rather than beside the start below, so the member's other roles come
 		// back as they do for any phase with no owner.
 		if len(owners) > 0 {
-			finished, err := workflow.PhaseFinished(ctx, a.store, tx, member)
+			finished, err := workflow.PhaseFinished(ctx, a.store, a.engine.RepositoryRenames(), tx, member)
 			if err != nil {
 				return err
 			}

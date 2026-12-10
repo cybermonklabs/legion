@@ -23,7 +23,9 @@
 -- newer-release sequence below, run 20261207090000_request_asker first, then
 -- 20261208114023_production_check_result_floor, where the store recorded them and the
 -- destination release does not hold them.
--- Then run 20261208143936_step_commits, where the rollback runs it.
+-- Then run 20261206031656_next_change_follows_repo, then
+-- 20261204192929_pull_requests_by_repository_and_number, then 20261208143936_step_commits, where
+-- the rollback runs each recorded migration's way back.
 -- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
 -- where recorded and absent from the destination release.
 -- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped

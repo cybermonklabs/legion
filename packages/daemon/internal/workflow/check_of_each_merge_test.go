@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -138,6 +139,8 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 			func(t *testing.T, rig *waitRig, first, second record.ProductionCheck) {
 				rig.seedChild(waitChild, phase.Done, "done")
 				child := rig.issue(waitChild)
+				// The record keys a pull request by its repository and number, and the root holds #42.
+				second.Number = 44
 				seedPR(t, rig.pool, record.PullRequest{Issue: child.Key, Repo: waitRepo, Number: second.Number,
 					Branch: "legion/" + child.Key, Base: "main", State: record.PullRequestMerged, MergeSHA: second.MergeSHA})
 				first.Issue, second.Issue = child.Key, child.Key
@@ -683,5 +686,65 @@ func TestAReportOfNoCheckNamesTheOpenCheckInTheRoutesWords(t *testing.T) {
 	})
 	if result.Refusal == nil || result.Refusal.Code != "CHECK_NOT_OPEN" || !strings.Contains(result.Refusal.Message, intake.AnotherCheckOpen(second.Looks)) {
 		t.Fatalf("the report of no check = %+v, want CHECK_NOT_OPEN naming %q", result.Refusal, intake.AnotherCheckOpen(second.Looks))
+	}
+}
+
+// A merge of a linked pull request of a second repository, made after the task's own merge in the
+// same run, opens its check beside the own merge's check, which stands as it was: each merge of a
+// run keeps its own check, a linked one included. LEGION-208's own sjawhar/legion#42 merges at
+// 09:00, the issue waits in verifying, and the read of its checks opens the check of #42 at
+// merge-42. A person then links acme/deploy#6990, whose read finds it open, so it holds the close;
+// a later read finds it merged at 10:00, the newest merge of the set, and the issue enters
+// verifying again at that merge. The next read of its checks opens the check of #6990 at
+// merge-6990, and the check of #42 stays open and unchanged.
+//
+// The fault it catches: an entry into verifying at a newer merge of the run that closes the check
+// of the earlier merge as not run, or an opening that replaces it, under which the close no longer
+// waits on the own merge's check and that check's look ends unreported.
+func TestALinkedMergeOfASecondRepositoryOpensItsCheckBesideTheOwnMergesCheck(t *testing.T) {
+	t.Parallel()
+	nine := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
+	ten := nine.Add(time.Hour)
+	pool := migratedPool(t)
+	engine := returnEngine()
+	clock := &checkClock{now: stepClock}
+	engine.cfg.Clock, engine.cfg.ProductionCheckRole, engine.cfg.ProductionCheckBound = clock.Now, claim.RoleTester, checkBound
+	root := stepRoot(t, pool, phase.Merging)
+	apply := applyFacts(t, pool, engine)
+	own := ownMergedFact()
+	own.MergedAt = nine
+	mustSpend(t, "the merge of #42 at 09:00", apply("merged-42", own))
+	closedDone(t, pool, root.Key, "the merge of #42")
+	readTheChecks(t, pool, apply, root.Key)
+	first := productionCheck(t, pool, root.Key)
+	if first == nil || !first.Open() || first.Repo != "sjawhar/legion" || first.Number != 42 || first.MergeSHA != "merge-42" {
+		t.Fatalf("premise: after the read of its checks the check of %s = %+v, want the open check of sjawhar/legion#42 at merge-42", root.Key, first)
+	}
+
+	clock.now = clock.now.Add(time.Minute)
+	linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+	clock.now = clock.now.Add(time.Minute)
+	mustSpend(t, "the read of "+linkedPR+", merged at 10:00", apply("read-6990-merged", mergedDeployRead(root.Key, ten, ten.Add(30*time.Minute))))
+	closedDone(t, pool, root.Key, "the merge of "+linkedPR)
+	wait, err := storedWaitOf(storedIssue(t, pool, root.Key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustSpend(t, "the read of the checks after the merge of "+linkedPR, apply("close-read-after-6990", intake.CloseChecksRead{Issue: root.Key,
+		Generation: root.Generation, ReadAt: wait.Entered.Add(time.Second), Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: root.Key}}}))
+
+	var checks []record.ProductionCheck
+	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+		checks, err = record.NewStore().ProductionChecksOfIssue(t.Context(), tx, root.Key)
+		return err
+	})
+	if len(checks) != 2 {
+		t.Fatalf("the checks of %s after the read at the merge of %s = %+v, want two: #42's and %s's", root.Key, linkedPR, checks, linkedPR)
+	}
+	if !reflect.DeepEqual(checks[0], *first) {
+		t.Errorf("the check of #42 after the merge of %s = %+v, want it standing unchanged: %+v", linkedPR, checks[0], *first)
+	}
+	if second := checks[1]; !second.Open() || second.Repo != deployLink.Repo || second.Number != deployLink.Number || second.MergeSHA != "merge-6990" {
+		t.Errorf("the second check of %s = %+v, want the open check of %s at merge-6990", root.Key, second, linkedPR)
 	}
 }

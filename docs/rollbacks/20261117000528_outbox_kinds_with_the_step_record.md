@@ -26,46 +26,54 @@ The tables `step_starts` and `step_starts_rollback` and the function `step_run_w
 `step_starts` holds the count of the starts of each step of each issue, which carries a record's id from the step's start to its end (`StepID` in `internal/workflow/steps.go`), and the mark that gives each run one end.
 An earlier release starts and ends steps and counts none of them, so the rollback keeps in `step_starts_rollback` what the roll forward needs to tell the runs this release counted from the ones it did not: for each issue with a row in `step_starts`, its tree, its witness (`step_run_witness`) and the moment of the rollback.
 Where the rollback also crosses the following releases, run their ways back before this block, each where the rollback requires it.
-Run the ways back in the order this page gives, not in the order of their migration stamps.
-First run the way back of [the release whose request on a closed issue starts one next change](20261207090000_request_asker.md#rolling-back-the-release-whose-request-on-a-closed-issue-starts-one-next-change), where the rollback requires it.
-Next run the way back of `20261208114023_production_check_result_floor.up.sql` ([its rollback page](20261208114023_production_check_result_floor.md)), which drops the result floor and its version row, where the rollback requires it.
-Next run the way back of [the release that names the commits of each step's run](20261208143936_step_commits.md#rolling-back-the-release-that-names-the-commits-of-each-steps-run), where the rollback requires it.
-Next run [the status-write-ids conversion](20261207052802_status_write_ids.md#rolling-back-the-release-that-keeps-the-identities-of-a-next-changes-writes), where recorded and absent from the destination release.
-Run it for each project that rolls back, with its daemon stopped and its key substituted for `<PROJECT>`.
-Next run the way back in the header of `20261206053940_sign_off_wake.up.sql` ([`docs/rollbacks/20261206053940_sign_off_wake.md`](20261206053940_sign_off_wake.md)), the last paragraph of that header, where the rollback requires it, since its release reached main after each release below.
-Then run the ways back below in this order, whatever their migration stamps:
+Run the required ways back in the order this page gives, not in the order of their migration stamps:
 
-1. [The release that marks a release's claims by their tokens](20261203182606_release_suspends_claims.md#rolling-back-the-release-that-marks-a-releases-claims-by-their-tokens).
+1. [The release whose request on a closed issue starts one next change](20261207090000_request_asker.md#rolling-back-the-release-whose-request-on-a-closed-issue-starts-one-next-change), where the rollback requires it.
 
-2. [The release that keys a pod resume by its claim](20261203182604_pod_resume_claim.md#rolling-back-the-release-that-keys-a-pod-resume-by-its-claim).
+2. `20261208114023_production_check_result_floor.up.sql` ([its rollback page](20261208114023_production_check_result_floor.md)), which drops the result floor and its version row, where the rollback requires it.
 
-3. [The release that marks a claim's step suspension and records a delivery's agent](20261203131223_step_suspension_and_delivery_agent.md#rolling-back-the-release-that-marks-a-claims-step-suspension-and-records-a-deliverys-agent).
+3. `20261206031656_next_change_follows_repo.up.sql` ([its rollback page](20261206031656_next_change_follows_repo.md)).
 
-4. [The release that keeps a production check for each merge](20261207001429_production_check_of_each_merge.md#rolling-back-the-release-that-keeps-a-production-check-for-each-merge).
+4. `20261204192929_pull_requests_by_repository_and_number.up.sql` ([its rollback page](20261204192929_pull_requests_by_repository_and_number.md#rolling-back-the-release-that-keys-each-pull-request-by-its-repository-and-number)).
 
-5. [The release that holds a claim to its failed launches within the hour](20261205212853_claim_launch_failure_times.md#rolling-back-the-release-that-holds-a-claim-to-its-failed-launches-within-the-hour).
+5. `20261208143936_step_commits.up.sql` ([Rolling back the release that names the commits of each step's run](20261208143936_step_commits.md#rolling-back-the-release-that-names-the-commits-of-each-steps-run)), where the rollback requires it.
 
-6. `20261205174728_release_cyber_policy_holds.up.sql` ([its rollback page](20261205174728_release_cyber_policy_holds.md)), which deletes that version's row alone.
+6. [The status-write-ids conversion](20261207052802_status_write_ids.md#rolling-back-the-release-that-keeps-the-identities-of-a-next-changes-writes), where recorded and absent from the destination release.
+   Run it for each project that rolls back, with its daemon stopped and its key substituted for `<PROJECT>`.
 
-7. `20261205154717_claim_starting_since.up.sql` ([its rollback page](20261205154717_claim_starting_since.md)).
+7. `20261206053940_sign_off_wake.up.sql` ([its rollback page](20261206053940_sign_off_wake.md)), the last paragraph of that header.
 
-8. [The release that keeps the cap's prompt for its agent](20261204085751_cap_prompt.md#rolling-back-the-release-that-keeps-the-caps-prompt-for-its-agent), which deletes queued `cap_prompt` rows, then that kind's row of `outbox_kinds`, then its version row.
+8. [The release that marks a release's claims by their tokens](20261203182606_release_suspends_claims.md#rolling-back-the-release-that-marks-a-releases-claims-by-their-tokens).
 
-9. [The release that clears stacked merge snapshots](20261204000500_stacked_merge_snapshots.md#rolling-back-the-release-that-clears-stacked-merge-snapshots).
+9. [The release that keys a pod resume by its claim](20261203182604_pod_resume_claim.md#rolling-back-the-release-that-keys-a-pod-resume-by-its-claim).
 
-10. [The release that reads the tree's run](20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run).
+10. [The release that marks a claim's step suspension and records a delivery's agent](20261203131223_step_suspension_and_delivery_agent.md#rolling-back-the-release-that-marks-a-claims-step-suspension-and-records-a-deliverys-agent).
 
-11. `20261204000300_delivery_branch.up.sql` ([its rollback page](20261204000300_delivery_branch.md)).
+11. [The release that keeps a production check for each merge](20261207001429_production_check_of_each_merge.md#rolling-back-the-release-that-keeps-a-production-check-for-each-merge).
 
-12. `20261204000201_waited_starts.up.sql` ([its rollback page](20261204000201_waited_starts.md)).
+12. [The release that holds a claim to its failed launches within the hour](20261205212853_claim_launch_failure_times.md#rolling-back-the-release-that-holds-a-claim-to-its-failed-launches-within-the-hour).
 
-13. `20261204000200_step_wait.up.sql` ([its rollback page](20261204000200_step_wait.md)).
+13. `20261205174728_release_cyber_policy_holds.up.sql` ([its rollback page](20261205174728_release_cyber_policy_holds.md)), which deletes that version's row alone.
 
-14. `20261204000100_task_held.up.sql` ([its rollback page](20261204000100_task_held.md)).
+14. `20261205154717_claim_starting_since.up.sql` ([its rollback page](20261205154717_claim_starting_since.md)).
 
-15. [The release that records the agent of a claim's session](20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session).
+15. [The release that keeps the cap's prompt for its agent](20261204085751_cap_prompt.md#rolling-back-the-release-that-keeps-the-caps-prompt-for-its-agent), which deletes queued `cap_prompt` rows, then that kind's row of `outbox_kinds`, then its version row.
 
-16. [The release that keys a phases row by its step](20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step).
+16. [The release that clears stacked merge snapshots](20261204000500_stacked_merge_snapshots.md#rolling-back-the-release-that-clears-stacked-merge-snapshots).
+
+17. [The release that reads the tree's run](20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run).
+
+18. `20261204000300_delivery_branch.up.sql` ([its rollback page](20261204000300_delivery_branch.md)).
+
+19. `20261204000201_waited_starts.up.sql` ([its rollback page](20261204000201_waited_starts.md)).
+
+20. `20261204000200_step_wait.up.sql` ([its rollback page](20261204000200_step_wait.md)).
+
+21. `20261204000100_task_held.up.sql` ([its rollback page](20261204000100_task_held.md)).
+
+22. [The release that records the agent of a claim's session](20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session).
+
+23. [The release that keys a phases row by its step](20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step).
 
 The witness reads the implementer's pass from one phases row, in a subquery that takes at most one row, and while that key stands the implementer of every issue with plan rows has two rows once its retro is entered: its step's row and its retro's, at place 0.
 So on almost every database that ran that release the `insert` below fails with `more than one row returned by a subquery used as an expression` (SQLSTATE 21000) and keeps no witness.

@@ -32,7 +32,8 @@
 -- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the way back of each migration the
 -- store recorded and the destination release does not hold, in the order below.
 -- First run 20261207090000_request_asker's way back where the rollback requires it.
--- Run this way back next, before
+-- Run this way back next, before 20261206031656_next_change_follows_repo's, then
+-- 20261204192929_pull_requests_by_repository_and_number's, then
 -- 20261208143936_step_commits', then 20261207052802_status_write_ids' for each project that rolls
 -- back, then 20261206053940_sign_off_wake's, then every older one. It
 -- touches only production_checks.result_floor and this migration's version row, which no other way

@@ -63,7 +63,10 @@ func rcPullRequest(t *testing.T, pool *pgxpool.Pool, key string, number int) {
 // number: the re-run of a re-admission reaching its merge, which these tests do not walk step by
 // step. Where that generation has plan rows, its task that merges stands running at its merge, as
 // the retro's completion leaves it: a fact of the pull request reads where that task stands
-// (workflow's pullRequestScope), not the issue's phase. A run with no plan rows is its issue.
+// (workflow's pullRequestScope), not the issue's phase. A run with no plan rows is its issue. The
+// earlier run's pull request on the branch, which the re-admission's clear kept open, is closed
+// first: a second pull request from one branch replaces none, and the re-run's own pull request is
+// its open one.
 func rcMerging(t *testing.T, pool *pgxpool.Pool, key string, number int) {
 	t.Helper()
 	merging := issue(t, pool, key)
@@ -86,6 +89,9 @@ func rcMerging(t *testing.T, pool *pgxpool.Pool, key string, number int) {
 			t.Fatalf("stand task %s of %s at its merge: %v", task, key, err)
 		}
 	})
+	if _, err := pool.Exec(context.Background(), "update pull_requests set state = 'closed' where issue = $1 and state = 'open'", key); err != nil {
+		t.Fatalf("close the earlier run's pull requests of %s: %v", key, err)
+	}
 	rcPullRequest(t, pool, key, number)
 }
 

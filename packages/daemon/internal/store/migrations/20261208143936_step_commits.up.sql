@@ -29,10 +29,13 @@
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration, through
 -- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the way back of each migration
--- the store recorded and the target release does not hold, in the order below. Run this one
--- after 20261207090000_request_asker's, then 20261208114023_production_check_result_floor's,
--- where the rollback runs them, and before
--- every other way back required for that target release. It touches only these two columns,
+-- the store recorded and the target release does not hold, in the order below. The ways back of
+-- each release after this one that the target release does not hold run first, as each one's own
+-- rollback section orders them: 20261207090000_request_asker's, then
+-- 20261208114023_production_check_result_floor's, then 20261206031656_next_change_follows_repo's,
+-- then 20261204192929_pull_requests_by_repository_and_number's, where the rollback runs them.
+-- Then run this one, before every remaining way back required for that target release. It
+-- touches only these two columns,
 -- the keys startCommit and endCommit of each queued step_record row and of each kept start, and this
 -- migration's schema_version row, which no other way back reads or writes (each way back that
 -- strips a key of a queued row or a kept start strips its own), so it changes nothing any other way

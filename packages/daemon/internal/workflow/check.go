@@ -60,6 +60,11 @@ func (e *Engine) checkRole() claim.Role { return e.cfg.ProductionCheckRole }
 // wake is only how the open is logged: a lingering tree's member has its claims suspended,
 // so the look's start row is a wake of the checking role's claim, where a running tree's is a task
 // handed to that role's live session; the rows are the same, since the start resumes either.
+// merge is the merge of one pull request of the issue's set whose check this is: the snapshot the
+// move into verifying wrote (keepMergeOfRun) or another merge of the run, which the read in
+// verifying and the end of a next change hand it (openChecksInVerifying), a merge of the run a
+// leave reads (mergesOfRun, through carriedMerge), or the later merge that carries a stacked merge
+// on (openStackedChecks).
 // Each generation keeps one check per merge: a check that stands for the merge (checkStands) is
 // passed over. Other checks of this generation stay open; earlier runs' open checks close as not
 // run and keep their rows (closeEarlierChecks). The opening is truncated to Postgres's
@@ -152,10 +157,13 @@ func (e *Engine) checkNamedOrNewest(ctx context.Context, tx pgx.Tx, issue string
 	return e.store.ProductionCheckAt(ctx, tx, issue, openedAt)
 }
 
-// mergeOf is the merge a merged issue's check reads: the merge snapshot on the issue's row, or
-// where an issue merged before the snapshot was kept, its merged pull request's row.
-func mergeOf(issue record.Issue, pr record.PullRequest) record.Merge {
-	if issue.Merge.Merged() {
+// mergeOf is the merge a merged issue's check reads of pr, a merged pull request of its set: the
+// merge snapshot on the issue's row where it names pr (the same repository, under the configured
+// renames, and number), which keeps the merge as its own report gave it, and pr's row otherwise:
+// where the issue merged before the snapshot was kept, and where the snapshot names another merge
+// of the set, or an earlier run's (dispatch://INFRA-5910 D6), so the check is always pr's.
+func (e *Engine) mergeOf(issue record.Issue, pr record.PullRequest) record.Merge {
+	if issue.Merge.Merged() && issue.Merge.Number == pr.Number && e.sameRepository(issue.Merge.Repo, pr.Repo) {
 		return issue.Merge
 	}
 	return pr.MergeSnapshot()
@@ -163,12 +171,13 @@ func mergeOf(issue record.Issue, pr record.PullRequest) record.Merge {
 
 // carriedMerge is the merge a check reads where carrier is the merged pull request whose merge
 // carries issue's change into a base that is not another issue's branch, the default branch or a
-// base of the project's own (stackedCheckPath.carrier): the issue's own merge (mergeOf) where
-// carrier is the issue's own pull request, which merged into such a base, and carrier's merge
-// where a later merge of a base the issue merged into carried it there.
-func carriedMerge(issue record.Issue, carrier record.PullRequest) record.Merge {
+// base of the project's own (stackedCheckPath.carrier): the issue's merge of carrier (mergeOf)
+// where carrier is a pull request of the issue's set, the issue's own included, which merged into
+// such a base, and carrier's merge where a later merge of a base the issue merged into carried it
+// there.
+func (e *Engine) carriedMerge(issue record.Issue, carrier record.PullRequest) record.Merge {
 	if carrier.Issue == issue.Key {
-		return mergeOf(issue, carrier)
+		return e.mergeOf(issue, carrier)
 	}
 	return carrier.MergeSnapshot()
 }
@@ -182,7 +191,7 @@ func (e *Engine) checksMerge(check record.ProductionCheck, merge record.Merge) b
 }
 
 // checkStands says whether check stands for merge, so an opening of issue's check on that merge
-// passes over it (openCheck, openCheckAtRead) and a leave reads that merge's check as had
+// passes over it (openCheck, openChecksInVerifying) and a leave reads that merge's check as had
 // (podFree). In verifying and during an open next change, only a check of this generation and
 // merge stands (record.ProductionCheck.CountsFor). An unknown legacy generation must not suppress
 // the new assessment. Outside those states, a check of the merge an older release opened with
@@ -433,7 +442,7 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 	if view := viewSentence(issue); view != "" {
 		text.WriteString(view + "\n")
 	}
-	fmt.Fprintf(&text, "Repository %s, pull request #%d, merge commit %s. Look %d, woken by %s.", check.Repo, check.Number, merge, check.Looks, wokenBy(cause, detail))
+	fmt.Fprintf(&text, "Repository %s, pull request %s, merge commit %s. Look %d, woken by %s.", check.Repo, prName(check.Repo, check.Number), merge, check.Looks, wokenBy(cause, detail))
 	openedAt := check.OpenedAt.UTC().Format(time.RFC3339Nano)
 	fmt.Fprintf(&text, " The check opened at `%s`: your report names it with check_opened_at `%s`.",
 		openedAt, openedAt)
@@ -939,8 +948,13 @@ func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.Produc
 // reaches the claim the looks ran on, the one that works the checking role's step (lookStart,
 // workerNamed). The role stays if it serves a retro or is needed by another check; if no look is
 // active, a role still needed for a check waits suspended. A new run keeps its own claims and pod.
-// A verifying issue stays in its pod, asks for a new read and tells the architect about
-// missing results. A tree past its linger can close after its last blocking check ends.
+// A verifying issue stays in its pod and asks for a new read, and its close owes the
+// close-wait-no-result judgement to the first usable read made after the close
+// (closeNoResultAtRead): the newest stored read can be older than a pass recorded just before the
+// close. The close keeps what that judgement reads (record.OwedClose) on the check's list of the
+// closes it owes, with the entry into verifying it was made in, so a further look that reopens
+// the check before that read leaves the judgement owed. A tree past its linger can close after its
+// last blocking check ends.
 func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome) error {
 	issue, root, err := e.checkIssue(ctx, tx, *check)
 	if err != nil {
@@ -981,7 +995,13 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 		}
 	}
 	if issue.Phase == phase.Verifying {
-		if err := e.closeWaitNoResult(ctx, tx, issue, *check); err != nil {
+		stored, err := storedWaitOf(issue)
+		if err != nil {
+			return err
+		}
+		check.OwedCloses = append(check.OwedCloses, record.OwedClose{ClosedAt: *check.ClosedAt, Outcome: check.Outcome,
+			Generation: check.Generation, MergeSHA: check.MergeSHA, Entered: stored.Entered})
+		if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 			return err
 		}
 		if err := e.askCloseRead(ctx, tx, issue); err != nil {
@@ -1178,7 +1198,7 @@ func (e *Engine) checkWakeDue(ctx context.Context, tx pgx.Tx, fact intake.CheckW
 // A retained-merge reassessment of the open next change is exempt and gets its last look normally.
 // Otherwise the last look is told the elapsed time at the check's own bound (BoundAt less
 // OpenedAt). A settings change does not move that bound. It counts from the read in verifying
-// that opened the check (openCheckAtRead), or the merged issue's leave (leave, openCheckIfMerged).
+// that opened the check (openCheckAtRead), or the merged issue's leave (leave, openChecksIfMerged).
 // Both doors come after the merge, and later still if the merge waited on issues beneath it.
 // The look is told nothing of why earlier looks were pending. The daemon does not know if
 // production lacked the merge or if it still lacked evidence of a requirement after the deploy.

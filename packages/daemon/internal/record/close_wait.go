@@ -12,10 +12,10 @@ import (
 
 // CloseFacts is what an issue's close is judged on, read in one transaction (workflow's
 // closeWait). It holds the issue's own repository and its newest merge, the moment of its newest
-// entry into verifying, what still runs beneath and under it, the newest read of Dispatch's
-// states of its checks, its production check, its open defects and whether a next change of it
-// is open. CloseWaitOf judges them, and nothing else is read: a role's statement, a sign-off or
-// a handoff summary is none of them.
+// entry into verifying, what still runs beneath and under it, the pull requests of its set that
+// hold its close, the newest read of Dispatch's states of its checks, its production check, its
+// open defects and whether a next change of it is open. CloseWaitOf judges them, and nothing else
+// is read: a role's statement, a sign-off or a handoff summary is none of them.
 type CloseFacts struct {
 	// Repo is the issue's own repository as Dispatch resolves it (Issue.Repo): the repository of
 	// every basis of a read that names no repository of its own.
@@ -31,6 +31,10 @@ type CloseFacts struct {
 	// OpenChildren is each child the read lists (CheckReadAnswer.Children) that ChildOpen reads
 	// as open and the record does not hold in the workflow.
 	OpenChildren []string
+	// PullRequests is each pull request of the issue's set that holds its close (workflow's
+	// setHolds, dispatch://INFRA-5910 D4): one the issue links that is open, one whose read is
+	// still owed, and one whose link is refused as unserved or unreadable.
+	PullRequests []HeldPullRequest
 	// Read is the issue's newest read of Dispatch's states, nil before its first read.
 	Read *CheckRead
 	// Generation is the issue's generation, which each production check must carry.
@@ -54,6 +58,8 @@ type CloseWait struct {
 	// Beneath and OpenChildren are CloseFacts' own: each issue beneath, and each open child, that
 	// holds the close.
 	Beneath, OpenChildren []string
+	// PullRequests is CloseFacts' own: each pull request of the issue's set that holds the close.
+	PullRequests []HeldPullRequest
 	// Checks is each check whose counted state for the recorded merge is not a pass, with its
 	// state and Dispatch's reason, in the order of the Verification document.
 	Checks []CheckWait
@@ -76,6 +82,30 @@ type CloseWait struct {
 	// OpenChange says that an open next change of the issue holds the close.
 	OpenChange bool
 }
+
+// HeldPullRequest is a pull request of an issue's set that holds its close (workflow's setHolds,
+// dispatch://INFRA-5910 D4): its repository and number, as the issue's link names it, and Hold, why
+// it holds the close.
+type HeldPullRequest struct {
+	Repo   string
+	Number int
+	Hold   PullRequestHold
+}
+
+// PullRequestHold is why a pull request of an issue's set holds its close: it is open, Legion has
+// not read it from GitHub yet, or its link is refused as unserved or unreadable
+// (LinkRefusal.HoldsClose), whose words the last two are. The way out of each is the
+// `pr-holds-close` notice's: remove the link, have the pull request merged, or give Legion what it
+// lacks there.
+type PullRequestHold string
+
+// The holds of a pull request of an issue's set.
+const (
+	PullRequestHoldOpen       PullRequestHold = "open"
+	PullRequestHoldUnread     PullRequestHold = "unread"
+	PullRequestHoldUnserved   PullRequestHold = PullRequestHold(LinkRefusedUnserved)
+	PullRequestHoldUnreadable PullRequestHold = PullRequestHold(LinkRefusedUnreadable)
+)
 
 // The values of CloseWait.Production. ProductionAwaitingChange is an open next change with no
 // production check of its generation yet: no earlier generation's outcome shows as a current
@@ -171,7 +201,7 @@ const (
 // CloseWaitOf is the one predicate of an issue's close: what the close waits for, from the facts
 // the workflow read. Each term is read as follows.
 //
-//   - Beneath and OpenChildren are taken as the facts give them.
+//   - Beneath, OpenChildren and PullRequests are taken as the facts give them.
 //   - The read counts only where it answered and began after the issue's newest entry into
 //     verifying. Each check's basis must count for the recorded merge under its class's rule
 //     (checkAtNewestMerge). A check with no counted basis makes the read Unread and is not listed.
@@ -192,6 +222,9 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 	}
 	if len(f.OpenChildren) > 0 {
 		wait.OpenChildren = f.OpenChildren
+	}
+	if len(f.PullRequests) > 0 {
+		wait.PullRequests = f.PullRequests
 	}
 	for _, defect := range f.Defects {
 		switch {
@@ -222,7 +255,7 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 
 // Done says that the close waits for nothing: no term is listed and the read is not unread.
 func (w CloseWait) Done() bool {
-	return len(w.Beneath) == 0 && len(w.OpenChildren) == 0 && len(w.Checks) == 0 && !w.Unapproved && !w.Unread &&
+	return len(w.Beneath) == 0 && len(w.OpenChildren) == 0 && len(w.PullRequests) == 0 && len(w.Checks) == 0 && !w.Unapproved && !w.Unread &&
 		w.Production == "" && len(w.Defects) == 0 && len(w.Requests) == 0 && !w.OpenChange
 }
 

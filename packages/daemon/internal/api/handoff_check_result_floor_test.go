@@ -34,7 +34,7 @@ func seedReassessment(t *testing.T, h *harness, key string, last bool) {
 		t.Fatal(err)
 	}
 	h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key, Project: testProject,
-		Title: key, Phase: phase.Planning, Generation: 2, Status: "in_progress", NextChange: 2, NextChanges: 1, NextChangeFollows: 42,
+		Title: key, Phase: phase.Planning, Generation: 2, Status: "in_progress", NextChange: 2, NextChanges: 1, NextChangeFollows: 42, NextChangeFollowsRepo: "acme/widgets",
 		CloseWait: wait})
 	woke := checkOpenedAt.Add(time.Hour)
 	check := record.ProductionCheck{

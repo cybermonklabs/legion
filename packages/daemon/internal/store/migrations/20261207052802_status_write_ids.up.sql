@@ -41,7 +41,8 @@
 -- TestTheStatusWriteIDsWayBackIsOneTextInTheHeaderAndTheRollbackFile holds the two to one text,
 -- and internal/store's TestTheStatusWriteIDsMigrationAndItsWayBack runs this one. It runs again
 -- with no error. Run 20261207090000_request_asker first, then
--- 20261208114023_production_check_result_floor, then 20261208143936_step_commits,
+-- 20261208114023_production_check_result_floor, then 20261206031656_next_change_follows_repo, then
+-- 20261204192929_pull_requests_by_repository_and_number, then 20261208143936_step_commits,
 -- where the rollback runs those ways back, then this one.
 --
 -- update outbox set payload = jsonb_set(payload, '{kind}', '"ordinary"')

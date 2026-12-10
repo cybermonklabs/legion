@@ -19,7 +19,8 @@ import (
 // internal/textcheck's TestTheStatusWriteIDsWayBackIsOneTextInTheHeaderAndTheRollbackFile holds that
 // block to the one docs/rollbacks/20261207052802_status_write_ids.md gives. This file reads the
 // header alone, so the rollback file stays out of this package's CI filter.
-// A rollback runs request asker, result floor and step commits before this way back, where required.
+// A rollback runs request asker, result floor, next change follows repo, pull requests by
+// repository and number and step commits before this way back, where required.
 const statusWriteIDsVersion = 20261207052802
 
 // statusWriteIDsRelease names the release whose way back the migration's header carries, as a

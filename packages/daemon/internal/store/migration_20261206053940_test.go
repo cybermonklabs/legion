@@ -12,7 +12,8 @@ import (
 )
 
 // signOffWakeVersion is the migration that adds the owed sign-off and the merger's mark of it.
-// Its way back follows request asker, result floor, step commits and status write ids, where required.
+// Its way back follows request asker, result floor, next change follows repo, pull requests by
+// repository and number, step commits and status write ids, where required.
 const signOffWakeVersion = 20261206053940
 
 // signOffSeed writes, in SQL, the records an issue's run left before the migration.

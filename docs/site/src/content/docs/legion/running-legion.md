@@ -208,24 +208,38 @@ arrives — GitHub can fail to deliver one, and Dispatch's redelivery sweep give
 attempts. Here is what those reads apply and what still needs a webhook or a separate read:
 
 - **An opened or reopened pull request, in any phase.** An issue whose record holds no open pull
-  request has its own branch, `legion/<KEY>`, looked up. A pull request on that branch that the
-  daemon does not record open is applied as its opened webhook would be. This holds only for the
+  request of its task has its task's branch, `legion/<KEY>`, looked up. Each open pull request on
+  that branch that the daemon does not record open is applied as its opened webhook would be,
+  and none replaces another. This holds only for the
   repository itself, not a fork, and is a reopen when the record holds the same pull request. The
   workflow records it in whatever phase the issue is. An implementing issue whose implementer
   completed moves on to its task's next step, or to its merge and its retro where that step is the
   task's last (toward its retro, before its merge, on a run from before the retro moved beside the
-  merge).
+  merge). Each open pull request the record holds is read too, each in its own repository.
 
-- **A close or a merge.** These reads apply neither. If the merge webhook never arrives, only
+- **The links of each running issue.** As the workflow runtime starts, the daemon also reads from
+  Dispatch the links of each issue in the workflow, and reads each linked pull request from GitHub
+  in its own repository: a link that went while the daemon was down is removed, a link that came
+  is recorded, and a linked pull request that merged meanwhile is applied as its merge. An issue
+  already done is not read, so its links reopen nothing.
+
+- **A close or a merge.** These reads apply neither for the task's own pull request; the read of
+  the links above applies a linked pull request's merge. If the merge webhook never arrives, only
   the read after GitHub reports the pull request out of the merge queue can apply the merge.
   A merge into a non-default branch that the daemon records as the head of another Legion
   issue's pull request in the same project and repository closes nothing and tells the
   architect above a child, or the root's own architect, `pr-merged-into-base`. A merge into
-  any other branch moves an issue waiting on it in `merging` to `verifying`, where its close
-  waits for its checks and for the issues beneath it
-  ([the close](/legion/legion/concepts/#the-close)), and tells the architect `pr-merged` if the
-  issue is not yet waiting on the merge. A close without merging tells the architect
-  `pr-closed-unmerged`.
+  any other branch moves an issue waiting on it in `merging` to `verifying` once no other pull
+  request of the issue holds its close, where its close waits for its checks and for the issues
+  beneath it ([the close](/legion/legion/concepts/#the-close)), and tells the architect
+  `pr-merged` if the issue is not yet waiting on the merge, or `pr-holds-close` for each pull
+  request the issue links that is still open. A close without merging tells the architect
+  `pr-closed-others-open` while another pull request of the issue that holds the close is open:
+  one the issue links, or the task's own. Another open pull request on the task's branch that the
+  issue does not link holds nothing. The close of the last one that holds the close first reads
+  the task's branch on GitHub again, judges the wait of the merge again, and tells
+  `pr-closed-unmerged` only where that read finds none open that holds the close and no merge
+  moves the issue on.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.
 - **A head that moved.** When GitHub shows the pull request open at a head the record does not
@@ -2016,7 +2030,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   setting names.
 
   The `merge waits` line counts the review rounds whose approved head waits on GitHub's merge
-  state and names the oldest head: its issue, its pull request, the head, and what the record holds
+  state and names the oldest head: its issue, the pull request the wait is on (`<repo>#<number>`
+  when it is in another repository than the issue's own pull request), the head, and what the record holds
   of the daemon's last read of that head (`merge waits: none` when no round waits). The part after
   the head reads one of four ways, each saying what the record holds; only a reading with a state
   on record says `GitHub said`. `GitHub said blocked, read 2026-10-19T09:00:00Z` is the state GitHub
@@ -2153,12 +2168,12 @@ Closing the terminal leaves the project without one, and the daemon logs
   A new start carries `ownRank`, its own board rank, and `rootKey`, its tree root.
   `reason` is the sentence the block above prints. Beside them, on every issue that is not working now,
   `why`, one answer with a `state` — `claim_stopped`, a claim nothing will wake; `waiting`, an issue
-  in the admission line, a merged issue in `verifying` whose close waits, or an issue of `admission.active` whose next change's start waits for the head its last pull request merged; `blocked`, a Dispatch link or an open child below it; `unlisted`, an issue the record
+  in the admission line, a merged issue in `verifying` whose close waits, or an issue of `admission.active` whose next change's start waits for the head of the merge that change starts from, the newest merge of the run in the issue's own repository; `blocked`, a Dispatch link or an open child below it; `unlisted`, an issue the record
   holds in the workflow that stands in none of the three lists — and a `reason` sentence; an
   issue holding an admission slot carries no `why` unless it also stands in `admission.waiting`
   or `admission.blocked`, a stranded claim names it, or its next change's start waits for the
-  head its last pull request merged: an answered root reads `waiting`, a next change whose record
-  names no merged head reads `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run, and an issue at work whose
+  head of the merge that change starts from, the newest merge of the run in the issue's own repository: an answered root reads `waiting`, a next change whose record
+  names no merged head reads `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from) or its start at the branch has run, and an issue at work whose
   worker runs, one `held` and a root whose ask a person has not answered yet, which `waitingOn`
   answers for, read nothing. Neither does an issue the record does not hold in the workflow. A caller from a pod whose claims record a contract below 85 is
   served every issue without `why`, and the `waitingLine` of each member of the line with its

@@ -10,10 +10,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // resultFloorVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
+// through everything but it whatever lands beside it.
 const resultFloorVersion = 20261208114023
 
 // resultFloorRelease names the release whose way back the migration's header carries, as a
@@ -22,17 +23,29 @@ const resultFloorRelease = "the release that fences a closing report's earlier r
 
 // 20261208114023 adds production_checks.result_floor at its default, 0 (unknown), on every check
 // the table holds, and the release before's upsert, which names none of it, still lands at 0 on a
-// check it inserts and leaves a floor this release wrote as it stands. The record store reads the
-// floor into its own field, apart from relook_seq and generation, each held at a value of its own
-// so a swap of two reads back wrong. A negative floor is refused. Its way back, the last paragraph
-// of the migration's header (migrations.WayBack), drops the column and deletes the migration's
-// version row, so the release before's upsert still lands and the roll-forward adds the column
-// again at 0 on every check.
+// check it inserts and leaves a floor this release wrote as it stands. The release before holds
+// every other migration, a later stamp among them, since stamps do not give release order: this
+// release's record store reads each of them. The record store reads the floor into its own field,
+// apart from relook_seq and generation, each held at a value of its own so a swap of two reads back
+// wrong. A negative floor is refused. Its way back, the last paragraph of the migration's header
+// (migrations.WayBack), drops the column and deletes the migration's version row, so the release
+// before's upsert still lands and the roll-forward adds the column again at 0 on every check.
 func TestTheResultFloorComesAtZeroAndItsWayBackLetsItComeAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := emptyStore(t)
-	migrateThrough(t, st, resultFloorVersion-1)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, migration := range all {
+		if migration.Version == resultFloorVersion {
+			continue
+		}
+		if _, err := st.apply(ctx, migration); err != nil {
+			t.Fatalf("apply %s without the result-floor migration: %v", migration.Name, err)
+		}
+	}
 	exec := func(statement string, args ...any) {
 		t.Helper()
 		if _, err := st.Pool().Exec(ctx, statement, args...); err != nil {

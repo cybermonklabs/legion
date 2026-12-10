@@ -48,8 +48,11 @@ func runTheWaysBackInOrder(t *testing.T, conn *wayBackConn, wayBacks ...releaseW
 // records a delivery's agent (20261203131223_step_suspension_and_delivery_agent). A rollback past
 // them runs them before the way back of every older release, whatever their stamps.
 // Where required, first run request asker (20261207090000_request_asker), then result floor
-// (20261208114023_production_check_result_floor), then step commits (20261208143936_step_commits),
-// then status write ids for each project that rolls back, then sign-off wake.
+// (20261208114023_production_check_result_floor), then next change follows repo
+// (20261206031656_next_change_follows_repo), then pull requests by repository and number
+// (20261204192929_pull_requests_by_repository_and_number), then step commits
+// (20261208143936_step_commits), then status write ids for each project that rolls back, then
+// sign-off wake.
 func runTheClaimTokenWaysBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	runTheWaysBackInOrder(t, conn,

@@ -270,6 +270,10 @@ var stepRecordsSeven = []stepWant{
 // (rollBackStepKey), then the roll forward's as its header carries it (internal/textcheck holds it
 // to the rollback page). Every outbox row and every count stands after the last two as it stood
 // before them. The test runs no way back of the cap prompt, which comes after the starting time's.
+// Nor does it run those of 20261206031656_next_change_follows_repo and
+// 20261204192929_pull_requests_by_repository_and_number, which the rollback pages put after the
+// result floor's and before the step commits': the store keeps both, and the roll forward applies
+// neither again.
 // The earlier release came before the owner's plan and outbox kinds too, so the rollback also
 // takes, once this release's reads of the walk's rows are done, newest first
 // (rollBackOwnersPlans), the outbox kinds' way back, which writes the outbox's kind check again in
@@ -345,6 +349,8 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	// None after the step commits' touches a phases row, a count of starts or a step record. The
 	// outbox that the two ways back after them must leave as they find it is read after them all.
 	// The cap prompt's way back, after the starting time's, is not run here.
+	// Nor are those of next change follows repo and pull requests by repository and number, which
+	// come after the result floor's and before the step commits'.
 	// The witness the step records' way back keeps reads one phases row of each role
 	// (step_run_witness), so the step key's way back, which keeps one, runs next, before the step
 	// records': this issue has one row of each role, but the database is the whole run's, whose other
@@ -515,7 +521,8 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 
 // rollBackStepCommits runs the way back of the step commits, in the header of the migration whose
 // name ends _step_commits.up.sql, as an operator runs it with the daemon stopped, after request
-// asker's and then result floor's and before every remaining way back of the rollback
+// asker's, then result floor's, then next change follows repo's and pull requests by repository
+// and number's, where the rollback runs them, and before every remaining way back of the rollback
 // (docs/rollbacks/20261208143936_step_commits.md): it
 // takes the keys startCommit and endCommit off each queued step record and off each kept start
 // (step_starts.record), drops step_starts.start_commit and step_starts.end_commit and deletes its
@@ -529,7 +536,8 @@ func (r *stepRecordsRig) rollBackStepCommits() {
 // rollBackClaimTokens runs the ways back of the three migrations that mark a release's claims by
 // their tokens, key a pod resume by its claim and mark a claim's step suspension, as an operator
 // runs them with the daemon stopped, in that order, after request asker's, then result floor's,
-// then step commits' (rollBackStepCommits), then status-write identities' and then sign-off wake's.
+// then next change follows repo's and pull requests by repository and number's, then step commits'
+// (rollBackStepCommits), then status-write identities' and then sign-off wake's.
 // They run before the remaining ways back of the rollback, whatever their stamps
 // (docs/kubernetes.md, and each one's rollback file under docs/rollbacks/): the release suspends
 // claims', in the header of the migration whose name ends _release_suspends_claims.up.sql,

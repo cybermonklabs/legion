@@ -974,7 +974,7 @@ func (r *ownerStepsRig) seedMergedChildForChange() (string, int64) {
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		issue := record.Issue{Key: child.Key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: root, Parent: &root,
 			Project: r.cfg.Project, Title: "A merged child needing a next change", Phase: phase.Verifying, Generation: 1,
-			NextChanges: 0, NextChangeFollows: r.number + 1, Status: "testing", DispatchStatus: "testing",
+			NextChanges: 0, NextChangeFollows: r.number + 1, NextChangeFollowsRepo: liveRepo, Status: "testing", DispatchStatus: "testing",
 			Rank: child.Rank, LastDispatchSeq: child.LastSeq, HandedOver: true, MergerCompletionOwed: false,
 			Merge: record.Merge{Repo: liveRepo, Number: r.number + 1, Base: "main", Head: stepRecordsHead,
 				SHA: strings.Repeat("6", 40), MergedAt: now}}
@@ -1044,7 +1044,7 @@ func (r *ownerStepsRig) seedRunningChildChange() (string, int64) {
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		issue := record.Issue{Key: child.Key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: root, Parent: &root,
 			Project: r.cfg.Project, Title: "A child on its next change", Phase: phase.Implementing, Generation: 2, NextChange: 2,
-			NextChanges: 1, NextChangeFollows: r.number + 1, Status: "in_progress", DispatchStatus: "in_progress",
+			NextChanges: 1, NextChangeFollows: r.number + 1, NextChangeFollowsRepo: liveRepo, Status: "in_progress", DispatchStatus: "in_progress",
 			Rank: child.Rank, LastDispatchSeq: child.LastSeq, HandedOver: true,
 			Merge: record.Merge{Repo: liveRepo, Number: r.number + 1, Base: "main", Head: stepRecordsHead,
 				SHA: strings.Repeat("6", 40), MergedAt: now.Add(-time.Hour)}}
