@@ -13,9 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The count of a large issue remains bounded after pgx's fifth execution, when a connection
-// can otherwise replace its custom plan with the generic plan. auto_explain records the plan
-// that actually ran, rather than a second execution made solely for the test.
+// PostgreSQL may choose a generic plan after five custom executions. auto_explain
+// observes the request's plan without executing another measured query.
 func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
