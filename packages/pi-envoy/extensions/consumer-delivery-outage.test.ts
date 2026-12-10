@@ -47,7 +47,8 @@ describe("consumer delivery", () => {
       inRow(async () => {
         // The boot's pass and the heartbeat's each race their deadline, 90 s here (the heartbeat's
         // interval, which a pass's deadline is never shorter than), and a refusal of 503 is sent
-        // again 250 ms later (`LISTENER_CALL_RETRY_DELAY_MS`): both are this process's timers. On
+        // again after a uniform draw of 125–250 ms (LISTENER_CALL_RETRY_DELAY_MS is the longest):
+        // both are this process's timers. On
         // the real clock each pass raced its deadline with its work, so a host slow enough could
         // abandon a pass the row did not mean to. So the row boots and runs on the test's clock
         // (`onPassClock`), which moves only through that retry, 10 ms at a time while the boot is

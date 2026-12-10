@@ -152,15 +152,15 @@ func requireStillPending(t *testing.T, consumers *bus.SessionConsumers, sessionI
 	}
 }
 
-// clientResendPause is how long the client a session runs pauses before it sends a refused call
-// again: envoy-client's LISTENER_CALL_RETRY_DELAY_MS (packages/contracts/src/envoy-session.ts:67).
+// clientResendPause is this rig's fallback wait before sending a refused call again: the longest
+// wait envoy-client draws, LISTENER_CALL_RETRY_DELAY_MS (packages/contracts/src/envoy-session.ts).
 const clientResendPause = 250 * time.Millisecond
 
 // registerAsTheClientDoes posts body to the listener's /v1/interests/subscribe as the test's
 // shared-token caller and returns once the listener takes it (200), sending a 5xx again as the
-// client a session runs does. envoy-client sends a 5xx once more after 250 ms (the 5xx branch of
-// createEnvoyClient's request, packages/envoy-client/src/transport.ts; LISTENER_CALL_RETRY_DELAY_MS
-// and LISTENER_CALL_ATTEMPTS, packages/contracts/src/envoy-session.ts:67 and :75), and pi-envoy
+// client a session runs does. envoy-client sends a 5xx once more after a uniform wait of 125–250 ms
+// (createEnvoyClient's request in packages/envoy-client/src/transport.ts; LISTENER_CALL_RETRY_DELAY_MS
+// and LISTENER_CALL_ATTEMPTS in packages/contracts/src/envoy-session.ts), and pi-envoy
 // and claude-envoy register again 20 to 40 s after a failed registration and then at every
 // heartbeat (each plugin's heartbeat and its armRetry, whose delay is heartbeatRetryDelayMs of
 // packages/envoy-client/src/envoy-settings.ts: ensureHeartbeat in
@@ -170,8 +170,8 @@ const clientResendPause = 250 * time.Millisecond
 // bound, or the bus-unavailable 503 of store work past its own - is a registration the session
 // makes again, not one it never makes.
 //
-// Each 5xx is sent again after its Retry-After when it carries one, else after the client's own
-// pause (clientResendPause). testwait.Until reports the last refusal if none is accepted.
+// Each 5xx is sent again after its Retry-After when it carries one, else after this rig's fallback
+// wait (clientResendPause), the client's longest draw. testwait.Until reports the last refusal.
 // The client ignores Retry-After, but its plugins wait 20 to 40 s before the next registration.
 // Honoring Retry-After here avoids retrying at 250 ms when the bus-unavailable response asks for
 // a second. Any other status fails the row at once: the client does not retry it.

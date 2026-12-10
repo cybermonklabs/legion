@@ -1054,8 +1054,8 @@ func (p *idleRigRoleProcess) next() (shimwire.Frame, error) {
 // writeStoreError), which asks for another call.
 //
 // The pacing is the rig's own, not the plugin's. envoy-client makes a listener call at most
-// LISTENER_CALL_ATTEMPTS times (two), gives each attempt LISTENER_CALL_TIMEOUT_MS (5 s), pauses
-// LISTENER_CALL_RETRY_DELAY_MS between them and reads no Retry-After
+// LISTENER_CALL_ATTEMPTS times (two), gives each attempt LISTENER_CALL_TIMEOUT_MS (5 s), draws
+// a wait uniformly from half of LISTENER_CALL_RETRY_DELAY_MS to all of it, and reads no Retry-After
 // (packages/envoy-client/src/transport.ts's request), and a pi-envoy session whose registration
 // failed registers again at its next heartbeat (ensureHeartbeat,
 // packages/pi-envoy/extensions/envoy.ts); pi-legion's role claim makes its call again only on a
@@ -1064,7 +1064,7 @@ func (p *idleRigRoleProcess) next() (shimwire.Frame, error) {
 // plugin's attempts and its heartbeat's re-registration together, with one rule the rows can name:
 // each call is made again, with no limit of attempts and no limit on any attempt, after the
 // listener's Retry-After when the answer names one (the pause the listener itself asks for) and
-// after sessiontiming.CallRetryDelay, envoy-client's own pause, when it names none. Nothing here
+// after sessiontiming.CallRetryDelay, envoy-client's longest wait, when it names none. Nothing here
 // gives up: the process's own life bounds the calls, and its pod's launcher ends it.
 func (p *idleRigRoleProcess) postListener(url string, body, answer any) error {
 	for {
