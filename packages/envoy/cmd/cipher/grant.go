@@ -28,9 +28,9 @@ import (
 // approver is the operator (the model judge's approvals in the operator's stead included) or a group
 // that lists the operator, and each live grant of a session that acts for the operator now,
 // automatic or approved. A per-key grant also appears through the operator's own or their groups'
-// keys. A shared key whose approver is "anyone", and a grant that records no approver, is listed
-// only through a current-session relationship. --json prints the broker's answer verbatim, the
-// body Dispatch's Live grants page reads.
+// keys. A per-key grant through a shared key whose approver is "anyone", and a grant that records
+// no approver, are listed only through a current-session relationship. --json prints the broker's
+// answer verbatim, the body Dispatch's Live grants page reads.
 func cmdGrantList(args []string, stdout, stderr io.Writer) int {
 	const form = "grant list"
 	flagArgs, positional := splitArgs(args, nil)

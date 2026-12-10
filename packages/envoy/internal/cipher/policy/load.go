@@ -207,8 +207,8 @@ const (
 	// string included. A tag whose value says nothing is a mistake, not a secret that is no
 	// administrator's.
 	ReasonAdminMalformed = "admin-malformed"
-	// ReasonAdminTier: an admin secret is agent tier (TagRules). An administrator's credential is
-	// released only by a person's approval, which agent tier never asks for.
+	// ReasonAdminTier: an admin secret is not human tier (TagRules). An administrator's credential
+	// is released only by a person's approval, which only human tier asks for.
 	ReasonAdminTier = "admin-tier"
 	// ReasonAdminRequesters: an admin secret carries no requesters tag (TagRules).
 	ReasonAdminRequesters = "admin-requesters"
@@ -343,14 +343,13 @@ const (
 	ReasonGitHubInstallationsNoProfile = "github-installations-no-profile"
 )
 
-// tagRefusals classes each reason a Refusal can carry by what makes it and what lifts it, as
-// Set.TagRefusal reads it. True is a refusal of the secret's tags, its own or, for a profile, its
-// source's, which the profile takes them from: a rule over them refuses it, a change of them made
-// it, and only another change of them lifts it. False is a refusal its name, its store, its value,
-// the broker's configuration or the profiles file alone gives, which a read, a new value or a
-// change outside its tags can lift. ReasonProfileSourceMissing is false here, since the refusal of
-// the profile's source classes it (TagRefusal). Every Reason constant a Refusal carries is classed
-// here, so a new reason is classed where it is written.
+// tagRefusals names each reason the load gives a refusal of a secret's tags, as Set.TagRefusal
+// reads it: a refusal of its own tags or, for a profile, its source's, which the profile takes
+// them from. A rule over them refuses it, a change of them made it, and only another change of
+// them lifts it. A reason not named here is no tag refusal: its name, its store, its value, the
+// broker's configuration or the profiles file alone gives it, which a read, a new value or a
+// change outside its tags can lift. ReasonProfileSourceMissing is not named either, since the
+// refusal of the profile's source classes it (TagRefusal).
 var tagRefusals = map[string]bool{
 	// The readers of each tag, and the rules over them (TagRules).
 	ReasonOwnerTagMissing:          true,
@@ -398,18 +397,6 @@ var tagRefusals = map[string]bool{
 	ReasonProfileLooser:           true,
 	ReasonProfileSourceNotProxied: true,
 	ReasonProfileAllowNotNarrowed: true,
-	// Its name, its store, its value, the broker's configuration, or the profiles file alone.
-	ReasonNameMalformed:           false,
-	ReasonNameIsAccessWord:        false,
-	ReasonNotOnAgentSecretsKey:    false,
-	ReasonNoCurrentValue:          false,
-	ReasonValueMalformed:          false,
-	ReasonProjectUnchecked:        false,
-	ReasonProfileNameTaken:        false,
-	ReasonProfileAllowOutsideKind: false,
-	ReasonProfileAllowHost:        false,
-	ReasonProfileMinted:           false,
-	ReasonProfileSourceMissing:    false,
 }
 
 // TagRefusal returns the load's refusal of name and whether it is a refusal of the key's tags

@@ -2771,7 +2771,7 @@ owner, a group, or `anyone` for a shared secret. So the person who approves that
 member of the group that owns it, lists the grant and can end it.
 A shared key is listed only to the person whose session holds the grant now, since `anyone` names no person.
 Any full member who may see it can still end it by its id ([revoke a session or a grant](/legion/broker/guides/revoke-a-session/#revoke-a-grant-in-dispatch)).
-There the row's **Granted** cell holds one entry for each key of the grant that person sees, joined
+On Dispatch's **Settings** page, the grant's **Granted** cell holds one entry for each key of the grant that person sees, joined
 by `;`: `<NAME>: granted by <actor>`, the actor `judge:<model id>` or `human:<login>`, and
 `<NAME>: automatic` for a key the policy gave without asking; it names neither `broker:per-key`
 nor `broker:aggregate`. The session's operator sees every key of the grant, and an owner who does

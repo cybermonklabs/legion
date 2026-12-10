@@ -31,9 +31,7 @@ func teamKey(kind string, seconds int) memory.Secret {
 // listedKey is LISTED_KEY: the fixture operator's key at judge tier, which only requestersGroup's
 // members may ask for.
 func listedKey() memory.Secret {
-	s := policytest.Judged(policytest.Secret("LISTED_KEY", fixtureOperator, policy.TierJudge, "listed-v1"), 900, "ordinary")
-	s.Tags[policy.TagRequesters] = requestersForm
-	return s
+	return policytest.Judged(policytest.ListedSecret("LISTED_KEY", fixtureOperator, policy.TierJudge, requestersForm, "listed-v1"), 900, "ordinary")
 }
 
 // newKeyRefusalFixture is newScopedFixture also serving teamKey("example", 900) and listedKey,
@@ -58,19 +56,19 @@ func newKeyRefusalFixture(t *testing.T) (*Machine, string, *ecdsa.PrivateKey, *g
 	return m, enr, key, directory
 }
 
-// memberApproves hands name of r to its group, approversGroup, whose member groupMember approves
-// it on the broker's page.
-func memberApproves(t *testing.T, m *Machine, r Request, name string) {
+// approvesOnThePage hands name of r over to the people who decide it, and approver, one of them,
+// approves it on the broker's page: the key's owner, or a member of the group that owns it.
+func approvesOnThePage(t *testing.T, m *Machine, r Request, name, approver string) {
 	t.Helper()
 	if _, err := m.HandOverJudgeKeys(t.Context(), *r.RecordID, []string{name}, "no verdict", false); err != nil {
 		t.Fatal(err)
 	}
-	session, err := m.signInToThePage(t.Context(), groupMember)
+	session, err := m.signInToThePage(t.Context(), approver)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if d, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(t, m, r, name), true, session); err != nil || d.Key.Result != "granted" {
-		t.Fatalf("the member's approval of %s = %+v, %v; want the key granted", name, d, err)
+		t.Fatalf("%s's approval of %s = %+v, %v; want the key granted", approver, name, d, err)
 	}
 }
 
@@ -181,11 +179,7 @@ func (c keyRefusalCase) atARelease(t *testing.T, reuse bool) {
 		t.Fatalf("after %s the grant is revoked by %q with %d grant.revoked rows; want %q and %d", c.name, by, audits, wantBy, wantAudits)
 	}
 	if c.ends() {
-		var audited string
-		if err := m.Store.Pool.QueryRow(t.Context(), `select detail->>'reason' from audit where kind='grant.revoked' and grant_id=$1 and actor=$2`, grant, GrantEndedActor).Scan(&audited); err != nil {
-			t.Fatal(err)
-		}
-		if audited != c.endErr {
+		if audited := endedReason(t, m, grant); audited != c.endErr {
 			t.Fatalf("grant.revoked reason after %s = %q; want %q", c.name, audited, c.endErr)
 		}
 	}
@@ -243,6 +237,17 @@ func reuseOf(t *testing.T, m *Machine, enr string, names []string) (Request, boo
 	return r, ok
 }
 
+// endedReason is the reason grant's grant.revoked audit row naming GrantEndedActor records: the
+// text of the refusal the broker ended it for.
+func endedReason(t *testing.T, m *Machine, grant string) string {
+	t.Helper()
+	var reason string
+	if err := m.Store.Pool.QueryRow(t.Context(), `select detail->>'reason' from audit where kind='grant.revoked' and grant_id=$1 and actor=$2`, grant, GrantEndedActor).Scan(&reason); err != nil {
+		t.Fatal(err)
+	}
+	return reason
+}
+
 // TestAKeyRefusalThatEndsWinsAtTheFinalGrantReleaseAndReuse: one table of causes, each run through
 // the three paths that check a key's decision again under the policy as it stands: the final
 // grant of a per-key request (final-grant: the judge decides SECOND_JUDGED_KEY last, after the
@@ -252,21 +257,26 @@ func reuseOf(t *testing.T, m *Machine, enr string, names []string) (Request, boo
 // on the same key as on another. A cause that ends denies the request with its exact detail, or
 // ends the grant for good with its exact reason (GrantEndedActor, one grant.revoked row), and
 // undoing it grants and releases nothing: a judge-decided key the policy load refuses for its
-// tags (an admin tag at judge tier); a group approver's stale read together with the same key's
-// changed profile; and the same stale read together with the key's max-grant lowered below the
-// request's lifetime. A cause that pauses leaves the request pending, or the grant refused and
-// live, and once undone the final grant grants, the release releases and the reuse reuses: a key
-// waiting for its value, a requesters group the broker has not read in two hours, a key the store
-// no longer lists, and the tag refusal on a key a person decided or on an automatic key.
+// tags (an admin tag at judge tier, or a proxy tag naming no kind, whose refusal carries a
+// detail); a group approver's stale read together with the same key's changed profile; and the
+// same stale read together with the key's max-grant lowered below the request's lifetime. A cause
+// that pauses leaves the request pending, or the grant refused and live, and once undone the
+// final grant grants, the release releases and the reuse reuses: a key waiting for its value, a
+// requesters group the broker has not read in two hours, a key the store no longer lists, and the
+// tag refusal on a key a person decided or on an automatic key.
 func TestAKeyRefusalThatEndsWinsAtTheFinalGrantReleaseAndReuse(t *testing.T) {
 	t.Parallel()
 	judgeGrants := func(t *testing.T, m *Machine, r Request, name string) {
 		t.Helper()
 		keyResult(t, m, keyClaim(t, m, r, name), "grant")
 	}
-	ownerGrants := func(t *testing.T, m *Machine, r Request, _ string) {
+	ownerGrants := func(t *testing.T, m *Machine, r Request, name string) {
 		t.Helper()
-		personApprovesDeel(t, m, r)
+		approvesOnThePage(t, m, r, name, fixtureOperator)
+	}
+	memberApproves := func(t *testing.T, m *Machine, r Request, name string) {
+		t.Helper()
+		approvesOnThePage(t, m, r, name, groupMember)
 	}
 	retagTo := func(secret func() memory.Secret) func(*testing.T, *Machine, *groupstest.Directory) {
 		return func(t *testing.T, m *Machine, _ *groupstest.Directory) { retag(t, m, secret()) }
@@ -287,13 +297,22 @@ func TestAKeyRefusalThatEndsWinsAtTheFinalGrantReleaseAndReuse(t *testing.T) {
 	}
 	cases := []keyRefusalCase{
 		{
-			name:        "judged-key-the-load-refuses-for-a-tag",
+			name:        "judged-key-the-load-refuses-for-an-admin-tag",
 			subject:     "DEEL_API_KEY",
 			decide:      judgeGrants,
 			cause:       retagTo(judgeAdminDeel),
 			restore:     retagTo(judgedDeel),
 			finalDetail: "the decision on DEEL_API_KEY no longer stands: the policy load refuses DEEL_API_KEY's tags (admin-tier)",
 			endErr:      "grant is expired, revoked, or its session ended: the policy load refuses DEEL_API_KEY's tags (admin-tier)",
+		},
+		{
+			name:        "judged-key-the-load-refuses-for-an-unknown-proxy-kind",
+			subject:     "DEEL_API_KEY",
+			decide:      judgeGrants,
+			cause:       retagTo(unknownProxyDeel),
+			restore:     retagTo(judgedDeel),
+			finalDetail: `the decision on DEEL_API_KEY no longer stands: the policy load refuses DEEL_API_KEY's tags (proxy-kind-unknown: the proxy tag names "other", which is no kind of the profiles file)`,
+			endErr:      `grant is expired, revoked, or its session ended: the policy load refuses DEEL_API_KEY's tags (proxy-kind-unknown: the proxy tag names "other", which is no kind of the profiles file)`,
 		},
 		{
 			name:        "stale-group-and-changed-profile",
@@ -376,6 +395,62 @@ func TestAKeyRefusalThatEndsWinsAtTheFinalGrantReleaseAndReuse(t *testing.T) {
 					t.Parallel()
 					path.run(c, t)
 				})
+			}
+		})
+	}
+}
+
+// TestAWholeRequestGrantWhoseGroupNoLongerListsItsDeciderIsRefusedFirstAndEndsNothing: a release
+// or a reuse checks a whole-request grant's names again under the policy as it stands
+// (grantedAuthorityError, whose answer decides whether the grant ends). TEAM_KEY's group approver,
+// read fresh, no longer lists the decider the grant records: the answer is ErrGrantChainInvalid,
+// naming that decider, and the grant does not end, though a later check of the same key would end
+// it (its profile changed since the decision), an earlier name's refusal would pause it (a name
+// the store no longer lists), or both. Control: a group that cannot say whether the decider is a
+// member now pauses the key instead, so the same changed profile ends the grant.
+func TestAWholeRequestGrantWhoseGroupNoLongerListsItsDeciderIsRefusedFirstAndEndsNothing(t *testing.T) {
+	t.Parallel()
+	// gone is a name of the grant the store no longer lists, which its owner approved.
+	gone := requestedSecret{name: "GONE_KEY", decision: policy.Approval, actor: groupOwner, approver: groupOwner}
+	for _, c := range []struct {
+		name string
+		// decider is who the grant records as having decided TEAM_KEY, which approversGroup
+		// approves; stale is whether the group's last read is too old to say who is a member now;
+		// changed is whether TEAM_KEY's profile changed since; earlier is whether the grant holds
+		// GONE_KEY too, a name it checks ahead of TEAM_KEY.
+		decider                 string
+		stale, changed, earlier bool
+	}{
+		{name: "a-later-changed-profile", decider: groupOutsider, changed: true},
+		{name: "an-earlier-name-that-pauses", decider: groupOutsider, earlier: true},
+		{name: "an-earlier-name-that-pauses-and-a-later-changed-profile", decider: groupOutsider, changed: true, earlier: true},
+		{name: "control-a-stale-group-and-a-later-changed-profile", decider: groupMember, stale: true, changed: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			directory := groupstest.New()
+			directory.Set(approversGroup, groupMember)
+			set := groupSecretsSet(t, directory)
+			if c.stale {
+				directory.MarkStale(approversGroup)
+			}
+			team := requestedSecret{name: "TEAM_KEY", decision: policy.Approval, profileDigest: set.Secrets["TEAM_KEY"].ProfileDigest, actor: c.decider, approver: approversForm}
+			if c.changed {
+				team.profileDigest = "the fingerprint of a profile TEAM_KEY no longer has"
+			}
+			granted := []requestedSecret{team}
+			if c.earlier {
+				granted = []requestedSecret{gone, team}
+			}
+			err, ends := grantedAuthorityError(set, sourceRule{}, granted, new(600), policy.Requester{Operator: groupAsker}, false, directory)
+			if c.stale {
+				if !ends || !errors.Is(err, ErrGrantNotLive) || errors.Is(err, ErrGrantChainInvalid) || !strings.Contains(err.Error(), "TEAM_KEY's profile changed") {
+					t.Fatalf("grantedAuthorityError after %s = %v, ends %t; want TEAM_KEY's changed profile, ending the grant", c.name, err, ends)
+				}
+				return
+			}
+			if ends || !errors.Is(err, ErrGrantChainInvalid) || errors.Is(err, ErrGrantNotLive) || !strings.Contains(err.Error(), groupOutsider) {
+				t.Fatalf("grantedAuthorityError after %s = %v, ends %t; want ErrGrantChainInvalid naming %s alone, ending nothing", c.name, err, ends, groupOutsider)
 			}
 		})
 	}

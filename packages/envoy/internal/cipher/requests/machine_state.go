@@ -2509,9 +2509,9 @@ func (d decider) actor() string {
 	return record.HumanActor(d.login)
 }
 
-// grantApprover keeps group ownership on a legacy person's grant. The grant list admits a
-// person through that stored approver only when it names them or a group listing them, whereas
-// mayRevoke also admits any full member who may see an anyone-approved grant by its id.
+// grantApprover keeps group ownership on a legacy person's grant: it is the record's approver
+// where that is a group, and the deciding person otherwise. The grant list admits a person
+// through that stored approver only when it names them or a group listing them.
 func (d decider) grantApprover(recordApprover string) string {
 	if _, group := record.GroupOf(record.CanonicalLogin(recordApprover)); group {
 		return recordApprover

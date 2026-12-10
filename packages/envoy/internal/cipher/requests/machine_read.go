@@ -705,9 +705,9 @@ func (m *Machine) recheckStoredSources(ctx context.Context, tx *fencedTx, grantI
 	return nil
 }
 
-// noLongerServed is the refusal of a granted name the current policy does not serve: a pause,
-// since a value stored later serves it again, but where it ends a decision the model judge made of
-// a key the policy refuses for its tags (perKeyRefusalEnds).
+// noLongerServed is the refusal of a granted name the current policy does not serve, which its
+// caller classes (perKeyRefusalEnds): a pause, since a value stored later serves it again, but an
+// end of a decision the model judge made of a key the policy refuses for its tags.
 func noLongerServed(name string) error {
 	return fmt.Errorf("%w: %s is no longer an agent secret", ErrGrantNotLive, name)
 }
@@ -3070,16 +3070,20 @@ func kindScope(rules proxyrules.Rules, name string) (hosts []string, allow []pro
 // ApproverGrant is one live grant on a person's grant list (GrantsForApprover).
 // Granted is policy.Automatic for a grant the policy gave the session without asking, which has no
 // RecordID and an empty Approver, and policy.Approval for an approved grant, whose RecordID is the
-// record the approval rests on. Approver names the person or group whose approval it rests on,
-// or record.AnyoneApprover for a shared secret the judge approved. The session's operator can list
-// a grant someone else approved. ExpiresAt is nil for a grant that lasts until its session ends.
+// record the approval rests on. A whole-request grant's Approver names the person or group whose
+// approval it rests on, or record.AnyoneApprover for a shared secret the judge of an earlier
+// release approved; a per-key grant's is record.AggregateApprover, and Keys names each key's own
+// approver. The session's operator can list a grant someone else approved. ExpiresAt is nil for a
+// grant that lasts until its session ends.
 //
-// Approver and DecidedBy are different facts. The model judge acts for the record's approver under
-// the key's policy (decider.grantApprover), so a judged grant names that person or group as
-// Approver, or record.AnyoneApprover for a shared secret. DecidedBy names who actually decided the
-// request (requests.decided_by): the person who approved it or record.JudgeActor for the judge.
-// It is empty for an automatic grant, which nobody decided. An anyone-approved grant appears on
-// this list only through a current-session relationship, not through its approver.
+// Approver and DecidedBy are different facts. A whole-request grant's DecidedBy is who actually
+// decided its request (requests.decided_by): the person who approved it, or record.JudgeActor for
+// one the model judge approved in an earlier release, whose Approver is the record's approver the
+// judge acted for, a person or group, or record.AnyoneApprover for a shared secret. A per-key
+// grant's DecidedBy is the one actor of the keys the caller sees, or record.AggregateActor where
+// they differ (scopedGrantSummary). It is empty for an automatic grant, which nobody decided. An
+// anyone-approved grant appears on this list only through a current-session relationship, not
+// through its approver.
 type ApproverGrant struct {
 	GrantID      string
 	Granted      string
@@ -3123,14 +3127,16 @@ const grantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, 
 // GrantsForApprover lists live grants, neither revoked nor expired, newest first, through three
 // relationships: the recorded approver is approver's canonical login; it is a group whose last
 // good read lists that login, however old (groupApprovers); or the holding session acts for that
-// person now (operatorOf). A person or the model judge can have decided a personal or group
-// approval: the judge acts for the record's approver under the key's policy, and the grant records
-// that approver rather than the judge (decider.grantApprover).
+// person now (operatorOf). A person decides a personal or group approval, and the model judge of
+// an earlier release decided whole requests in the record's approver's stead: such a whole-request
+// grant records that approver rather than the judge, so it is listed as that approver's.
 //
-// A per-key grant also appears through a granted, unrevoked key whose approver is that person
-// or one of their groups. scopedGrantSummary limits that owner's view and revoke to their keys;
-// the current operator sees the whole grant. A shared key whose approver is anyone appears only
-// through that current-session relationship, as a whole-request anyone-approved grant does.
+// A per-key grant, whose keys were decided one by one, as every key the judge decides now is,
+// records record.AggregateApprover and also appears through a granted, unrevoked key whose
+// approver is that person or one of their groups.
+// scopedGrantSummary limits that owner's view and revoke to their keys; the current operator sees
+// the whole grant. A shared key whose approver is anyone appears only through that
+// current-session relationship, as a whole-request anyone-approved grant does.
 //
 // It lists no other grant. A grant whose recorded approver is anyone or another person appears
 // only through a current-session relationship. An automatic grant of a session that acts for nobody
@@ -3249,16 +3255,13 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 	var judging errgroup.Group
 	judging.SetLimit(listRowsAtOnce)
 	for i, g := range out {
+		if reads[i].notOwn && !approves {
+			continue
+		}
 		if g.DecisionMode == "per-key" {
-			if reads[i].notOwn && !approves {
-				continue
-			}
 			m.readOwnRow(&judging, &verdicts[i], "grants", g.GrantID, func() (bool, error) {
 				return m.scopedGrantSummary(own, &out[i], login, reads[i].notOwn)
 			})
-			continue
-		}
-		if reads[i].notOwn && !approves {
 			continue
 		}
 		if named, _ := namedOnGrant(login, &g.Approver, reads[i].operator); named {

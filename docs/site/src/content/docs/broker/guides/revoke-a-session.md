@@ -87,7 +87,8 @@ the session signs as. The check covers that process tree only. A process a sessi
 it, with `( cmd & )`, `setsid -f` or a tmux server the session started, passes it, and any
 process running as your user can stop the helper anyway.
 Through these commands such a process can list and revoke your own machine logins, never a service's machine login.
-It can list your grants: every grant whose approver is you or a group the broker lists you in, on any session, a service's pod among them, the ones the model judge approved in your or the group's stead included, and every grant of a session that acts for you.
+It can list your grants: every grant whose approver is you or a group the broker lists you in, on any session, a service's pod among them, the ones the model judge approved in your or the group's stead included; every per-key grant with a granted, unrevoked key whose approver is you or one of your groups; and every grant of a session that acts for you.
+A shared key, whose approver is `anyone`, lists its per-key grant only when a session that acts for you holds it.
 It can also revoke each grant you may revoke by its id, a grant the judge approved in anyone's stead included, which your list shows only when a session that acts for you holds it.
 `agent-secrets enroll --helper` is open to any process of your user, so such a process can also
 enroll a box and read your agent secrets.

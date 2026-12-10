@@ -929,8 +929,8 @@ func (m *Machine) finalizeKeysTx(ctx context.Context, tx pgx.Tx, s *KeyRequestSt
 	a.Request, a.Parent, a.Approver, a.LifetimeSeconds = s.Parent.Request, s.RecordID, record.AggregateApprover, s.Parent.LifetimeSeconds
 	// A refusal that ends any key's decision ends the request however the other keys read: a cause
 	// on one key that can pass later, such as its approver's stale group read, is answered only
-	// once every key is read, and every check of its own key (finalKeyRefusal), so it leaves no
-	// ending refusal of that key or another unapplied behind it.
+	// once every check of its own key (finalKeyRefusal) and every other key have been read, so it
+	// leaves no ending refusal of that key or another unapplied behind it.
 	var blocked error
 	block := func(err error) {
 		if blocked == nil {
@@ -1018,11 +1018,7 @@ func (m *Machine) finalKeyRefusal(k KeyDecisionState, lifetime int, f keyedFacts
 		actor = record.ActorLogin(k.Actor)
 	}
 	refusal := func(err error) keyRefusal {
-		if err == nil {
-			return keyRefusal{}
-		}
-		err, ends := perKeyRefusalEnds(f.set, k.Name, k.Actor, err)
-		return keyRefusal{err: err, ends: ends}
+		return perKeyRefusalEnds(f.set, k.Name, k.Actor, err)
 	}
 	return chooseKeyRefusal(
 		func() keyRefusal {

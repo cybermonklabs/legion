@@ -557,7 +557,7 @@ func routes() []apiRoute {
 		// person now (operatorOf), automatic or approved. A grant the model judge approved for a
 		// shared secret records anyone as its approver, and an automatic grant records none, so
 		// each is listed only to the person whose session holds it now, as is a per-key grant
-		// through a shared key, whose approver is anyone: an automatic grant of a pod that acts for
+		// through a shared key, whose approver is anyone. An automatic grant of a pod that acts for
 		// no person (a service's pod, or a person's pod BROKER_POD_OPERATORS no longer maps) is on
 		// no list. A grant whose approver is the person, or whose session acts for them, is listed
 		// whatever project it touches. The former person of a pod BROKER_POD_OPERATORS no longer
