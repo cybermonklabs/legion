@@ -1240,14 +1240,14 @@ func TestSessionConsumerMessageRaisesNoExceptionOnTheDurablePath(t *testing.T) {
 }
 
 // listenerGrantBeforeSessionConsumers is the listener's grant as a hub carries it before session
-// consumers (infra/core ListenerPermissions without their entries) for machine test-machine.
+// consumers (infra/core ListenerPermissions without their entries) for machine test-machine. It
+// holds no create or update of the stream or of a bucket's stream, as no listener's grant does: the
+// topology makes them (provisionTopology).
 func listenerGrantBeforeSessionConsumers() []string {
 	durable := bus.ListenerDurable("test-machine")
 	allow := []string{
 		bus.NotificationTopicPrefix + ">",
 		"$JS.API.STREAM.INFO." + bus.Stream,
-		"$JS.API.STREAM.CREATE." + bus.Stream,
-		"$JS.API.STREAM.UPDATE." + bus.Stream,
 		"$JS.API.STREAM.MSG.GET." + bus.Stream,
 		"$JS.API.CONSUMER.INFO." + bus.Stream + "." + durable,
 		"$JS.API.CONSUMER.CREATE." + bus.Stream + "." + durable,
@@ -1264,11 +1264,14 @@ func listenerGrantBeforeSessionConsumers() []string {
 // 503 no_grant, logged once however many sessions ask, and writes nothing: no interest row and no
 // session entry, so the listener neither fans a message out to a session it cannot reach nor
 // reports one as live. The grant is the negative control: the same registration on a hub that
-// carries session consumers is answered consumer (the tests above).
+// carries session consumers is answered consumer (the tests above). The topology is applied while
+// the user's grant is still everything, and the grant then narrowed to the listener's.
 func TestSessionConsumerWithoutTheGrantIsRefusedAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, listenerGrantBeforeSessionConsumers()...)
+	grant := testnats.StartNkeyGranted(t, public, ">")
+	provisionTopology(t, grant.URL, seed)
+	grant.Grant(t, listenerGrantBeforeSessionConsumers()...)
 	credentials := []bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(seed))}
 	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), credentials[0])
 	if err != nil {

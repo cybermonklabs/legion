@@ -639,6 +639,27 @@ func postListener(t *testing.T, port int, path, body string) {
 // whose dependency is down ("unhealthy", with the error that endpoint reports).
 func (p *listenerProcess) waitHealthy(t *testing.T) {
 	t.Helper()
+	p.waitHealth(t, "healthy", func(health healthzReport) bool { return health.Status == "healthy" })
+}
+
+// healthzReport is the part of a listener's /healthz answer the waits read: its status, its
+// error, and the stores its topology report names missing, each with its reason.
+type healthzReport struct {
+	Status   string `json:"status"`
+	Error    string `json:"error"`
+	Topology struct {
+		Missing []struct {
+			Store  string `json:"store"`
+			Reason string `json:"reason"`
+		} `json:"missing"`
+	} `json:"topology"`
+}
+
+// waitHealth is waitHealthy for any report: it waits until /healthz answers one that holds says
+// is the one wanted, what naming it, with waitHealthy's checks of the listener's address and of an
+// exit during the wait.
+func (p *listenerProcess) waitHealth(t *testing.T, what string, holds func(healthzReport) bool) {
+	t.Helper()
 	if addr, own := listeningAddr(t, p.Process), "127.0.0.1:"+strconv.Itoa(p.port); addr != own {
 		_ = p.Cmd.Process.Kill()
 		t.Fatalf("the listener logged that it listens on %s, not on its own %s:\n%s", addr, own, p.Output.String())
@@ -660,20 +681,17 @@ func (p *listenerProcess) waitHealthy(t *testing.T) {
 		default:
 		}
 	}
-	testwait.Until(t, "the listener to answer /healthz healthy", func() (string, bool) {
+	testwait.Until(t, "the listener to answer /healthz "+what, func() (string, bool) {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
 			t.Fatalf("build the /healthz request: %v", err)
 		}
 		response, err := http.DefaultClient.Do(request)
 		if err == nil {
-			var health struct {
-				Status string `json:"status"`
-				Error  string `json:"error"`
-			}
+			var health healthzReport
 			decodeErr := json.NewDecoder(response.Body).Decode(&health)
 			_ = response.Body.Close()
-			if decodeErr == nil && health.Status == "healthy" {
+			if decodeErr == nil && response.StatusCode == http.StatusOK && holds(health) {
 				return answer, true
 			}
 			if decodeErr == nil {

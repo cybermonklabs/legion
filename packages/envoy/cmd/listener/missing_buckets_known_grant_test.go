@@ -13,7 +13,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -24,11 +23,28 @@ import (
 
 // The monitor leaves the known-session bucket to the store while a grant prevents it from
 // reading the bucket. Once the grant arrives, the store finds the bucket missing and the
-// monitor includes it again.
+// monitor includes it again. The topology is applied while the user's grant is still everything,
+// and its known-session bucket deleted, before the grant narrows to the listener's: no listener's
+// grant makes the stream or a bucket.
 func TestTheMonitorLeavesTheKnownSessionBucketToAStoreThatCannotReadIt(t *testing.T) {
 	// Not parallel: it sets NATS_NKEY_SEED for the whole process (t.Setenv).
 	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, grantBeforeKnownSessions()...)
+	grant := testnats.StartNkeyGranted(t, public, ">")
+	provisionTopology(t, grant.URL, seed)
+	admin, err := testnats.ConnectSeed(t, grant.URL, seed)
+	if err != nil {
+		t.Fatalf("connect to delete the known-session bucket: %v", err)
+	}
+	t.Cleanup(admin.Close)
+	adminJS, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream to delete the known-session bucket: %v", err)
+	}
+	if err := adminJS.DeleteKeyValue(bus.KnownSessionBucket); err != nil {
+		t.Fatalf("delete the known-session bucket the topology made: %v", err)
+	}
+	admin.Close()
+	grant.Grant(t, grantBeforeKnownSessions()...)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	start := time.Now()
 	fake := clocktest.New(start)
@@ -259,6 +275,8 @@ func TestAStartIsNotHeldByASlowKnownSessionRead(t *testing.T) {
 // once until the server answers again (one async WARN, one store WARN, zero keeper or monitor
 // refusal warnings, and zero ERROR lines). Once the grant arrives, the store opens the bucket at
 // the next probe; revoking the grant logs one more async WARN and suppresses a second refusal.
+// The cluster's admin applies the topology first, at its three copies: no listener's grant makes
+// the stream or a bucket.
 func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testing.T) {
 	t.Parallel()
 	seed, user := testnats.User(t)
@@ -273,7 +291,7 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 		return "trace: true\n" + nkeyAuthorization(admin, entry)
 	}
 	cluster := testnats.StartClusterConfig(t, 3, config(before))
-	bustest.ProvisionURL(t, cluster.URL(), 3)
+	testnats.Provisioned(t, cluster.URL(), testnats.WithMaxBytesCap(provisionedMaxBytes))
 	server := cluster.Servers[0]
 	start := time.Now()
 	fake := clocktest.New(start)

@@ -389,11 +389,15 @@ const deniedBucketOpenWait = 50 * time.Millisecond
 // the store it holds there is open for business in every way but the bucket. The store reports
 // the bucket not open, and the listener's connection reports the server's refusal of the store's
 // request for it, so the bucket is shut by the grant and not by the short wait the request is
-// given (deniedBucketOpenWait).
+// given (deniedBucketOpenWait). The topology is applied while the user's grant is still
+// everything, the known-session bucket among its stores, and the grant then narrowed to the
+// listener's: no listener's grant makes the stream or a bucket.
 func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, listenerGrantBeforeSessionConsumers()...)
+	grant := testnats.StartNkeyGranted(t, public, ">")
+	provisionTopology(t, grant.URL, seed)
+	grant.Grant(t, listenerGrantBeforeSessionConsumers()...)
 	connectionLog := &cmdtest.LockedBuffer{}
 	// The client's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), so the
 	// harness's stores opened on it end their bucket calls when the server answers them. The store's

@@ -187,23 +187,26 @@ rules type every NATS component takes, whatever its cloud, and `nkey` is named a
 The topology identity, which runs `envoy-infra topology apply` and `check` to make and check the
 stores of the public `topology` table, is no kind of `users`. On a hub with `authCallout` it is a
 service of the auth service ([The auth service](#the-auth-service)), so the hub renders no user
-for it. On a hub with no auth callout it is a `permissions` user whose rules are a copy of
-`natsgrant.Topology()`, from a seed only the provisioning Job holds: the grant makes and updates
-the declared streams and their declared consumers by name, and a create or update carries a
-configuration of its holder's choosing ([Permission sets](../README.md#permission-sets) says what
-that reaches).
+for it, and once the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is true the service answers it
+with no stream create, update or restore, so it then makes and changes no stream. On a hub with
+no auth callout it is a `permissions` user whose rules are a copy of `natsgrant.Topology()`, from
+a seed only the provisioning Job holds: the grant makes and updates the declared streams and their
+declared consumers by name, and a create or update carries a configuration of its holder's
+choosing ([Permission sets](../README.md#permission-sets) says what that reaches). It is the one
+identity outside a hold that makes a stream or a bucket.
 
 `ListenerPermissions`, and through it `ListenerHostPermissions`, `HostPermissions` and
 `DispatchPermissions`, holds the notification stream's stored-message get,
 `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`: a read-only read of one stored message at a time.
 It can create, change or delete nothing. `SessionPermissions` does not hold it, so no session
 reads the stream's stored messages itself; each takes its own from the consumer its listener
-relays. The same sets hold, for each key-value bucket
-they open, the update of the bucket's stream, `$JS.API.STREAM.UPDATE.KV_<bucket>`, beside its info
-and create: a start, and the program's keeper every 30 seconds after, raises a bucket with fewer
-copies than `ENVOY_NATS_REPLICAS` with that update. This hub is one server, which refuses a
-replica count above 1, so the programs that use it run with `ENVOY_NATS_REPLICAS` unset or 1 (the
-hub's own listener sets none), and at 1 neither sends a raise.
+relays. The same sets hold, for each key-value bucket they open, the bucket's stream's info and
+no create or update of it, nor of the notification stream: the topology makes each of them, so
+apply it (`envoy-infra topology apply`) before a program on this hub starts. A start, or the
+program's keeper every 30 seconds after, that finds a bucket with fewer copies than
+`ENVOY_NATS_REPLICAS` sends a raise, which the hub refuses. This hub is one server, which refuses
+a replica count above 1, so the programs that use it run with `ENVOY_NATS_REPLICAS` unset or 1
+(the hub's own listener sets none), and at 1 neither sends a raise.
 
 The buckets those sets grant are each one `bus.ListenerBuckets()` names, `envoy_interests`,
 `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, `legion_agents`, `envoy_ci_state` and
@@ -531,8 +534,9 @@ because a role claim names its holder session and no machine,
 so that listener will read a record across machines.
 A grant acts on subjects alone, so every listener user can still purge either bucket
 with a `Nats-Rollup: all` write to a key it may write
-and change either bucket's configuration through `$JS.API.STREAM.UPDATE`
 (see [Permission sets](../README.md#permission-sets)).
+No listener user can change either bucket's configuration: its grant holds no
+`$JS.API.STREAM.UPDATE` of either.
 The same release adds this grant ([Updating a hub](#updating-a-hub)).
 
 ### The listener's broker check
@@ -928,6 +932,15 @@ while `HostPermissions`, `DispatchPermissions`, `SessionPermissions` and `Daemon
 nothing of it; that changes the rendered users of every hub with a `listener` or a
 `listenerMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
 and a hub with neither keeps its VM.
+The release that takes every stream create and update out of the sets built on the listener grant
+(the notification stream's and each bucket's, and in `DispatchPermissions` the webhook redelivery
+bucket's) changes the rendered users of every hub with a `listener`, a `machineId`, a
+`listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it replaces its VM
+once, with the outage below, and a hub with none of them keeps its VM. A clustered hub reloads
+its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)). Apply the
+topology to the hub (`envoy-infra topology apply`) before the upgrade: a program then finds its
+stream and buckets and makes none, and one that finds one missing, or holding fewer copies than
+`ENVOY_NATS_REPLICAS`, is refused the create or the raise its start sends.
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no

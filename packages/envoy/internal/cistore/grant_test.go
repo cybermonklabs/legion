@@ -6,9 +6,6 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -17,40 +14,38 @@ import (
 )
 
 // A listener with the GitHub webhook route opens the CI store under its hub grant
-// (natsgrant.WebhookListener), and the held line of a stuck head names what holds it, read whole:
-// every read the line makes is one that grant holds. A read the grant refuses waits out its request
-// and leaves a WARN from the row with record_unread, which this row fails.
+// (natsgrant.WebhookListener), on the bucket the topology made, and the held line of a stuck head
+// names what holds it, read whole: every read the line makes is one that grant holds. A read the
+// grant refuses waits out its request and leaves a WARN from the row with record_unread, which this
+// row fails.
 func TestTheHeldLineUnderTheWebhookListenersGrantNamesWhatHoldsTheHead(t *testing.T) {
 	storeSeed, storePublic := testnats.User(t)
-	adminSeed, adminPublic := testnats.User(t)
+	operatorSeed, operatorPublic := testnats.User(t)
 	listener := natsgrant.WebhookListener("cistore-grant")
-	dispatch := natsgrant.Dispatch("cistore-grant-dispatch")
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: storePublic, Publish: listener.Publish, Subscribe: listener.Subscribe},
-		testnats.StaticUser{NKey: adminPublic, Publish: dispatch.Publish, Subscribe: dispatch.Subscribe},
+		testnats.StaticUser{NKey: operatorPublic, Publish: []string{">"}, Subscribe: []string{">"}},
 	), []string{"-js"}, false)
 
-	// Dispatch's user makes the bucket, as a hub's buckets are made before a listener starts. Each
-	// connect tries until the server answers, within the binary's deadline (testnats.AwaitConnectSeed).
-	admin, err := testnats.AwaitConnectSeed(t, uri, adminSeed)
+	// The operator, whose grant is everything, applies the topology (testnats.ProvisionedConn),
+	// which makes the CI bucket at the table's age, as a hub's provisioning makes its buckets before
+	// a listener starts: no grant of a listener's or of Dispatch's makes a bucket. Each store's byte
+	// limit is capped at 8 MiB, since the test server's file store takes 75% of its disk's free
+	// space, which on a small disk is less than the table's limits add up to. Each connect tries
+	// until the server answers, within the binary's deadline (testnats.AwaitConnectSeed).
+	operator, err := testnats.AwaitConnectSeed(t, uri, operatorSeed)
 	if err != nil {
-		t.Fatalf("connect as Dispatch's user: %v", err)
+		t.Fatalf("connect as the operator: %v", err)
 	}
-	t.Cleanup(admin.Close)
-	js, err := admin.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("Dispatch's user's JetStream: %v", err)
-	}
-	if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Storage: natsgo.FileStorage, TTL: time.Hour}); err != nil {
-		t.Fatalf("Dispatch's user makes the CI bucket: %v", err)
-	}
+	t.Cleanup(operator.Close)
+	testnats.ProvisionedConn(t, operator, testnats.WithMaxBytesCap(8<<20))
 
 	conn, err := testnats.AwaitConnectSeed(t, uri, storeSeed)
 	if err != nil {
 		t.Fatalf("connect as the webhook listener's user: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	s, err := Open(t.Context(), conn, logging.New("test"), WithReplicas(1), WithTTL(time.Hour))
+	s, err := Open(t.Context(), conn, logging.New("test"), WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open the CI store under the webhook listener's grant: %v", err)
 	}
@@ -59,8 +54,8 @@ func TestTheHeldLineUnderTheWebhookListenersGrantNamesWhatHoldsTheHead(t *testin
 	if err := s.learnMaxAge(); err != nil {
 		t.Fatalf("read the bucket's MaxAge under the webhook listener's grant: %v", err)
 	}
-	if got := s.maxAge.Load(); got != time.Hour.Milliseconds() {
-		t.Fatalf("the store read a MaxAge of %d ms, want the bucket's hour", got)
+	if got := s.maxAge.Load(); got != Retention.Milliseconds() {
+		t.Fatalf("the store read a MaxAge of %d ms, want the bucket's %s", got, Retention)
 	}
 
 	h := head{owner: "example-org", repo: "example-repo", number: "80", sha: "dddddddddddddddddddddddddddddddddddddddd"}

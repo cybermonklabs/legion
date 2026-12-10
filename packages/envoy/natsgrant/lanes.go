@@ -26,18 +26,20 @@ import (
 // The deny is in PublishDeny, so a hub's static user (packages/envoy/infra/core renders it) and a
 // connection the auth service admits (internal/cipher/natscallout encodes it) both carry it.
 //
-// The deny alone does not stop a session on a shared host user from posing as Dispatch or as
-// GitHub. listenerGrant allows the stream's create and update ($JS.API.STREAM.CREATE and
-// STREAM.UPDATE on ENVOY_NOTIFICATIONS), so every grant built on it but Edge holds both: Listener,
-// ListenerHost, WebhookListener, WebhookListenerHost, Dispatch and Host. Edge takes both off its
-// list. No session shares the user of the first five. Host is the grant of the user that a host's
-// listener and every session on the host share. Such a session can update the stream to add a
-// subject transform, or a Sources entry with transforms, and then publish on a subject the deny
-// allows. The stream stores that message under Dispatch's lane or GitHub's, and the Legion daemon
-// trusts it there. No other session can: SessionPattern and Session hold no stream call, so
-// neither a session of a hub's shared session user nor a session the auth service admits can
-// change the stream. The gap stays open until the sessions of a host connect through the auth
-// service and hold Session in place of the shared host user (dispatch://INFRA-840).
+// The deny alone does not keep every message off either lane. No grant built on listenerGrant
+// holds the stream's create or update, so none can add a subject transform or a Sources entry
+// that stores a publish of its under either lane (TestNoServingUserCanChangeTheNotificationStream),
+// and once streams are operator-made only the held operator changes the stream (Operator). But a
+// request's reply subject is checked against no permission: a user that writes a bucket's key and
+// holds the bucket's direct get can have the stream answer that get on a subject of either lane,
+// with the value it wrote as the body, and the notification stream stores the answer there
+// (operatorReleased's comment). Listener, ListenerHost, WebhookListener, WebhookListenerHost,
+// Dispatch and Host hold such writes and gets; Edge holds no direct get. No session shares the
+// user of the first five. Host is the grant of the user that a host's listener and every session
+// on the host share, so such a session can still have a message stored under Dispatch's lane or
+// GitHub's that way, and the Legion daemon trusts it there. No other session can: SessionPattern
+// and Session hold no JetStream call. That route stays open until the sessions of a host connect
+// through the auth service and hold Session in place of the shared host user (dispatch://INFRA-840).
 const (
 	dispatchLane = bus.DispatchTopicPrefix + ">"
 	githubLane   = contracts.GithubTopicPrefix + ">"

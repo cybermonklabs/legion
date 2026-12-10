@@ -230,13 +230,14 @@ func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 	}
 }
 
-// A user holding ListenerPermissions alone opens the listener state bucket, creating it on first
-// use with one value per key and a 10 minute age, finds it on a second open, and takes, renews
-// and releases its machine's lease key there: each write read back by key, a direct get on the
-// key's subject, at the revision it wrote. It also opens the last-seen bucket and writes and
-// reads back a session's last-seen record there. A write to another machine's lease key is
-// refused, on each image of testnats.Images. Every allowed operation comes first, so the refused
-// publish after them is the only violation the server logs.
+// A user holding ListenerPermissions alone opens the listener state bucket, which the topology
+// makes (provisionAsOperator) with one value per key and an age above the 10 minutes it asks for,
+// so it sends neither a create nor a raise, which its grant does not hold; it finds the bucket on a
+// second open, and takes, renews and releases its machine's lease key there: each write read back
+// by key, a direct get on the key's subject, at the revision it wrote. It also opens the last-seen
+// bucket and writes and reads back a session's last-seen record there. A write to another machine's
+// lease key is refused, on each image of testnats.Images. Every allowed operation comes first, so
+// the refused publish after them is the only violation the server logs.
 func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T) {
 	t.Parallel()
 	for _, image := range testnats.Images {
@@ -250,7 +251,7 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 				Bucket: bus.ListenerStateBucket, History: 1, TTL: 10 * time.Minute, Storage: natsgo.FileStorage,
 			}
 			_, err = bus.EnsureKeyValue(t.Context(), conn, js, config)
-			require.NoError(t, err, "create the %s bucket", bus.ListenerStateBucket)
+			require.NoError(t, err, "open the %s bucket the topology made", bus.ListenerStateBucket)
 			kv, err := bus.EnsureKeyValue(t.Context(), conn, js, config)
 			require.NoError(t, err, "open the existing %s bucket", bus.ListenerStateBucket)
 
@@ -273,7 +274,7 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 			lastSeen, err := bus.EnsureKeyValue(t.Context(), conn, js, &natsgo.KeyValueConfig{
 				Bucket: bus.LastSeenBucket, History: 1, TTL: 4 * time.Hour, Storage: natsgo.FileStorage,
 			})
-			require.NoError(t, err, "create the %s bucket", bus.LastSeenBucket)
+			require.NoError(t, err, "open the %s bucket the topology made", bus.LastSeenBucket)
 			recorded, err := lastSeen.Put(bus.LastSeenPrefix+liveSession, []byte(`{"at":1}`))
 			require.NoError(t, err, "record a session's last-seen time")
 			entry, err := lastSeen.Get(bus.LastSeenPrefix + liveSession)
@@ -512,11 +513,18 @@ func liveOperator(t *testing.T) (string, core.User) {
 	return seed, core.User{Name: "example-operator", NKey: public, Publish: &everything, Subscribe: &everything, HasSeed: true}
 }
 
-// provisionAsOperator creates, on the test's hub at uri, the buckets a listener copies and the
-// marker that says the hub is a fixture's (bustest.Provision), as the operator, whose seed is seed,
-// does with `envoy-infra buckets` before a hub's first listener starts: no listener creates one,
-// and one started without them waits at its start. The listener then runs with the environment its
-// config renders, and nothing else.
+// provisionedMaxBytes caps each store's byte limit when provisionAsOperator applies the topology:
+// the hub's file store takes 75% of its disk's free space, which on a small disk is less than the
+// table's limits add up to, and nats-server refuses a stream whose limit it cannot reserve.
+const provisionedMaxBytes = 8 << 20
+
+// provisionAsOperator applies the topology to the test's hub at uri (testnats.ProvisionedConn) as
+// the operator, whose seed is seed, as the deployment's provisioning does before a hub's first
+// listener or Dispatch starts: the notification stream and every bucket either opens, each store's
+// byte limit capped at provisionedMaxBytes, since no grant of theirs makes or changes a stream.
+// It then leaves the marker that says the hub is a fixture's (bustest.Provision), which finds each
+// bucket a listener copies already there. The listener then runs with the environment its config
+// renders, and nothing else.
 func provisionAsOperator(t *testing.T, uri, seed string) {
 	t.Helper()
 	conn, err := testnats.ConnectSeed(t, uri, seed)
@@ -526,6 +534,7 @@ func provisionAsOperator(t *testing.T, uri, seed string) {
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { _, err := js.AccountInfo(); return err == nil }, 30*time.Second, 100*time.Millisecond,
 		"JetStream did not answer the operator on %s", uri)
+	testnats.ProvisionedConn(t, conn, testnats.WithMaxBytesCap(provisionedMaxBytes))
 	require.NoError(t, bustest.Provision(conn, 1), "provision %s with the buckets a listener copies", uri)
 }
 

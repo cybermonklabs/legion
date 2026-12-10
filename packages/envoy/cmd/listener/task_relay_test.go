@@ -738,14 +738,13 @@ func relayedRevisions(rig *taskRig, claim string) []uint64 {
 // (natsgrant.KVRead of legiontasks.Bucket), less the listener state and last-seen buckets' calls
 // (natsgrant.ListenerState, natsgrant.LastSeen) and less the known-session bucket's purge. It is
 // spelled here from the names that grant is built from, as listenerGrantBeforeSessionConsumers
-// spells the one before session consumers.
+// spells the one before session consumers, and like that grant it holds no create or update of
+// the stream or of a bucket's stream: the topology makes them (provisionTopology).
 func listenerGrantWithoutTaskBucket(machineID string) []string {
 	durable := bus.ListenerDurable(machineID)
 	allow := []string{
 		bus.NotificationTopicPrefix + ">",
 		"$JS.API.STREAM.INFO." + bus.Stream,
-		"$JS.API.STREAM.CREATE." + bus.Stream,
-		"$JS.API.STREAM.UPDATE." + bus.Stream,
 		"$JS.API.STREAM.MSG.GET." + bus.Stream,
 		"$JS.API.CONSUMER.INFO." + bus.Stream + "." + durable,
 		"$JS.API.CONSUMER.CREATE." + bus.Stream + "." + durable,
@@ -756,8 +755,6 @@ func listenerGrantWithoutTaskBucket(machineID string) []string {
 		stream := "KV_" + bucket
 		allow = append(allow,
 			"$JS.API.STREAM.INFO."+stream,
-			"$JS.API.STREAM.CREATE."+stream,
-			"$JS.API.STREAM.UPDATE."+stream,
 			"$JS.API.DIRECT.GET."+stream+".>",
 			"$JS.API.STREAM.MSG.GET."+stream,
 			"$KV."+bucket+".>",
@@ -780,8 +777,10 @@ func listenerGrantWithoutTaskBucket(machineID string) []string {
 
 // A listener whose NATS user was rendered without the task bucket's reads gives consumer delivery,
 // so its task relay looks the bucket up and is refused: it logs the subject its grant is missing
-// at ERROR, once an interval, and nothing else changes. The listener stays healthy, a session
-// registers for consumer delivery, claims a role and is relayed its messages.
+// at ERROR, once an interval, and nothing else changes. The listener keeps serving: its /healthz
+// answers 200 degraded, its topology report naming the task bucket unreadable (the state table's
+// "a read refused for want of a grant"), and a session registers for consumer delivery, claims a
+// role and is relayed its messages.
 func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 	// Not parallel: its once-an-interval row sets NATS_NKEY_SEED for the whole process (t.Setenv),
 	// and requires the refusal logged at least 3 and at most elapsed/interval+2 times at an
@@ -796,6 +795,7 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 		seed, public := testnats.User(t)
 		grant := testnats.StartNkeyGranted(t, public, ">")
 		env := []string{"NATS_NKEY_SEED=" + seed}
+		provisionTopology(t, grant.URL, seed)
 		provisionListenerServer(t, grant.URL, env)
 		grant.Grant(t, listenerGrantWithoutTaskBucket(machineID)...)
 		listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), grant.URL, machineID, env...)
@@ -804,7 +804,7 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 				t.Logf("listener %s:\n%s", machineID, listener.Output.String())
 			}
 		})
-		listener.waitHealthy(t)
+		waitServesWithoutTheTaskBucket(t, listener)
 		refusals := func() int { return countRecords(listener, taskRelayRefusedLine, refusedRecord) }
 		waitFor(t, "the task relay's ERROR naming "+refused, func() bool { return refusals() > 0 })
 
@@ -829,7 +829,7 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 		if err := json.Unmarshal(session.message(t, 10*time.Second).Data, &relayed); err != nil || relayed.EventID != item.EventID {
 			t.Fatalf("the session was relayed event %q (%v), want %q", relayed.EventID, err, item.EventID)
 		}
-		listener.waitHealthy(t)
+		waitServesWithoutTheTaskBucket(t, listener)
 		// Within its first interval of thirty seconds the relay has logged the refusal once.
 		if got := refusals(); got != 1 {
 			t.Fatalf("the refusal was logged %d times within the task relay's first interval, want once", got)
@@ -839,7 +839,9 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 	t.Run("once an interval", func(t *testing.T) {
 		const interval = 300 * time.Millisecond
 		seed, public := testnats.User(t)
-		grant := testnats.StartNkeyGranted(t, public, listenerGrantWithoutTaskBucket("test-machine")...)
+		grant := testnats.StartNkeyGranted(t, public, ">")
+		provisionTopology(t, grant.URL, seed)
+		grant.Grant(t, listenerGrantWithoutTaskBucket("test-machine")...)
 		t.Setenv("NATS_NKEY_SEED", seed)
 		client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1))
 		if err != nil {
@@ -875,17 +877,30 @@ func TestTaskRelayWithoutTheGrantKeepsServingAndLogsTheGrant(t *testing.T) {
 	})
 }
 
+// waitServesWithoutTheTaskBucket waits until listener answers /healthz 200 degraded with its
+// topology report naming the task bucket's stream unreadable, and no other store missing.
+func waitServesWithoutTheTaskBucket(t *testing.T, listener *listenerProcess) {
+	t.Helper()
+	listener.waitHealth(t, "degraded, naming "+legiontasks.Stream+" unreadable", func(health healthzReport) bool {
+		missing := health.Topology.Missing
+		return health.Status == "degraded" && len(missing) == 1 && missing[0].Store == legiontasks.Stream && missing[0].Reason == "unreadable"
+	})
+}
+
 // The task relay opens and watches the bucket under the grant a hub renders for the listener's own
 // NATS user (natsgrant.Listener), and relays a claim's value to the session holding its role, on a
-// server where every client connects as a user of its own. The listener's main and
-// session-consumer connections and the test's view of the session consumers connect as a user
-// holding Listener's allow lists; the writer, which creates the bucket and writes the values, as a
-// user holding the calls a writer of the bucket makes (natsgrant.KVWrite); and the session, which
-// takes its frames on its relay subject, as a user holding its own grant (natsgrant.Session). The
-// writer stands in for the daemon, the bucket's one writer: natsgrant.Daemon holds no subject of
-// the bucket, and the daemon code that writes the bucket brings the daemon's grant. The other rows
-// that relay a value run on a server with no users, so a subject that the relay's open
-// (bus.OpenKeyValue) or its watch (kvwatch) sends and Listener lacks fails here alone.
+// server where every client connects as a user of its own. The operator, a user granted
+// everything, applies the topology first (provisionTopology), which makes the notification stream
+// and every bucket, the task bucket among them: no grant of a listener or of a bucket's writer
+// makes or changes a stream. The listener's main and session-consumer connections and the test's
+// view of the session consumers connect as a user holding Listener's allow lists; the writer, which
+// writes the values, as a user holding the calls a writer of the bucket makes (natsgrant.KVWrite);
+// and the session, which takes its frames on its relay subject, as a user holding its own grant
+// (natsgrant.Session). The writer stands in for the daemon, the bucket's one writer:
+// natsgrant.Daemon holds no subject of the bucket, and the daemon code that writes the bucket
+// brings the daemon's grant. The other rows that relay a value run on a server with no users, so
+// a subject that the relay's open (bus.OpenKeyValue) or its watch (kvwatch) sends and Listener
+// lacks fails here alone.
 //
 // The row makes the watch send each of those subjects. Before the relay's first read the writer
 // writes a burst of keys, claims no session holds, whose values come to 2.5 MiB, so every read of
@@ -909,22 +924,25 @@ func TestTaskRelayRelaysUnderTheListenersOwnGrant(t *testing.T) {
 	// The burst: 40 keys of 64 KiB each.
 	const burstKeys, burstValueBytes = 40, 64 << 10
 	claim := "legion-infra-infra-2811-1-implementer"
+	operatorSeed, operatorKey := testnats.User(t)
 	listenerSeed, listenerKey := testnats.User(t)
 	writerSeed, writerKey := testnats.User(t)
 	sessionSeed, sessionKey := testnats.User(t)
 	listener := natsgrant.Listener(machineID)
-	// The writer's grant: JetStream's account info, which nats.go asks before it creates a bucket,
-	// then the bucket's writes, and the reply inboxes the listener's user subscribes too.
+	// The writer's grant: JetStream's account info, then the bucket's writes, which hold no create
+	// or update of its stream, and the reply inboxes the listener's user subscribes too.
 	writerPublish := append([]string{"$JS.API.INFO"}, natsgrant.KVWrite(legiontasks.Bucket)...)
 	own, err := natsgrant.Session(sessionID)
 	if err != nil {
 		t.Fatalf("natsgrant.Session(%q): %v", sessionID, err)
 	}
 	_, url := testnats.StartConfig(t, testnats.GrantedUsersConfig(
+		testnats.StaticUser{NKey: operatorKey, Publish: []string{">"}, Subscribe: []string{">"}},
 		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
 		testnats.StaticUser{NKey: writerKey, Publish: writerPublish, Subscribe: []string{natsgo.InboxPrefix + ">"}},
 		testnats.StaticUser{NKey: sessionKey, Publish: own.Publish, Subscribe: own.Subscribe},
 	), []string{"-js"}, false)
+	provisionTopology(t, url, operatorSeed)
 	// connect is a NATS connection as the user whose seed is seed, closed when the test ends.
 	connect := func(who, seed string) *natsgo.Conn {
 		t.Helper()
@@ -936,14 +954,20 @@ func TestTaskRelayRelaysUnderTheListenersOwnGrant(t *testing.T) {
 		return conn
 	}
 
-	// The writer creates the bucket and writes the burst before the listener starts, so the relay's
-	// first read, and each read after it, delivers the whole burst. Each value of the burst is its
-	// task's encoding padded with JSON whitespace, which legiontasks.Decode reads as that task.
+	// The writer opens the bucket the topology made and writes the burst before the listener
+	// starts, so the relay's first read, and each read after it, delivers the whole burst. Each
+	// value of the burst is its task's encoding padded with JSON whitespace, which
+	// legiontasks.Decode reads as that task.
 	js, err := jetstream.New(connect("writer", writerSeed))
 	if err != nil {
 		t.Fatalf("open JetStream as the writer: %v", err)
 	}
-	kv := createTaskBucketOn(t, js)
+	opening, cancelOpen := context.WithTimeout(context.Background(), 10*time.Second)
+	kv, err := js.KeyValue(opening, legiontasks.Bucket)
+	cancelOpen()
+	if err != nil {
+		t.Fatalf("open the task bucket the topology made as its writer: %v", err)
+	}
 	for i := range burstKeys {
 		value := encodedTask(t, uint64(i+1))
 		value = append(value, bytes.Repeat([]byte(" "), burstValueBytes-len(value))...)

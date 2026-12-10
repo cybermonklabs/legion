@@ -16,7 +16,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -440,18 +439,19 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 // takes away and gives back (testnats.NkeyGrant): while it is away every request the store makes
 // is dropped by the server, so a move to a recovered connection fails as it fails against a
 // cluster that refuses this listener - a grant rolled back, or a bucket deleted under its
-// watcher - and succeeds again once it is back. The raw NATS connection leaves failed requests
-// unanswered, so the store uses the test's waits instead of the normal 1 s to five-minute
-// backoff for unanswered requests. Extra options belong to the calling test.
+// watcher - and succeeds again once it is back. The topology made the bucket before the grant
+// narrowed to the bucket's (startKnownGrant), so the store opens it and creates nothing. The raw
+// NATS connection leaves failed requests unanswered, so the store uses the test's waits instead of
+// the normal 1 s to five-minute backoff for unanswered requests. Extra options belong to the
+// calling test.
 func knownOverGrant(t *testing.T, first, longest time.Duration, extra ...KnownSessionsOption) (*KnownSessions, *nats.Conn, *testnats.NkeyGrant, func() string) {
 	t.Helper()
 	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
+	grant := startKnownGrant(t, seed, public, knownBucketGrant()...)
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
 	if err != nil {
 		t.Fatalf("connect as the user whose grant carries the bucket: %v", err)
 	}
-	bustest.Fixture(conn)
 	t.Cleanup(conn.Close)
 	logs := &lockedWriter{}
 	options := append([]KnownSessionsOption{
@@ -703,17 +703,16 @@ func TestAStopEndsTheStoresRetry(t *testing.T) {
 // nothing: the failed move of the reconnect after the disconnect armed no retry of its own
 // (armRepair), and the store answered no record until the next connection event, which can be
 // days away. Here no connection event follows the failed move, so the store's own retry is the
-// whole repair.
+// whole repair. The topology made the bucket before the grant narrowed (startKnownGrant).
 func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing.T) {
 	t.Parallel()
 	const openLine = "the known-session bucket is open"
 	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
+	grant := startKnownGrant(t, seed, public, knownBucketGrant()...)
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
 	if err != nil {
 		t.Fatalf("connect as the user whose grant carries the bucket: %v", err)
 	}
-	bustest.Fixture(conn)
 	t.Cleanup(conn.Close)
 
 	// The records the late open is to answer once the store is repaired.
@@ -828,17 +827,17 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 // (TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore), so it can have found nothing
 // left to repair and retired before the watch ended: the goroutine that waits for the read meets
 // the end and arms the retry again, whose next attempt moves the watcher that ended. Here the
-// watch ends because the grant carries the bucket but not the consumer a watch of it creates, so
-// the bucket opens and the create request of its watcher's consumer is dropped.
+// watch ends because the grant carries the bucket, which the topology made before the grant
+// narrowed (startKnownGrant), but not the consumer a watch of it creates, so the bucket opens and
+// the create request of its watcher's consumer is dropped.
 func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, "nothing.this.store.uses")
+	grant := startKnownGrant(t, seed, public, "nothing.this.store.uses")
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
 	if err != nil {
 		t.Fatalf("connect as the user whose grant does not carry the bucket: %v", err)
 	}
-	bustest.Fixture(conn)
 	t.Cleanup(conn.Close)
 	known, err := OpenKnownSessions(t.Context(), conn,
 		WithKnownSessionReplicas(1),

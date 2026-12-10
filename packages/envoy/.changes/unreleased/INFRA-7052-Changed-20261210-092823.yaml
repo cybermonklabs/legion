@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  No grant built on the listener's makes or changes a JetStream stream any more:
+  `natsgrant.Listener`, `ListenerHost`, `WebhookListener`, `WebhookListenerHost`, `Dispatch`, `Host`
+  and `Edge`, and `envoy-infra`'s `core.ListenerPermissions`, `ListenerHostPermissions`,
+  `WebhookListenerHostPermissions`, `DispatchPermissions` and `HostPermissions`, hold no
+  `$JS.API.STREAM.CREATE` or `UPDATE` of `ENVOY_NOTIFICATIONS` or of any bucket's stream, and
+  neither do `natsgrant.KVWrite`, `ListenerState` and `LastSeen` (Dispatch's webhook redelivery
+  bucket included); the purges of the interest and known-session buckets stay. So no serving user
+  can add a subject, a subject transform or a `Sources` entry to the notification stream, or a
+  republish or a source to a bucket. The topology makes every stream and bucket (`envoy-infra
+  topology apply`), and once the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is true the auth
+  service answers the `topology` kind without its stream creates, updates and restores, so the held
+  operator alone changes a stream. Apply the topology to a hub before its programs start under this
+  release: a listener or Dispatch that finds its stream or a bucket missing, or a bucket with fewer
+  copies than `ENVOY_NATS_REPLICAS`, is refused the create or the raise its start sends. Every hub
+  with a `listener`, `machineId`, `listenerMachineId` or `dispatchMachineId` user renders those
+  users anew: a VM hub replaces its VM once, and a clustered hub reloads its users.
+time: 2026-12-10T09:28:23Z
+custom:
+    Issue: INFRA-7052

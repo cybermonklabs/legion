@@ -104,10 +104,26 @@ func awaitGone(t *testing.T, admin natsgo.JetStreamContext, name, what string) {
 	})
 }
 
+// provisionedMaxBytes caps each store's byte limit when a row applies the topology: a test
+// server's file store takes 75% of its disk's free space, which on a small disk is less than the
+// table's limits add up to, and nats-server refuses a stream whose limit it cannot reserve.
+const provisionedMaxBytes = 8 << 20
+
+// provisionAsOperator applies the topology to the server at uri (testnats.ProvisionedConn) as the
+// operator, the nkey user whose seed is seed and whose grant is everything: no grant of a listener,
+// of Dispatch or of a host makes or changes a stream, so the notification stream and every bucket
+// are there before a row's users connect, as the deployment's provisioning makes them. Each
+// store's byte limit is capped at provisionedMaxBytes.
+func provisionAsOperator(t *testing.T, uri, seed string) {
+	t.Helper()
+	conn, _ := grantedConnection(t, uri, seed)
+	testnats.ProvisionedConn(t, conn, testnats.WithMaxBytesCap(provisionedMaxBytes))
+}
+
 // The edge's consumer calls reach past its publish list, and this row pins how far, on the
 // clustered hub's image (testnats.HubImage, nats-server 2.15.3): a narrowing of that reach fails
 // it, and so does a widening of the publish list it reads against. On a stream with the production
-// subjects, which a shared listener's user owns:
+// subjects, which the topology makes (provisionAsOperator) and a shared listener's user writes:
 //   - a direct publish of the edge's on another project's role subject is refused, and a push
 //     consumer the edge creates over a message it stored delivers that message on the same subject;
 //   - a consumer the edge creates on another project's Dispatch event, which the shared user
@@ -120,15 +136,18 @@ func TestTheEdgeGrantsConsumerCallsReachPastItsPublishList(t *testing.T) {
 	edgeSeed, edgeKey := testnats.User(t)
 	sharedSeed, sharedKey := testnats.User(t)
 	readerSeed, readerKey := testnats.User(t)
+	adminSeed, adminKey := testnats.User(t)
 	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
 	_, uri := testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
 		testnats.StaticUser{NKey: readerKey, Publish: []string{"example.unused"}, Subscribe: []string{">"}},
+		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 	), []string{"-js"}, false)
 	ctx := testnats.Context(t)
-	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("shared"), bus.WithEnvironment(testnats.SeedOnly(sharedSeed)))
-	require.NoError(t, err, "the shared listener's user creates the stream")
+	provisionAsOperator(t, uri, adminSeed)
+	owner, err := bus.Connect([]string{uri}, bus.WithName("shared"), bus.WithEnvironment(testnats.SeedOnly(sharedSeed)))
+	require.NoError(t, err, "the shared listener's user connects")
 	t.Cleanup(owner.Close)
 	const durable = "listener-shared"
 	ownerJS, err := owner.Conn.JetStream(testnats.MaxWait(t))

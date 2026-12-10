@@ -37,7 +37,8 @@ func seedEnvironment(seed string) bus.ConnectOption {
 }
 
 // expiryGrantHub is a hub on the hub's image whose users hold the sets the expiry notice's grant
-// rows test, each by its nkey seed, with the stream a listener's user owns.
+// rows test, each by its nkey seed, with the stream the topology makes and a listener's user's
+// client on it.
 type expiryGrantHub struct {
 	uri                                               string
 	owner                                             *bus.Client
@@ -48,8 +49,9 @@ type expiryGrantHub struct {
 // startExpiryGrantHub starts an expiryGrantHub: the listener's (natsgrant.Listener), Dispatch's
 // (natsgrant.Dispatch), one session's (natsgrant.Session), the users every session on a host shares
 // (natsgrant.SessionPattern), the Legion daemon's (natsgrant.Daemon), an edge listener's
-// (natsgrant.Edge), a listener host's (natsgrant.ListenerHost) and a host's (natsgrant.Host), and a
-// reader of every notification topic of the test's own.
+// (natsgrant.Edge), a listener host's (natsgrant.ListenerHost) and a host's (natsgrant.Host), a
+// reader of every notification topic of the test's own, and the operator, who applies the topology
+// before any of them connects (provisionAsOperator): no listener's grant makes the stream.
 func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 	t.Helper()
 	var hub expiryGrantHub
@@ -62,6 +64,7 @@ func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 	listenerHostSeed, listenerHostKey := testnats.User(t)
 	hostSeed, hostKey := testnats.User(t)
 	readerSeed, readerKey := testnats.User(t)
+	adminSeed, adminKey := testnats.User(t)
 	hub.listener, hub.dispatch, hub.session, hub.shared, hub.daemon, hub.edge = listenerSeed, dispatchSeed, sessionSeed, sharedSeed, daemonSeed, edgeSeed
 	hub.listenerHost, hub.host, hub.reader = listenerHostSeed, hostSeed, readerSeed
 	listener, dispatch, daemon, shared := natsgrant.Listener("m"), natsgrant.Dispatch("m"), natsgrant.Daemon(), natsgrant.SessionPattern()
@@ -79,9 +82,11 @@ func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 		testnats.StaticUser{NKey: listenerHostKey, Publish: listenerHost.Publish, Subscribe: listenerHost.Subscribe},
 		testnats.StaticUser{NKey: hostKey, Publish: host.Publish, Subscribe: host.Subscribe},
 		testnats.StaticUser{NKey: readerKey, Publish: []string{"example.unused"}, Subscribe: []string{"notifications.>"}},
+		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 	), []string{"-js"}, false)
-	hub.owner, err = bus.ConnectOwningStream([]string{hub.uri}, bus.WithName("listener"), seedEnvironment(listenerSeed))
-	require.NoError(t, err, "the listener's user creates the stream")
+	provisionAsOperator(t, hub.uri, adminSeed)
+	hub.owner, err = bus.Connect([]string{hub.uri}, bus.WithName("listener"), seedEnvironment(listenerSeed))
+	require.NoError(t, err, "the listener's user connects")
 	t.Cleanup(hub.owner.Close)
 	return hub
 }
@@ -93,7 +98,7 @@ func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 // Dispatch's stored-message read and by the subscription to every notification topic that
 // ListenerHost and Host hold, and by neither of a session's own sets (natsgrant.Session,
 // natsgrant.SessionPattern). A legacy host's sessions that share its Host user share that user's
-// reach. On the hub's image, with the stream a listener's user owns:
+// reach. On the hub's image, with the stream the topology makes:
 //   - the listener's user stores a message on the subject, and Dispatch's user reads it back with
 //     the stored-message read its outbox makes;
 //   - a publish on the subject by the listener's, Dispatch's, a listener host's and a host's users

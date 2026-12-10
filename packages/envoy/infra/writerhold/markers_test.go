@@ -15,8 +15,9 @@ import (
 
 // TestHoldRefusesAProtectedStoreWithSubjectDeleteMarkers shows the hold's three reads of a
 // protected store that the server writes with no client, on a store with subject_delete_marker_ttl:
-// a listener holding STREAM.UPDATE of the copied bucket KV_envoy_sessions sets it before the hold,
-// and nats-server then stores a delete marker in the bucket, with no client, each time it removes a
+// a client holding STREAM.UPDATE of the copied bucket KV_envoy_sessions (the topology service's,
+// while streams are not operator-made; the hub's admin here) sets it before the hold, and
+// nats-server then stores a delete marker in the bucket, with no client, each time it removes a
 // key's last record by age. The preflight, under exactly the prepare grant, the census and the
 // postcheck, each under exactly the held grant, refuse the bucket, naming it and the setting.
 // Control first: with no marker TTL, the preflight and the postcheck pass. The missing-

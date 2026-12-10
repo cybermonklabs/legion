@@ -5440,7 +5440,7 @@ It publishes to:
   the role lanes, every exception lane, and every other `notifications.` topic a caller may
   publish straight onto NATS (one the stream does not capture), but the two lanes its publish
   deny names (below);
-- the stream's `$JS.API.STREAM.INFO`, `CREATE` and `UPDATE`, its stored-message get
+- the stream's `$JS.API.STREAM.INFO`, its stored-message get
   `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, its durable consumer `listener-<m>`'s
   `$JS.API.CONSUMER.INFO` and `CREATE`, the durable's acknowledgements
   `$JS.ACK.ENVOY_NOTIFICATIONS.listener-<m>.>`, and `$JS.API.INFO`. The stored-message get reads
@@ -5450,14 +5450,14 @@ It publishes to:
   message itself and takes its own from the consumer its listener relays;
 - for each key-value bucket, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
   `envoy_known_sessions`, `legion_agents` (the Legion agent registry), `envoy_ci_state` and
-  `envoy_dpop_proofs`, the calls nats.go's key-value store makes: the info, create and update of
+  `envoy_dpop_proofs`, the calls nats.go's key-value store makes on a bucket it finds: the info of
   the bucket's stream `KV_<bucket>`, its direct and stream message gets, `$KV.<bucket>.>`, and its
   watchers' consumer create and delete and their flow-control replies.
-  The update is the raise a
-  start, or the listener's keeper every 30 seconds after, sends when it finds a bucket with fewer
-  copies than `ENVOY_NATS_REPLICAS` (for `envoy_known_sessions` the keeper alone, since a start
-  opens that bucket as it finds it); neither writes fewer copies than it found. A grant without
-  it ends that raise at once with the server's refusal,
+  It holds no create and no update of the bucket's stream. A start, or the listener's keeper every
+  30 seconds after, that finds a bucket with fewer copies than `ENVOY_NATS_REPLICAS` (for
+  `envoy_known_sessions` the keeper alone, since a start opens that bucket as it finds it) sends
+  a raise, an update of the bucket's stream, and the server refuses it; neither writes fewer
+  copies than it found. The start ends that raise at once with the server's refusal,
   `raise KV_<bucket>: ENVOY_NATS_REPLICAS=<n>: bus: NATS denied the publish to "$JS.API.STREAM.UPDATE.KV_<bucket>": ...`:
   a start stops on it. The keeper, startup wait, self-health monitor and known-session store
   share one ten-minute no-grant backoff (`bus.CopiedBucketNoGrantBackoff`) for refused bucket reads;
@@ -5484,7 +5484,7 @@ It publishes to:
   Under a working grant, the store retries a missing bucket or an unanswered open in the
   background, starting at 1 s and doubling to 5 min;
 - for the bucket `envoy_listener` (for a machine's delivery lease, the hand-back marks of its
-  stopping pods and its delivery ledger), the nine subjects that the calls of a listener that
+  stopping pods and its delivery ledger), the seven subjects that the calls of a listener that
   opens the bucket send, and no wider one (`natsgrant.ListenerState`, whose doc names the function
   behind each call), where `<u>` is `listener-<m>` as the bucket's keys spell it
   (`bus.ListenerLeaseKey`): each byte other than `-`, `/`, `_`, `=`, a letter or a digit, the `%`
@@ -5494,9 +5494,6 @@ It publishes to:
   dispatch://INFRA-6344 will, and the grant is shaped to its calls:
   - `$JS.API.STREAM.INFO.KV_envoy_listener`: the open's lookups and its read of a found bucket,
     the copy and leader waits, the read of an age raise and the keeper's raise;
-  - `$JS.API.STREAM.CREATE.KV_envoy_listener`: the create of an absent bucket;
-  - `$JS.API.STREAM.UPDATE.KV_envoy_listener`: the copy raise, the age raise, the keeper's raise
-    and nats.go's update of a bucket another pod created first;
   - `$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.<u>` and
     `$KV.envoy_listener.lease.<u>`: the lease's reads (`Get`) and its create, renewal and release
     (`Create`, `Update`);
@@ -5510,29 +5507,27 @@ It publishes to:
     the session token.
 
   A read is a direct get of the key's own subject, which a `Get` sends, and so does nats.go's
-  `Create` after a write that failed. The entry holds no other call on the bucket: no get by
+  `Create` after a write that failed. The entry holds no other call on the bucket: no create or
+  update of its stream, which the topology's provisioning makes (`envoy-infra topology apply`), so
+  an open that finds it missing and a raise of its copies or its age are refused; no get by
   revision, history, key list or watch, so no stream message get, no consumer create or delete
-  and no flow-control reply, and one machine's user cannot write another machine's lease,
+  and no flow-control reply; and one machine's user cannot write another machine's lease,
   hand-back marks or ledger by a key write, nor request a read of one by a direct get.
   That is a subject's reach, and it does not make the bucket a machine's own: NATS grants act on
-  subjects, not on headers or stream configuration. Every listener user of the fleet can purge
-  the shared bucket through a rollup header (a write to its own key carrying `Nats-Rollup: all`,
-  which the bucket's stream takes and answers by purging every machine's keys), change its
-  configuration, its limits included, through `$JS.API.STREAM.UPDATE.KV_envoy_listener`, which
-  the raises need, and read every reply through `_INBOX.>`, another machine's direct-get answer
-  included. So the bucket trusts all listener users of the fleet, as their shared `_INBOX.>`
-  subscription already trusts them with every reply.
+  subjects, not on headers. Every listener user of the fleet can purge the shared bucket through a
+  rollup header (a write to its own key carrying `Nats-Rollup: all`, which the bucket's stream
+  takes and answers by purging every machine's keys), and read every reply through `_INBOX.>`,
+  another machine's direct-get answer included; none can change its configuration. So the bucket
+  trusts all listener users of the fleet, as their shared `_INBOX.>` subscription already trusts
+  them with every reply.
   An edge listener's grant (`EdgePermissions`, below) never holds the bucket;
-- for the bucket `envoy_last_seen` (for every session's last-seen record), the five subjects that
-  the calls of a listener that opens the bucket send, and no wider one (`natsgrant.LastSeen`),
-  the same for every machine.
+- for the bucket `envoy_last_seen` (for every session's last-seen record), the three subjects
+  that the calls of a listener that opens the bucket send, and no wider one (`natsgrant.LastSeen`),
+  the same for every machine, and no create or update of its stream.
   No listener of this release opens this bucket yet either; the same listener of
   dispatch://INFRA-557 and dispatch://INFRA-6344 will:
   - `$JS.API.STREAM.INFO.KV_envoy_last_seen`: the open's lookups and its read of a found bucket,
     the copy and leader waits, the read of an age raise and the keeper's raise;
-  - `$JS.API.STREAM.CREATE.KV_envoy_last_seen`: the create of an absent bucket;
-  - `$JS.API.STREAM.UPDATE.KV_envoy_last_seen`: the copy raise, the age raise, the keeper's raise
-    and nats.go's update of a bucket another pod created first;
   - `$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*` and
     `$KV.envoy_last_seen.seen.*`: every session's last-seen record, which that listener will
     write when a session registers (`Put`) and read for a lapsed session (`Get`), one token after
@@ -5543,7 +5538,7 @@ It publishes to:
   answer a lapsed holder's `last_seen` out of that session's record on whichever machine is asked
   about the role, not only on the one the holder registered through. So the grant gives no
   machine keys of its own there: every listener user of the fleet may write and read all of it,
-  and can purge it or change its configuration as it can `envoy_listener`'s.
+  and can purge it as it can `envoy_listener`, and none can change its configuration.
   A hub's users gain these subjects only when envoy-infra renders their grant again.
   An edge listener's grant (`EdgePermissions`, below) never holds the bucket;
 - `$JS.API.STREAM.PURGE.KV_envoy_interests`, which the interest bucket's delete-marker collection
@@ -5600,20 +5595,21 @@ alone, answering every other caller `403` naming `source`. A Dispatch whose own 
 route. A message to a session that no store of the listener knows still goes, since Dispatch
 publishes it on the session's subject itself, with its own NATS user (`queueForUnknownSession`).
 
-The deny alone does not stop a session on a shared host user from posing as Dispatch or as
-GitHub. The base entries keep the stream's create and update,
-`$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS` and `$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS`, so
-every set built on them but the edge listener's holds both: `ListenerPermissions`,
-`ListenerHostPermissions`, `WebhookListenerHostPermissions`, `DispatchPermissions` and
-`HostPermissions`, and the auth service's `listener`, `webhook-listener` and `dispatch` kinds.
-`EdgePermissions` and the `edge-listener` kind take both off. No session shares the user of any
-of them but `HostPermissions`, which the host's listener and every session on the host share.
-Such a session can update the stream to add a subject transform, or a `Sources` entry with
-transforms, and then publish on a subject the deny allows. The stream stores that message under
-Dispatch's lane or GitHub's, and the daemon trusts it there. No other session can:
-`SessionPermissions`, the hub's shared session user, and `natsgrant.Session`, the grant of a
-session the auth service admits, hold no stream call. The gap stays open for a host's sessions
-until they connect through the auth service in place of the shared host user.
+The deny alone does not keep every message off either lane. No set built on the base entries
+holds a create or an update of `ENVOY_NOTIFICATIONS`, so none can add a subject transform or a
+`Sources` entry that stores a publish of its under Dispatch's lane or GitHub's, and neither can
+the auth service's `listener`, `webhook-listener`, `dispatch` and `edge-listener` kinds: the
+server refuses each such update at its publish (`TestNoServingUserCanChangeTheNotificationStream`
+in `natsgrant`). A request's reply subject is checked against no permission, though: a user that
+writes a bucket's key and holds the bucket's direct get, as every set built on the base entries
+does, can have the stream answer that get on a subject of either lane, with the value it wrote as
+the body, and the notification stream stores the answer there. No session shares the user of any
+of those sets but `HostPermissions`, which the host's listener and every session on the host
+share, so such a session can still have a message stored under Dispatch's lane or GitHub's, and
+the daemon trusts it there. No other session can: `SessionPermissions`, the hub's shared session
+user, and `natsgrant.Session`, the grant of a session the auth service admits, hold no
+JetStream call. That route stays open for a host's sessions until they connect through the auth
+service in place of the shared host user.
 
 It subscribes to `_INBOX.>`, and to the role lanes in the queue group every listener shares,
 `notifications.role.> envoy-roles`, so each role message is forwarded once whichever machine's
@@ -6187,6 +6183,15 @@ its choosing (`released`, above). The table holds every project's revisions, so 
 be held to projects: a `topology` entry takes no machine id and `*` alone, and the broker refuses
 one with a machine id or with `-` at its start, naming the entry. A broker older than this release
 refuses to start on a `topology` entry, as an entry of an unknown kind.
+
+That is its grant while the hub's streams are not operator-made, and the topology service then
+makes and changes the declared stores and no other. Once they are, the auth service answers the
+`topology` kind, as it answers every client but the operator, without a stream create, update,
+delete or restore (`natsgrant.ForCallout`, with the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE`
+true): it keeps `$JS.API.INFO`, each declared store's info and each declared consumer's calls, and
+only the held operator makes or changes a stream (`envoy-infra streams update` inside a hold). No
+other grant of `natsgrant` makes or changes a stream at all, the listener's, Dispatch's and the
+host's among them (`TestNoGrantButTheHeldOperatorsChangesAStreamOnceStreamsAreOperatorMade`).
 
 **The operator's clocks.** Every `envoy-infra hold` command signs the row it writes with its own
 machine's clock, and the broker refuses a row signed more than five minutes

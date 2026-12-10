@@ -12,7 +12,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -20,13 +19,14 @@ import (
 
 // knownBucketGrant is the publish grant a NATS user needs to open the known-session bucket,
 // watch it and write it. A listener's user carries these where its hub's grant carries the
-// bucket, and none of them where it does not, which is the listener below.
+// bucket, and none of them where it does not, which is the listener below. Like every listener's
+// grant it holds no create or update of the bucket's stream: the topology makes the bucket
+// (startKnownGrant).
 func knownBucketGrant() []string {
 	stream := "KV_" + bus.KnownSessionBucket
 	return []string{
 		"$JS.API.INFO",
 		"$JS.API.STREAM.INFO." + stream,
-		"$JS.API.STREAM.CREATE." + stream,
 		"$JS.API.DIRECT.GET." + stream + ".>",
 		"$JS.API.STREAM.MSG.GET." + stream,
 		"$KV." + bus.KnownSessionBucket + ".>",
@@ -34,6 +34,32 @@ func knownBucketGrant() []string {
 		"$JS.API.CONSUMER.DELETE." + stream + ".>",
 		"$JS.FC." + stream + ".>",
 	}
+}
+
+// knownProvisionedMaxBytes caps each store's byte limit when startKnownGrant applies the topology:
+// a test server's file store takes 75% of its disk's free space, which on a small disk is less
+// than the table's limits add up to, and nats-server refuses a stream whose limit it cannot
+// reserve.
+const knownProvisionedMaxBytes = 8 << 20
+
+// startKnownGrant runs a server whose one user is the nkey user whose seed is seed and whose
+// public key is public (testnats.StartNkeyGranted), and returns it once that user's publish grant
+// is allow. While the user's grant is still everything, it applies the topology as that user
+// through a connection of its own that it closes before it returns (testnats.ProvisionedConn),
+// which makes the known-session bucket as the deployment's provisioning makes it before a listener
+// starts: no listener's grant makes or changes a bucket's stream, so a store under allow opens the
+// bucket and creates none. Each store's byte limit is capped at knownProvisionedMaxBytes.
+func startKnownGrant(t *testing.T, seed, public string, allow ...string) *testnats.NkeyGrant {
+	t.Helper()
+	grant := testnats.StartNkeyGranted(t, public, ">")
+	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
+	if err != nil {
+		t.Fatalf("connect to %s to apply the topology: %v", grant.URL, err)
+	}
+	defer conn.Close()
+	testnats.ProvisionedConn(t, conn, testnats.WithMaxBytesCap(knownProvisionedMaxBytes))
+	grant.Grant(t, allow...)
+	return grant
 }
 
 // An attempt to open the bucket while nats.go reconnects the connection fails as
@@ -76,18 +102,18 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 // A store whose NATS user may not open the bucket opens all the same, within one attempt's wait:
 // it stops no start, waits for no cache, answers no record and writes nothing, and says so once.
 // When the grant arrives an attempt of its own opens the bucket, with no restart, and the store
-// writes and reads from then on. The grant names none of the bucket's subjects. The test uses a
-// raw NATS connection, so the denied request times out instead of returning a permission refusal
-// immediately as a bus client's connection would.
+// writes and reads from then on. The grant names none of the bucket's subjects; the topology made
+// the bucket before the grant narrowed (startKnownGrant). The test uses a raw NATS connection, so
+// the denied request times out instead of returning a permission refusal immediately as a bus
+// client's connection would.
 func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, "nothing.this.store.uses")
+	grant := startKnownGrant(t, seed, public, "nothing.this.store.uses")
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
 	if err != nil {
 		t.Fatalf("connect as the user whose grant does not carry the bucket: %v", err)
 	}
-	bustest.Fixture(conn)
 	t.Cleanup(conn.Close)
 	logs := &lockedWriter{}
 	logged := logs.String
@@ -177,12 +203,11 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
+	grant := startKnownGrant(t, seed, public, knownBucketGrant()...)
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
 	if err != nil {
 		t.Fatalf("connect as the user whose grant carries the bucket: %v", err)
 	}
-	bustest.Fixture(conn)
 	t.Cleanup(conn.Close)
 
 	// The records a listener started before the grant finds waiting for it. Enough of them that

@@ -29,15 +29,16 @@ func streamConfigOf(t *testing.T, nc *nats.Conn, stream string) map[string]json.
 
 // A protected stream that the server writes stops `hold set` at its preflight, which names the
 // stream, the setting, and the command that removes it before the hold with the credential that
-// holds its update: a republish that the listener hub-a's own grant set on KV_envoy_interests, on
-// a hub whose auth service answers that grant whole (its BROKER_NATS_STREAMS_OPERATOR_MADE false),
-// stops `hold set --workflow streams-census` naming KV_envoy_interests, the republish, `nats stream
-// edit KV_envoy_interests --no-republish --force` and that listener's token. What that command
-// sends, as the same listener (STREAM.INFO, then STREAM.UPDATE of the configuration it read without
-// the republish), removes it, and the rerun `hold set --hold` is admitted. In that hold `streams
-// census`, through StreamsCommand, updates ENVOY_MEASURE, a declared stream the preflight does not
-// read, back to the build's configuration without its republish, and changes no stream the
-// preflight reads.
+// holds its update: a republish that the topology service's own grant (natsgrant.Topology) set on
+// KV_envoy_interests, on a hub whose auth service answers that grant whole (its
+// BROKER_NATS_STREAMS_OPERATOR_MADE false), stops `hold set --workflow streams-census` naming
+// KV_envoy_interests, the republish, `nats stream edit KV_envoy_interests --no-republish --force
+// --inbox-prefix` with the topology service's inbox prefix, and the topology service's token: no
+// serving grant, a listener's or Dispatch's, holds the update. What that command sends, as the same
+// service (STREAM.INFO, then STREAM.UPDATE of the configuration it read without the republish),
+// removes it, and the rerun `hold set --hold` is admitted. In that hold `streams census`, through
+// StreamsCommand, updates ENVOY_MEASURE, a declared stream the preflight does not read, back to the
+// build's configuration without its republish, and changes no stream the preflight reads.
 func TestHoldSetNamesHowToRemoveAProtectedStreamsRepublish(t *testing.T) {
 	t.Parallel()
 	h := newHeldStackWith(t, holdtest.Options{StreamsNotOperatorMade: true})
@@ -52,26 +53,27 @@ func TestHoldSetNamesHowToRemoveAProtectedStreamsRepublish(t *testing.T) {
 		require.NoError(t, streams.Request(ctx, nc, "$JS.API.STREAM.CREATE."+streamset.MeasureStream, config, nil), "make %s republishing", streamset.MeasureStream)
 	})
 
-	listener, err := h.s.Connect(h.s.Cluster.URL(), h.s.ListenerCredential(holdtest.ListenerMachines[0]))
+	topologyService, err := h.s.Connect(h.s.Cluster.URL(), h.s.TopologyCredential()...)
 	require.NoError(t, err)
-	config := streamConfigOf(t, listener, interests)
+	config := streamConfigOf(t, topologyService, interests)
 	config["republish"] = json.RawMessage(`{"src":"$KV.` + bus.InterestBucket + `.>","dest":"plant.interests.>"}`)
-	require.NoError(t, streams.Request(ctx, listener, "$JS.API.STREAM.UPDATE."+interests, config, nil), "the listener's own grant gives %s a republish", interests)
+	require.NoError(t, streams.Request(ctx, topologyService, "$JS.API.STREAM.UPDATE."+interests, config, nil), "the topology service's own grant gives %s a republish", interests)
 
 	code, _, stderr := h.run(actionSet, "--workflow", string(holdrecord.WorkflowStreamsCensus), "--reason", "a census over a republish")
 	require.Equal(t, 1, code, "hold set over a protected stream's republish")
 	require.Contains(t, stderr, "the protected stream "+interests+` has republish "$KV.`+bus.InterestBucket+`.> -> plant.interests.>"`)
-	require.Contains(t, stderr, "nats stream edit "+interests+" --no-republish --force")
-	require.Contains(t, stderr, "that listener's or Dispatch's token through the auth service, while the broker's BROKER_NATS_STREAMS_OPERATOR_MADE is false")
+	require.Contains(t, stderr, "nats stream edit "+interests+" --no-republish --force --inbox-prefix "+natsgrant.TopologyInbox)
+	require.Contains(t, stderr, "the topology service's token through the auth service, while the broker's BROKER_NATS_STREAMS_OPERATOR_MADE is false")
 	require.Contains(t, stderr, "no client outside a hold can remove it, and a person decides")
 	id := h.row().HoldID
 	require.Equal(t, natsgrant.OperatorPhasePrepare, h.row().Phase, "the refused set moved the row")
 
-	// What `nats stream edit KV_envoy_interests --no-republish --force` sends, as the listener.
-	config = streamConfigOf(t, listener, interests)
+	// What `nats stream edit KV_envoy_interests --no-republish --force --inbox-prefix ...` sends, as
+	// the topology service.
+	config = streamConfigOf(t, topologyService, interests)
 	delete(config, "republish")
-	require.NoError(t, streams.Request(ctx, listener, "$JS.API.STREAM.UPDATE."+interests, config, nil), "the listener's own grant removes %s's republish", interests)
-	listener.Close()
+	require.NoError(t, streams.Request(ctx, topologyService, "$JS.API.STREAM.UPDATE."+interests, config, nil), "the topology service's own grant removes %s's republish", interests)
+	topologyService.Close()
 
 	code, _, _ = h.run(actionSet, "--hold", id, "--reason", "the republish is removed")
 	require.Zero(t, code, "hold set after the republish's removal")
