@@ -33,13 +33,12 @@
 
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
-
 import { seedEval } from "./harness-eval-seed";
 import { type HarnessListener, targetedListeners } from "./harness-listeners";
 import {
