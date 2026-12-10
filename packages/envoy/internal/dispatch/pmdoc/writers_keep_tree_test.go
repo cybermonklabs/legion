@@ -19,12 +19,14 @@ import (
 // markers alone must read as neither a rule nor code and each sublist must stay under its item; a
 // line feed typed at the end of a paragraph in a quote, whose empty line must keep the quote's
 // marker so that the quote does not end there; Shift+Enter at the end of a paragraph, a hard break
-// no Markdown can end a block with, which is written as nothing; a block after a quote, a sublist
-// ending in words or a table in a tight item, which must stay a block of the item rather than read
-// as part of the block before it; and the grid of block pairs in an item: a table, a quote, a
-// sublist and a code block, each followed by each kind of block, in a tight and a spread item whose
-// first paragraph holds words or is empty, at the top level and in a quote. A few rows also give the
-// exact Markdown each writer writes.
+// no Markdown can end a block with, which is written as nothing; a paragraph's final run of one to
+// three hard breaks put in as nodes, after words or alone in the paragraph, in each container and
+// alone in an item's first paragraph over another block of the item, the whole run written as
+// nothing; a block after a quote, a sublist ending in words or a table in a tight item, which must
+// stay a block of the item rather than read as part of the block before it; and the grid of block
+// pairs in an item: a table, a quote, a sublist and a code block, each followed by each kind of
+// block, in a tight and a spread item whose first paragraph holds words or is empty, at the top
+// level and in a quote. A few rows also give the exact Markdown each writer writes.
 //
 // Spread is left out of the compared tree, since Markdown holds an item's spread only as blank lines
 // between its blocks, and the editor can hold spread true on an item of one block, as Enter leaves
@@ -200,9 +202,11 @@ func itemHoldingBlockAfterContainer(node *Node) *Node {
 // either writer's Markdown. CommonMark has no form for a hard break at the end of a block, and takes
 // the whitespace off a paragraph's end, so each paragraph loses its trailing hard breaks, then the
 // whitespace at the end of its last text (a line feed typed as text), and that text where nothing
-// is left of it. An empty paragraph is written as nothing, so it reads back only as a list item's
-// first child, which both readers fill in where an item opens with another block or with nothing.
-// doc is left as it is: each node above a change is a copy.
+// is left of it. An empty paragraph is written as nothing, so it reads back only where both readers
+// fill one in: as a list item's first child, where an item opens with another block or with
+// nothing, and as the only block of a container that must hold one. A task item whose first
+// paragraph is empty reads back as a plain item. doc is left as it is: each node above a change is
+// a copy.
 func asMarkdownHoldsIt(doc *Node) *Node {
 	if len(doc.Children) == 0 {
 		return doc
@@ -225,14 +229,24 @@ func asMarkdownHoldsIt(doc *Node) *Node {
 			}
 		}
 	}
+	// An empty paragraph that is its parent's only child is kept: the document, a quote, a table
+	// cell and a table header must each hold a block, so both readers read the nothing it is
+	// written as back as an empty paragraph there.
+	only := len(children) == 1
 	kept := children[:0]
 	for index, child := range children {
-		if child.Type != "paragraph" || len(child.Children) > 0 || doc.Type == "list_item" && index == 0 {
+		if child.Type != "paragraph" || len(child.Children) > 0 || doc.Type == "list_item" && index == 0 || only {
 			kept = append(kept, child)
 		}
 	}
 	copied := *doc
 	copied.Children = kept
+	// A task's box stands only before words, so both writers write a task whose first paragraph is
+	// empty, its final run of hard breaks taken off, as a plain item, which both readers read back
+	// as one.
+	if doc.Type == "list_item" && len(kept) > 0 && kept[0].Type == "paragraph" && len(kept[0].Children) == 0 {
+		copied.Attrs = doc.Attrs.WithoutTaskChecked()
+	}
 	return &copied
 }
 
@@ -308,6 +322,24 @@ func breaking(word string, count int) treeEdit {
 		}
 		text.Text = text.Text[:end]
 		parent.Children = slices.Insert(parent.Children, slices.Index(parent.Children, text)+1, inserted...)
+	}
+}
+
+// insertingBreaks appends count hard break nodes to word's paragraph, deleting word first where
+// empty. Each seed's paragraph holds word alone, and each hard break has the attributes Parse gives
+// it, as gen/editor-states.ts's insert-breaks transaction makes it.
+func insertingBreaks(word string, count int, empty bool) treeEdit {
+	return func(t *testing.T, doc *Node) {
+		t.Helper()
+		path := wordPath(t, doc, word)
+		paragraph := path[len(path)-2]
+		if empty {
+			deleting(word)(t, doc)
+		}
+		paragraph.Children = slices.Grow(paragraph.Children, count)
+		for range count {
+			paragraph.Children = append(paragraph.Children, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}})
+		}
 	}
 }
 
@@ -489,6 +521,49 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	add(writerTreeRow{name: "Shift+Enter twice in an empty paragraph between two paragraphs (X deleted first)"}, "A\n\nX\n\nB\n", deleting("X"))
 	add(writerTreeRow{name: "Shift+Enter between Zed and More in one paragraph (the space deleted first; the control)"}, "Zed More\n", deleting(" "), breaking("Zed", 1))
 
+	// A paragraph's final run of hard breaks, put in as nodes, as a transaction puts them in and an
+	// imported or a collaborator's document can hold them, since a second Shift+Enter at a
+	// paragraph's end splits the paragraph. Both writers write the whole run as nothing: one to
+	// three breaks after Zed, or in a paragraph of breaks alone, at the top level and in each
+	// container; and alone in an item's first paragraph over another block of the item, which must
+	// stay in the item once that paragraph is written as nothing.
+	hardBreaks := func(count int) string {
+		if count == 1 {
+			return "1 hard break"
+		}
+		return fmt.Sprintf("%d hard breaks", count)
+	}
+	for _, container := range []struct{ name, seed string }{
+		{"a top-level paragraph", "Zed\n"},
+		{"a quote's paragraph", "> Zed\n"},
+		{"a paragraph in a quote in a quote", "> > Zed\n"},
+		{"a list item's paragraph", "- Zed\n"},
+		{"a list item's paragraph in a quote", "> - Zed\n"},
+		{"a quote's paragraph in a list item", "- P\n  > Zed\n"},
+		{"a table cell", "| Zed |\n| - |\n| c |\n"},
+	} {
+		for _, breaks := range []int{1, 2, 3} {
+			for _, empty := range []bool{false, true} {
+				where := "after Zed"
+				if empty {
+					where = "in a paragraph of breaks alone"
+				}
+				add(writerTreeRow{name: fmt.Sprintf("%s as nodes %s: %s", hardBreaks(breaks), where, container.name)}, container.seed, insertingBreaks("Zed", breaks, empty))
+			}
+		}
+	}
+	for _, over := range []struct{ what, seed string }{
+		{"a sublist", "- X\n  - Kid\n"},
+		{"a quote", "- X\n  > Kid\n"},
+		{"a sublist, in an ordered item", "1. X\n   - Kid\n"},
+		{"a sublist, in a sub-item", "- P\n  - X\n    - Kid\n"},
+		{"a sublist, in a task", "- [ ] X\n  - Kid\n"},
+	} {
+		for _, breaks := range []int{1, 2, 3} {
+			add(writerTreeRow{name: fmt.Sprintf("%s as nodes alone in an item's first paragraph, over %s", hardBreaks(breaks), over.what)}, over.seed, insertingBreaks("X", breaks, true))
+		}
+	}
+
 	for _, typed := range []struct{ name, seed string }{
 		{"a quote's paragraph before another paragraph of the quote", "> Zed\n>\n> More\n"},
 		{"a quote's last paragraph before a paragraph outside it", "> Zed\n\nOutside\n"},
@@ -636,6 +711,8 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		"X deleted (Backspace) from an empty item right after a table in an item (`*` marker), every list made tight": {bareDashAfterTable["- "], ""},
 		"grid: a table then a paragraph, bullet item with words, tight":                                               {"- P\n  | a |\n  | --- |\n  | b |\n\n  y\n", "* P\n  | a |\n  | - |\n  | b |\n\n  y\n"},
 		"grid: a table then an empty item, ordered, bullet item with words, tight":                                    {"- P\n  | a |\n  | --- |\n  | b |\n\n  1. \n", "* P\n  | a |\n  | - |\n  | b |\n\n  1.\n"},
+		"2 hard breaks as nodes after Zed: a quote's paragraph":                                                       {"> Zed\n", "> Zed\n"},
+		"2 hard breaks as nodes in a paragraph of breaks alone: a list item's paragraph":                              {"- \n", "*\n"},
 	}
 	for index := range rows {
 		if exact, held := written[rows[index].name]; held {

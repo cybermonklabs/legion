@@ -49,6 +49,14 @@ export type Edit =
       readonly deleteAfter: number;
       readonly empty: boolean;
     }
+  /** `breaks` hard break nodes put in by a transaction right after `word`, or where it stood where
+   *  `empty` deletes it first. */
+  | {
+      readonly kind: "insert-breaks";
+      readonly word: string;
+      readonly breaks: number;
+      readonly empty: boolean;
+    }
   /** Each of `words` deleted in turn, as Backspace over it deletes it, and then, where `tighten`,
    *  every list and list item made tight, as the editor's Enter and Tab make them. */
   | { readonly kind: "delete"; readonly words: readonly string[]; readonly tighten: boolean };
@@ -230,6 +238,42 @@ add(
   "Zed More\n",
   breaks("Zed", 1, 1)
 );
+
+// A paragraph's final run of hard breaks, put in as nodes: one to three breaks after Zed, or in a
+// paragraph of breaks alone, at the top level and in each container; and alone in an item's first
+// paragraph over another block of the item, which must stay in the item once that paragraph is
+// written as nothing.
+const hardBreaks = (count: number) => `${count} hard break${count > 1 ? "s" : ""}`;
+for (const [container, seed] of [
+  ["a top-level paragraph", "Zed\n"],
+  ["a quote's paragraph", "> Zed\n"],
+  ["a paragraph in a quote in a quote", "> > Zed\n"],
+  ["a list item's paragraph", "- Zed\n"],
+  ["a list item's paragraph in a quote", "> - Zed\n"],
+  ["a quote's paragraph in a list item", "- P\n  > Zed\n"],
+  ["a table cell", "| Zed |\n| - |\n| c |\n"],
+] as const)
+  for (const breaks of [1, 2, 3])
+    for (const empty of [false, true])
+      add(
+        `${hardBreaks(breaks)} as nodes ${empty ? "in a paragraph of breaks alone" : "after Zed"}: ${container}`,
+        seed,
+        { kind: "insert-breaks", word: "Zed", breaks, empty }
+      );
+for (const [what, seed] of [
+  ["a sublist", "- X\n  - Kid\n"],
+  ["a quote", "- X\n  > Kid\n"],
+  ["a sublist, in an ordered item", "1. X\n   - Kid\n"],
+  ["a sublist, in a sub-item", "- P\n  - X\n    - Kid\n"],
+  ["a sublist, in a task", "- [ ] X\n  - Kid\n"],
+] as const)
+  for (const breaks of [1, 2, 3])
+    add(`${hardBreaks(breaks)} as nodes alone in an item's first paragraph, over ${what}`, seed, {
+      kind: "insert-breaks",
+      word: "X",
+      breaks,
+      empty: true,
+    });
 
 // A line feed typed at a paragraph's end, as one text input: a text that ends in a line feed, in
 // a quote, before another block of the quote and before what follows the quote, and outside one.
@@ -425,6 +469,19 @@ export function makeEdit(view: View, edit: Edit, TextSelection: TextSelectionCla
       view.dom.focus();
       for (let count = 0; count < edit.breaks; count++)
         press(view, "Enter", { keyCode: 13, shiftKey: true });
+      return;
+    }
+    case "insert-breaks": {
+      // A second Shift+Enter at a paragraph's end splits the paragraph, so the breaks go in by a
+      // transaction, as an imported or a collaborator's document can hold them.
+      let at = wordPosition(view.state.doc, edit.word);
+      if (edit.empty) view.dispatch(view.state.tr.delete(at, at + edit.word.length));
+      else at += edit.word.length;
+      const { hardbreak } = view.state.schema.nodes;
+      const breaks = Array.from({ length: edit.breaks }, () =>
+        hardbreak.create({ isInline: false })
+      );
+      view.dispatch(view.state.tr.insert(at, breaks));
       return;
     }
     case "delete": {
