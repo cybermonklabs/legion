@@ -761,7 +761,7 @@ nothing skips its step. Both legs run on ubuntu-24.04-arm: gh and jq need nothin
 
 ## The two Dispatch builds
 
-The two earlier Dispatch builds ci.yaml's dispatch-two-builds job runs beside this tree
+The two cached earlier Dispatch builds ci.yaml's dispatch-two-builds job runs beside this tree
 (.github/workflows/ci-job-dispatch-two-builds.yaml): the previous build, the newest legion-envoy-v*
 release in main's history, and the first-rollout build, the release that job pins by its commit
 (FIRST_ROLLOUT_COMMIT). That job restores each, builds it on a miss, and saves neither:
@@ -778,6 +778,9 @@ to main and again once release-envoy-listener.yaml has tagged a release (the `on
 .github/ci-notes/ci-caches.md#when-the-workflow-runs-and-why-it-has-no-paths), so the release that
 pull requests and merge groups resolve after the tag is filled within minutes of it. The
 dispatch-builds job runs on ubuntu-24.04, the runner dispatch-two-builds runs on.
+dispatch-two-builds' basebuild unit runs against a third earlier build, the base release that job
+pins as BASE_COMMIT in its step "Build the basebuild unit's base release". No cache entry holds
+it, and dispatch-builds does not fill it: each run of that unit builds it.
 
 ## What dispatch-builds-superseded deletes
 

@@ -117,6 +117,12 @@ another unit runs (the memory, multiprocess, natslive, serverchange and twobuild
 the tests that tag adds, not the untagged ones again: its step derives its `--test_filter` at run
 time with `.github/scripts/go-tagged-tests.sh`, which reads the tests' own build constraints off
 the source, not which files a change touched.
+The two-build job's first-rollout-gate and basebuild units each run one test of a tag, which
+their steps name in a fixed `--test_filter`, against a build pinned by its commit
+(ci-job-dispatch-two-builds.yaml says why). Bazel passes a target whose filter matched no test,
+or whose one test skipped, so a step after each unit's fails unless the test2json events of a
+result that run executed (the leg's executed.jsonl, `.github/actions/bazel-test`) hold that test's
+pass and no skip or fail of it.
 
 `ci_ok_classes.native_fallbacks` identifies policy-only native callers whose outputs do not read their own `steps.select.outputs.<output>` value.
 A different output can still suppress a native call when a full lane replaces it.
@@ -295,9 +301,10 @@ Caches: no merge queue job saves an Actions cache entry, and a pull request's jo
 setup-bazel's per-job Bazel disk cache, on a pull request from this repository, into that pull
 request's scope (.github/ci-notes/ci-caches.md#the-bazel-caches).
 On dispatch or on a scheduled run, setup-bun, architecture-check and spec-check can save one.
-The formal-models deep fuzz legs can save one on main. dispatch-two-builds restores the two
-earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
-ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
+The formal-models deep fuzz legs can save one on main. dispatch-two-builds restores the previous
+and the first-rollout Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on
+a miss; ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says
+why). Its basebuild unit's base release has no cache entry: each run of that unit builds it.
 setup-go caches nothing here (`cache: false` on every step, the two check actions'
 included). The jobs that cache Go restore, in steps of their own, one of the families below with
 actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
@@ -3289,7 +3296,14 @@ The first-rollout row runs the first-rollout build instead, the newest release b
 that registers its schema numbers: the job pins it by its commit (FIRST_ROLLOUT_COMMIT), the
 resolve step fails when its tag, legion-envoy-v30.20.2, names another commit, and the job builds
 it the same way.
-Each build is cached by its commit and the hash of the script that built it. The script removes
+The job runs one more row beside the first-rollout build, in a unit of its own
+(first-rollout-gate): the owner lock gate's boot row,
+TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept (twobuild_owner_lock_test.go),
+with DISPATCH_PREVIOUS_BUILD naming that build. The first-rollout build is a build before the
+owner lock (owner lock protocol 0), so the row runs there; beside the previous build, the newest
+release, which takes the owner lock as this tree does, the row skips (skipGateRowBeside).
+The previous build and the first-rollout build are each cached by its commit and the hash of the
+script that built it. The script removes
 the archive it built in (src/) once it has copied the parts out, since the test reads only those
 parts, so the entry holds the build alone. The `!<dir>/src` line the cache steps' path lists
 carried before left nothing out: actions/cache resolves its list with @actions/glob and
@@ -3319,6 +3333,13 @@ and the rows get a database of their own, since they truncate it. The called fil
 dispatch-two-builds-same job also runs the Go suite with this tree's own build as the previous
 build, beside this job and not after it, on the runs its own `if:` admits (that job's comment
 says why).
+The job's basebuild unit runs one test of the basebuild tag, TestNoReadReachesTheDecisionsDocument
+(packages/envoy/cmd/dispatch/document_gone_test.go), against a base release pinned by its commit:
+BASE_COMMIT of the job's step "Build the basebuild unit's base release". That step builds the
+commit with //packages/envoy/scripts:dispatch_previous_build into a directory of its own, which no
+cache holds, and links its server, as base-dispatch, into the directory the test step sets as
+TMPDIR, where baseRelease and releaseBinary read $TMPDIR/base-dispatch. No other test of the
+basebuild tag runs in CI.
 
 ## Why the two-builds jobs restore go-envoy-test
 

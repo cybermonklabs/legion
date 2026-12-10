@@ -1,7 +1,10 @@
 //go:build basebuild
 
-// The basebuild tag holds per-change tools, not standing tests. Each is run at a child's head
-// against a base its Verification document names, never on its own as a check of main: this
+// The basebuild tag holds per-change tools, not standing tests, with one exception: CI's
+// dispatch-two-builds job runs TestNoReadReachesTheDecisionsDocument (document_gone_test.go)
+// against a base release pinned by its commit (.github/workflows/ci-job-dispatch-two-builds.yaml).
+// Each tool is run at a child's head against a base its Verification document names, never on
+// its own as a check of main: this
 // file's TestTheStoreCensusReadsZeroDifferences, and the predicate-and-lens read cost of the
 // INFRA-1098 tree's branches (predicate_lens_read_cost_test.go, which only those branches carry).
 // That read cost runs only where LEGION_SCALE_TEST=1 is set.
@@ -21,7 +24,7 @@
 // base from before the store: 62110c253b58ea2c852b60b85a7cd371f4951eac, the parent of #3178. A
 // branch that carries #4173 can use its own fork point with main, as the INFRA-1098 tree's do.
 //
-// They carry a build tag of their own and no CI job runs it: each is run on the pod, one at a
+// They carry a build tag of their own, and no CI job runs them: each is run on the pod, one at a
 // time and by name, as
 //
 //	BASELINE_SHA=62110c253b58ea2c852b60b85a7cd371f4951eac go test -tags basebuild ./cmd/dispatch/ -run '^TestTheStoreCensusReadsZeroDifferences$' -count=1 -v

@@ -20,6 +20,13 @@ name: CI job dispatch-two-builds
 # an input here. The job runs only when `changes` succeeded, so the step needs no `changes-result`
 # term.
 #
+# Two more units each run one test against a build pinned by its commit, each in a bazel-test step
+# of its own, so each uploads a BEP artifact of its own (bazel-bep-dispatch-two-builds-<unit>-1):
+# first-rollout-gate runs the owner lock gate's boot row beside the first-rollout build, and
+# basebuild runs TestNoReadReachesTheDecisionsDocument, a test of the basebuild tag, against its
+# base release. A step after each fails unless that run executed its test and the test passed.
+# Each step's comment says why.
+#
 # `previous` is ci.yaml's workflow_dispatch input two-builds-previous, empty on every other run:
 # a commit or tag the dispatch names as the previous build, which the job then builds and runs
 # against in place of the newest release in main's history. A run at a release's own tag needs it,
@@ -108,6 +115,14 @@ jobs:
       BAZEL_TARGETS_3: >-
         //packages/dispatch:e2e_cross_build_previous
         //packages/dispatch:e2e_cross_build_first_rollout
+      # One test each, against a build pinned by its commit (each step's comment says why). Their
+      # targets are the test target alone: a change to the steps' other inputs (this file, the
+      # actions, the build script) reaches //.github/ci/jobs:dispatch-two-builds_steps, which runs
+      # the job whole.
+      BAZEL_UNIT_4: dispatch-two-builds/first-rollout-gate
+      BAZEL_TARGETS_4: //packages/envoy/cmd/dispatch:dispatch_test
+      BAZEL_UNIT_5: dispatch-two-builds/basebuild
+      BAZEL_TARGETS_5: //packages/envoy/cmd/dispatch:dispatch_test
     steps:
       # THIS COMMIT ALONE, THEN THE HISTORY THE BUILD SCRIPT READS, here and in
       # dispatch-two-builds-same below. With fetch-depth 0, actions/checkout fetched every branch
@@ -271,6 +286,25 @@ jobs:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         run: bazel test --config=ci --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD //packages/envoy/scripts:dispatch_previous_build //packages/envoy/scripts:dispatch_first_rollout_build
+      # The base release the basebuild unit's test runs against: the commit this step pins as
+      # BASE_COMMIT, built by the previous build's target into a directory of its own. Its server is
+      # linked, as base-dispatch, into the directory the unit's test step gives the test as TMPDIR,
+      # where baseRelease (packages/envoy/cmd/dispatch/previous_build_answer_test.go) reads it; that
+      # helper builds nothing. The commit and the directory reach the target as --test_env values,
+      # not as this step's PREVIOUS_COMMIT and DISPATCH_PREVIOUS_BUILD, so PREVIOUS_COMMIT in a
+      # step's env names the previous build alone, as the deployment's move reads it from the job's
+      # log (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+      # No cache holds this build: each run of the unit builds it.
+      - name: Build the basebuild unit's base release
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['basebuild'] != null
+        env:
+          BASE_COMMIT: 62110c253b58ea2c852b60b85a7cd371f4951eac
+          BASE_BUILD: ${{ runner.temp }}/dispatch-base
+          BASE_TMPDIR: ${{ runner.temp }}/basebuild-tmpdir
+        run: |
+          bazel test --config=ci --test_timeout=1800 "--test_env=PREVIOUS_COMMIT=$BASE_COMMIT" "--test_env=DISPATCH_PREVIOUS_BUILD=$BASE_BUILD" //packages/envoy/scripts:dispatch_previous_build
+          mkdir -p "$BASE_TMPDIR"
+          ln -s "$BASE_BUILD/envoy-dispatch" "$BASE_TMPDIR/base-dispatch"
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -304,6 +338,98 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-two-builds-go
           flags: --config=twobuild --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1800 --test_env=DISPATCH_PREVIOUS_BUILD --test_env=DISPATCH_FIRST_ROLLOUT_BUILD
+      # The owner lock gate's boot row, TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept
+      # (packages/envoy/cmd/dispatch/twobuild_owner_lock_test.go), beside the first-rollout build
+      # (FIRST_ROLLOUT_COMMIT), a build before the owner lock (owner lock protocol 0). The Go step
+      # above runs the row beside the previous build; the newest release takes the owner lock as
+      # this tree does, so beside it the row skips (skipGateRowBeside). Here DISPATCH_PREVIOUS_BUILD
+      # names the first-rollout build the steps above restored or built, and the -run names that
+      # row alone. The row reads the protocol from the build it is given, so beside this build it
+      # runs.
+      - name: Owner lock gate boot row beside the first-rollout build
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['first-rollout-gate'] != null
+        env:
+          DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-first-rollout
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: dispatch-two-builds
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: first-rollout-gate
+          flags: --config=twobuild --test_filter=^TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept$ --test_timeout=1800 --test_env=DISPATCH_PREVIOUS_BUILD
+      # Bazel passes the target whether the one row the -run above names passed, skipped or matched
+      # no test at all. So this step reads the row's own end from what bazel-test kept of this run
+      # (.github/actions/bazel-test): the leg's executed.jsonl names the test2json events file of
+      # each result Bazel executed in it, by its path under go-test-events, and no file of a result
+      # Bazel reused. The step fails unless those events hold the row's pass and no skip or fail of
+      # it; a package's summary is no evidence of the row.
+      - name: Fail where the owner lock gate's boot row did not pass beside the first-rollout build
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['first-rollout-gate'] != null
+        env:
+          TEST: TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept
+          # bazel-test's name for the step's leg: <job>-<unit>-<leg>.
+          LEG: dispatch-two-builds-first-rollout-gate-1
+        run: |
+          index="$RUNNER_TEMP/go-test-events/bazel/$LEG/executed.jsonl"
+          listed=
+          [ ! -f "$index" ] || listed=$(jq -r --arg dir "$RUNNER_TEMP/go-test-events" '"\($dir)/\(.events)"' "$index")
+          if [ -z "$listed" ]; then
+            echo "::error::$index names no result this run executed, so nothing shows that $TEST ran"
+            exit 1
+          fi
+          mapfile -t files <<<"$listed"
+          ends=$(jq -nr --arg test "$TEST" '[inputs | select(.Test == $test) | .Action | select(. == "pass" or . == "skip" or . == "fail")] | unique | join(" ")' "${files[@]}")
+          if [ "$ends" != pass ]; then
+            echo "::error::$TEST ended in '${ends:-no event of its own}' in this run's events, not in a pass alone: ${files[*]}"
+            exit 1
+          fi
+          echo "$TEST passed in this run: ${files[*]}"
+      # TestNoReadReachesTheDecisionsDocument (packages/envoy/cmd/dispatch/document_gone_test.go),
+      # a test of the basebuild tag, against the base release the step "Build the basebuild unit's
+      # base release" built: through that build the test writes an issue's decisions document and
+      # two projects' gated steps, and then boots this tree over the same database. The -run names
+      # that one test: no other test of the tag runs in CI. The step sets TMPDIR to the directory
+      # that build step linked base-dispatch into, where baseRelease and releaseBinary
+      # (packages/envoy/cmd/dispatch/previous_build_answer_test.go) read $TMPDIR/base-dispatch.
+      # TMPDIR is the step's env, not a --test_env value: the target is no-sandbox, so Bazel runs
+      # the test as a local action, and Bazel 8.9.0's PosixLocalEnvProvider sets a local action's
+      # TMPDIR to the Bazel client's own, this step's, over any TMPDIR a --test_env gives it.
+      # Bazel 8.9.0's test-setup.sh and rules_go v0.65.0's test wrapper leave TMPDIR as it is.
+      - name: Basebuild test of the decisions document against its base release
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['basebuild'] != null
+        env:
+          TMPDIR: ${{ runner.temp }}/basebuild-tmpdir
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: dispatch-two-builds
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: basebuild
+          flags: --config=basebuild --test_filter=^TestNoReadReachesTheDecisionsDocument$ --test_timeout=1800
+      # The boot row's check above, for this unit's one test: Bazel passes the target where the
+      # -run matched no test or the test skipped, so the step fails unless the events of a result
+      # this run executed hold the test's pass and no skip or fail of it.
+      - name: Fail where the basebuild test of the decisions document did not pass
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['basebuild'] != null
+        env:
+          TEST: TestNoReadReachesTheDecisionsDocument
+          # bazel-test's name for the step's leg: <job>-<unit>-<leg>.
+          LEG: dispatch-two-builds-basebuild-1
+        run: |
+          index="$RUNNER_TEMP/go-test-events/bazel/$LEG/executed.jsonl"
+          listed=
+          [ ! -f "$index" ] || listed=$(jq -r --arg dir "$RUNNER_TEMP/go-test-events" '"\($dir)/\(.events)"' "$index")
+          if [ -z "$listed" ]; then
+            echo "::error::$index names no result this run executed, so nothing shows that $TEST ran"
+            exit 1
+          fi
+          mapfile -t files <<<"$listed"
+          ends=$(jq -nr --arg test "$TEST" '[inputs | select(.Test == $test) | .Action | select(. == "pass" or . == "skip" or . == "fail")] | unique | join(" ")' "${files[@]}")
+          if [ "$ends" != pass ]; then
+            echo "::error::$TEST ended in '${ends:-no event of its own}' in this run's events, not in a pass alone: ${files[*]}"
+            exit 1
+          fi
+          echo "$TEST passed in this run: ${files[*]}"
       # dispatch-browser.yaml's shard job's step of this name, for the reason
       # .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
       # gives: Playwright's
@@ -387,6 +513,8 @@ jobs:
   # runs in the job above. The two owner lock gate rows (twobuild_owner_lock_test.go) skip here too,
   # by the owner lock protocol the previous build registers: a build at this tree's protocol never
   # takes the gate they test, and TestTwoBuildsSerialiseOneOwnersWritersBothWays covers this pairing.
+  # The job above runs the first of them, the boot row, beside the first-rollout build, in its step
+  # "Owner lock gate boot row beside the first-rollout build".
   # A row that fails only in this job holds a version assumption it never stated: that is a finding
   # for the row's owning tree, which fixes the row, and no ground for a skip.
   #
