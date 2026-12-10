@@ -730,3 +730,337 @@ class IndexOracleTests(unittest.TestCase):
                 self.assertEqual(operation._public_boundary(
                     inputs, index, report, public, held_credentials=(sentinel,),
                 ), (False, 0, True))
+
+    def _github_metadata_case(self, mode, label, text, outcome="accept"):
+        """Bind changed GitHub bytes independently of the credential declaration."""
+        original = self.bundle.load_case(self.bundle.case(f"c42-index-{mode}-valid")).inputs
+        changed = {name: deepcopy(original.document(name).json())
+                   for name in ("retained-job-metadata", "verification-part")}
+        metadata = changed["retained-job-metadata"]
+        metadata["head_commit"] = {"message": text}
+        metadata_digest = kernel.canonical_digest(metadata)
+        witness = changed["verification-part"]["jobs"][0]
+        for source in witness["evidence"]["source_rows"] + witness["inventory_join"]["sources"]:
+            source["member"]["digest"] = metadata_digest
+            source["value_digest"] = metadata_digest
+        digests = {kernel.sha256_digest(original.document(name).raw): kernel.canonical_digest(value)
+                   for name, value in changed.items()}
+        parts = deepcopy(original.document("inventory-index").json()["parts"])
+        for part in parts:
+            part["digest"] = digests.get(part["digest"], part["digest"])
+        expected = _expected(
+            outcome, index_exported_recorder_rows=0, index_public_shape_valid=outcome == "accept",
+            index_route_valid=True, index_view_matches_report=True, index_views_equal=True,
+            index_witness=WITNESS, index_manifest={
+                "part_count": 4, "missing_parts": 0, "mismatched_parts": 0,
+                "duplicate_parts": 0, "ordered": True, "source_digest_matches": True,
+                "recomputed_source_digest": kernel.canonical_digest(parts),
+            },
+        )
+
+        def mutate(documents):
+            for name, value in changed.items():
+                documents[name] = deepcopy(value)
+
+        bundle, row = self._derived(mode, label, mutate, expected)
+        inputs = bundle.load_case(row).inputs
+        self.assertEqual(inputs.document("inventory-index").json()["parts"], parts)
+        self.assertEqual(inputs.document("inventory-index").json()["source_digest"],
+                         kernel.canonical_digest(parts))
+        self.assertEqual(inputs.document("retained-job-metadata").json()["head_commit"]["message"], text)
+        return bundle, row
+
+    def _declare_held_credentials(self, bundle, row, declarations, *, expected=None):
+        """Add digest-bound private inputs without changing any public bytes."""
+        copy = self.neutral_copy
+        catalogue = kernel.strict_loads(copy.catalogue.read_bytes())
+        wrapper = kernel.strict_loads(bundle.bound_bytes(row.member))
+        prefix = row.member.rsplit("/", 1)[0]
+        for document_id, role, raw in declarations:
+            member = f"{prefix}/controlled-inputs/{row.case_id}-input-{len(wrapper['documents'])}.json"
+            copy.add(member, raw)
+            digest = kernel.sha256_digest(raw)
+            wrapper["documents"].append({
+                "document_id": document_id, "role": role, "schema_uri": None,
+                "member": member, "digest": digest,
+            })
+            catalogue["source_files"].append({"member": member, "digest": digest})
+        if expected is not None:
+            wrapper["expected"] = deepcopy(expected)
+            catalogue["cases"][0]["expected"] = deepcopy(expected)
+        copy.rebind_wrapper(catalogue, 0, wrapper)
+        copy.write_catalogue(catalogue)
+        declared = kernel.Bundle(copy.catalogue)
+        self.assertEqual(declared.digest_failures, ())
+        return declared, declared.case(row.case_id)
+
+    def _run_kernel_and_cli(self, bundle, row, status, forbidden):
+        """Run one case through kernel.run_case and the real CLI; return the CaseRun.
+
+        Check the status, the CLI's machine counts and that no declared value
+        reaches a diagnostic.
+        """
+        from test_protocol_catalogue import _oracle
+
+        stdout, stderr = StringIO(), StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            run = kernel.run_case(bundle, row)
+        cli = _oracle("--catalogue", str(self.neutral_copy.catalogue), "--case", row.case_id)
+        diagnostics = run.detail + stdout.getvalue() + stderr.getvalue() + cli.stdout + cli.stderr
+        for value in forbidden:
+            self.assertNotIn(value, diagnostics)
+        self.assertEqual((run.case_id, run.operation, run.status), (row.case_id, "population_binding", status))
+        self.assertEqual((stdout.getvalue(), stderr.getvalue(), cli.stderr), ("", "", ""))
+        self.assertEqual(cli.returncode, 0 if status == "PASS" else 1, cli.stdout)
+        line = f"{status} {row.case_id} population_binding"
+        totals = f"PASS={int(status == 'PASS')} FAIL={int(status == 'FAIL')} NOT_IMPLEMENTED=0"
+        self.assertEqual(cli.stdout, (
+            (f"{line} -- {run.detail}" if run.detail else line) + "\n"
+            f"TOTAL population_binding {totals}\n"
+            f"TOTAL all {totals}\n"
+        ))
+        return run
+
+    def _assert_kernel_and_cli(self, bundle, row, *, forbidden=()):
+        """A valid case: each reader computes the exact expected result, and both surfaces pass."""
+        stdout, stderr = StringIO(), StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            inputs = bundle.load_case(row).inputs
+            handler = kernel.REGISTRY.select(inputs)
+            results = [handler.function(inputs, component).to_expected_form() for component in READERS]
+        self.assertEqual(results, [row.expected] * len(READERS))
+        self.assertEqual((stdout.getvalue(), stderr.getvalue()), ("", ""))
+        for value in forbidden:
+            self.assertNotIn(value, json.dumps(results))
+        self.assertEqual(self._run_kernel_and_cli(bundle, row, "PASS", forbidden).detail, "")
+
+    def _assert_wrapper_refused(self, bundle, row, *, forbidden):
+        """An invalid wrapper: the loader raises CaseError, and both surfaces fail that case."""
+        with self.assertRaises(kernel.CaseError) as refused:
+            bundle.load_case(row)
+        self.assertEqual(refused.exception.case_id, row.case_id)
+        run = self._run_kernel_and_cli(bundle, row, "FAIL", forbidden)
+        # Both surfaces report this loader refusal, not a handler or comparison result.
+        self.assertEqual(run.detail, " ".join(str(refused.exception).split()))
+        return refused.exception
+
+    def test_declared_held_credentials_refuse_public_github_bytes_through_kernel_and_cli(self):
+        sentinel = "sentinel-index-public-value"
+        absent = "sentinel-index-other-value"
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                bundle, row = self._github_metadata_case(
+                    mode, "held-present", f"Test Bearer auth with {sentinel}", "reject",
+                )
+                bundle, row = self._declare_held_credentials(bundle, row, (
+                    ("held-credentials", "proof_input", kernel.canonical_json({"values": [absent, sentinel]})),
+                ))
+                self._assert_kernel_and_cli(bundle, row, forbidden=(sentinel, absent))
+
+    def test_declared_held_credentials_absent_pass_through_kernel_and_cli(self):
+        minimum, maximum = "sentinel-abcdefgh", "sentinel-" + "a" * 64
+        controls = (("bounds", [minimum, maximum]), ("empty", []), ("repeated", [minimum, minimum]))
+        for mode in MODES:
+            for label, values in controls:
+                with self.subTest(mode=mode, declaration=label):
+                    bundle, row = self._github_metadata_case(
+                        mode, f"held-absent-{label}", "Test Bearer auth with sentinel-abcdefgi",
+                    )
+                    bundle, row = self._declare_held_credentials(bundle, row, (
+                        ("held-credentials", "proof_input", kernel.canonical_json({"values": values})),
+                    ))
+                    self._assert_kernel_and_cli(bundle, row, forbidden=values)
+
+    def test_undeclared_token_shaped_github_text_passes_without_credential_inference(self):
+        text = "Test Bearer auth " + "ghp_" + "x" * 36 + " sentinel-index-undeclared"
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                bundle, row = self._github_metadata_case(mode, "held-undeclared", text)
+                self.assertNotIn("held-credentials", {
+                    document.document_id for document in bundle.load_case(row).inputs.documents
+                })
+                # The public text also occurs in the process environment. It
+                # is not a declaration, in either the kernel or the real CLI.
+                with mock.patch.dict(os.environ, {"GITHUB_TOKEN": text}):
+                    self._assert_kernel_and_cli(bundle, row, forbidden=(text,))
+
+    def test_held_credentials_declaration_requires_exact_values_object(self):
+        sentinel = "sentinel-index-malformed-value"
+        controls = (
+            ("null", b"null"),
+            ("array", b"[]"),
+            ("string", kernel.canonical_json(sentinel)),
+            ("missing", b"{}"),
+            ("extra", kernel.canonical_json({"values": [sentinel], "extra": sentinel})),
+            ("null-values", b'{"values":null}'),
+            ("string-values", kernel.canonical_json({"values": sentinel})),
+            ("object-values", kernel.canonical_json({"values": {"value": sentinel}})),
+            ("null-entry", b'{"values":[null]}'),
+            ("boolean-entry", b'{"values":[true]}'),
+            ("number-entry", b'{"values":[42]}'),
+            ("object-entry", kernel.canonical_json({"values": [{"value": sentinel}]})),
+            ("array-entry", kernel.canonical_json({"values": [[sentinel]]})),
+            ("duplicate-key", ('{"values":["' + sentinel + '"],"values":[]}').encode("utf-8")),
+            ("nonfinite", b'{"values":[NaN]}'),
+            ("syntax", ('{"values":["' + sentinel + '"]').encode("utf-8")),
+            ("utf8", b'{"values":["\xff"]}'),
+        )
+        for mode in MODES:
+            for label, raw in controls:
+                with self.subTest(mode=mode, defect=label):
+                    bundle, row = self._github_metadata_case(mode, f"held-shape-{label}", "ordinary GitHub text")
+                    bundle, row = self._declare_held_credentials(
+                        bundle, row, (("held-credentials", "proof_input", raw),), expected=_expected("reject"),
+                    )
+                    self._assert_kernel_and_cli(bundle, row, forbidden=(sentinel,))
+
+    def test_held_credentials_declaration_enforces_synthetic_sentinel_grammar(self):
+        controls = (
+            ("empty", ""), ("prefix", "ordinary-index-value"), ("upper", "sentinel-ABCDEFGH"),
+            ("short", "sentinel-abcdefg"), ("long", "sentinel-" + "a" * 65),
+            ("underscore", "sentinel-abcd_efgh"), ("unicode", "sentinel-abcdefg\u00e9"),
+            ("leading-space", " sentinel-abcdefgh"), ("newline", "sentinel-abcdefgh\n"),
+        )
+        for mode in MODES:
+            for label, value in controls:
+                with self.subTest(mode=mode, defect=label):
+                    bundle, row = self._github_metadata_case(mode, f"held-grammar-{label}", "ordinary GitHub text")
+                    bundle, row = self._declare_held_credentials(
+                        bundle, row, (("held-credentials", "proof_input",
+                                       kernel.canonical_json({"values": ["sentinel-valid-value", value]})),),
+                        expected=_expected("reject"),
+                    )
+                    self._assert_kernel_and_cli(bundle, row, forbidden=tuple(
+                        item for item in ("sentinel-valid-value", value) if item
+                    ))
+
+    def test_held_credentials_descriptor_requires_proof_input_role(self):
+        sentinel = "sentinel-index-role-value"
+        raw = kernel.canonical_json({"values": [sentinel]})
+        for mode in MODES:
+            for role in ("proof_input", "raw_response", "producer_source", "operation_input", "expected_context"):
+                with self.subTest(mode=mode, role=role):
+                    bundle, row = self._github_metadata_case(
+                        mode, f"held-role-{role.replace('_', '-')}", "ordinary GitHub text",
+                    )
+                    bundle, row = self._declare_held_credentials(bundle, row, (("held-credentials", role, raw),))
+                    # Only the role differs from the proof_input control.
+                    if role == "proof_input":
+                        self._assert_kernel_and_cli(bundle, row, forbidden=(sentinel,))
+                    else:
+                        refusal = self._assert_wrapper_refused(bundle, row, forbidden=(sentinel,))
+                        self.assertIsNone(refusal.__cause__)
+
+    def test_unrelated_proof_inputs_supply_no_held_credentials(self):
+        planted = "sentinel-index-unrelated-value"
+        other = "sentinel-index-declared-value"
+
+        def values(*items):
+            return kernel.canonical_json({"values": list(items)})
+
+        controls = (
+            ("unrelated-values", "accept", (("other-proof-input", values(planted)),)),
+            ("unrelated-invalid-values", "accept", (("other-proof-input", b'{"values":[42]}'),)),
+            ("unrelated-not-json", "accept", (("other-proof-input", planted.encode("utf-8")),)),
+            ("beside-absent", "accept", (("other-proof-input", values(planted)),
+                                         ("held-credentials", values(other)))),
+            ("beside-present", "reject", (("other-proof-input", values(other)),
+                                          ("held-credentials", values(planted)))),
+        )
+        for mode in MODES:
+            for label, outcome, documents in controls:
+                with self.subTest(mode=mode, inputs=label):
+                    bundle, row = self._github_metadata_case(
+                        mode, f"held-{label}", f"Test Bearer auth with {planted}", outcome,
+                    )
+                    bundle, row = self._declare_held_credentials(bundle, row, tuple(
+                        (document_id, "proof_input", raw) for document_id, raw in documents
+                    ))
+                    self.assertEqual(
+                        [document.document_id for document in bundle.load_case(row).inputs.with_role("proof_input")],
+                        [document_id for document_id, _ in documents],
+                    )
+                    self._assert_kernel_and_cli(bundle, row, forbidden=(planted, other))
+
+    def test_duplicate_held_credentials_descriptors_fail_input_contract_without_echo(self):
+        sentinel = "sentinel-index-duplicate-value"
+        declaration = (("held-credentials", "proof_input", kernel.canonical_json({"values": [sentinel]})),)
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                bundle, row = self._github_metadata_case(mode, "held-duplicate", "ordinary GitHub text")
+                bundle, row = self._declare_held_credentials(bundle, row, declaration)
+                self._assert_kernel_and_cli(bundle, row, forbidden=(sentinel,))
+                # A second, identical descriptor is the only change.
+                bundle, row = self._declare_held_credentials(bundle, row, declaration)
+                self.assertIsNone(self._assert_wrapper_refused(bundle, row, forbidden=(sentinel,)).__cause__)
+
+    def test_held_credentials_descriptor_digest_must_match_input_bytes(self):
+        sentinel = "sentinel-index-digest-value"
+        raw = kernel.canonical_json({"values": [sentinel]})
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                bundle, row = self._github_metadata_case(mode, "held-digest", "ordinary GitHub text")
+                bundle, row = self._declare_held_credentials(bundle, row, (
+                    ("held-credentials", "proof_input", raw),
+                ))
+                self._assert_kernel_and_cli(bundle, row, forbidden=(sentinel,))
+                # Only the descriptor's digest changes. The catalogue still
+                # binds the true bytes, so the bundle itself verifies.
+                copy = self.neutral_copy
+                catalogue = kernel.strict_loads(copy.catalogue.read_bytes())
+                wrapper = kernel.strict_loads(bundle.bound_bytes(row.member))
+                descriptor = wrapper["documents"][-1]
+                descriptor["digest"] = OTHER_DIGEST
+                copy.rebind_wrapper(catalogue, 0, wrapper)
+                copy.write_catalogue(catalogue)
+                bundle = kernel.Bundle(copy.catalogue)
+                self.assertEqual(bundle.digest_failures, ())
+                row = bundle.case(row.case_id)
+                cause = self._assert_wrapper_refused(bundle, row, forbidden=(sentinel,)).__cause__
+                self.assertIsInstance(cause, kernel.DigestMismatch)
+                self.assertEqual((cause.member, cause.bound, cause.actual),
+                                 (descriptor["member"], OTHER_DIGEST, kernel.sha256_digest(raw)))
+
+    def test_held_credentials_descriptor_cannot_hide_in_withheld_answer_role(self):
+        sentinel = "sentinel-index-withheld-value"
+        raw = kernel.canonical_json({"values": [sentinel]})
+        for mode in MODES:
+            # As proof_input, the declaration refuses the planted bytes. As a
+            # withheld answer it would leave the case at accept, so that wrapper
+            # expects accept and only the loader can refuse it.
+            for role, outcome in (("proof_input", "reject"), ("expected_receipt", "accept")):
+                with self.subTest(mode=mode, role=role):
+                    bundle, row = self._github_metadata_case(
+                        mode, f"held-withheld-{role.replace('_', '-')}", sentinel, outcome,
+                    )
+                    bundle, row = self._declare_held_credentials(bundle, row, (("held-credentials", role, raw),))
+                    if role == "proof_input":
+                        self._assert_kernel_and_cli(bundle, row, forbidden=(sentinel,))
+                    else:
+                        refusal = self._assert_wrapper_refused(bundle, row, forbidden=(sentinel,))
+                        self.assertIsNone(refusal.__cause__)
+
+    def test_declared_held_credentials_refusal_diagnostics_do_not_echo_values(self):
+        sentinel = "sentinel-index-diagnostic-value"
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                bundle, row = self._github_metadata_case(mode, "held-diagnostics", sentinel, "reject")
+                computed = deepcopy(row.expected)
+                incorrect = deepcopy(computed)
+                incorrect["outcome"] = "accept"
+                next(observation for observation in incorrect["observations"]
+                     if observation["name"] == "index_public_shape_valid")["value"] = True
+                bundle, row = self._declare_held_credentials(bundle, row, (
+                    ("held-credentials", "proof_input", kernel.canonical_json({"values": [sentinel]})),
+                ), expected=incorrect)
+                inputs = bundle.load_case(row).inputs
+                handler = kernel.REGISTRY.select(inputs)
+                results = [handler.function(inputs, component) for component in READERS]
+                self.assertEqual([result.to_expected_form() for result in results], [computed] * len(READERS))
+                run = self._run_kernel_and_cli(bundle, row, "FAIL", (sentinel,))
+                # The failure is the comparison: the outcome and one observation differ.
+                differences = kernel.compare(results[0], row.expected,
+                                             bundle.rules["population_binding"].mandatory_observations)
+                self.assertEqual(len(differences), 2)
+                for difference in differences:
+                    self.assertIn(" ".join(difference.split()), run.detail)

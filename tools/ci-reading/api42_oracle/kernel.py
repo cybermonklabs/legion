@@ -115,6 +115,12 @@ artifact_prefix=None)`` and ``read_bound(member, digest)``. A ``Document`` has
 ``defect`` (the defect or None). Parsed values are shared between components:
 a handler never mutates them.
 
+``held-credentials`` is a reserved document ID and must use ``proof_input``.
+``Bundle.load_case`` checks that role before withholding answer documents.
+The index handler reads only that document as a synthetic credential declaration.
+Its absence declares no credentials.
+Other inputs and the process environment never supply declarations.
+
 ``schema_checks()`` validates every descriptor that names a schema URI, in
 wrapper order and whatever its role, the withheld ``expected_receipt``
 documents included, and returns one ``SchemaCheck(document_id, role,
@@ -1511,6 +1517,9 @@ class Bundle:
             raise CaseError(case_id, "document IDs are not unique")
         documents = []
         for descriptor in descriptors:
+            # Check reserved input metadata before answer-role withholding.
+            if descriptor["document_id"] == "held-credentials" and descriptor["role"] != "proof_input":
+                raise CaseError(case_id, "held-credentials descriptor must use role proof_input")
             label = f"document {descriptor['document_id']} ({descriptor['member']})"
             try:
                 data = self.read_member(descriptor["member"], descriptor["digest"])

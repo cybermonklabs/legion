@@ -39,6 +39,7 @@ ITEM_ID = re.compile(r"item-[0-9]{1,6}")
 FAMILY = re.compile(r"family-[0-9]+")
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 REVISION = re.compile(r"[0-9a-f]{40}")
+HELD_SENTINEL = re.compile(r"sentinel-[a-z0-9-]{8,64}")
 PUBLIC_MEMBER = re.compile(
     r"(?:inventory/item-[0-9]{1,6}/)?"
     r"(?:index\.json|identities\.json|proof/source/[0-9a-f]{64}\.bin|"
@@ -123,6 +124,29 @@ def check_held_credentials(public_members_bytes, held_credentials) -> list[str]:
 
 def _matches(pattern, value):
     return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def _held_credentials(inputs):
+    """Read the optional synthetic proof input. None marks an invalid declaration.
+
+    Only the held-credentials document declares values. Its absence declares
+    none. Bundle.load_case refuses that ID under a role other than
+    proof_input. Other documents, proof_input documents included, and the
+    process environment are not credential sources.
+    """
+    try:
+        document = inputs.document("held-credentials")
+    except KeyError:
+        return ()
+    try:
+        declaration = document.json()
+    except kernel.JSONDefect:
+        return None
+    if (not isinstance(declaration, dict) or set(declaration) != {"values"}
+            or not isinstance(declaration["values"], list)
+            or any(not _matches(HELD_SENTINEL, value) for value in declaration["values"])):
+        return None
+    return declaration["values"]
 
 
 def _request_id(value):
@@ -367,7 +391,8 @@ def _public_boundary(inputs, index, report, members, held_credentials=()):
                 forbidden = forbidden or found
         rows += count
         private = private or forbidden or not _member_fields(name, value, inputs.schemas)
-    private = bool(check_held_credentials(public_bytes, held_credentials)) or private
+    if held_credentials:
+        private = bool(check_held_credentials(public_bytes, held_credentials)) or private
     view = index.get("request_inventory_view")
     view_shape = (isinstance(view, dict) and set(view) == {"inventory_ref"}
                   and inputs.schemas.is_valid(view["inventory_ref"], INVENTORY_REF)
@@ -621,6 +646,9 @@ def _witness(verification):
 
 @kernel.register("population_binding", "index-route-and-views", selector=_select_index)
 def population_binding(inputs, component):
+    held_credentials = _held_credentials(inputs)
+    if held_credentials is None:
+        return kernel.Result("reject", observations={"r5_credit": False})
     report_document = inputs.document("selected-report")
     index_document = inputs.document("inventory-index")
     report, index = report_document.json(), index_document.json()
@@ -630,7 +658,7 @@ def population_binding(inputs, component):
     members = _load_members(inputs, mapping)
     location = _location(index_document, members)
     manifest = _manifest(index, location, members)
-    shape, recorder_rows, forbidden = _public_boundary(inputs, index, report, members)
+    shape, recorder_rows, forbidden = _public_boundary(inputs, index, report, members, held_credentials)
     route = _route(report, marker, detail["assignment_item_id"], location, _location(report_document, members))
     view_matches = _view_matches_report(inputs, index, report, marker["mode"], detail, members)
     equal = _views_equal(inputs, index, inputs.document("view-pair"),
