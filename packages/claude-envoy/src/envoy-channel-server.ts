@@ -1664,9 +1664,14 @@ export function createChannelDelivery(input: {
                 // A frame accepted here after the snapshot that still owns the attempt's handoff
                 // (`frameOwnsHandoff`) settles the attempt itself: its relay may have closed and
                 // posted the moved Send's reply, which says the Send can reach the agent, and a
-                // withdrawal recorded now would then show it Not run. An action that holds the
-                // attempt's owner with no such claim, a recovery pass's step among them, does not
-                // keep the Stop away: the record only adds the withdrawal, which that action reads.
+                // withdrawal recorded now would then show it Not run. This holds only while no
+                // answer to the Stop names the attempt's message: where the bridge's answer, or
+                // the mod's, names it, the scan of those answers below withdraws the attempt,
+                // whose line may be the one withdrawn, and the frame reads that withdrawal before
+                // any handoff.
+                // An action that holds the attempt's owner with no such claim, a recovery pass's
+                // step among them, does not keep the Stop away: the record only adds the
+                // withdrawal, which that action reads.
                 if (
                   !canWithdraw(routing, key) ||
                   state.withdrawal(key) !== undefined ||
@@ -1725,17 +1730,18 @@ export function createChannelDelivery(input: {
             // the bridge may still have withdrawn an earlier frame of the same attempt.
             // Record those bridge withdrawals here before naming them, since the bridge keeps
             // no record; any left unnamed are answered by `bridgeWithdrew`.
-            const elsewhere = new Set(
-              [...fromQueue, ...fromRestored].map(({ id, attempt }) =>
-                handledAttemptKey(id, attempt),
-              ),
-            )
+            const elsewhere = new Set<string>()
+            /** The keys of `elsewhere` by their message id. */
+            const elsewhereOf = new Map<string, string[]>()
+            for (const { id, attempt } of [...fromQueue, ...fromRestored]) {
+              const key = handledAttemptKey(id, attempt)
+              elsewhere.add(key)
+              const keys = elsewhereOf.get(id)
+              if (keys === undefined) elsewhereOf.set(id, [key])
+              else keys.push(key)
+            }
             const namedIds = new Set(named.map(({ id }) => id))
-            const covered = new Set([
-              ...namedIds,
-              ...fromQueue.map(({ id }) => id),
-              ...fromRestored.map(({ id }) => id),
-            ])
+            const covered = new Set([...namedIds, ...elsewhereOf.keys()])
             const unidentified: string[] = []
             for (const id of new Set(stopped)) {
               if (namedIds.has(id)) continue
@@ -1787,9 +1793,11 @@ export function createChannelDelivery(input: {
               }
               // A socket can close after the snapshot excluded a live bridge hold. Its frame
               // releases the slot, but the bridge retains the line. Recover its exact attempt
-              // from the current reservations, not only the earlier restored snapshot. A frame
-              // accepted here that owns its handoff again (`frameOwnsHandoff`) settles it itself,
-              // as in the restored scan above.
+              // from the current reservations, not only the earlier restored snapshot. That
+              // includes an attempt whose returned frame owns its handoff again, waiting behind
+              // another write, which the restored scan above leaves alone: the answer names its
+              // message, so the withdrawn line may be its own, and the frame reads the withdrawal
+              // recorded here before any handoff.
               if (routing !== undefined) {
                 const { state } = routing
                 for (const key of state.receiptAttempts()) {
@@ -1802,8 +1810,7 @@ export function createChannelDelivery(input: {
                     state.receiptConfirmed(key) ||
                     (command !== undefined && command !== "queued") ||
                     state.commandReplyPending(key) ||
-                    !mayTake(key) ||
-                    frameOwnsHandoff(key)
+                    !mayTake(key)
                   ) {
                     continue
                   }
@@ -1823,9 +1830,7 @@ export function createChannelDelivery(input: {
               // An attempt of the message this Stop withdraws on a record of its own, captured
               // in the queue or restored (`elsewhere`), may own the line too: a retry whose frame
               // rejected while the bridge kept its line queued is one. It is a candidate as well.
-              for (const record of [...fromQueue, ...fromRestored]) {
-                if (record.id === id) candidates.add(handledAttemptKey(record.id, record.attempt))
-              }
+              for (const key of elsewhereOf.get(id) ?? []) candidates.add(key)
               // A restored Send whose read of the transcript failed
               // (`UserTurnState.transcriptUnread`) may have run, or its line may be the one the
               // bridge withdrew. As the one attempt of its message here, the line can only be its

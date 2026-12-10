@@ -416,9 +416,10 @@ export function userTurnState(
     stopUnknown.add(key)
     legacyUnknown.add(key)
   }
-  /** The message tags (`inboxUserUUID`) under which a row Claude Code holds, or a bridge's answer,
-   *  was seen: message-scoped evidence that some attempt of the message was written, which a
-   *  Stop's mark is not (`acceptLegacyRow`). */
+  /** The tags (`inboxUserUUID`) of restored reservations' messages under which a row Claude Code
+   *  holds, or a bridge's answer, was seen: message-scoped evidence that some attempt of the
+   *  message was written, which a Stop's mark is not (`acceptLegacyRow`). Only a restored
+   *  reservation is ever left unknown by a Stop (`transcriptUnread`), so no other tag is kept. */
   const seenTags = new Set<string>()
   /** The tag of the message the attempt `key` names, or undefined for a key that names none. */
   const messageTag = (key: string): string | undefined => {
@@ -726,7 +727,7 @@ export function userTurnState(
       if (!legacyUnknown.has(key)) return false
       // A Stop's mark is no evidence of a write: where no row or answer under the message's tag
       // was seen, a thread that holds this one attempt proves nothing of it.
-      const tag = messageTag(key)
+      const tag = restoredRows.get(key)?.legacy
       if (stopUnknown.has(key) && (tag === undefined || !seenTags.has(tag))) return false
       legacyUnknown.delete(key)
       stopUnknown.delete(key)
@@ -737,7 +738,7 @@ export function userTurnState(
     },
     legacyAnswer(key) {
       const tag = messageTag(key)
-      if (tag !== undefined) seenTags.add(tag)
+      if (tag !== undefined && restoredByLegacyRow.has(tag)) seenTags.add(tag)
       if (mayMarkUnknown(key)) legacyUnknown.add(key)
     },
     stopLeftUnknown(key) {
@@ -768,9 +769,7 @@ export function userTurnState(
         if (!withdrawals.has(key) && !recoverNative.has(key)) legacyUnknown.add(key)
       }
       for (const [key, tag] of legacyConflicts) {
-        if (tag !== uuid) continue
-        seenTags.add(uuid)
-        legacyUnknown.add(key)
+        if (tag === uuid) legacyUnknown.add(key)
       }
     },
     readNativeWrites() {

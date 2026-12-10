@@ -8,7 +8,7 @@ import {
   parseAgentStreamInterruptAnswer,
 } from "@legion/contracts"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
-import { STOP_ANSWER_WINDOW_MS } from "@legion/pi-shared/accept-user-turn"
+import { frameOwnsHandoff, STOP_ANSWER_WINDOW_MS } from "@legion/pi-shared/accept-user-turn"
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/pi-shared/dispatch-user-turn"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
@@ -133,7 +133,7 @@ async function bridge(
   const recoveries: string[] = []
   /** Each attempt whose write receipt the session posted, as `<message>#<attempt>`. */
   const written: string[] = []
-  const replies: { id: string; error?: string }[] = []
+  const replies: { id: string; body?: string; error?: string }[] = []
   // A guarded bridge, whose guard variable names its own inbox.
   const notifier = createInboxNotifier(socketPath, socketPath)
   const reply: UserTurnRouterOptions["reply"] = async (delivery, result) => {
@@ -1462,6 +1462,70 @@ for (const retry of ["a reservation", "a frame waiting in the queue"] as const) 
         expect(await again).toBe("withdrawn")
       }
       expect(rig.requests).toHaveLength(stopIndex + 1)
+    } finally {
+      rig.close()
+      await card.catch(() => undefined)
+      await again.catch(() => undefined)
+    }
+  })
+}
+
+// A Send's frame handed its line to the bridge, and the inbox socket closed before the bridge
+// answered: the frame failed, the bridge kept the line queued, and the server kept the
+// reservation. A Stop snapshots that reservation. A returned frame of the attempt comes after the
+// snapshot: its recovery answers the accept pending, and it waits behind a card the bridge holds,
+// owning the attempt's handoff. The bridge withdraws the earlier line and answers `stopped` naming
+// the message, so that line may be the attempt's own: the Stop withdraws the attempt and records it
+// before its answer names it, and the returned frame then reads the withdrawal and hands the
+// bridge nothing. Beside a restored attempt of the message whose read of the transcript failed,
+// the returned attempt is a candidate for that line, so the restored attempt stays unknown.
+for (const beside of [false, true] as const) {
+  test(`a Stop the bridge answers for a message whose returned frame came after the Stop's snapshot and owns its handoff withdraws and names that attempt${beside ? ", leaves a restored attempt of the message whose transcript read failed unknown" : ""}, and the frame hands the bridge nothing`, async () => {
+    const sequence = beside ? 371 : 369
+    const id = messageId(sequence)
+    const attempt = beside ? 8 : 1
+    const key = `${id}#${attempt}`
+    const restoredKey = `${id}#7`
+    const rig = await bridge(undefined, undefined, {
+      receipts: true,
+      ...(beside
+        ? {
+            restored: reservedAttempt(id, 7),
+            nativeRows: unreadTranscript([]),
+            thread: () => [7, 8],
+          }
+        : {}),
+    })
+    let card: Promise<unknown> = Promise.resolve()
+    let again: Promise<unknown> = Promise.resolve()
+    try {
+      const sent = rig.delivery.enqueue(send(sequence, { attempt }), openDelivery)
+      const line = await rig.next(0)
+      line.disconnect()
+      await expect(sent).rejects.toThrow("closed before it answered")
+      const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+      const stop = await rig.next(1)
+      card = rig.delivery.enqueue(send(sequence + 1, { kind: "session" }), openDelivery)
+      void card.catch(() => undefined)
+      const cardLine = await rig.next(2)
+      again = rig.delivery.enqueue(send(sequence, { attempt }), openDelivery)
+      void again.catch(() => undefined)
+      await waitFor(async () => frameOwnsHandoff(key), "the returned frame's recovered accept")
+      expect(rig.recoveries).toEqual([id])
+      stop.answer({ ok: true, outcome: "stopped", withdrawn: [id] })
+      expect(await stopped).toEqual({
+        outcome: "stopped",
+        withdrawn: [id],
+        withdrawn_attempts: [attempt],
+      })
+      const saved = await readUserTurnState(rig.stateFile)
+      expect(saved.withdrawn).toEqual([[key, ""]])
+      expect(saved.unknown_writes).toEqual(beside ? [restoredKey] : undefined)
+      expect(rig.state.withdrawal(restoredKey)).toBeUndefined()
+      cardLine.answer({ ok: true })
+      expect(await card).toBe(true)
+      expect(await again).toBe("withdrawn")
+      expect(rig.requests).toHaveLength(3)
     } finally {
       rig.close()
       await card.catch(() => undefined)
