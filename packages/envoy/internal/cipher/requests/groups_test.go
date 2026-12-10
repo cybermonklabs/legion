@@ -224,7 +224,8 @@ func TestAPersonRefusedByAStaleGroupIsPausedOnOneLook(t *testing.T) {
 	directory := &readBetweenLooks{Directory: groupstest.New()}
 	set := groupSecretsSet(t, directory)
 	err := approvesTeamKey(set, groupMember)
-	if !errors.Is(err, record.ErrNotApprover) || !errors.Is(err, record.ErrApproverNotAdmittedNow) || perKeyRefusalEnds(set, "TEAM_KEY", err) {
+	_, ends := perKeyRefusalEnds(set, "TEAM_KEY", record.HumanActor(groupMember), err)
+	if !errors.Is(err, record.ErrNotApprover) || !errors.Is(err, record.ErrApproverNotAdmittedNow) || ends {
 		t.Errorf("currentPolicyAdmits(a member, the group stale at the first look) = %v; want record.ErrNotApprover carrying record.ErrApproverNotAdmittedNow, a pause", err)
 	}
 	if directory.looks != 1 {

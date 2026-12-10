@@ -273,9 +273,10 @@ type grantRelease struct {
 // set the release captured, with every grant end committed under that fence. A process behind the
 // committed head so decides nothing and ends nothing under its old set, and the chain's verdict
 // is the captured set's: the chain reads set's effective judge tier and cap (grantAuthority), and
-// passes a key set does not serve, which the policy pass then pauses (noLongerServed), so a value
-// refusal that publishes a set of the same revision between the capture and the chain check
-// pauses a judged grant rather than ending it.
+// passes a key set does not serve, which the policy pass then pauses (noLongerServed), unless the
+// judge decided the key and set refuses it for its tags (perKeyRefusalEnds), so a value refusal
+// that publishes a set of the same revision between the capture and the chain check pauses a
+// judged grant rather than ending it.
 func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Set, read releaseReads, grantID, owner, at string) (grantRelease, error) {
 	// The grant's eligibility as it stands under the fence: the row the reads before it found,
 	// still live, still the caller's and still held by the enrollment Dispatch was asked about.
@@ -477,9 +478,11 @@ func (m *Machine) preflight(ctx context.Context, set *policy.Set, grantID, owner
 //
 // A key set does not serve at all is no tier or cap taken away: a secret deleted before a restore,
 // metadata the load refuses, or a value it cannot read pauses a person's grant (noLongerServed),
-// and a judged one too. The chain check passes such a key (grantAuthority, tolerating a name set
-// does not serve), so no refusal of it reaches here, and the policy pass that follows pauses the
-// grant, which releases again once the key is served with a tier and cap that admit it.
+// and a judged one too, but for a grant of a key the judge decided that set refuses for its tags,
+// which ends (perKeyRefusalEnds). The chain check passes such a key (grantAuthority,
+// tolerating a name set does not serve), so no refusal of it reaches here, and the policy pass
+// that follows pauses or ends the grant; a paused one releases again once the key is served with a
+// tier and cap that admit it.
 func (m *Machine) chainVerdict(ctx context.Context, tx *fencedTx, set *policy.Set, grantID, enrollmentID, at string, granted []requestedSecret, chain chainRead) error {
 	chainErr := chain.err
 	if errors.Is(chainErr, ErrGrantChainInvalid) {
@@ -703,7 +706,8 @@ func (m *Machine) recheckStoredSources(ctx context.Context, tx *fencedTx, grantI
 }
 
 // noLongerServed is the refusal of a granted name the current policy does not serve: a pause,
-// since a value stored later serves it again.
+// since a value stored later serves it again, but where it ends a decision the model judge made of
+// a key the policy refuses for its tags (perKeyRefusalEnds).
 func noLongerServed(name string) error {
 	return fmt.Errorf("%w: %s is no longer an agent secret", ErrGrantNotLive, name)
 }

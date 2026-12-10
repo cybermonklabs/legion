@@ -15,28 +15,37 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// A lost judge tier or a cap below the accepted lifetime ends a grant for good.
-// Lowering a cap to exactly the accepted lifetime is the positive control.
-// Invalid metadata (here an 1800-second judge cap) instead leaves the key
-// unserved and pauses the grant; a valid source returning can resume that pause.
+// A lost judge tier, a cap below the accepted lifetime, or a tag refusal at load (here an
+// 1800-second judge cap, refused as judge-max-grant-required) ends a judged grant for good.
+// Lowering a cap to exactly the accepted lifetime is the positive control. A non-tag load refusal
+// (here a key off the agent-secrets key) leaves the key unserved and pauses the grant without a
+// broken-chain line; a valid source returning resumes that pause.
 func TestAJudgeTagLoweredBelowAJudgedGrantOrTakenOffEndsItForGood(t *testing.T) {
 	t.Parallel()
-	deel := func(judge int) memory.Secret {
+	deel := func(judge int, offKey bool) memory.Secret {
 		s := policytest.Secret("DEEL_API_KEY", fixtureOperator, policy.TierHuman, "deel-v1")
-		if judge == 0 {
-			return s
+		if judge != 0 {
+			s = policytest.Judged(s, judge, "")
 		}
-		return policytest.Judged(s, judge, "")
+		s.OffKey = offKey
+		return s
 	}
 	for name, c := range map[string]struct {
-		judge  int
-		ends   bool
-		pauses bool
+		judge   int
+		offKey  bool
+		ends    bool
+		wantErr string
+		pauses  bool
 	}{
 		"control: the tag lowered to exactly the grant's lifetime": {judge: 600},
 		"the tag lowered below the grant's lifetime":               {judge: 599, ends: true},
 		"the tag taken off the key":                                {judge: 0, ends: true},
-		"a judge tag the load refuses, so the key is not served":   {judge: 1800, pauses: true},
+		"a judge tag the load refuses, so the key is not served": {
+			judge:   1800,
+			ends:    true,
+			wantErr: "grant is expired, revoked, or its session ended: the policy load refuses DEEL_API_KEY's tags (judge-max-grant-required)",
+		},
+		"a key off the agent-secrets key, so the key is not served": {judge: 900, offKey: true, pauses: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, session, key := newJudgeFixture(t)
@@ -45,7 +54,7 @@ func TestAJudgeTagLoweredBelowAJudgedGrantOrTakenOffEndsItForGood(t *testing.T) 
 				t.Fatalf("Values before the retag = %+v, %v; want DEEL_API_KEY released", release, err)
 			}
 			capture := captureRecords(m)
-			retag(t, m, deel(c.judge))
+			retag(t, m, deel(c.judge, c.offKey))
 			release, err := m.Values(t.Context(), judged, session, ReleaseCall{})
 			if c.pauses {
 				if _, served := m.Policy.Get().Secrets["DEEL_API_KEY"]; served {
@@ -60,7 +69,7 @@ func TestAJudgeTagLoweredBelowAJudgedGrantOrTakenOffEndsItForGood(t *testing.T) 
 				if by, audits := endedForGood(t, m, judged); by != "" || audits != 0 {
 					t.Fatalf("grant revoked_by = %q with %d grant.revoked rows; want neither: a key the policy stops serving pauses its grants", by, audits)
 				}
-				retag(t, m, deel(900))
+				retag(t, m, deel(900, false))
 				if release, err := m.Values(t.Context(), judged, session, ReleaseCall{}); err != nil || releasedValue(release, "DEEL_API_KEY") == "" {
 					t.Fatalf("Values once DEEL_API_KEY is served again under judge 900 = %+v, %v; want the paused grant released", release, err)
 				}
@@ -75,7 +84,15 @@ func TestAJudgeTagLoweredBelowAJudgedGrantOrTakenOffEndsItForGood(t *testing.T) 
 			if err == nil {
 				t.Fatalf("Values under judge %d = %+v; want the grant refused", c.judge, release)
 			}
-			retag(t, m, deel(900))
+			if c.wantErr != "" {
+				if !errors.Is(err, ErrGrantNotLive) || err.Error() != c.wantErr {
+					t.Fatalf("Values under judge %d = %+v, %v; want ErrGrantNotLive with exact text %q", c.judge, release, err, c.wantErr)
+				}
+				if lines := loggedLines(t, capture, GrantChainInvalidMessage); len(lines) != 0 {
+					t.Fatalf("a tag-refused key wrote %d %q lines: %v; want none, since its chain is not what failed", len(lines), GrantChainInvalidMessage, lines)
+				}
+			}
+			retag(t, m, deel(900, false))
 			if release, err := m.Values(t.Context(), judged, session, ReleaseCall{}); err == nil || releasedValue(release, "DEEL_API_KEY") != "" {
 				t.Fatalf("Values once the tag is back at 900 = %+v, %v; want the grant to stay ended, as the docs say the change ended it", release, err)
 			}

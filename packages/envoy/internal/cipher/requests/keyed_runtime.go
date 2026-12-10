@@ -942,8 +942,8 @@ func (m *Machine) finalizeKeysTx(ctx context.Context, tx pgx.Tx, s *KeyRequestSt
 			continue
 		}
 		if err := m.finalKeyRefusal(k, s.Parent.LifetimeSeconds, f, requester); err != nil {
-			if perKeyRefusalEnds(f.set, k.Name, err) {
-				return denied(keyDenial(f.set, requester, k.Name, err))
+			if ending, ends := perKeyRefusalEnds(f.set, k.Name, k.Actor, err); ends {
+				return denied(keyDenial(f.set, requester, k.Name, ending))
 			}
 			block(err)
 			continue

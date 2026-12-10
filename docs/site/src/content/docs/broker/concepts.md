@@ -1566,7 +1566,8 @@ The broker evaluates every name
   it under `BROKER_SECRETS_SECOND_PREFIX`, and never that frozen one
   ([Moving the store to another prefix](/legion/broker/operate/#moving-the-store-to-another-prefix)).
   To end a grant, revoke it. A type secret the broker stops serving, such as one whose
-  `github-owners` is removed or malformed, stops releasing until the secret is served again.
+  `github-owners` is removed or malformed, stops releasing until the secret is served again; a
+  grant of a key the model judge decided ends instead ([The model judge](#the-model-judge)).
 - A secret with `max-grant` needs a lifetime no longer than that duration. A request whose `--ttl`
   (or, with none, the default of 15 minutes for a human-tier secret and 12 hours otherwise, or session length under `default-grant=session`) is longer is refused `GRANT_REQUIRES_LIFETIME` before the broker writes a request. A
   `max-grant` set or lowered later holds what came before it to the new bound: a release that finds
@@ -2705,11 +2706,16 @@ approve a pull request that changes `root/`). Each key ends one of three ways:
   (`decided_by: broker:aggregate`). Where that final check finds a refusal that would end a judged
   grant at a release (below), such as the key's judge tier taken off, its `max-grant` now shorter
   than the grant's lifetime, an `admin` tag added, its source moved, its profile or kind changed,
-  or a group approver that no longer lists its decider, it denies the request, with the detail
-  `the decision on <key> no longer stands: <why>`, or the policy's own words where the policy now
-  denies the key: putting the tier, the cap or the tag back later grants nothing. It leaves the
-  request pending where that transaction failed, or for a cause a later read can lift: a name
-  the policy in force does not serve, a `requesters` group the broker has not read in the last two
+  a group approver that no longer lists its decider, or the policy load now refusing a key the
+  judge decided for one of its tags (`admin-tier` for an `admin` tag at judge tier, say), it
+  denies the request, with the detail `the decision on <key> no longer stands: <why>` (`the policy
+  load refuses <key>'s tags (<reason>)` for a key the load refuses, with its detail where it has
+  one), or the policy's own words where the policy now denies the key: putting the tier, the cap or
+  the tag back later grants nothing. It
+  leaves the request pending where that transaction failed; for every other key the policy in
+  force does not serve: one waiting for its value, refused for its value or its store, or no
+  longer listed, and any such key a person decided or the policy gave without asking; or for a
+  cause a later read can lift: a `requesters` group the broker has not read in the last two
   hours, a group approver the broker cannot say its decider is a member of now, or a Dispatch read
   that failed. The broker's sweep then runs the check again until it grants the request, a denial
   ends it, or its 12-hour pending expiry does. A key whose decision was revoked while the request
@@ -2786,8 +2792,17 @@ unless the key is a profile: a judge profile's fingerprint holds its effective t
 changed. An owner who tags the key `admin` after the judge decided it, which also moves it to human
 tier, ends that grant for good, at the release and at the next request that would reuse it, since a
 person approves every release of an administrator's key. Taking the tag off again does not bring
-the grant back. A valid guidance-only edit ends no live grant. What the reason says is the judge's
-to read against the guidance, and no part of the chain check.
+the grant back. A retag the policy load refuses for one of the key's tags ends a grant of a key
+the judge decided the same way (`admin-tier` for an `admin` tag that leaves the key at judge tier,
+`guidance-required`, `judge-max-grant-required`, or another tag rule): the release that finds the
+key no longer served, and the next request that would reuse the grant, end it for good
+(`GRANT_NOT_LIVE`, `the policy load refuses <key>'s tags (<reason>)`, with its detail where it has
+one), since only another change of its tags would serve the key again. A key the policy stops
+serving for any other cause (one waiting for its value, one refused for its value or its store, one
+the store no longer lists), and any unserved key of a grant a person decided, pauses the grant
+instead: it is refused `GRANT_NOT_LIVE` and
+releases again once the key is served. A valid guidance-only edit ends no live grant. What the
+reason says is the judge's to read against the guidance, and no part of the chain check.
 
 The judge reads Dispatch at three points before the model — the policy check, the project check
 and the reads of what the reason points at. The first two and the issue read share one 5-second

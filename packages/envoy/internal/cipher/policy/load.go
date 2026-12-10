@@ -343,6 +343,100 @@ const (
 	ReasonGitHubInstallationsNoProfile = "github-installations-no-profile"
 )
 
+// tagRefusals classes each reason a Refusal can carry by what makes it and what lifts it, as
+// Set.TagRefusal reads it. True is a refusal of the secret's tags, its own or, for a profile, its
+// source's, which the profile takes them from: a rule over them refuses it, a change of them made
+// it, and only another change of them lifts it. False is a refusal its name, its store, its value,
+// the broker's configuration or the profiles file alone gives, which a read, a new value or a
+// change outside its tags can lift. ReasonProfileSourceMissing is false here, since the refusal of
+// the profile's source classes it (TagRefusal). Every Reason constant a Refusal carries is classed
+// here, so a new reason is classed where it is written.
+var tagRefusals = map[string]bool{
+	// The readers of each tag, and the rules over them (TagRules).
+	ReasonOwnerTagMissing:          true,
+	ReasonOwnerTagMalformed:        true,
+	ReasonNamespaceOwnerMismatch:   true,
+	ReasonNamespaceUndeclared:      true,
+	ReasonTierTagMissing:           true,
+	ReasonTierTagMalformed:         true,
+	ReasonServiceOwnerHumanTier:    true,
+	ReasonTypeUnknown:              true,
+	ReasonMaxGrantMalformed:        true,
+	ReasonGitHubOwnersMissing:      true,
+	ReasonGitHubOwnersMalformed:    true,
+	ReasonDefaultGrantMalformed:    true,
+	ReasonRequestersMalformed:      true,
+	ReasonMaxGrantRequired:         true,
+	ReasonRequestersNotOwner:       true,
+	ReasonAdminMalformed:           true,
+	ReasonAdminTier:                true,
+	ReasonAdminRequesters:          true,
+	ReasonTypeHumanTier:            true,
+	ReasonAzureLoginJudgeTier:      true,
+	ReasonGuidanceRequired:         true,
+	ReasonJudgeMaxGrantRequired:    true,
+	ReasonGuidanceTooLong:          true,
+	ReasonScopesMalformed:          true,
+	ReasonScopesType:               true,
+	ReasonProjectMalformed:         true,
+	ReasonProjectChannelsMalformed: true,
+	ReasonProjectTagMisspelled:     true,
+	// A name its type tag serves only through profiles, and a first label the kind its proxy tag
+	// names does not take.
+	ReasonGitHubAppByName:              true,
+	ReasonGitHubInstallationsNoProfile: true,
+	ReasonNameKindMismatch:             true,
+	// The kind rules over the proxy tags, and the profile rules that read the source's tier,
+	// requesters, max-grant, github-owners, scopes, type and proxy tags.
+	ReasonProxyKindUnknown:        true,
+	ReasonProxyWay:                true,
+	ReasonProxyMaxGrant:           true,
+	ReasonProxyKindConflict:       true,
+	ReasonProxyNarrowedMalformed:  true,
+	ReasonProxyNarrowedProfiles:   true,
+	ReasonProfileBlockMismatch:    true,
+	ReasonProfileLooser:           true,
+	ReasonProfileSourceNotProxied: true,
+	ReasonProfileAllowNotNarrowed: true,
+	// Its name, its store, its value, the broker's configuration, or the profiles file alone.
+	ReasonNameMalformed:           false,
+	ReasonNameIsAccessWord:        false,
+	ReasonNotOnAgentSecretsKey:    false,
+	ReasonNoCurrentValue:          false,
+	ReasonValueMalformed:          false,
+	ReasonProjectUnchecked:        false,
+	ReasonProfileNameTaken:        false,
+	ReasonProfileAllowOutsideKind: false,
+	ReasonProfileAllowHost:        false,
+	ReasonProfileMinted:           false,
+	ReasonProfileSourceMissing:    false,
+}
+
+// TagRefusal returns the load's refusal of name and whether it is a refusal of the key's tags
+// (tagRefusals). A profile keeps its own reason and detail; when its source is not served
+// (ReasonProfileSourceMissing), the source's refusal decides whether the cause is its tags.
+// Stored names are read in Refused by their whole name in the store. A served name, a pending
+// value, an absent name or a refusal for another cause returns the zero Refusal and false.
+func (s *Set) TagRefusal(name string) (Refusal, bool) {
+	if refusal, refused := s.profileRefused[name]; refused {
+		if refusal.Reason == ReasonProfileSourceMissing {
+			source, _ := s.profiles.SourceOf(name)
+			if src, ok := s.Refused[s.prefix+slugOf(source)]; ok && tagRefusals[src.Reason] {
+				return refusal, true
+			}
+			return Refusal{}, false
+		}
+		if tagRefusals[refusal.Reason] {
+			return refusal, true
+		}
+		return Refusal{}, false
+	}
+	if refusal, refused := s.Refused[s.prefix+slugOf(name)]; refused && tagRefusals[refusal.Reason] {
+		return refusal, true
+	}
+	return Refusal{}, false
+}
+
 // emailPattern is an owner tag naming a person: their lowercase email, as their sign-in names them.
 var emailPattern = regexp.MustCompile(`^[a-z0-9._%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$`)
 
@@ -470,7 +564,7 @@ func (l Loader) Load(ctx context.Context) (*Set, error) {
 			versions[secret.Name] = ls.Version
 		}
 	}
-	return setOf(l.Profiles, &Set{Secrets: served, Refused: refused, Pending: pending, versions: versions, observed: observed}), nil
+	return setOf(l.Profiles, &Set{Secrets: served, Refused: refused, Pending: pending, versions: versions, observed: observed, prefix: l.Configuration.Prefix}), nil
 }
 
 // refusalOf is the Refusal of the secret ls lists for reason, with detail: its owner tag as the

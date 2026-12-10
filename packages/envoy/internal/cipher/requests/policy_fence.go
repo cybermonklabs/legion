@@ -190,10 +190,11 @@ const GrantEndedActor = "broker:release-recheck"
 // is not the one the request recorded; Create's reuse of a live grant ends one for that last
 // reason too, rather than hand back a grant whose release would end it (reuseLiveGrant). A secret
 // the policy merely stops serving (no value, a malformed tag) pauses its grants instead, which
-// release again once it is served. A grant another writer revoked first is left as it is, with no
-// second audit row. Every such end is the policy's, so it is written only under the fence of the
-// set that decided it: a process behind the committed head ends nothing, and a stale-policy refusal
-// rolls tx back with the end and its audit row.
+// release again once it is served; a grant ends on a key the model judge decided that the policy
+// refuses for its tags (perKeyRefusalEnds). A grant another writer revoked first is left as
+// it is, with no second audit row. Every such end is the policy's, so it is written only under the
+// fence of the set that decided it: a process behind the committed head ends nothing, and a
+// stale-policy refusal rolls tx back with the end and its audit row.
 func (m *Machine) endGrant(ctx context.Context, tx *fencedTx, grantID string, reason error) error {
 	var enrollmentID, requestID string
 	err := tx.QueryRow(ctx, `update grants set revoked_at=now(), revoked_by=$2 where id=$1 and revoked_at is null returning enrollment_id, request_id`, grantID, GrantEndedActor).

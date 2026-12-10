@@ -236,7 +236,11 @@ func TestAJudgedGrantEndsWhenAnUnservedKeyPrecedesAKeyWhoseJudgeTagIsTakenOff(t 
 					if !unservedFirst {
 						absent, served = served, absent
 					}
-					missing := makeSecret(absent, 1800) // invalid cap makes only this name unserved
+					// Off the agent-secrets key makes only this name unserved, for a cause of its
+					// store that a later read can lift, so the grant pauses on it; a refusal of its
+					// tags would end the judge's decision of it by itself (perKeyRefusalEnds).
+					missing := makeSecret(absent, 900)
+					missing.OffKey = true
 					lost := makeSecret(served, 599)
 					if change == "tier" {
 						lost = makeSecret(served, 900)

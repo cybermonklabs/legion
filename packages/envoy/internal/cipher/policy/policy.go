@@ -899,16 +899,21 @@ type Set struct {
 	Secrets map[string]Secret
 	// Refused is every secret under the prefix the policy refuses to serve, keyed by its whole
 	// name in the store (the name its RefusedMessage line carries), and every profile it refuses,
-	// keyed "profile:" and the profile's name (profileKey), with why. It is not in
-	// Version: a refused secret is served to nobody, so a refusal that comes, goes or changes its
-	// reason re-evaluates no live grant the served secrets did not already move. Current compares
-	// it with the set before to write the state-change lines, and broker_unservable_secrets
-	// (NewUnservableSecrets) reads it at each scrape.
+	// keyed "profile:" and the profile's name (profileKey), with why. It is not in Version: a
+	// refused secret is served to nobody, so every release, reuse and final-grant check meets it as
+	// an unserved name without gating on Version and reads its reason directly (TagRefusal) to
+	// decide whether a judged decision ends or pauses. Current compares it with the set before to
+	// write the state-change lines, and broker_unservable_secrets (NewUnservableSecrets) reads it
+	// at each scrape.
 	Refused map[string]Refusal
 	// Pending is every secret under the prefix waiting for its value (ReasonPendingValue), keyed
 	// as Refused is. It is served to nobody and refused for nothing: it is in neither Version nor
 	// broker_unservable_secrets, and Current writes PendingMessage for an id that enters it.
 	Pending map[string]Pending
+	// prefix is the namespace the set was read under (Configuration.Prefix): a stored secret's
+	// whole name in the store, the key of its refusal in Refused, is it and the secret's slug
+	// (TagRefusal). It is "" for a set NewSet builds outside a load, which refuses nothing.
+	prefix string
 	// versions is the version of each served type secret's value as the load or reread that read
 	// it listed it (secretstore.Listing.Version), keyed by Name. It is in neither Secret nor Version,
 	// so a write of a new value moves no Version and ends no grant: Current decodes the value of
@@ -1014,12 +1019,12 @@ type Pending struct {
 }
 
 // setOf rebuilds from: NewSet(from.Secrets) carrying from's Refused, Pending and versions, which
-// NewSet's Version leaves out, its raw source observations and its committed head, with the proxy
-// rules of profiles' kinds over the secrets it serves (Profiles.proxyRules) and the kinds the
-// profiles file declares (Profiles.Kinds). It reads no other field of from.
+// NewSet's Version leaves out, its raw source observations, its prefix and its committed head,
+// with the proxy rules of profiles' kinds over the secrets it serves (Profiles.proxyRules) and the
+// kinds the profiles file declares (Profiles.Kinds). It reads no other field of from.
 func setOf(profiles Profiles, from *Set) *Set {
 	set := NewSet(from.Secrets)
-	set.Head, set.observed = from.Head, from.observed
+	set.Head, set.observed, set.prefix = from.Head, from.observed, from.prefix
 	set.Refused, set.Pending, set.versions = from.Refused, from.Pending, from.versions
 	set.rules, set.kinds = profiles.proxyRules(from.Secrets), profiles.Kinds()
 	return set

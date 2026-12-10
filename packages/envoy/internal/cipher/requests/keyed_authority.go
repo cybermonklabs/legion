@@ -124,8 +124,14 @@ func grantedAuthorityError(set *policy.Set, sources sourceRule, granted []reques
 	var paused error
 	for _, g := range granted {
 		if _, served := set.Secrets[g.name]; !served {
+			refusal := noLongerServed(g.name)
+			if g.decision == policy.Approval {
+				if ending, ends := perKeyRefusalEnds(set, g.name, g.actor, refusal); ends {
+					return ending, true
+				}
+			}
 			if paused == nil {
-				paused = noLongerServed(g.name)
+				paused = refusal
 			}
 			continue
 		}
@@ -148,8 +154,10 @@ func grantedAuthorityError(set *policy.Set, sources sourceRule, granted []reques
 			err := stillAllowed(set, sources, g.name, g.source, g.decision, g.actor, lifetime, requester)
 			if err != nil {
 				permanent := errors.Is(err, errSourceMoved) || errors.Is(err, errRequesterNotListed) || errors.Is(err, errJudgedAdminSecret) || errors.Is(err, errProjectNotNamed) || errors.Is(err, errJudgeAuthority)
-				if g.scoped && perKeyRefusalEnds(set, g.name, err) {
-					permanent = true
+				if g.scoped {
+					if ending, ends := perKeyRefusalEnds(set, g.name, g.actor, err); ends {
+						return ending, true
+					}
 				}
 				if permanent {
 					return err, true
@@ -171,25 +179,44 @@ func grantedAuthorityError(set *policy.Set, sources sourceRule, granted []reques
 
 var errJudgeAuthority = errors.New("judge tier or max-grant no longer admits the grant")
 
-// perKeyRefusalEnds reports whether err, the refusal of key name of a per-key decision under set,
-// the policy as it stands, ends that decision for good, so that restoring what it refused never
-// revives it: a release ends a per-key grant on it (grantedAuthorityError), and the final grant of
-// a per-key request denies the request on it (finalizeKeysTx). Such a refusal is one of the key's
-// authority: a grant the policy no longer keeps live (ErrGrantNotLive), a decider or a decision
-// the policy no longer admits (record.ErrNotApprover, and a group that does not list the decider
-// now: record.ApproverNotAdmittedError), the policy's own denial (*policyDenial), a target the
-// key's profile refuses (ErrTargetRefused) and a lifetime past the key's max-grant
-// (ErrGrantRequiresLifetime). Four causes a fresh read can lift pause both instead: a name set
-// does not serve, a requesters group the broker has not read (ErrRequestersGroupUnread), a group
-// approver that cannot say its decider is a member now (record.ErrApproverNotAdmittedNow), and a
-// read of Dispatch that failed, which is none of those refusals. No other error ends anything
-// either: a keyed transaction's retry (errKeyRetry), or a database's failure.
-func perKeyRefusalEnds(set *policy.Set, name string, err error) bool {
-	if _, served := set.Secrets[name]; !served || errors.Is(err, ErrRequestersGroupUnread) || errors.Is(err, record.ErrApproverNotAdmittedNow) {
-		return false
+// perKeyRefusalEnds returns the refusal of key name and whether it ends the decision for good under
+// set, the policy as it stands. A tag refusal of a key the model judge decided replaces err with
+// the load's reason and detail; other refusals keep err. Restoring what an ending refusal took away
+// never revives the decision: a release or reuse ends its grant (grantedAuthorityError, per-key and
+// whole-request judged grants alike), and a final grant denies its request (finalizeKeysTx). actor
+// is the actor the key's decision records. Such a refusal is one of the
+// key's authority: a grant the policy no longer keeps live (ErrGrantNotLive), a decider or a
+// decision the policy no longer admits (record.ErrNotApprover, and a group that does not list the
+// decider now: record.ApproverNotAdmittedError), the policy's own denial (*policyDenial), a target
+// the key's profile refuses (ErrTargetRefused), a lifetime past the key's max-grant
+// (ErrGrantRequiresLifetime), and, for a key the model judge decided (record.JudgeLogin), a name
+// set refuses for a refusal of its tags (policy.Set.TagRefusal), such as an admin tag on a
+// judge-tier key: the judge's decision holds only while the key's tags let the judge decide it,
+// and only another change of them lifts such a refusal. Four causes pause both instead: a name
+// set does not serve for any other cause (one waiting for its value, refused for its value or its
+// store, or not listed), and any name set does not serve of a key a person decided or the policy
+// gave automatically; a requesters group the broker has not read (ErrRequestersGroupUnread); a
+// group approver that cannot say its decider is a member now (record.ErrApproverNotAdmittedNow);
+// and a read of Dispatch that failed, which is none of those refusals. No other error ends
+// anything either: a keyed transaction's retry (errKeyRetry), or a database's failure.
+func perKeyRefusalEnds(set *policy.Set, name, actor string, err error) (error, bool) {
+	if _, served := set.Secrets[name]; !served {
+		if _, judged := record.JudgeLogin(actor); judged {
+			if refusal, refused := set.TagRefusal(name); refused {
+				why := refusal.Reason
+				if refusal.Detail != "" {
+					why += ": " + refusal.Detail
+				}
+				return fmt.Errorf("%w: the policy load refuses %s's tags (%s)", ErrGrantNotLive, name, why), true
+			}
+		}
+		return err, false
+	}
+	if errors.Is(err, ErrRequestersGroupUnread) || errors.Is(err, record.ErrApproverNotAdmittedNow) {
+		return err, false
 	}
 	var denied *policyDenial
 	var lapse record.ApproverNotAdmittedError
-	return errors.Is(err, ErrGrantNotLive) || errors.Is(err, record.ErrNotApprover) || errors.As(err, &lapse) ||
+	return err, errors.Is(err, ErrGrantNotLive) || errors.Is(err, record.ErrNotApprover) || errors.As(err, &lapse) ||
 		errors.As(err, &denied) || errors.Is(err, ErrTargetRefused) || errors.Is(err, ErrGrantRequiresLifetime)
 }
