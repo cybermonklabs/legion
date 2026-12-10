@@ -674,7 +674,7 @@ func scopedNamedDocuments(t *testing.T, read scopedRead, answer any) []string {
 // goes to every subscriber.
 func requireLiveFrameNamesNoDocument(t *testing.T, rig *liveSocketRig, f *scopedReadFixture) {
 	t.Helper()
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	head := eventHead(t, rig.database)
 	subscribeEvents(t, client, "events", &head)
 	created := createThreadComment(t, rig.handler, f.issue, map[string]any{
