@@ -17,7 +17,12 @@
 //   lock-waits holds, from a session of the recipe's own, each lock the head moves out of its
 //              transaction that the recipe reaches (SITES) while the real request, the pass it
 //              arms or a second boot of the server waits
-//   analyze    reads one run directory and judges it against the baseline or the head expectation
+//   analyze    reads one run directory and judges it against the baseline or the head expectation,
+//              or a cold case's against the head or the control expectation
+//   page-cache asks the kernel to drop every file of a stopped cluster from the page cache, and
+//              reads each file's residency before and after (a cold case's stop)
+//   prime      runs the embedding commit's statement once with no rows, in the form whose queryid
+//              is its pg_stat_statements entry's, before a cold case's baseline read
 //
 // No subcommand reads a credential from its command line: a database connection string and the
 // agent bearer each come from an environment variable that the caller names.
@@ -27,17 +32,25 @@
 // R2 bounds a transaction at 5 s, and R3 is the server's own log of its long transactions, which
 // `envoy-dispatch long-transactions` reads.
 
+import { dlopen, FFIType, ptr } from "bun:ffi";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import {
+  accessSync,
+  closeSync,
   createReadStream,
   createWriteStream,
   existsSync,
+  constants as fsConstants,
+  fstatSync,
+  openSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   writeFileSync,
 } from "node:fs";
 import { createInterface } from "node:readline";
-import { createGunzip, createGzip, type Gzip } from "node:zlib";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
+import { createGunzip, createGzip, type Gzip } from "node:zlib";
 import { SQL } from "bun";
 
 /** Kind is one kind of request the load sends. */
@@ -66,12 +79,16 @@ const USAGE = `usage: bun short-transactions.ts <subcommand> [flags]
   fills     --log FILE --pid N --limit-s N --out FILE
   sample    --database-env NAME --interval-ms N --out FILE --ready FILE
   load      --url URL --token-env NAME --inputs FILE --fixture FILE --phase cold|measured
-            --out DIR [--revisions FILE]
+            --out DIR [--revisions FILE] [--until FILE] [--ready FILE]
+  capture   install|remove --database-env NAME --record FILE
   lock-waits --url URL --token-env NAME --database-env NAME --stats-env NAME --inputs FILE
-            --fixture FILE --out FILE [--boot-script FILE] [--listener-url URL]
+            --fixture FILE --capture FILE --out FILE [--boot-script FILE] [--listener-url URL]
             [--nats-url URL] [--listener-token-file FILE]
-  analyze   --run DIR [--expect baseline|head|none] [--historical-fixes GROUP=COMMIT,...]
+  analyze   --run DIR [--expect baseline|head|reverted|control|none]
+            [--historical-fixes GROUP=COMMIT,...]
             [--production-io FILE] [--compared-run DIR]
+  page-cache --data DIR --database-oid OID --relations FILE --out FILE
+  prime     --database-env NAME --statements FILE --out FILE
   manifest  --out FILE [--fingerprint yes] -- KEY:TYPE=VALUE...
             TYPE is s (string), n (number), lines (a file's lines), json (a file's JSON) or
             json-member (FILE:MEMBER, one member of a file's JSON object); a dotted KEY nests
@@ -100,8 +117,11 @@ function main(argv: string[]): Promise<number> {
     fills: runFills,
     sample: runSample,
     load: runLoad,
+    prime: runPrime,
     "lock-waits": runLockWaits,
+    capture: runCapture,
     analyze: runAnalyze,
+    "page-cache": runPageCache,
     manifest: runManifest,
     get: runGet,
   };
@@ -111,13 +131,19 @@ function main(argv: string[]): Promise<number> {
     console.error(USAGE);
     return Promise.resolve(2);
   }
-  // Only manifest takes items, after a `--`; every other argument is a --flag and its value.
-  const split = rest.indexOf("--");
-  const items = split < 0 ? [] : rest.slice(split + 1);
+  // manifest takes items after a `--`, and capture takes its action first; every other argument
+  // is a --flag and its value.
+  const action =
+    command === "capture" && rest[0] !== undefined && !rest[0].startsWith("--")
+      ? rest[0]
+      : undefined;
+  const args = action === undefined ? rest : rest.slice(1);
+  const split = args.indexOf("--");
+  const items = action !== undefined ? [action] : split < 0 ? [] : args.slice(split + 1);
   let flags: Flags;
   try {
-    flags = parseFlags(split < 0 ? rest : rest.slice(0, split));
-    if (items.length > 0 && command !== "manifest")
+    flags = parseFlags(split < 0 ? args : args.slice(0, split));
+    if (items.length > 0 && command !== "manifest" && command !== "capture")
       throw new InputError(`${command} takes no items`);
   } catch (error) {
     console.error(`short-transactions ${command}: ${messageOf(error)}`);
@@ -180,6 +206,18 @@ function hex(text: string, name: string, length: number): string {
     throw new InputError(`${name} must be ${length} lower-case hexadecimal digits`);
   }
   return text;
+}
+
+/** varUint is n as lib0 writes a variable-length unsigned integer: 7 bits a byte, low first. */
+function varUint(n: bigint): number[] {
+  const bytes: number[] = [];
+  let rest = n;
+  while (rest >= 0x80n) {
+    bytes.push(Number(rest & 0x7fn) | 0x80);
+    rest >>= 7n;
+  }
+  bytes.push(Number(rest));
+  return bytes;
 }
 
 function refuseUnknown(flags: Flags, known: string[]): void {
@@ -1249,6 +1287,46 @@ function clockTicks(): number | null {
   return answer.exitCode === 0 && Number.isInteger(ticks) && ticks > 0 ? ticks : null;
 }
 
+/**
+ * throttledUs is the microseconds the kernel has held this cgroup's processes off the CPU for its
+ * CPU quota (cgroup v2 cpu.stat throttled_usec, or v1 cpu.stat throttled_time in nanoseconds), or
+ * null where neither file says.
+ */
+function throttledUs(): number | null {
+  for (const [path, field, scale] of [
+    ["/sys/fs/cgroup/cpu.stat", "throttled_usec", 1],
+    ["/sys/fs/cgroup/cpu/cpu.stat", "throttled_time", 1 / 1000],
+  ] as const) {
+    const text = readIfPresent(path);
+    const match = text === undefined ? null : new RegExp(`^${field} (\\d+)$`, "m").exec(text);
+    if (match?.[1] !== undefined) return Number(match[1]) * scale;
+  }
+  return null;
+}
+
+/** selfTicks is this process's own utime plus stime in clock ticks (/proc/self/stat), or null. */
+function selfTicks(): number | null {
+  const stat = readIfPresent("/proc/self/stat");
+  if (stat === undefined) return null;
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  const total = Number(fields[11]) + Number(fields[12]);
+  return Number.isFinite(total) ? total : null;
+}
+
+/**
+ * cpuStallUs is the cumulative time some task of this container waited for a CPU, from its
+ * cgroup's pressure stall information (cpu.pressure's `some` total, microseconds), or the host's
+ * where the cgroup has none, or null where neither is there. It rises across a gap exactly while
+ * runnable work, the sampler's or another process's, waited for a CPU.
+ */
+function cpuStallUs(): number | null {
+  for (const path of ["/sys/fs/cgroup/cpu.pressure", "/proc/pressure/cpu"]) {
+    const match = /^some .*\btotal=(\d+)$/m.exec(readIfPresent(path) ?? "");
+    if (match?.[1] !== undefined) return Number(match[1]);
+  }
+  return null;
+}
+
 /** GzipLines writes one JSON value a line into a gzip file, waiting whenever the stream is full. */
 class GzipLines {
   private readonly gzip: Gzip;
@@ -1293,7 +1371,10 @@ export class SampleOutput {
   private closed = false;
   peakPendingBytes = 0;
 
-  constructor(path: string, private readonly capacity = 32 << 20) {
+  constructor(
+    path: string,
+    private readonly capacity = 32 << 20
+  ) {
     const done = Promise.withResolvers<void>();
     this.finished = done.promise;
     // A worker error is also raised by the next write/close; retain it without an unhandled
@@ -1320,7 +1401,8 @@ export class SampleOutput {
     });
     this.worker.on("error", fail);
     this.worker.on("exit", (code) => {
-      if (!this.closed) fail(new Error(`the sample writer exited ${code} before closing its gzip file`));
+      if (!this.closed)
+        fail(new Error(`the sample writer exited ${code} before closing its gzip file`));
     });
   }
 
@@ -1331,10 +1413,16 @@ export class SampleOutput {
     const rows = member(value, "rows");
     // Three UTF-8 bytes per UTF-16 code unit bounds a query; sample rows contain only the
     // short pg_stat_activity fields, not query text, which has its separate record.
-    const bytes = typeof query === "string" ? query.length * 3 + 1024
-      : Array.isArray(rows) ? rows.length * 1024 + 4096 : 4096;
+    const bytes =
+      typeof query === "string"
+        ? query.length * 3 + 1024
+        : Array.isArray(rows)
+          ? rows.length * 1024 + 4096
+          : 4096;
     if (this.pendingBytes + bytes > this.capacity) {
-      throw new Error(`the sample writer exceeded its ${this.capacity}-byte queue; no sample was discarded`);
+      throw new Error(
+        `the sample writer exceeded its ${this.capacity}-byte queue; no sample was discarded`
+      );
     }
     const id = this.next++;
     this.pending.set(id, bytes);
@@ -1424,7 +1512,13 @@ async function runSample(flags: Flags): Promise<number> {
   const out = required(flags, "--out");
   const ready = required(flags, "--ready");
   const sql = connect(conninfo);
-  await sql`select set_config('plan_cache_mode', 'force_generic_plan', false)`;
+  // The sampler's statement runs on one generic plan. The setting is the session's, so a session
+  // opened again after PostgreSQL restarted (a cold case) takes it again before its next sample.
+  const configure = async () => {
+    await sql`select set_config('plan_cache_mode', 'force_generic_plan', false)`;
+  };
+  await configure();
+  let configured = true;
   let stopping = false;
   const stop = () => {
     stopping = true;
@@ -1454,11 +1548,33 @@ async function runSample(flags: Flags): Promise<number> {
   let maxGapUs = 0;
   let maxQueryMs = 0;
   let maxPrepareMs = 0;
-  // The widest gap's two sides, from the sample that ended it.
-  let widest: { late_ms: number; query_ms: number } | null = null;
+  // What held the sampler off across each gap, from the sample that ended it: how late it was sent
+  // and how long its statement took, the cgroup's CPU-quota throttling, the sampler's own CPU time
+  // and the time some task of the container waited for a CPU (cpuStallUs), each null where this
+  // machine does not say. Throttling as long as the gap names the quota; the sampler's own CPU as
+  // long as the gap names its own work; a CPU stall across it names CPUs the container's other
+  // work had taken. The widest gap is kept, and every gap past MAX_GAP_US up to WIDE_GAPS_KEPT.
+  type GapCause = {
+    late_ms: number;
+    query_ms: number;
+    throttled_ms: number | null;
+    self_cpu_ms: number | null;
+    cpu_stall_ms: number | null;
+  };
+  const WIDE_GAPS_KEPT = 200;
+  let widest: GapCause | null = null;
+  const wideGaps: ({ ended_us: number; gap_ms: number } & GapCause)[] = [];
+  let wideGapCount = 0;
+  let lastThrottledUs = throttledUs();
+  let lastSelfTicks = selfTicks();
+  let lastStallUs = cpuStallUs();
   let next = performance.now();
   while (!stopping) {
     try {
+      if (!configured) {
+        await configure();
+        configured = true;
+      }
       const sent = performance.now();
       const lateMs = Math.max(0, sent - next);
       const rows: SampleRow[] = await sql.unsafe(SAMPLE_QUERY, [MIGRATION_LOCK_KEY]);
@@ -1498,17 +1614,46 @@ async function runSample(flags: Flags): Promise<number> {
         rows: sampleRows,
       });
       maxPrepareMs = Math.max(maxPrepareMs, performance.now() - answered);
+      const nowThrottledUs = throttledUs();
+      const nowSelfTicks = selfTicks();
+      const nowStallUs = cpuStallUs();
       if (samples === 0) {
         firstUs = tUs;
         writeFileSync(ready, `${tUs}\n`);
-      } else if (tUs - lastUs > maxGapUs) {
-        maxGapUs = tUs - lastUs;
-        widest = { late_ms: lateMs, query_ms: queryMs };
+      } else {
+        const gapUs = tUs - lastUs;
+        const cause: GapCause = {
+          late_ms: Math.round(lateMs * 1000) / 1000,
+          query_ms: Math.round(queryMs * 1000) / 1000,
+          throttled_ms:
+            nowThrottledUs === null || lastThrottledUs === null
+              ? null
+              : (nowThrottledUs - lastThrottledUs) / 1000,
+          self_cpu_ms:
+            nowSelfTicks === null || lastSelfTicks === null || ticks === null
+              ? null
+              : ((nowSelfTicks - lastSelfTicks) * 1000) / ticks,
+          cpu_stall_ms:
+            nowStallUs === null || lastStallUs === null ? null : (nowStallUs - lastStallUs) / 1000,
+        };
+        if (gapUs > maxGapUs) {
+          maxGapUs = gapUs;
+          widest = cause;
+        }
+        if (gapUs > MAX_GAP_US) {
+          wideGapCount++;
+          if (wideGaps.length < WIDE_GAPS_KEPT)
+            wideGaps.push({ ended_us: tUs, gap_ms: gapUs / 1000, ...cause });
+        }
       }
+      lastThrottledUs = nowThrottledUs;
+      lastSelfTicks = nowSelfTicks;
+      lastStallUs = nowStallUs;
       lastUs = tUs;
       samples++;
     } catch (error) {
       errors++;
+      configured = false;
       await lines.write({ type: "error", t_us: nowMicros(), message: messageOf(error) });
     }
     next += intervalMs;
@@ -1534,10 +1679,246 @@ async function runSample(flags: Flags): Promise<number> {
       max_query_ms: maxQueryMs,
       max_prepare_ms: maxPrepareMs,
       max_gap_ended_by: widest,
+      wide_gap_count: wideGapCount,
+      wide_gaps: wideGaps,
       writer_peak_pending_bytes: lines.peakPendingBytes,
     })
   );
   return samples > 0 ? 0 : 1;
+}
+
+// --- page-cache -----------------------------------------------------------------------------------
+
+/** PageCacheTally is what one set of files held in the page cache before and after the hint. */
+interface PageCacheTally {
+  files: number;
+  pages: number;
+  resident_before: number;
+  resident_after: number;
+  unmeasured_files: number;
+}
+
+/**
+ * runPageCache asks the kernel, with posix_fadvise(POSIX_FADV_DONTNEED), to drop from the page cache
+ * every regular file under a stopped cluster's data directory, and reads each file's pages in the
+ * page cache with mincore(2) before and after; a cold case runs it between PostgreSQL's stop and its
+ * start. It tallies the whole cluster, the database --database-oid names (base/<oid>) and each
+ * relation --relations names by its filenode. A file the caller neither owns nor may write is left
+ * unmeasured: since Linux 5.0 mincore reports residency only for such a file. The hint asks and the
+ * reading reports; neither proves the pages left the machine: device, controller and hypervisor
+ * caches are not controlled, and no privileged drop_caches runs. It refuses a running cluster
+ * (postmaster.pid), whose shared buffers no hint empties. Exit 1 where a hint failed or the
+ * database holds no file.
+ */
+async function runPageCache(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--data", "--database-oid", "--relations", "--out"]);
+  const data = realpathSync(required(flags, "--data"));
+  const oid = integer(required(flags, "--database-oid"), "--database-oid", 1, 4_294_967_295);
+  const out = required(flags, "--out");
+  if (existsSync(`${data}/postmaster.pid`)) {
+    throw new InputError(
+      `${data} holds postmaster.pid: the page cache is hinted only for a stopped cluster`
+    );
+  }
+  const named =
+    readJSON<{ relation: string; filenode: string }[] | null>(required(flags, "--relations")) ?? [];
+  const relationOf = new Map(named.map((entry) => [String(entry.filenode), entry.relation]));
+  const libc = dlopen("libc.so.6", {
+    posix_fadvise: {
+      args: [FFIType.i32, FFIType.i64, FFIType.i64, FFIType.i32],
+      returns: FFIType.i32,
+    },
+    mmap: {
+      args: [FFIType.ptr, FFIType.u64, FFIType.i32, FFIType.i32, FFIType.i32, FFIType.i64],
+      returns: FFIType.i64,
+    },
+    munmap: { args: [FFIType.ptr, FFIType.u64], returns: FFIType.i32 },
+    mincore: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
+    sysconf: { args: [FFIType.i32], returns: FFIType.i64 },
+  });
+  // _SC_PAGESIZE, PROT_READ, MAP_SHARED and POSIX_FADV_DONTNEED as Linux numbers them.
+  const pageSize = Number(libc.symbols.sysconf(30));
+  const resident = (fd: number, size: number): number | null => {
+    if (size === 0) return 0;
+    const address = libc.symbols.mmap(null, size, 1, 1, fd, 0) as bigint;
+    if (address === -1n) return null;
+    try {
+      const pages = new Uint8Array(Math.ceil(size / pageSize));
+      if (libc.symbols.mincore(Number(address), size, ptr(pages)) !== 0) return null;
+      return pages.reduce((sum, page) => sum + (page & 1), 0);
+    } finally {
+      libc.symbols.munmap(Number(address), size);
+    }
+  };
+  const tally = (): PageCacheTally => ({
+    files: 0,
+    pages: 0,
+    resident_before: 0,
+    resident_after: 0,
+    unmeasured_files: 0,
+  });
+  const cluster = tally();
+  const database = tally();
+  const relations: Record<string, PageCacheTally> = {};
+  const errors: string[] = [];
+  let hinted = 0;
+  const databaseDir = `${data}/base/${oid}`;
+  const pending = [data];
+  while (pending.length > 0) {
+    const directory = pending.pop() ?? "";
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = `${directory}/${entry.name}`;
+      if (entry.isDirectory()) {
+        pending.push(path);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const fd = openSync(path, "r");
+      let before: number | null = null;
+      let after: number | null = null;
+      let size = 0;
+      try {
+        const stat = fstatSync(fd);
+        size = stat.size;
+        let measurable = stat.uid === process.geteuid?.();
+        if (!measurable) {
+          try {
+            accessSync(path, fsConstants.W_OK);
+            measurable = true;
+          } catch {
+            measurable = false;
+          }
+        }
+        before = measurable ? resident(fd, size) : null;
+        const status = libc.symbols.posix_fadvise(fd, 0, 0, 4);
+        if (status === 0) hinted++;
+        else errors.push(`${path.slice(data.length + 1)}: posix_fadvise answered error ${status}`);
+        after = measurable ? resident(fd, size) : null;
+      } finally {
+        closeSync(fd);
+      }
+      const inDatabase = directory === databaseDir;
+      const relation = inDatabase ? relationOf.get(entry.name.split(/[._]/)[0] ?? "") : undefined;
+      const buckets = [cluster, ...(inDatabase ? [database] : [])];
+      if (relation !== undefined) {
+        const bucket = relations[relation] ?? tally();
+        relations[relation] = bucket;
+        buckets.push(bucket);
+      }
+      for (const bucket of buckets) {
+        bucket.files++;
+        bucket.pages += Math.ceil(size / pageSize);
+        if (before === null || after === null) {
+          bucket.unmeasured_files++;
+        } else {
+          bucket.resident_before += before;
+          bucket.resident_after += after;
+        }
+      }
+    }
+  }
+  writeFileSync(
+    out,
+    canonical({
+      schema: "short-transactions/page-cache/v1",
+      label:
+        "posix_fadvise(POSIX_FADV_DONTNEED) on every regular file of the stopped cluster's data directory, residency read with mincore(2) before and after: a hint and a page-cache reading, not proof of physical eviction; device, controller and hypervisor caches are not controlled, and no privileged drop_caches ran",
+      applied: hinted === cluster.files && errors.length === 0,
+      data_directory: data,
+      database_oid: oid,
+      page_size: pageSize,
+      hinted_files: hinted,
+      errors,
+      cluster,
+      database,
+      relations,
+    })
+  );
+  return errors.length === 0 && database.files > 0 ? 0 : 1;
+}
+
+// --- prime ----------------------------------------------------------------------------------------
+
+/**
+ * runPrime makes the embedding commit's pg_stat_statements entry stand in a cold case's baseline
+ * read without an embedding write: it runs the statement once, as the application role the
+ * database environment variable names (Dispatch's), with every parameter NULL, so unnest yields no
+ * row, no row is updated, no HNSW insert runs and the index is not read. pg_stat_statements keeps a
+ * statement's text with its constants turned into parameters numbered after its own, and a
+ * parameter where Dispatch wrote a constant is another queryid. So it prepares the text to learn
+ * every parameter's type, then tries each cutoff from none down, the parameters from the cutoff on
+ * written back as typed NULL constants, and asks EXPLAIN (VERBOSE), which runs nothing, for each
+ * form's Query Identifier: it executes only the form whose identifier is the entry's in --statements
+ * (the read before the stop), the regular embedding commit's entry with the most calls. prime.json
+ * records what it tried. Exit 1 where no form takes the entry's queryid, or the read holds none.
+ */
+async function runPrime(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--database-env", "--statements", "--out"]);
+  const conninfo = parseConninfo(secretFrom(flags, "--database-env"));
+  const out = required(flags, "--out");
+  const rows = topLevelCommitRows(readStatements(required(flags, "--statements"))) ?? [];
+  const entry = [...rows].sort((a, b) => b.calls - a.calls)[0];
+  const tried: string[] = [];
+  const record: Record<string, unknown> = {
+    primed: false,
+    queryid: entry?.queryid ?? null,
+    cutoff: null,
+    tried,
+  };
+  if (entry === undefined) {
+    writeFileSync(
+      out,
+      canonical({ ...record, reason: "the read before the stop holds no embedding commit" })
+    );
+    return 1;
+  }
+  const sql = connect(conninfo);
+  try {
+    await sql`select set_config('application_name', 'short-transactions-prime', false)`;
+    await sql.unsafe(`prepare st_types as ${entry.query}`);
+    const typed: { types: string[] | null }[] = await sql.unsafe(
+      "select parameter_types::text[] as types from pg_prepared_statements where name = 'st_types'"
+    );
+    await sql.unsafe("deallocate st_types");
+    const types = typed[0]?.types ?? [];
+    for (let cutoff = types.length + 1; cutoff >= 1 && record.primed !== true; cutoff--) {
+      const text = entry.query.replace(/\$(\d+)\b/g, (whole, digits: string) => {
+        const n = Number(digits);
+        return n >= cutoff && types[n - 1] !== undefined ? `NULL::${types[n - 1]}` : whole;
+      });
+      const call =
+        cutoff > 1
+          ? `execute st_try(${Array.from({ length: cutoff - 1 }, () => "NULL").join(", ")})`
+          : "execute st_try";
+      try {
+        await sql.unsafe(`prepare st_try as ${text}`);
+        const plan: Record<string, unknown>[] = await sql.unsafe(
+          `explain (verbose, costs off) ${call}`
+        );
+        const id = plan
+          .map((line) => /Query Identifier: (-?\d+)/.exec(String(line["QUERY PLAN"] ?? ""))?.[1])
+          .find((found) => found !== undefined);
+        tried.push(`${cutoff}: ${id ?? "no identifier"}`);
+        if (id === String(entry.queryid)) {
+          await sql.unsafe(call);
+          record.primed = true;
+          record.cutoff = cutoff;
+        }
+      } catch (error) {
+        tried.push(`${cutoff}: ${messageOf(error)}`);
+      } finally {
+        await sql.unsafe("deallocate all").catch(() => undefined);
+      }
+    }
+  } catch (error) {
+    record.reason = messageOf(error);
+  } finally {
+    await sql.close();
+  }
+  if (record.primed !== true)
+    record.reason ??= "no form of the statement takes the entry's queryid";
+  writeFileSync(out, canonical(record));
+  return record.primed === true ? 0 : 1;
 }
 
 // --- load -----------------------------------------------------------------------------------------
@@ -1628,6 +2009,8 @@ async function runLoad(flags: Flags): Promise<number> {
     "--phase",
     "--out",
     "--revisions",
+    "--until",
+    "--ready",
   ]);
   const url = required(flags, "--url").replace(/\/+$/, "");
   const bearer = { bearer: secretFrom(flags, "--token-env") };
@@ -1640,6 +2023,14 @@ async function runLoad(flags: Flags): Promise<number> {
   }
   const phase: LoadPhase = phaseFlag;
   const lengthS = phase === "cold" ? inputs.cold_s : inputs.duration_s;
+  // A measured load given --until runs its length and then on, at the same rates, until that file
+  // exists: the lock-wait phase runs inside it and makes the file once its last site has ended, so
+  // every lock wait is driven under the load (short-transactions.sh st_drive_window).
+  const until = optional(flags, "--until");
+  if (until !== undefined && phase !== "measured")
+    throw new InputError("--until is the measured load's");
+  // --ready gets the load's start, once it is about to send, for a caller that starts work inside it.
+  const ready = optional(flags, "--ready");
   if (fixture.fingerprint !== inputs.fixture_fingerprint) {
     throw new InputError("the inputs name another fixture than --fixture holds");
   }
@@ -1862,13 +2253,18 @@ async function runLoad(flags: Flags): Promise<number> {
 
   const startUs = nowMicros();
   const startMs = performance.now();
+  if (ready !== undefined) writeFileSync(ready, `${startUs}\n`);
   const durationMs = lengthS * 1000;
   const inFlight: Promise<void>[] = [];
   const scheduled: Partial<Record<Kind, number>> = {};
   const lanes = KINDS.filter((kind) => inputs.rates[kind] > 0).map(async (kind) => {
     const intervalMs = 1000 / inputs.rates[kind];
     let count = 0;
-    for (let index = 0; index * intervalMs < durationMs; index++) {
+    for (
+      let index = 0;
+      index * intervalMs < durationMs || (until !== undefined && !existsSync(until));
+      index++
+    ) {
       const wait = startMs + index * intervalMs - performance.now();
       if (wait > 0) await Bun.sleep(wait);
       const scheduledUs = startUs + Math.round(index * intervalMs * 1000);
@@ -1918,6 +2314,7 @@ async function runLoad(flags: Flags): Promise<number> {
       inputs,
       phase,
       length_s: lengthS,
+      until: until ?? null,
       load_start_us: startUs,
       last_scheduled_us: lastScheduledUs,
       load_end_us: endUs,
@@ -1958,7 +2355,33 @@ function quantiles(values: number[]): Record<string, number | null> {
  * - project-documents and agent-documents: the upload locks of a project's documents and of a
  *   conversation's (docs.LockProjectArtifacts, api.lockAgentArtifacts);
  * - cursor: the suggestion outcome cursor's one row, held `for update` in a transaction of the
- *   holder's.
+ *   holder's;
+ * - counts: the search coverage counts' one lock (embedqueue.countsLock), which the counts loop's
+ *   fold takes, under a 1 s lock_timeout at the base and a 1 s hold at the head;
+ * - registry: the server process registry's lock (processes.registryLock, "DPROCREG"), which each
+ *   heartbeat takes under the beat's 2 s deadline;
+ * - search-items: the search items' lock (store's lockSearchItemsQuery), which each batch of the
+ *   search items worker takes;
+ * - repo-rename: the repository rename pass's lock ("RNAM", store.repoRenameLockNamespace, and 0),
+ *   which each line of a boot's pass takes under a 5 s lock_timeout;
+ * - deploy-program: the lock of one program's deploys of a repository, hashtextextended of
+ *   `deploy:<repo>:<program>` (delivery.lockDeployProgram), its key that whole text;
+ * - session-groups: the delivery session groups' lock (delivery.lockSessionGroups), the first
+ *   lock of each group write;
+ * - lens-kind: the lock of one lens kind's id, the hashtext of `lens-kind:<id>`
+ *   (graphstore.LensKindKey), which `envoy-dispatch lens-kind-add` takes;
+ * - priority-rank: the priorities' one rank allocation lock, the hashtext of `priority-rank`
+ *   (prioritystore.lockRankAllocation, the head's RankAllocationKey), which a priority's create
+ *   and its move take;
+ * - session-owners: the sessions of one person, the hashtext of `dispatch-session-owner` and of
+ *   the person's login (store.SessionOwnerLock), which a project's transfer takes for the owner
+ *   it takes the project from (store.RecordReachedProjects, the head's sessionOwnerKey);
+ * - claim: an older claim of one delivery's effect, an uncommitted `insert into
+ *   applied_deliveries (delivery_id, effect)` in a transaction of the holder's, as a delivery in
+ *   flight on another process holds it: a redelivery's claim of the same effect waits for that
+ *   transaction (its transactionid), inside its own effect's transaction at the base and in the
+ *   rollback-only probes after a 1 ms try at the head (delivery.claimEffect, waitForClaim). The
+ *   holder rolls back, so the redelivery's effect is written.
  */
 type LockKind =
   | "owner"
@@ -1969,7 +2392,18 @@ type LockKind =
   | "marks"
   | "project-documents"
   | "agent-documents"
-  | "cursor";
+  | "cursor"
+  | "counts"
+  | "registry"
+  | "search-items"
+  | "repo-rename"
+  | "deploy-program"
+  | "session-groups"
+  | "lens-kind"
+  | "priority-rank"
+  | "session-owners"
+  | "claim"
+  | "change-log";
 
 /**
  * Dispatch's owner lock namespace ("OWNR", store.OwnerLockNamespace), the same in the baseline
@@ -1982,6 +2416,22 @@ const OWNER_LOCK_NAMESPACE = 0x4f574e52;
  * baseline build, 605c67fb.
  */
 const PERSON_MARKS_NAMESPACE = 0x4d41524b;
+
+/**
+ * A duty lease's session lock: the lease namespace ("LOOP", duty.leaseNamespace) and the hashtext
+ * of the lease's name, the same in the baseline build, 605c67fb; and the block-index tick's lease
+ * name (docs.BlockIndexLease).
+ */
+const DUTY_LEASE_NAMESPACE = 0x4c4f4f50;
+const BLOCK_INDEX_LEASE = "block-index";
+
+/**
+ * The process registry's lock ("DPROCREG", processes.registryLock) and the repository rename
+ * pass's first key ("RNAM", store.repoRenameLockNamespace), the same in the baseline build,
+ * 605c67fb.
+ */
+const REGISTRY_LOCK = "4922524893101311303";
+const REPO_RENAME_NAMESPACE = 0x524e414d;
 
 /** HoldStatements are the holder's statements for one advisory lock: take, and give back. */
 interface HoldStatements {
@@ -2000,7 +2450,7 @@ function advisoryHold(key: string, keyed: boolean): HoldStatements {
 }
 
 /** The holder's statements for each advisory lock kind: take, and give back answering `freed`. */
-const HOLDS: Record<Exclude<LockKind, "cursor">, HoldStatements> = {
+const HOLDS: Record<Exclude<LockKind, "cursor" | "claim">, HoldStatements> = {
   owner: advisoryHold(`${OWNER_LOCK_NAMESPACE}, hashtext($1::text)`, true),
   room: advisoryHold("hashtext($1::text)", true),
   "project-dependencies": advisoryHold(
@@ -2015,10 +2465,27 @@ const HOLDS: Record<Exclude<LockKind, "cursor">, HoldStatements> = {
   marks: advisoryHold(`${PERSON_MARKS_NAMESPACE}, hashtext($1::text)`, true),
   "project-documents": advisoryHold("hashtext('project-artifacts:' || $1::text)", true),
   "agent-documents": advisoryHold("hashtext('agent-artifacts:' || $1::text)", true),
+  counts: advisoryHold("hashtext('search-coverage-counts')", false),
+  registry: advisoryHold(`${REGISTRY_LOCK}::bigint`, false),
+  "search-items": advisoryHold("hashtext('dispatch-search-items'), 0", false),
+  "repo-rename": advisoryHold(`${REPO_RENAME_NAMESPACE}, 0`, false),
+  "deploy-program": advisoryHold("hashtextextended($1::text, 0)", true),
+  "session-groups": advisoryHold("hashtext('delivery-session-groups')", false),
+  "lens-kind": advisoryHold("hashtext('lens-kind:' || $1::text)", true),
+  "priority-rank": advisoryHold("hashtext('priority-rank')", false),
+  "session-owners": advisoryHold("hashtext('dispatch-session-owner'), hashtext($1::text)", true),
+  "change-log": advisoryHold("6900, 0", false),
 };
 
 /** The cursor's row lock, as pg_stat_statements holds the statement that takes it (an ARE). */
 const CURSOR_LOCK_STATEMENT = "from\\s+suggestion_outcome_cursor\\s+for\\s+(no\\s+key\\s+)?update";
+
+/**
+ * The statement a head pass runs only when its take found the cursor row held (judgeSuggestionPage
+ * reads whether the row stands at all, then ends its pass), as pg_stat_statements holds it.
+ */
+const CURSOR_HELD_STATEMENT =
+  "select\\s+exists\\s*\\(\\s*select\\s+from\\s+suggestion_outcome_cursor\\s*\\)";
 
 /** SiteContext is what one site's setup, request and proof read: the phase's names and what the
  *  site's setup made (o). */
@@ -2045,6 +2512,8 @@ interface SiteRequest {
   as: "agent" | "person";
   body?: unknown;
   env?: Record<string, string>;
+  /** A COMMAND's arguments after its name (runCommand). */
+  args?: string[];
 }
 
 /**
@@ -2098,9 +2567,30 @@ type SetupName =
   | "due-edit-notice"
   | "excerpt-document"
   | "owed-excerpt"
-  | "unstated-ask-event"
+  | "untupled-ask-opened"
   | "owed-document-windows"
-  | "quiet-owner";
+  | "quiet-owner"
+  | "stale-excerpt"
+  | "unmarked-ask"
+  | "flip-gated-steps"
+  | "fresh-unnoded-comment"
+  | "comment-event-pending"
+  | "unloadable-history"
+  | "empty-document"
+  | "cursor-suggestion"
+  | "closed-issue"
+  | "staged-coverage-delta"
+  | "rename-pair"
+  | "project-owner-target"
+  | "session-group"
+  | "lens-kind-id"
+  | "priorities"
+  | "project-document"
+  | "intake-pull-request"
+  | "intake-shipped"
+  | "intake-run"
+  | "published-controller"
+  | "change-log-free-write";
 
 /**
  * Site is one wait the head moves out of its transaction, by the code that waits: the lock and
@@ -2136,13 +2626,31 @@ interface Site {
   eventual?: boolean;
   /** Read a transient write's proof before the enclosing HTTP operation finishes. */
   proofBeforeAnswer?: boolean;
-  on?: "aux";
+  /**
+   * The server the request goes to: the auxiliary server (AuxServer), or the phase's intake
+   * server (IntakeServer), whose throwaway GitHub App answers a delivery write's GitHub reads.
+   */
+  on?: "aux" | "intake";
   gate?: SiteGate;
   nats?: boolean;
   /** Restrict the reach witness when another process can wait on this room for settlement. */
   waitingApplication?: string;
   /** A server-owned wait bound can make refusal, not a write, the driven outcome. */
   expectedAnswer?: ExpectedAnswer;
+  /** A site whose drive past 5 s ends in its own refusal: its second drive, which succeeds. */
+  contention?: SiteContention;
+  /** The proof of the contention drive, where its succeeding call writes what the refusal did not. */
+  contentionProof?: (c: SiteContext, answer: unknown) => SiteProof;
+  /** The setup of the contention drive, where its succeeding call needs another precondition. */
+  contentionSetup?: SetupName[];
+  /** A wait the base bounds by a lock_timeout or a client deadline (v8's one exception). */
+  baseBound?: BaseBound;
+  /**
+   * A claim site's effect (lock "claim"): the applied_deliveries effect the holder claims for the
+   * site's delivery (c.o.delivery) before the delivery is published, and the server's claim of
+   * which, committed with the effect's write, is the call's protected write.
+   */
+  claim?: (c: SiteContext) => string;
 }
 
 interface ExpectedAnswer {
@@ -2151,11 +2659,38 @@ interface ExpectedAnswer {
   reason: string;
 }
 
+/**
+ * SiteContention is the second drive of a site whose drive with a holder past 5 s ends in its own
+ * refusal or give-up: the holder lets go release_after_ms after the waiting request is seen,
+ * which stands before deadline_ms, the site's own bound on its wait, so the waiting call goes on
+ * and its protected writes commit (driveSite "contention").
+ */
+interface SiteContention {
+  release_after_ms: number;
+  deadline_ms: number;
+  reason: string;
+}
+
+/**
+ * BaseBound is a wait the pull request's lock audit adds that the base bounds itself, so no
+ * baseline drive can hold one of its transactions past 5 s: its bound and what sets it. Its
+ * baseline control is the contention drive's same virtualtransaction on the waiting request and
+ * on the same call's protected writes, in place of a transaction over 5 s.
+ */
+interface BaseBound {
+  bound_ms: number;
+  bound: string;
+}
+
 /** SiteGate is the call a site's gate holds: a listener call by method and path, or a model call. */
 type SiteGate =
   | { door: "listener"; method: string; path: (c: SiteContext) => string }
   | { door: "model"; reply: "rewrite" | "failure" }
-  | { door: "document"; point: "after-commit" | "after-first-append"; artifact: (c: SiteContext) => string };
+  | {
+      door: "document";
+      point: "after-commit" | "after-first-append";
+      artifact: (c: SiteContext) => string;
+    };
 
 /** UndrivenSite is a moved wait no request of the recipe reaches, with the reason. */
 interface UndrivenSite {
@@ -2260,6 +2795,23 @@ const COMPACTION_SWEEP_EDITS = 16;
 
 /** The application name of the boot whose maintenance sweep settles the undeliverable mention. */
 const MAINTENANCE_APPLICATION = "short-transactions-maintenance";
+
+/**
+ * The delivery intake the claim sites reach: the repository the loopback GitHub serves, as owner
+ * and name, the delivery settings' deploy and pull-request-check workflows and production job,
+ * the population's one author, and the application name of the intake server's backends, which
+ * the claim sites' reach witness names. The deploy workflow's file is one subject segment, its
+ * dot made an underscore as the publisher makes it (contracts.SanitizeSubjectSegment).
+ */
+const INTAKE_OWNER = "short-transactions";
+const INTAKE_NAME = "intake";
+const INTAKE_REPO = `${INTAKE_OWNER}/${INTAKE_NAME}`;
+const INTAKE_DEPLOY_WORKFLOW = ".github/workflows/deploy.yml";
+const INTAKE_DEPLOY_SEGMENT = "deploy_yml";
+const INTAKE_PR_CHECKS_WORKFLOW = ".github/workflows/pr-checks.yml";
+const INTAKE_RELEASE_JOB = "lock-wait-release / lock-wait-release";
+const INTAKE_AUTHOR = "octocat";
+const INTAKE_APPLICATION = "short-transactions-intake";
 
 /**
  * SITES is the lock-wait phase's table: every wait the head moves out of its transaction that the
@@ -2490,7 +3042,11 @@ const SITES: Site[] = [
       method: "POST",
       path: "/api/v1/issues",
       as: "agent",
-      body: withActor(c, { project: c.project, title: "Imported again behind a held issue lock", external: c.o.external }),
+      body: withActor(c, {
+        project: c.project,
+        title: "Imported again behind a held issue lock",
+        external: c.o.external,
+      }),
     }),
     proof: (c, answer) => ({
       what: "the answer names the issue that already links the external issue",
@@ -2610,7 +3166,7 @@ const SITES: Site[] = [
     site: "api.rebuildDocument (POST /api/v1/artifacts/{id}/rebuild)",
     lock: "owner",
     key: issueKey,
-    setup: ["issue"],
+    setup: ["issue", "unloadable-history"],
     request: (c) => ({
       method: "POST",
       path: `/api/v1/artifacts/${c.o.doc}/rebuild`,
@@ -2978,12 +3534,27 @@ const SITES: Site[] = [
     expectedAnswer: {
       status: 500,
       wait_ms: 5000,
-      reason: "The server's own 5 s room-wait bound refuses it: api/artifact_removal.go:304-337, lock_timeout at base and HoldStep.Within before BEGIN at head.",
+      reason:
+        "The server's own 5 s room-wait bound refuses it: api/artifact_removal.go:304-337, lock_timeout at base and HoldStep.Within before BEGIN at head.",
     },
     request: (c) => ({ method: "DELETE", path: `/api/v1/artifacts/${c.o.document}`, as: "person" }),
     proof: (c) => ({
       what: "the document remains after the server's own room-wait bound refused its removal",
       sql: "select exists (select 1 from artifacts where id = $1::uuid) as ok",
+      params: [c.o.document ?? ""],
+    }),
+    contention: {
+      release_after_ms: 1000,
+      deadline_ms: 5000,
+      reason:
+        "The holder lets go 1 s after the removal is seen waiting, inside its 5 s room-wait bound, so the removal goes on and deletes the document.",
+    },
+    // Only a document holding one empty version may be removed (api.artifactIsUntouched), so the
+    // drive whose removal goes on removes one made by its title alone.
+    contentionSetup: ["issue", "empty-document"],
+    contentionProof: (c) => ({
+      what: "the document is gone after the holder let go inside the room-wait bound",
+      sql: "select not exists (select 1 from artifacts where id = $1::uuid) as ok",
       params: [c.o.document ?? ""],
     }),
   },
@@ -3014,9 +3585,13 @@ const SITES: Site[] = [
     request: (c) => {
       const body = new FormData();
       body.set("name", `short-transactions-lock-wait-${Date.now()}.txt`);
-      body.set("file", new Blob(["A conversation file uploaded behind its lock.\n"], {
-        type: "application/octet-stream",
-      }), "lock-wait.txt");
+      body.set(
+        "file",
+        new Blob(["A conversation file uploaded behind its lock.\n"], {
+          type: "application/octet-stream",
+        }),
+        "lock-wait.txt"
+      );
       body.set("actor", JSON.stringify(actor(c.session)));
       return {
         method: "POST",
@@ -3079,7 +3654,9 @@ const SITES: Site[] = [
     site: "api.storeProjectController, a manual clear (PUT /api/v2/projects/{key}/controller)",
     lock: "owner",
     key: (c) => `project:${c.otherProject}`,
-    setup: [],
+    // A controller the project's daemon published, staged: only the daemon's own broker
+    // credential can publish one, and a clear of no controller writes nothing.
+    setup: ["published-controller"],
     request: (c) => ({
       method: "PUT",
       path: `/api/v2/projects/${c.otherProject}/controller`,
@@ -3092,13 +3669,30 @@ const SITES: Site[] = [
     }),
   },
   {
+    // The no-wait site (Verification v9, v11): the head's pass never waits for the cursor row, but
+    // leaves its page to a later pass while another session holds it. Its drive (driveSite's
+    // no-wait branch, noWaitVerdict) holds the row past 5 s, then follows three invocations: the
+    // pass that found the row held, the later pass that judges the suggestion the setup recorded,
+    // and one further pass, which must not judge it again.
     id: "suggestion-cursor",
-    site: "api.judgeSuggestionPage's cursor row (the suggestion outcome sweep, woken by an edit's event)",
+    site: "api.judgeSuggestionPage's cursor row (the suggestion outcome sweep, woken by a comment's event)",
     lock: "cursor",
     key: () => "",
-    setup: ["issue"],
-    request: docEdit,
-    proof: wrote("agent"),
+    setup: ["cursor-suggestion"],
+    request: (c) => ({
+      method: "POST",
+      path: `/api/v1/issues/${c.o.key}/comments`,
+      as: "agent",
+      body: withActor(c, {
+        body: "Further work on what this issue files, past the suggestion it was offered.",
+      }),
+    }),
+    proof: (c) =>
+      rowProof(
+        "the suggestion judged overridden",
+        "select 1 from write_suggestions where id = $1::uuid and outcome = 'overridden' and swept",
+        [c.o.suggestion ?? ""]
+      ),
   },
   {
     id: "role-holders",
@@ -3469,15 +4063,16 @@ const SITES: Site[] = [
         content: deferredBlockMarkdown(),
       }),
     }),
-    proof: (_c, answer) => rowProof(
-      "the deferred document's latest version indexed and its own owed mark cleared",
-      `select 1 from document_block_versions b
+    proof: (_c, answer) =>
+      rowProof(
+        "the deferred document's latest version indexed and its own owed mark cleared",
+        `select 1 from document_block_versions b
        where b.artifact_id = $1::uuid and b.store_owed_at is null
          and b.version = (select max(v.number) from artifact_versions v
                           where v.artifact_id = b.artifact_id and v.markdown is not null)
          and (select count(*) from document_blocks d where d.artifact_id = b.artifact_id) > 2000`,
-      [stringMember(member(answer, "artifact"), "id") ?? ""]
-    ),
+        [stringMember(member(answer, "artifact"), "id") ?? ""]
+      ),
   },
   {
     id: "closed-issue-asks",
@@ -3493,13 +4088,14 @@ const SITES: Site[] = [
       as: "agent",
       body: withActor(c, { status: "done" }),
     }),
-    proof: (c) => rowProof(
-      "the issue closed and its block ask withdrawn; the close answers only after its final sweep",
-      `select 1 from issues i join asks a on a.issue_key = i.key
+    proof: (c) =>
+      rowProof(
+        "the issue closed and its block ask withdrawn; the close answers only after its final sweep",
+        `select 1 from issues i join asks a on a.issue_key = i.key
        where i.key = $1 and i.closed_at is not null and a.block_id = 'lock-wait-question'
          and a.state = 'resolved' and a.resolution->>'kind' = 'withdrawn'`,
-      [c.o.key ?? ""]
-    ),
+        [c.o.key ?? ""]
+      ),
   },
   {
     id: "closed-issue-asks-room",
@@ -3515,13 +4111,14 @@ const SITES: Site[] = [
       as: "agent",
       body: withActor(c, { status: "done" }),
     }),
-    proof: (c) => rowProof(
-      "the issue closed and its block ask withdrawn; the close answers only after its final sweep",
-      `select 1 from issues i join asks a on a.issue_key = i.key
+    proof: (c) =>
+      rowProof(
+        "the issue closed and its block ask withdrawn; the close answers only after its final sweep",
+        `select 1 from issues i join asks a on a.issue_key = i.key
        where i.key = $1 and i.closed_at is not null and a.block_id = 'lock-wait-question'
          and a.state = 'resolved' and a.resolution->>'kind' = 'withdrawn'`,
-      [c.o.key ?? ""]
-    ),
+        [c.o.key ?? ""]
+      ),
   },
   {
     id: "room-backfill-block-ids",
@@ -3532,12 +4129,13 @@ const SITES: Site[] = [
     reach: "boot",
     waitingApplication: "short-transactions-backfill",
     request: () => ({ method: "COMMAND", path: "backfill-block-ids", as: "agent" }),
-    proof: (c) => rowProof(
-      "the backfill's durable block-id repair past the browser's stored update",
-      `select 1 from doc_updates where artifact_id = $1::uuid and version > $2::bigint
+    proof: (c) =>
+      rowProof(
+        "the backfill's durable block-id repair past the browser's stored update",
+        `select 1 from doc_updates where artifact_id = $1::uuid and version > $2::bigint
          and position(convert_to('blockId', 'UTF8') in update) > 0`,
-      [c.o.doc ?? "", c.o.browserHead ?? "0"]
-    ),
+        [c.o.doc ?? "", c.o.browserHead ?? "0"]
+      ),
   },
   {
     id: "withdrawals",
@@ -3553,12 +4151,13 @@ const SITES: Site[] = [
       as: "person",
       body: { turn_id: "short-transactions-turn" },
     }),
-    proof: (c) => rowProof(
-      "the session's message delivery marked withdrawn after its stop answer",
-      `select 1 from message_deliveries where message_id = $1::uuid and session_id = $2
+    proof: (c) =>
+      rowProof(
+        "the session's message delivery marked withdrawn after its stop answer",
+        `select 1 from message_deliveries where message_id = $1::uuid and session_id = $2
          and withdrawn_at is not null`,
-      [c.o.message ?? "", listenerSession(c)]
-    ),
+        [c.o.message ?? "", listenerSession(c)]
+      ),
   },
   {
     id: "issue-ask-repair",
@@ -3570,16 +4169,19 @@ const SITES: Site[] = [
     reach: "boot",
     waitingApplication: "short-transactions-ask-repair",
     request: () => ({
-      method: "BOOT", path: "boot issue-ask-repair", as: "agent",
+      method: "BOOT",
+      path: "boot issue-ask-repair",
+      as: "agent",
       env: { DISPATCH_TEST_HOOKS: "1", PGAPPNAME: "short-transactions-ask-repair" },
     }),
-    proof: (c) => rowProof(
-      "the closed issue's owed document; the boot only listens once its repair pass has returned",
-      `select 1 from issues i join artifacts a on a.issue_key = i.key
+    proof: (c) =>
+      rowProof(
+        "the closed issue's owed document; the boot only listens once its repair pass has returned",
+        `select 1 from issues i join artifacts a on a.issue_key = i.key
          join doc_settlements_pending p on p.artifact_id = a.id
        where i.key = $1 and i.closed_at is not null and a.id = $2::uuid`,
-      [c.o.key ?? "", c.o.doc ?? ""]
-    ),
+        [c.o.key ?? "", c.o.doc ?? ""]
+      ),
   },
   {
     id: "issue-ask-repair-room",
@@ -3591,16 +4193,19 @@ const SITES: Site[] = [
     reach: "boot",
     waitingApplication: "short-transactions-ask-repair",
     request: () => ({
-      method: "BOOT", path: "boot issue-ask-repair-room", as: "agent",
+      method: "BOOT",
+      path: "boot issue-ask-repair-room",
+      as: "agent",
       env: { DISPATCH_TEST_HOOKS: "1", PGAPPNAME: "short-transactions-ask-repair" },
     }),
-    proof: (c) => rowProof(
-      "the closed issue's owed document; the boot only listens once its repair pass has returned",
-      `select 1 from issues i join artifacts a on a.issue_key = i.key
+    proof: (c) =>
+      rowProof(
+        "the closed issue's owed document; the boot only listens once its repair pass has returned",
+        `select 1 from issues i join artifacts a on a.issue_key = i.key
          join doc_settlements_pending p on p.artifact_id = a.id
        where i.key = $1 and i.closed_at is not null and a.id = $2::uuid`,
-      [c.o.key ?? "", c.o.doc ?? ""]
-    ),
+        [c.o.key ?? "", c.o.doc ?? ""]
+      ),
   },
   {
     id: "room-last-actor",
@@ -3614,15 +4219,18 @@ const SITES: Site[] = [
     eventual: true,
     proofBeforeAnswer: true,
     request: (c) => ({
-      method: "PATCH", path: `/api/v1/issues/${c.o.key}`, as: "agent",
+      method: "PATCH",
+      path: `/api/v1/issues/${c.o.key}`,
+      as: "agent",
       body: withActor(c, { status: "done" }),
     }),
-    proof: (c) => rowProof(
-      "the closing room's latest browser editor written onto its pending-settlement row after release",
-      `select 1 from doc_settlements_pending where artifact_id = $1::uuid
+    proof: (c) =>
+      rowProof(
+        "the closing room's latest browser editor written onto its pending-settlement row after release",
+        `select 1 from doc_settlements_pending where artifact_id = $1::uuid
          and xmin::text <> $2 and last_actor->>'id' = $3 and last_actor->>'kind' = 'user'`,
-      [c.o.doc ?? "", c.o.lastActorXid ?? "", c.login]
-    ),
+        [c.o.doc ?? "", c.o.lastActorXid ?? "", c.login]
+      ),
   },
   {
     id: "room-history-replaced",
@@ -3658,157 +4266,853 @@ const SITES: Site[] = [
         PGAPPNAME: MAINTENANCE_APPLICATION,
       },
     }),
-    proof: (c) => rowProof(
-      "the attempt failed with its cause, and its comment.delivery receipt appended after the hold",
-      `select 1 from comment_deliveries d
+    proof: (c) =>
+      rowProof(
+        "the attempt failed with its cause, and its comment.delivery receipt appended after the hold",
+        `select 1 from comment_deliveries d
        where d.comment_id = $1::uuid and d.target = $2 and d.attempt = $3::int and d.state = 'failed'
          and d.error = 'not sent: the comment no longer mentions this target'
          and exists (select 1 from events e where e.id > $4::bigint and e.type = 'comment.delivery'
                        and e.payload->>'comment_id' = $1::text and e.payload->>'state' = 'failed')`,
-      [c.o.comment ?? "", `session:${listenerSession(c)}`, c.o.attempt ?? "", c.o.events ?? "0"]
-    ),
+        [c.o.comment ?? "", `session:${listenerSession(c)}`, c.o.attempt ?? "", c.o.events ?? "0"]
+      ),
   },
   {
     id: "deployed-event",
     site: "delivery.recordDeployedEvent in the real delivery reconcile (delivery/deployed.go:135-136 at 7401925d)",
-    lock: "owner", key: issueKey, setup: ["issue", "github-deployed"], reach: "boot", eventual: true,
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "github-deployed"],
+    reach: "boot",
+    eventual: true,
     waitingApplication: "short-transactions-deployed",
     request: (c) => githubWaitBoot(c, false),
-    proof: (c) => rowProof("the shipped pull request marked with its issue.deployed event after release",
-      `select 1 from delivery_pull_requests p where p.repo=$1 and p.number=$2::int and p.deployed_event_at is not null
+    proof: (c) =>
+      rowProof(
+        "the shipped pull request marked with its issue.deployed event after release",
+        `select 1 from delivery_pull_requests p where p.repo=$1 and p.number=$2::int and p.deployed_event_at is not null
        and exists(select 1 from events e where e.id>$3::bigint and e.issue_key=$4 and e.type='issue.deployed'
                   and e.payload->>'number'=$2::text)`,
-      [c.o.githubRepo ?? "", c.o.githubNumber ?? "", c.o.events ?? "0", c.o.key ?? ""]),
+        [c.o.githubRepo ?? "", c.o.githubNumber ?? "", c.o.events ?? "0", c.o.key ?? ""]
+      ),
   },
   {
     id: "pr-close-record",
     site: "prclose.Closer.recordClose in the real delivery reconcile's close pass (prclose/records.go:306-307 at 7401925d)",
-    lock: "owner", key: issueKey, setup: ["issue", "github-close"], reach: "boot", eventual: true,
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "github-close"],
+    reach: "boot",
+    eventual: true,
     waitingApplication: "short-transactions-pr-close",
     request: (c) => githubWaitBoot(c, true),
-    proof: (c) => rowProof("the recovered close marked closed with its issue.pull_request_closed event after release",
-      `select 1 from pull_request_closes p where p.repo=$1 and p.number=$2::int and p.closed_at is not null
+    proof: (c) =>
+      rowProof(
+        "the recovered close marked closed with its issue.pull_request_closed event after release",
+        `select 1 from pull_request_closes p where p.repo=$1 and p.number=$2::int and p.closed_at is not null
        and exists(select 1 from events e where e.id>$3::bigint and e.issue_key=$4 and e.type='issue.pull_request_closed'
                   and e.payload->>'number'=$2::text)`,
-      [c.o.githubRepo ?? "", c.o.githubNumber ?? "", c.o.events ?? "0", c.o.key ?? ""]),
+        [c.o.githubRepo ?? "", c.o.githubNumber ?? "", c.o.events ?? "0", c.o.key ?? ""]
+      ),
   },
   {
     id: "room-forget-compaction",
     site: "docs.forgetCompactionCandidate, a sweep paused before its candidate check (docs/compaction_sweep.go:134 at 7401925d)",
-    lock: "room", key: (c) => c.o.doc ?? "",
+    lock: "room",
+    key: (c) => c.o.doc ?? "",
     setup: ["issue", "compaction-sweep-room"],
     // The separate compaction pool deliberately overrides the process's PGAPPNAME.
     waitingApplication: "dispatch-compaction",
     eventual: true,
     request: (c) => ({
       method: "DELETE",
-      path: `/api/v1/artifacts/${c.o.doc}/_test/live-write-pauses/compaction-sweep-before-check`, as: "agent",
+      path: `/api/v1/artifacts/${c.o.doc}/_test/live-write-pauses/compaction-sweep-before-check`,
+      as: "agent",
     }),
     proof: (c) => {
-      const log = readIfPresent(`${process.env.ST_BOOT_WORK ?? ""}/logs/boot-forget-compaction.log`) ?? "";
+      const log =
+        readIfPresent(`${process.env.ST_BOOT_WORK ?? ""}/logs/boot-forget-compaction.log`) ?? "";
       return {
         what: "the parked compaction sweep completed its pass after the room hold was released",
-        answered: log.slice(Number(c.o.sweepLogOffset ?? 0)).split("\n").some((line) =>
-          line.includes('msg="dispatch: document compaction sweep"') && /\bforgotten=0\b/.test(line)),
+        answered: log
+          .slice(Number(c.o.sweepLogOffset ?? 0))
+          .split("\n")
+          .some(
+            (line) =>
+              line.includes('msg="dispatch: document compaction sweep"') &&
+              /\bforgotten=0\b/.test(line)
+          ),
       };
     },
   },
   {
     id: "outbox-settle-abandoned",
     site: "outbox.mentionComment.settleAbandoned in a real NATS outbox scan (outbox/mentions.go:1116-1129 at 7401925d)",
-    lock: "owner", key: issueKey,
+    lock: "owner",
+    key: issueKey,
     setup: ["issue", "listener-session", "abandoned-mention"],
-    reach: "boot", nats: true, eventual: true, waitingApplication: "short-transactions-abandoned",
+    reach: "boot",
+    nats: true,
+    eventual: true,
+    waitingApplication: "short-transactions-abandoned",
     request: (c) => ({
-      method: "BOOT", path: "boot abandoned-mention outbox", as: "agent",
-      env: { BASELINE_NATS_URL: c.o.natsURL ?? "", BASELINE_ENVOY_URL: c.o.listenerURL ?? "",
-        ENVOY_ACCOUNT_TOKEN_FILE: c.o.listenerIdentity ?? "", PGAPPNAME: "short-transactions-abandoned" },
+      method: "BOOT",
+      path: "boot abandoned-mention outbox",
+      as: "agent",
+      env: {
+        BASELINE_NATS_URL: c.o.natsURL ?? "",
+        BASELINE_ENVOY_URL: c.o.listenerURL ?? "",
+        ENVOY_ACCOUNT_TOKEN_FILE: c.o.listenerIdentity ?? "",
+        PGAPPNAME: "short-transactions-abandoned",
+      },
     }),
-    proof: (c) => rowProof("the outbox settled the abandoned attempt, appended its receipt, and published the comment",
-      `select 1 from comment_deliveries d where d.comment_id=$1::uuid and d.target=$2 and d.state='failed'
+    proof: (c) =>
+      rowProof(
+        "the outbox settled the abandoned attempt, appended its receipt, and published the comment",
+        `select 1 from comment_deliveries d where d.comment_id=$1::uuid and d.target=$2 and d.state='failed'
         and d.error='the outbox published the comment''s own copy instead; the send was abandoned'
         and exists(select 1 from events e where e.id>$3::bigint and e.type='comment.delivery'
                     and e.payload->>'comment_id'=$1::text and e.payload->>'state'='failed')
         and exists(select 1 from events e where e.id=$4::bigint and e.published_at is not null)`,
-      [c.o.comment ?? "", `session:${listenerSession(c)}`, c.o.events ?? "0", c.o.commentEvent ?? "0"]),
+        [
+          c.o.comment ?? "",
+          `session:${listenerSession(c)}`,
+          c.o.events ?? "0",
+          c.o.commentEvent ?? "0",
+        ]
+      ),
   },
   {
     id: "source-reindex",
     site: "refs.ReindexOwed (refs/rebuild.go:799, 808), the running refs forms drain",
-    lock: "owner", key: issueKey, setup: ["issue", "comment"], afterHold: ["owed-source"],
-    reach: "boot", eventual: true,
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "comment"],
+    afterHold: ["owed-source"],
+    reach: "boot",
+    eventual: true,
     request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
-    proof: (c) => rowProof("the forms drain settled the comment's staged owed row",
-      "select 1 where not exists (select 1 from refs_store_forms_owed where kind='comment' and id=$1::uuid)",
-      [c.o.comment ?? ""]),
+    proof: (c) =>
+      rowProof(
+        "the forms drain settled the comment's staged owed row",
+        "select 1 where not exists (select 1 from refs_store_forms_owed where kind='comment' and id=$1::uuid)",
+        [c.o.comment ?? ""]
+      ),
   },
   {
     id: "scope-reindex",
     site: "refs.ReindexScopeSource (refs/rebuild.go:960, 969), the running grammar scope drain",
-    lock: "owner", key: issueKey, setup: ["issue", "block-ask", "comment"], afterHold: ["owed-scope"],
-    reach: "boot", eventual: true,
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "block-ask", "comment"],
+    afterHold: ["owed-scope"],
+    reach: "boot",
+    eventual: true,
     request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
-    proof: (c) => rowProof("the scope drain settled its debt and restored the comment's question edge",
-      `select 1 from refs r join asks a on r.to_kind='ask' and r.to_id=a.id::text
+    proof: (c) =>
+      rowProof(
+        "the scope drain settled its debt and restored the comment's question edge",
+        `select 1 from refs r join asks a on r.to_kind='ask' and r.to_id=a.id::text
        where r.from_kind='comment' and r.from_id=$1 and a.issue_key=$2
          and a.block_id='lock-wait-question'
          and not exists(select 1 from refs_grammar_owed where kind='scope' and id=$3::uuid)`,
-      [c.o.comment ?? "", c.o.key ?? "", c.o.doc ?? ""]),
+        [c.o.comment ?? "", c.o.key ?? "", c.o.doc ?? ""]
+      ),
   },
   {
     id: "item-block-index",
     site: "refs.IndexOwedItemBlocks (refs/item_blocks.go:1210, 1215), the running block-index drain",
-    lock: "owner", key: issueKey, setup: ["issue", "comment"], afterHold: ["owed-item-blocks"],
-    reach: "boot", eventual: true,
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "comment"],
+    afterHold: ["owed-item-blocks"],
+    reach: "boot",
+    eventual: true,
     request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
-    proof: (c) => rowProof("the block-index drain indexed the comment and cleared its staged debt",
-      "select 1 from comment_block_state where comment_id=$1::uuid and owed_at is null and revision>0",
-      [c.o.comment ?? ""]),
+    proof: (c) =>
+      rowProof(
+        "the block-index drain indexed the comment and cleared its staged debt",
+        "select 1 from comment_block_state where comment_id=$1::uuid and owed_at is null and revision>0",
+        [c.o.comment ?? ""]
+      ),
   },
   {
     id: "edit-notice",
     site: "docs.Service.sendEditNotice (docs/edit_notices.go:297, 302), the running edit-notice sweep",
-    lock: "owner", key: issueKey, setup: ["issue"], afterHold: ["due-edit-notice"],
-    reach: "boot", eventual: true,
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue"],
+    afterHold: ["due-edit-notice"],
+    reach: "boot",
+    eventual: true,
     request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
-    proof: (c) => rowProof("the edit-notice sweep claimed the notice and appended artifact.human_edited",
-      `select 1 from events where id>$2::bigint and issue_key=$1 and type='artifact.human_edited'
+    proof: (c) =>
+      rowProof(
+        "the edit-notice sweep claimed the notice and appended artifact.human_edited",
+        `select 1 from events where id>$2::bigint and issue_key=$1 and type='artifact.human_edited'
          and not exists(select 1 from document_edit_notices where artifact_id=$3::uuid)`,
-      [c.o.key ?? "", c.o.events ?? "0", c.o.doc ?? ""]),
+        [c.o.key ?? "", c.o.events ?? "0", c.o.doc ?? ""]
+      ),
   },
   {
     id: "reference-excerpt",
     site: "docs.Service.recordReconciledExcerpts (docs/reference_excerpts.go:959, 964), the running excerpt reconciliation",
-    lock: "owner", key: issueKey, setup: ["issue", "excerpt-document"], afterHold: ["owed-excerpt"],
-    reach: "boot", eventual: true,
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "excerpt-document"],
+    afterHold: ["owed-excerpt"],
+    reach: "boot",
+    eventual: true,
     request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
-    proof: (c) => rowProof("the excerpt reconciliation restored the citing document's excerpt stamp",
-      `select 1 from refs where from_kind='artifact' and from_id=$1 and to_kind='issue' and to_id=$2
+    proof: (c) =>
+      rowProof(
+        "the excerpt reconciliation restored the citing document's excerpt stamp",
+        `select 1 from refs where from_kind='artifact' and from_id=$1 and to_kind='issue' and to_id=$2
          and excerpt_version=$3::integer`,
-      [c.o.excerptDocument ?? "", c.o.key ?? "", c.o.excerptVersion ?? ""]),
+        [c.o.excerptDocument ?? "", c.o.key ?? "", c.o.excerptVersion ?? ""]
+      ),
   },
   {
     id: "decision-step-catch-up",
     site: "docs.DecisionStep.catchUpAsk (docs/decision_step_catch_up.go:285, 303), the running decisions step",
-    lock: "owner", key: issueKey, setup: ["issue", "ask"], afterHold: ["unstated-ask-event"],
-    reach: "boot", eventual: true, waitingApplication: "short-transactions-catch-up",
-    request: () => ({ method: "BOOT", path: "boot decisions catch-up", as: "agent",
-      env: { PGAPPNAME: "short-transactions-catch-up" } }),
-    proof: (c) => rowProof("the decisions step stated the staged older-writer event on the ask's node",
-      "select 1 from graph_tuples where from_kind='ask' and from_id=$1 and source_event=$2::bigint",
-      [c.o.ask ?? "", c.o.catchUpEvent ?? "0"]),
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "ask"],
+    afterHold: ["untupled-ask-opened"],
+    reach: "boot",
+    eventual: true,
+    waitingApplication: "short-transactions-catch-up",
+    request: () => ({
+      method: "BOOT",
+      path: "boot decisions catch-up",
+      as: "agent",
+      env: { PGAPPNAME: "short-transactions-catch-up" },
+    }),
+    proof: (c) =>
+      rowProof(
+        "the decisions step stated the ask's opening event on the ask's node again",
+        "select 1 from graph_tuples where from_kind='ask' and from_id=$1 and source_event=$2::bigint",
+        [c.o.ask ?? "", c.o.catchUpEvent ?? "0"]
+      ),
   },
   {
     id: "document-window",
     site: "docs.Service.windowDrift, document arm (docs/block_index.go:658,1277), the running block-index tick",
-    lock: "owner", key: issueKey, setup: ["issue"], afterHold: ["owed-document-windows"],
-    reach: "boot", eventual: true,
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue"],
+    afterHold: ["owed-document-windows"],
+    reach: "boot",
+    eventual: true,
     request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
-    proof: (c) => rowProof("the block-index tick rewrote the document's windows and cleared its debt",
-      "select 1 from document_block_versions where artifact_id=$1::uuid and version is not null and windows_owed_at is null",
-      [c.o.doc ?? ""]),
+    proof: (c) =>
+      rowProof(
+        "the block-index tick rewrote the document's windows and cleared its debt",
+        "select 1 from document_block_versions where artifact_id=$1::uuid and version is not null and windows_owed_at is null",
+        [c.o.doc ?? ""]
+      ),
+  },
+  {
+    id: "excerpt-stale-sweep",
+    site: "refs.markStaleExcerptsBatch, a booted process's first reference-excerpt sweep (refs/excerpts.go:975, begin :976, store.LockOwners :1003 at 5e03e96a)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "excerpt-document"],
+    afterHold: ["stale-excerpt"],
+    reach: "boot",
+    eventual: true,
+    waitingApplication: "short-transactions-excerpt-sweep",
+    request: () => ({
+      method: "BOOT",
+      path: "boot excerpt-stale-sweep",
+      as: "agent",
+      env: { PGAPPNAME: "short-transactions-excerpt-sweep" },
+    }),
+    // Only the sweep sets the staged stamp of 0 null, and a recorder then stamps the latest version
+    // again: the restored stamp proves the sweep took the document after release.
+    proof: (c) =>
+      rowProof(
+        "the first sweep owed the stale mention and a recorder stamped its latest version again",
+        `select 1 from refs where from_kind='artifact' and from_id=$1 and to_kind='issue' and to_id=$2
+         and excerpt_version=$3::integer`,
+        [c.o.excerptDocument ?? "", c.o.key ?? "", c.o.excerptVersion ?? ""]
+      ),
+  },
+  {
+    id: "project-patch-v2",
+    site: "api.patchProjectV2 (PATCH /api/v2/projects/{key}; api/v2_projects.go:215, begin :264 at 5e03e96a)",
+    lock: "owner",
+    key: (c) => `project:${c.otherProject}`,
+    setup: ["flip-gated-steps"],
+    request: (c) => ({
+      method: "PATCH",
+      path: `/api/v2/projects/${c.otherProject}`,
+      as: "agent",
+      body: withActor(c, { gated_steps: parseJSON(c.o.gatedSteps ?? "[]") }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "backfill-asks",
+    site: "graphcensus.BackfillAsks, a booted process's decisions-step backfill (graphcensus/backfill_asks.go:438; writeAskBatch :177, lockAskOwners :125 at 5e03e96a)",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "ask"],
+    afterHold: ["unmarked-ask"],
+    reach: "boot",
+    eventual: true,
+    waitingApplication: "short-transactions-backfill-asks",
+    request: () => ({
+      method: "BOOT",
+      path: "boot backfill-asks",
+      as: "agent",
+      env: { PGAPPNAME: "short-transactions-backfill-asks" },
+    }),
+    proof: (c) =>
+      rowProof(
+        "the boot's backfill marked the ask's row again with its node",
+        "select 1 from asks where id=$1::uuid and node_kind is not null",
+        [c.o.ask ?? ""]
+      ),
+  },
+  {
+    id: "block-index-comment-nodes",
+    site: "docs.Service.readEventsAfterCursor for a comment naming no node (docs/block_index_roll.go:223, begin :241, refs.LockCommentOwners :321 at 5e03e96a), the running block-index tick",
+    lock: "owner",
+    key: issueKey,
+    setup: ["issue", "fresh-unnoded-comment"],
+    afterHold: ["comment-event-pending"],
+    reach: "boot",
+    eventual: true,
+    request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
+    proof: (c) =>
+      rowProof(
+        "the block-index tick gave the comment its node again",
+        "select 1 from comments where id=$1::uuid and node_kind is not null",
+        [c.o.comment ?? ""]
+      ),
+  },
+  // The create and reopen paths the table above leaves out: a create's rank lock, the deployment's
+  // dependency lock of a create with blockers, the dependency lock of a create under a parent, and
+  // the room a reopen writes its document's asks in.
+  {
+    id: "issue-create-rank",
+    site: "api.createIssueFrom's rank try and its wait outside the transaction (api/issue_create.go:542-553, 731 at 7c7ba5c6; api.lockProjectRankAllocation inside the create at 605c67fb)",
+    lock: "rank",
+    key: (c) => c.project,
+    setup: [],
+    request: (c) => ({
+      method: "POST",
+      path: "/api/v1/issues",
+      as: "agent",
+      body: withActor(c, {
+        project: c.project,
+        title: "Created behind a held rank lock",
+        force: true,
+      }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "issue-create-deployment-dependencies",
+    site: "api.createHold's deployment dependency lock, a create with blocked_by (api/issue_parent.go:312, 507-519 at 7c7ba5c6; api.lockDeploymentIssueDependencies inside the create at 605c67fb)",
+    lock: "deployment-dependencies",
+    key: () => "",
+    setup: ["issue"],
+    request: (c) => ({
+      method: "POST",
+      path: "/api/v1/issues",
+      as: "agent",
+      body: withActor(c, {
+        project: c.project,
+        title: "Created blocked behind a held deployment dependency lock",
+        blocked_by: [c.o.key],
+        force: true,
+      }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "issue-create-parent",
+    site: "api.createHold's dependency lock of a create under a parent (api/issue_parent.go:507-519 at 7c7ba5c6; api.lockIssueDependencyWrite inside the create at 605c67fb)",
+    lock: "project-dependencies",
+    key: (c) => c.project,
+    setup: ["issue"],
+    request: (c) => ({
+      method: "POST",
+      path: "/api/v1/issues",
+      as: "agent",
+      body: withActor(c, {
+        project: c.project,
+        title: "Created under a parent behind a held dependency lock",
+        parent: c.o.key,
+        force: true,
+      }),
+    }),
+    proof: wrote("agent"),
+  },
+  {
+    id: "issue-reopen-room",
+    site: "api.writeIssue's patchHold of a reopen, the reopened issue's document room (askStatesHold; api/issue_parent.go:600-640, api/issue_ask_lifecycle.go:510-532 at 7c7ba5c6)",
+    lock: "room",
+    key: (c) => c.o.doc ?? "",
+    setup: ["issue", "block-ask", "closed-issue"],
+    request: (c) => ({
+      method: "PATCH",
+      path: `/api/v1/issues/${c.o.key}`,
+      as: "agent",
+      body: withActor(c, { status: "todo" }),
+    }),
+    proof: (c) =>
+      rowProof(
+        "the issue reopened and its withdrawn block ask open again",
+        `select 1 from issues i join asks a on a.issue_key = i.key
+       where i.key = $1 and i.closed_at is null and a.block_id = 'lock-wait-question' and a.state = 'open'`,
+        [c.o.key ?? ""]
+      ),
+    eventual: true,
+  },
+  // The waits the lock audit added (Verification v8): the running server's counts fold, its
+  // heartbeat and its search items worker, and a boot's repository rename pass.
+  {
+    id: "counts-fold",
+    site: "embedqueue.CountsDeps.fold, the running counts loop's fold every 10 s (embedqueue/counts.go:535, countsTransaction :286 at 7c7ba5c6; countsLock under lock_timeout '1s' inside the transaction at 605c67fb)",
+    lock: "counts",
+    key: () => "",
+    setup: [],
+    afterHold: ["staged-coverage-delta"],
+    eventual: true,
+    request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
+    proof: (c) => ({
+      what: "the staged zero coverage delta folded into the counts after the release",
+      sql: "select not exists (select 1 from search_coverage_deltas where id = $1::bigint) as ok",
+      params: [c.o.coverageDelta ?? "0"],
+    }),
+    baseBound: {
+      bound_ms: 1000,
+      bound:
+        "countsLockTimeout: lock_timeout '1s' on countsLock inside the base's fold transaction, the hold's Within(1 s) at the head (embedqueue/counts.go)",
+    },
+    contention: {
+      release_after_ms: 400,
+      deadline_ms: 1000,
+      reason:
+        "The holder lets go 400 ms after the fold is seen waiting, inside its 1 s lock bound, so the fold goes on and folds the staged delta.",
+    },
+  },
+  {
+    id: "registry-heartbeat",
+    site: "processes.Registration.renew, the running server's heartbeat every 5 s (processes/processes.go:602-605 beat, renew :657 at 7c7ba5c6; registryLock inside the transaction :653 at 605c67fb)",
+    lock: "registry",
+    key: () => "",
+    setup: [],
+    eventual: true,
+    request: () => ({ method: "GET", path: "/healthz", as: "agent" }),
+    proof: (c) =>
+      rowProof(
+        "a server process's heartbeat stamped after the release",
+        "select 1 from server_processes where heartbeat_at > to_timestamp($1::float8 / 1000000)",
+        [c.o.releasedUs ?? "0"]
+      ),
+    baseBound: {
+      bound_ms: 2000,
+      bound:
+        "heartbeatTimeout, the beat's 2 s context around its transaction (processes/processes.go:82, 602-605)",
+    },
+    contention: {
+      release_after_ms: 600,
+      deadline_ms: 2000,
+      reason:
+        "The holder lets go 600 ms after a heartbeat is seen waiting, inside the beat's 2 s deadline, so that heartbeat goes on and stamps its row.",
+    },
+  },
+  {
+    id: "search-items-worker",
+    site: "store.DrainSearchItemsQueue, the running search items worker every second (api/search_items.go:33-58, store/search_items.go:416-418 at 7c7ba5c6; lockSearchItemsQuery inside the batch at 605c67fb)",
+    lock: "search-items",
+    key: () => "",
+    setup: [],
+    eventual: true,
+    request: (c) => ({
+      method: "POST",
+      path: "/api/v1/issues",
+      as: "agent",
+      body: withActor(c, {
+        project: c.project,
+        title: `Search item written behind a held lock ${crypto.randomUUID()}`,
+        force: true,
+      }),
+    }),
+    proof: (_c, answer) =>
+      rowProof(
+        "the created issue's search item, which the worker writes once it holds the lock",
+        "select 1 from search_items where kind = 'issue' and id = $1",
+        [stringMember(answer, "key") ?? ""]
+      ),
+  },
+  {
+    id: "repo-rename-pass",
+    site: "store.rewriteRepoRenameLine, a boot's repository rename pass, each line under the pass's lock (store/repo_rename_pass.go:214-241, lines :794 at 26e34e65; :197 under lock_timeout '5s' at 605c67fb)",
+    lock: "repo-rename",
+    key: () => "",
+    setup: ["rename-pair"],
+    reach: "boot",
+    eventual: true,
+    waitingApplication: "short-transactions-rename",
+    request: () => ({
+      method: "BOOT",
+      path: "boot repo-rename-pass",
+      as: "agent",
+      env: { PGAPPNAME: "short-transactions-rename" },
+    }),
+    // Held past 5 s, the line in flight (the first, issues.repo) gives up at its own 5 s bound at
+    // either build, logs it with SQLSTATE 55P03 and the pass goes on to its next line, which the
+    // release lets through; the next boot writes what the first left.
+    proof: renameLineRefused,
+    baseBound: {
+      bound_ms: 5000,
+      bound:
+        "repoRenameLockTimeout, lock_timeout '5s' inside the base's line transaction (store/repo_rename_pass.go:74), the head's repoRenameLockWait budget",
+    },
+    contention: {
+      release_after_ms: 1500,
+      deadline_ms: 5000,
+      reason:
+        "The holder lets go 1.5 s after the line is seen waiting, inside its 5 s lock bound, so the line goes on and writes the project's new repository name.",
+    },
+    contentionProof: (c) =>
+      rowProof(
+        "the other project's default repository renamed by the boot's pass",
+        "select 1 from projects where key = $1 and default_repo = $2",
+        [c.otherProject, c.o.renamedTo ?? ""]
+      ),
+  },
+  {
+    id: "project-owner-command",
+    site: "access.TransferProject, `envoy-dispatch project-owner <KEY> <email>` (cmd/dispatch/project_owner.go:51-56, access/store.go:296, 318 at 7c7ba5c6; access.lockProject inside the transfer at 605c67fb)",
+    lock: "owner",
+    key: (c) => `project:${c.otherProject}`,
+    setup: ["project-owner-target"],
+    reach: "boot",
+    waitingApplication: "short-transactions-project-owner",
+    request: (c) => ({
+      method: "COMMAND",
+      path: "project-owner",
+      as: "agent",
+      args: [c.otherProject, c.o.ownerTarget ?? ""],
+    }),
+    proof: (c) =>
+      rowProof(
+        "the other project given to the target, with its project.access_changed event after the hold",
+        `select 1 from projects p where p.key = $1 and p.owner = $2
+         and exists (select 1 from events e where e.id > $3::bigint and e.type = 'project.access_changed')`,
+        [c.otherProject, c.o.ownerTarget ?? "", c.o.events ?? "0"]
+      ),
+  },
+  // The delivery writes a route reaches: a deploy's record, and a session group's create and
+  // delete.
+  {
+    id: "deploy-record",
+    site: "delivery.RecordDeploy, the deploy program's lock (POST /api/v1/deploys; delivery/deploys.go:123-131 at 7c7ba5c6; lockDeployProgram inside the transaction at 605c67fb)",
+    lock: "deploy-program",
+    key: () => `deploy:${LOCK_WAIT_DEPLOY_REPO}:${LOCK_WAIT_DEPLOY_PROGRAM}`,
+    setup: [],
+    request: (c) => {
+      c.o.deployCommit = Array.from(crypto.getRandomValues(new Uint8Array(20)), (byte) =>
+        byte.toString(16).padStart(2, "0")
+      ).join("");
+      return {
+        method: "POST",
+        path: "/api/v1/deploys",
+        as: "agent",
+        body: withActor(c, {
+          repo: LOCK_WAIT_DEPLOY_REPO,
+          program: LOCK_WAIT_DEPLOY_PROGRAM,
+          commit: c.o.deployCommit,
+        }),
+      };
+    },
+    proof: (c) =>
+      rowProof(
+        "the deploy recorded as the program's build",
+        "select 1 from deploys where repo = $1 and program = $2 and commit_sha = $3",
+        [LOCK_WAIT_DEPLOY_REPO, LOCK_WAIT_DEPLOY_PROGRAM, c.o.deployCommit ?? ""]
+      ),
+  },
+  {
+    id: "session-group-create",
+    site: "delivery.CreateSessionGroup, the session groups' lock (POST /api/v1/delivery/session-groups; delivery/groups.go:166-170, 193 at 7c7ba5c6; lockSessionGroups inside the transaction at 605c67fb)",
+    lock: "session-groups",
+    key: () => "",
+    setup: [],
+    request: (c) => {
+      c.o.groupName = `Lock wait group ${crypto.randomUUID().slice(0, 8)}`;
+      return {
+        method: "POST",
+        path: "/api/v1/delivery/session-groups",
+        as: "agent",
+        body: withActor(c, {
+          name: c.o.groupName,
+          sessions: [`short-transactions-group-${crypto.randomUUID().slice(0, 8)}`],
+        }),
+      };
+    },
+    proof: (c) =>
+      rowProof(
+        "the session group created",
+        "select 1 from delivery_session_groups where name = $1",
+        [c.o.groupName ?? ""]
+      ),
+  },
+  {
+    id: "session-group-delete",
+    site: "delivery.DeleteSessionGroup, the session groups' lock (DELETE /api/v1/delivery/session-groups/{id}; delivery/groups.go:467-468 at 7c7ba5c6; lockSessionGroups inside the transaction at 605c67fb)",
+    lock: "session-groups",
+    key: () => "",
+    setup: ["session-group"],
+    request: (c) => ({
+      method: "DELETE",
+      path: `/api/v1/delivery/session-groups/${c.o.group}`,
+      as: "agent",
+      body: withActor(c, {}),
+    }),
+    proof: (c) => ({
+      what: "the session group gone",
+      sql: "select not exists (select 1 from delivery_session_groups where id = $1::uuid) as ok",
+      params: [c.o.group ?? ""],
+    }),
+  },
+  {
+    id: "lens-kind-add-command",
+    site: "graphstore.AddLensKind, `envoy-dispatch lens-kind-add` (cmd/dispatch/lens_kind_add.go addLensKind, graphstore/lens_catalogue.go:84 at 605c67fb; held before the transaction by the projection slice)",
+    lock: "lens-kind",
+    key: (c) => c.o.lensKind ?? "",
+    setup: ["lens-kind-id"],
+    reach: "boot",
+    waitingApplication: "short-transactions-lens-kind-add",
+    request: (c) => ({
+      method: "COMMAND",
+      path: "lens-kind-add",
+      as: "agent",
+      args: [
+        "--id",
+        c.o.lensKind ?? "",
+        "--words",
+        "A kind the lock wait adds to the catalogue",
+        "--source",
+        "The short-transactions recipe",
+        "--reference",
+        "packages/envoy/scripts/short-transactions.ts",
+      ],
+    }),
+    proof: (c) =>
+      rowProof(
+        "the lens kind's node in the catalogue",
+        "select 1 from graph_nodes where kind = 'lens_kind' and id = $1",
+        [c.o.lensKind ?? ""]
+      ),
+  },
+  // The priorities' rank allocation, a project document's title correction, and the sessions of
+  // the owner a project's transfer takes the project from.
+  {
+    id: "priority-create",
+    site: "api.createPriorityFrom's rank allocation hold (POST /api/v1/priorities; api/priorities.go:236 at 26e34e65; prioritystore.RankAt's lockRankAllocation inside the create at 605c67fb)",
+    lock: "priority-rank",
+    key: () => "",
+    setup: [],
+    request: (c) => {
+      c.o.priority = `lockwait-${crypto.randomUUID().slice(0, 8)}`;
+      return {
+        method: "POST",
+        path: "/api/v1/priorities",
+        as: "agent",
+        body: withActor(c, {
+          id: c.o.priority,
+          title: "A priority created behind a held rank allocation",
+        }),
+      };
+    },
+    proof: (c) =>
+      rowProof(
+        "the priority written with its rank",
+        "select 1 from priority_nodes where kind = 'priority' and id = $1 and attributes->>'rank' is not null",
+        [c.o.priority ?? ""]
+      ),
+  },
+  {
+    id: "priority-move",
+    site: "prioritystore.Move's try and its rank allocation hold outside the transaction (PATCH /api/v1/priorities/{id} with a rank; prioritystore/rank.go:105, api/priorities.go at 26e34e65; lockRankAllocation inside the patch at 605c67fb)",
+    lock: "priority-rank",
+    key: () => "",
+    setup: ["priorities"],
+    request: (c) => ({
+      method: "PATCH",
+      path: `/api/v1/priorities/${c.o.secondPriority}`,
+      as: "agent",
+      body: withActor(c, {
+        title: "A priority moved behind a held rank allocation",
+        rank: { before: c.o.firstPriority },
+      }),
+    }),
+    proof: (c) =>
+      rowProof(
+        "the second priority ranked above the first",
+        `select 1 from priority_nodes moved join priority_nodes first
+           on first.kind = 'priority' and first.id = $2
+         where moved.kind = 'priority' and moved.id = $1
+           and (moved.attributes->>'rank') collate "C" < (first.attributes->>'rank') collate "C"`,
+        [c.o.secondPriority ?? "", c.o.firstPriority ?? ""]
+      ),
+  },
+  {
+    id: "project-document-rename",
+    site: "api.beginArtifactWrite's project upload hold, a project document's title correction (PATCH /api/v1/artifacts/{id}; api/artifacts.go:3336-3356 at 26e34e65; docs.LockProjectArtifacts inside the correction at 605c67fb)",
+    lock: "project-documents",
+    key: (c) => c.project,
+    setup: ["project-document"],
+    request: (c) => {
+      c.o.renamedDocument = `Lock wait corrected ${crypto.randomUUID().slice(0, 8)}`;
+      return {
+        method: "PATCH",
+        path: `/api/v1/artifacts/${c.o.projectDocument}`,
+        as: "person",
+        body: { name: c.o.renamedDocument },
+      };
+    },
+    proof: (c) =>
+      rowProof(
+        "the project document's title corrected",
+        "select 1 from artifacts where id = $1::uuid and name = $2",
+        [c.o.projectDocument ?? "", c.o.renamedDocument ?? ""]
+      ),
+  },
+  {
+    id: "project-owner-session-owners",
+    site: "access.TransferProject's wait for the sessions of the owner it takes the project from, `envoy-dispatch project-owner <KEY> <email>` (access/store.go:296-306, store.WaitForSessionOwners store/access_rule.go:119 at 26e34e65; store.RecordReachedProjects's lockSessionOwnersSQL inside the transfer at 605c67fb)",
+    lock: "session-owners",
+    key: (c) => c.o.ownerBefore ?? "",
+    setup: ["project-owner-target"],
+    reach: "boot",
+    waitingApplication: "short-transactions-project-owner",
+    request: (c) => ({
+      method: "COMMAND",
+      path: "project-owner",
+      as: "agent",
+      args: [c.otherProject, c.o.ownerTarget ?? ""],
+    }),
+    proof: (c) =>
+      rowProof(
+        "the other project given to the target, with its project.access_changed event after the hold",
+        `select 1 from projects p where p.key = $1 and p.owner = $2
+         and exists (select 1 from events e where e.id > $3::bigint and e.type = 'project.access_changed')`,
+        [c.otherProject, c.o.ownerTarget ?? "", c.o.events ?? "0"]
+      ),
+  },
+  // The claim of each effect a redelivered GitHub webhook writes through the intake, an older
+  // claim of the same delivery and effect held uncommitted past 5 s: a merged pull request's
+  // head, attribution, delivery row and issue.deployed, and a deploy run's run, jobs and deploy.
+  claimSite(
+    "claim-pull-request-head",
+    "delivery.UpsertPullRequestHead's head claim (delivery/pull_request_heads.go:402)",
+    () => "pull_request_head",
+    ["issue", "intake-pull-request"],
+    "head row"
+  ),
+  claimSite(
+    "claim-attribution",
+    "delivery.UpsertPullRequestHead's attribution claim (delivery/pull_request_heads.go:461)",
+    () => "attribution_event",
+    ["issue", "intake-pull-request"],
+    "attribution event"
+  ),
+  claimSite(
+    "claim-pull-request",
+    "delivery.appliedOnce over UpsertPullRequest, the merged pull request's delivery row (delivery/applied_deliveries.go retryClaim, appliedOnceAttempt)",
+    () => "pull_request",
+    ["issue", "intake-pull-request"],
+    "delivery row"
+  ),
+  claimSite(
+    "claim-deployed-event",
+    "delivery.recordDeployedEvent, the shipped pull request's issue.deployed (delivery/deployed.go:157, recordDeployedEventOnce)",
+    (c) => `deployed_event ${INTAKE_REPO}#${c.o.intakeNumber ?? ""}`,
+    ["issue", "intake-pull-request", "intake-shipped"],
+    "issue.deployed"
+  ),
+  claimSite(
+    "claim-run",
+    "delivery.appliedOnce over UpsertRun, the deploy run's row (delivery/applied_deliveries.go retryClaim)",
+    () => "run",
+    ["intake-run"],
+    "run row"
+  ),
+  claimSite(
+    "claim-run-jobs",
+    "delivery.appliedOnce over UpsertRunJobs, the deploy run's jobs (delivery/applied_deliveries.go retryClaim)",
+    () => "run_jobs",
+    ["intake-run"],
+    "run's jobs"
+  ),
+  claimSite(
+    "claim-deploy-recorded",
+    "delivery.RecordProductionDeploys, the deploy the run recorded (delivery/deploys.go recordProductionDeploysOnce, after the deploy program lock)",
+    () => "deploy_recorded",
+    ["intake-run"],
+    "recorded deploy"
+  ),
+  // The change log's lock (6900, 0), held while an intake write lands its change row: at the base
+  // the write's own trigger takes it inside the write's transaction; at a head with the change
+  // outbox (plan v18) the write commits its pending row at once, and only the drain takes the lock,
+  // at session level before its statement.
+  {
+    id: "change-log-settings",
+    site: "delivery.PutSettings's change row (PUT /api/v2/settings/delivery, on the intake server): delivery_change_log's lock (6900, 0) inside the write's statement at 605c67fb; the change outbox's drain, at session level before its statement, at 3b8e0332",
+    lock: "change-log",
+    key: () => "",
+    setup: ["change-log-free-write"],
+    on: "intake",
+    eventual: true,
+    request: (c) => ({
+      method: "PUT",
+      path: "/api/v2/settings/delivery",
+      as: "agent",
+      body: deliverySettingsBody(c, c.o.changeMarker ?? ""),
+    }),
+    proof: (c) =>
+      rowProof(
+        "the held settings write's change row in delivery_changes",
+        "select 1 from delivery_changes where kind = 'settings' and seq > $1::bigint",
+        [c.o.changeSeq ?? "0"]
+      ),
   },
 ];
+
+/**
+ * renameLineRefused proves the rename pass's drive past 5 s: the boot's pass logged that the line
+ * in flight at the hold failed at its own 5 s lock bound, SQLSTATE 55P03 (store/repo_rename_pass.go's
+ * "rewrite a renamed repository's old name", the same line and code at 605c67fb), and the boot went
+ * on to listen. The first line, issues.repo, is the one in flight: it spends its whole bound behind
+ * the holder, and the projects.default_repo line after it waits only for the rest of the hold, so
+ * the release lets it through. The hold drive's boot logs as boot-repo-rename-pass.log, its
+ * contention drive's as boot-repo-rename-pass-contention.log (driveSite); the contention drive's
+ * proof is the write.
+ */
+function renameLineRefused(c: SiteContext): SiteProof {
+  const log =
+    readIfPresent(`${process.env.ST_BOOT_WORK ?? ""}/logs/boot-repo-rename-pass.log`) ?? "";
+  return {
+    what: "the boot's log line that a rename line failed at its 5 s lock bound (SQLSTATE 55P03)",
+    answered:
+      c.o.renamedTo !== undefined &&
+      log
+        .split("\n")
+        .some(
+          (line) =>
+            line.includes(`msg="dispatch: rewrite a renamed repository's old name"`) &&
+            line.includes("SQLSTATE 55P03")
+        ),
+  };
+}
 
 /**
  * historyReplacedClosed proves the replaced-history site's work, which writes no row: the resumed
@@ -3817,7 +5121,8 @@ const SITES: Site[] = [
  * harness's logs (ST_BOOT_WORK, the work directory short-transactions.sh hands the phase).
  */
 function historyReplacedClosed(c: SiteContext): SiteProof {
-  const log = readIfPresent(`${process.env.ST_BOOT_WORK ?? ""}/logs/boot-room-history-replaced.log`) ?? "";
+  const log =
+    readIfPresent(`${process.env.ST_BOOT_WORK ?? ""}/logs/boot-room-history-replaced.log`) ?? "";
   const closed = log
     .split("\n")
     .some(
@@ -3832,61 +5137,118 @@ function historyReplacedClosed(c: SiteContext): SiteProof {
 }
 
 /** Loopback GitHub answers for the real reconcile/close loops; never contacts a repository. */
-function githubWaitServer(c: SiteContext, name: SetupName, record: WaitRecord, resources: SiteResources): void {
+function githubWaitServer(
+  c: SiteContext,
+  name: SetupName,
+  record: WaitRecord,
+  resources: SiteResources
+): void {
   const repo = "short-transactions/lock-waits";
-  const number = 100000 + (crypto.getRandomValues(new Uint32Array(1))[0] ?? 1) % 100000000;
+  const number = 100000 + ((crypto.getRandomValues(new Uint32Array(1))[0] ?? 1) % 100000000);
   const sha = "a".repeat(40);
-  const permissions = { actions: "read", contents: "read", metadata: "read", pull_requests: "write", issues: "write" };
+  const permissions = {
+    actions: "read",
+    contents: "read",
+    metadata: "read",
+    pull_requests: "write",
+    issues: "write",
+  };
   const installation = { id: 7, app_id: 17, app_slug: "short-transactions", permissions };
-  const repository = { id: 71, full_name: repo, name: "lock-waits", owner: { login: "short-transactions" } };
+  const repository = {
+    id: 71,
+    full_name: repo,
+    name: "lock-waits",
+    owner: { login: "short-transactions" },
+  };
   c.o.githubRepo = repo;
   c.o.githubNumber = String(number);
   const server = Bun.serve({
-    hostname: "127.0.0.1", port: 0,
+    hostname: "127.0.0.1",
+    port: 0,
     fetch: async (request) => {
       const path = new URL(request.url).pathname;
       let status = 200;
       let body: unknown;
       if (path === "/app") body = { id: 17, slug: "short-transactions" };
-      else if (path === `/repos/${repo}/installation` || path === "/app/installations/7") body = installation;
-      else if (path === "/app/installations") body = [{ ...installation, account: { login: "short-transactions" } }];
-      else if (path === "/search/issues") body = { total_count: 0, incomplete_results: false, items: [] };
+      else if (path === `/repos/${repo}/installation` || path === "/app/installations/7")
+        body = installation;
+      else if (path === "/app/installations")
+        body = [{ ...installation, account: { login: "short-transactions" } }];
+      else if (path === "/search/issues")
+        body = { total_count: 0, incomplete_results: false, items: [] };
       else if (path === "/app/installations/7/access_tokens" && request.method === "POST") {
         const asked = parseJSON(await request.text());
-        body = { token: "short-transactions-loopback-token", expires_at: new Date(Date.now() + 3600000).toISOString(),
-          permissions: member(asked, "permissions") ?? permissions, repositories: [repository] };
+        body = {
+          token: "short-transactions-loopback-token",
+          expires_at: new Date(Date.now() + 3600000).toISOString(),
+          permissions: member(asked, "permissions") ?? permissions,
+          repositories: [repository],
+        };
         status = 201;
-      } else if (path === "/installation/repositories") body = { total_count: 1, repositories: [repository] };
-      else if (path === `/repos/${repo}`) body = { ...repository, archived: false, disabled: false };
+      } else if (path === "/installation/repositories")
+        body = { total_count: 1, repositories: [repository] };
+      else if (path === `/repos/${repo}`)
+        body = { ...repository, archived: false, disabled: false };
       else if (path === `/repos/${repo}/pulls/${number}`) {
         body = {
-          number, state: "closed", merged: name === "github-deployed",
+          number,
+          state: "closed",
+          merged: name === "github-deployed",
           merged_at: name === "github-deployed" ? new Date().toISOString() : null,
-          closed_at: new Date().toISOString(), locked: false, title: `${c.o.key} recipe lock wait`,
-          body: `dispatch://${c.o.key}`, html_url: `https://github.com/${repo}/pull/${number}`,
+          closed_at: new Date().toISOString(),
+          locked: false,
+          title: `${c.o.key} recipe lock wait`,
+          body: `dispatch://${c.o.key}`,
+          html_url: `https://github.com/${repo}/pull/${number}`,
           head: { sha, ref: c.o.key, repo: { full_name: repo } },
           base: { ref: "main", repo: { full_name: repo, archived: false } },
-          user: { login: "short-transactions" }, merge_commit_sha: sha, additions: 1, deletions: 0,
-          created_at: new Date(Date.now() - 3600000).toISOString(), updated_at: new Date().toISOString(),
+          user: { login: "short-transactions" },
+          merge_commit_sha: sha,
+          additions: 1,
+          deletions: 0,
+          created_at: new Date(Date.now() - 3600000).toISOString(),
+          updated_at: new Date().toISOString(),
         };
       } else if (path === `/repos/${repo}/issues/${number}/events`) {
-        body = [{ id: 81, event: "closed", created_at: new Date().toISOString(),
-          actor: { login: "short-transactions[bot]", type: "Bot" } }];
+        body = [
+          {
+            id: 81,
+            event: "closed",
+            created_at: new Date().toISOString(),
+            actor: { login: "short-transactions[bot]", type: "Bot" },
+          },
+        ];
       } else if (/\/actions\/workflows\/.+\/runs$/.test(path) || /\/actions\/runs$/.test(path)) {
         body = { total_count: 0, workflow_runs: [] };
       } else if (path.endsWith("/commits") || path.endsWith("/comments")) body = [];
-      else { status = 404; body = { message: "No loopback fixture answer for this GitHub read" }; }
-      record.setup.push({ name, status,
-        detail: `staged: GitHub ${request.method} ${path} answered ${status}, because the drive must not read or change a real repository` });
-      return Response.json(body, { status, headers: {
-        "x-ratelimit-resource": "core", "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "4900",
-        "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600),
-      } });
+      else {
+        status = 404;
+        body = { message: "No loopback fixture answer for this GitHub read" };
+      }
+      record.setup.push({
+        name,
+        status,
+        detail: `staged: GitHub ${request.method} ${path} answered ${status}, because the drive must not read or change a real repository`,
+      });
+      return Response.json(body, {
+        status,
+        headers: {
+          "x-ratelimit-resource": "core",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4900",
+          "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600),
+        },
+      });
     },
   });
-  resources.cleanups.push(() => { server.stop(true); });
-  const key = generateKeyPairSync("rsa", { modulusLength: 2048,
-    publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs1", format: "pem" } });
+  resources.cleanups.push(() => {
+    server.stop(true);
+  });
+  const key = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs1", format: "pem" },
+  });
   c.o.githubURL = `http://127.0.0.1:${server.port}`;
   c.o.githubPEM = Buffer.from(key.privateKey).toString("base64");
 }
@@ -3894,13 +5256,516 @@ function githubWaitServer(c: SiteContext, name: SetupName, record: WaitRecord, r
 /** Boot the real delivery loop using only the loopback fixture's throwaway App identity. */
 function githubWaitBoot(c: SiteContext, close: boolean): SiteRequest {
   return {
-    method: "BOOT", path: close ? "boot PR close recorder" : "boot deployed event recorder", as: "agent",
+    method: "BOOT",
+    path: close ? "boot PR close recorder" : "boot deployed event recorder",
+    as: "agent",
     env: {
-      DISPATCH_TEST_HOOKS: "1", DISPATCH_TEST_RECONCILE_AT_START: "1", DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL: "2s",
-      DISPATCH_APP_CLIENT_ID: "short-transactions", DISPATCH_APP_PEM_B64: c.o.githubPEM ?? "",
-      DISPATCH_GITHUB_API_BASE: c.o.githubURL ?? "", ...(close ? { DISPATCH_CLOSE_PULL_REQUESTS: "on" } : {}),
+      DISPATCH_TEST_HOOKS: "1",
+      DISPATCH_TEST_RECONCILE_AT_START: "1",
+      DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL: "2s",
+      DISPATCH_APP_CLIENT_ID: "short-transactions",
+      DISPATCH_APP_PEM_B64: c.o.githubPEM ?? "",
+      DISPATCH_GITHUB_API_BASE: c.o.githubURL ?? "",
+      ...(close ? { DISPATCH_CLOSE_PULL_REQUESTS: "on" } : {}),
       PGAPPNAME: close ? "short-transactions-pr-close" : "short-transactions-deployed",
     },
+  };
+}
+
+/** A merged pull request of INTAKE_REPO the loopback GitHub answers for (intake-pull-request). */
+interface IntakePullRequest {
+  number: number;
+  title: string;
+  headSha: string;
+  headRef: string;
+  mergeSha: string;
+  createdAt: string;
+  mergedAt: string;
+}
+
+/** A finished production deploy run of INTAKE_REPO the loopback GitHub answers for (intake-run). */
+interface IntakeRun {
+  id: number;
+  headSha: string;
+  startedAt: string;
+  completedAt: string;
+}
+
+/**
+ * IntakeServer is the phase's delivery intake: a second boot of the server under test on the
+ * run's database with NATS and a throwaway GitHub App whose calls go to a loopback GitHub, which
+ * holds the intake's durable (`delivery-events`) and handles each envelope the claim sites
+ * publish, as production's intake handles GitHub's webhooks that Envoy relays. The loopback
+ * answers the pull requests and runs the sites registered and the App's own reads; nothing else.
+ */
+interface IntakeServer {
+  url: string;
+  booted: BootedServer;
+  logName: string;
+  pulls: Map<number, IntakePullRequest>;
+  runs: Map<number, IntakeRun>;
+  /** GitHub's calls the loopback answered, by method and path pattern, with their status. */
+  answered: Map<string, number>;
+  stopGitHub: () => void;
+  /** Puts back the delivery settings that stood before the intake staged its own. */
+  restoreSettings: () => Promise<void>;
+}
+
+/**
+ * intakeServer is the phase's intake server (IntakeServer), booted the first time a claim site
+ * asks for it. The auxiliary server with NATS is stopped first: it would hold the intake's durable
+ * and leave this server standing by. The delivery settings are staged before the boot, because the
+ * server reads them at its boot (delivery.SettingsCache): the deploy repository INTAKE_REPO, its
+ * deploy workflow and production job, and INTAKE_AUTHOR as the population. It answers once the
+ * server listens and its log says it took the intake's hold.
+ */
+async function intakeServer(phase: Phase): Promise<IntakeServer> {
+  if (phase.intake !== null) return phase.intake;
+  if (phase.bootScript === undefined || phase.natsUrl === undefined)
+    throw new Error("the intake server needs --boot-script and --nats-url");
+  if (phase.aux?.nats === true) {
+    await phase.aux.booted.stop();
+    phase.aux = null;
+  }
+  const pulls = new Map<number, IntakePullRequest>();
+  const runs = new Map<number, IntakeRun>();
+  const answered = new Map<string, number>();
+  const permissions = {
+    actions: "read",
+    contents: "read",
+    metadata: "read",
+    pull_requests: "write",
+    issues: "write",
+  };
+  const installation = { id: 7, app_id: 17, app_slug: "short-transactions", permissions };
+  const repository = {
+    id: 72,
+    full_name: INTAKE_REPO,
+    name: INTAKE_NAME,
+    owner: { login: INTAKE_OWNER },
+    archived: false,
+    disabled: false,
+  };
+  const base = `/repos/${INTAKE_REPO}`;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: async (request) => {
+      const url = new URL(request.url);
+      const path = url.pathname;
+      let status = 200;
+      let body: unknown;
+      let pattern = path;
+      const pull = /^\/repos\/[^/]+\/[^/]+\/pulls\/([0-9]+)(\/commits)?$/.exec(path);
+      const run = /^\/repos\/[^/]+\/[^/]+\/actions\/runs\/([0-9]+)(\/jobs)?$/.exec(path);
+      if (path === "/app") body = { id: 17, slug: "short-transactions" };
+      else if (path === `${base}/installation` || path === "/app/installations/7")
+        body = installation;
+      else if (path === "/app/installations")
+        body = [{ ...installation, account: { login: INTAKE_OWNER } }];
+      else if (path === "/app/installations/7/access_tokens" && request.method === "POST") {
+        const asked = parseJSON(await request.text());
+        body = {
+          token: "short-transactions-intake-token",
+          expires_at: new Date(Date.now() + 3600000).toISOString(),
+          permissions: member(asked, "permissions") ?? permissions,
+          repositories: [repository],
+        };
+        status = 201;
+      } else if (path === "/installation/repositories")
+        body = { total_count: 1, repositories: [repository] };
+      else if (path === base) body = repository;
+      else if (pull !== null && path.startsWith(`${base}/`)) {
+        const found = pulls.get(Number(pull[1]));
+        pattern = `${base}/pulls/{number}${pull[2] ?? ""}`;
+        if (found === undefined) {
+          status = 404;
+          body = { message: "Not Found" };
+        } else if (pull[2] !== undefined) {
+          body =
+            url.searchParams.get("page") === "2"
+              ? []
+              : [
+                  {
+                    sha: found.headSha,
+                    commit: { message: "feat: a lock wait", author: { date: found.createdAt } },
+                  },
+                ];
+        } else {
+          body = {
+            number: found.number,
+            state: "closed",
+            merged: true,
+            locked: false,
+            title: found.title,
+            body: "",
+            html_url: `https://github.com/${INTAKE_REPO}/pull/${found.number}`,
+            user: { login: INTAKE_AUTHOR },
+            labels: [{ name: "non-task" }],
+            created_at: found.createdAt,
+            updated_at: found.mergedAt,
+            closed_at: found.mergedAt,
+            merged_at: found.mergedAt,
+            merge_commit_sha: found.mergeSha,
+            additions: 10,
+            deletions: 2,
+            head: { ref: found.headRef, sha: found.headSha, repo: { full_name: INTAKE_REPO } },
+            base: { ref: "main", repo: { full_name: INTAKE_REPO, archived: false } },
+          };
+        }
+      } else if (run !== null && path.startsWith(`${base}/`)) {
+        const found = runs.get(Number(run[1]));
+        pattern = `${base}/actions/runs/{id}${run[2] ?? ""}`;
+        if (found === undefined) {
+          status = 404;
+          body = { message: "Not Found" };
+        } else if (run[2] !== undefined) {
+          body = {
+            total_count: 1,
+            jobs: [
+              {
+                name: INTAKE_RELEASE_JOB,
+                status: "completed",
+                conclusion: "success",
+                started_at: found.startedAt,
+                completed_at: found.completedAt,
+              },
+            ],
+          };
+        } else {
+          body = {
+            id: found.id,
+            path: INTAKE_DEPLOY_WORKFLOW,
+            run_attempt: 1,
+            head_sha: found.headSha,
+            status: "completed",
+            conclusion: "success",
+            html_url: `https://github.com/${INTAKE_REPO}/actions/runs/${found.id}`,
+            head_branch: "main",
+            event: "push",
+            created_at: found.startedAt,
+            run_started_at: found.startedAt,
+            updated_at: found.completedAt,
+            head_commit: {
+              id: found.headSha,
+              message: "chore: a lock wait",
+              timestamp: found.startedAt,
+            },
+          };
+        }
+      } else if (path === "/search/issues") {
+        body = { total_count: 0, incomplete_results: false, items: [] };
+      } else if (/\/actions\/workflows\/.+\/runs$/.test(path) || /\/actions\/runs$/.test(path)) {
+        body = { total_count: 0, workflow_runs: [] };
+      } else if (path.endsWith("/commits") || path.endsWith("/comments")) {
+        body = [];
+      } else {
+        status = 404;
+        body = { message: "No loopback answer for this GitHub read" };
+      }
+      const key = `${request.method} ${pattern} ${status}`;
+      answered.set(key, (answered.get(key) ?? 0) + 1);
+      return Response.json(body, {
+        status,
+        headers: {
+          "x-ratelimit-resource": "core",
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "4900",
+          "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600),
+        },
+      });
+    },
+  });
+  const key = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs1", format: "pem" },
+  });
+  const previous: { settings: unknown }[] = await phase.stage`
+    select row_to_json(s) as settings from delivery_settings s`;
+  const saved = previous[0]?.settings;
+  const restoreSettings = async (): Promise<void> => {
+    await phase.stage`delete from delivery_settings`;
+    if (saved !== undefined) {
+      await phase.stage`insert into delivery_settings
+        select * from json_populate_record(null::delivery_settings, ${JSON.stringify(saved)}::json)`;
+    }
+  };
+  await phase.stage`
+    insert into delivery_settings(singleton, deploy_repo, deploy_workflow_path, production_job_names,
+      pr_checks_workflow_path, population_authors, excluded_repos, updated_by)
+    values (true, ${INTAKE_REPO}, ${INTAKE_DEPLOY_WORKFLOW}, array[${INTAKE_RELEASE_JOB}]::text[],
+      ${INTAKE_PR_CHECKS_WORKFLOW}, array[${INTAKE_AUTHOR}]::text[], '{}',
+      '{"kind":"system","id":"short-transactions"}'::jsonb)
+    on conflict (singleton) do update set deploy_repo = excluded.deploy_repo,
+      deploy_workflow_path = excluded.deploy_workflow_path,
+      production_job_names = excluded.production_job_names,
+      pr_checks_workflow_path = excluded.pr_checks_workflow_path,
+      population_authors = excluded.population_authors, excluded_repos = excluded.excluded_repos`;
+  const logName = `boot-intake-${phase.intakeStarts++}`;
+  const booted = bootServer(
+    phase.bootScript,
+    logName,
+    {
+      BASELINE_NATS_URL: phase.natsUrl,
+      DISPATCH_APP_CLIENT_ID: "short-transactions",
+      DISPATCH_APP_PEM_B64: Buffer.from(key.privateKey).toString("base64"),
+      DISPATCH_GITHUB_API_BASE: `http://127.0.0.1:${server.port}`,
+      PGAPPNAME: INTAKE_APPLICATION,
+    },
+    phase.plan.boot_reach_limit_s
+  );
+  const stopAll = async (): Promise<void> => {
+    await booted.stop();
+    server.stop(true);
+    await restoreSettings();
+  };
+  const answer = await booted.answer;
+  if (answer.status !== 200) {
+    await stopAll();
+    throw new Error(`the intake server did not boot: ${answer.error ?? answer.status}`);
+  }
+  // The intake handles nothing until it holds the durable (delivery.heldDurable.take).
+  const heldBy = performance.now() + phase.plan.boot_reach_limit_s * 1000;
+  const logPath = `${process.env.ST_BOOT_WORK ?? ""}/logs/${logName}.log`;
+  while (
+    !(readIfPresent(logPath) ?? "")
+      .split("\n")
+      .some(
+        (line) =>
+          line.includes(`msg="dispatch delivery: took the intake's hold"`) &&
+          line.includes("name=delivery-events")
+      )
+  ) {
+    if (performance.now() >= heldBy) {
+      await stopAll();
+      throw new Error(
+        `the intake server did not take the delivery intake's hold within ${phase.plan.boot_reach_limit_s} s`
+      );
+    }
+    await Bun.sleep(phase.plan.poll_ms);
+  }
+  phase.intake = {
+    url: stringMember(parseJSON(answer.text), "address") ?? "",
+    booted,
+    logName,
+    pulls,
+    runs,
+    answered,
+    stopGitHub: () => server.stop(true),
+    restoreSettings,
+  };
+  return phase.intake;
+}
+
+/** stopIntake stops the phase's intake server and its loopback, and puts the settings back. */
+async function stopIntake(phase: Phase): Promise<void> {
+  const intake = phase.intake;
+  phase.intake = null;
+  if (intake === null) return;
+  try {
+    await intake.booted.stop();
+  } finally {
+    intake.stopGitHub();
+    await intake.restoreSettings();
+  }
+}
+
+/**
+ * natsPublish publishes body on subject over a NATS connection of its own to url, as Envoy's relay
+ * publishes a GitHub webhook's envelope (a subject the notification stream carries, so JetStream
+ * stores it for the intake's durable), and answers once the server's PONG says it took it.
+ */
+async function natsPublish(url: string, subject: string, body: string): Promise<Answer> {
+  const startUs = nowMicros();
+  const address = new URL(url);
+  const done = Promise.withResolvers<void>();
+  let buffer = "";
+  const socket = await Bun.connect({
+    hostname: address.hostname,
+    port: Number(address.port),
+    socket: {
+      open(socket) {
+        socket.write(
+          'CONNECT {"verbose":false,"pedantic":false,"lang":"bun","version":"short-transactions","protocol":1}\r\n' +
+            `PUB ${subject} ${Buffer.byteLength(body)}\r\n${body}\r\nPING\r\n`
+        );
+      },
+      data(socket, bytes) {
+        buffer += bytes.toString();
+        for (let end = buffer.indexOf("\r\n"); end >= 0; end = buffer.indexOf("\r\n")) {
+          const line = buffer.slice(0, end);
+          buffer = buffer.slice(end + 2);
+          if (line === "PONG") done.resolve();
+          else if (line === "PING") socket.write("PONG\r\n");
+          else if (line.startsWith("-ERR")) done.reject(new Error(`NATS refused: ${line}`));
+        }
+      },
+      error(_socket, error) {
+        done.reject(error);
+      },
+      close() {
+        done.reject(new Error("the NATS connection closed before the publish was taken"));
+      },
+    },
+  });
+  const timeout = setTimeout(
+    () => done.reject(new Error("NATS took no publish within 10 s")),
+    10_000
+  );
+  try {
+    await done.promise;
+    return {
+      status: 200,
+      text: JSON.stringify({ published: subject }),
+      startUs,
+      endUs: nowMicros(),
+    };
+  } catch (error) {
+    return { status: 0, text: "", error: messageOf(error), startUs, endUs: nowMicros() };
+  } finally {
+    clearTimeout(timeout);
+    socket.end();
+  }
+}
+
+/**
+ * ChangeArrival is one delivery settings write as the watch saw it land, read every 20 ms: when
+ * its row first stood committed (its marker among the excluded repositories), when its change row
+ * first stood in delivery_changes, that row's seq and the time the row's own insert stamped, and
+ * the time from the one to the other.
+ */
+interface ChangeArrival {
+  marker: string;
+  committed_us: number | null;
+  arrived_us: number | null;
+  seq: number | null;
+  at_us: number | null;
+  arrival_ms: number | null;
+}
+
+/**
+ * followChangeLog follows the delivery settings write that names marker from its commit to its
+ * change row's arrival in delivery_changes (kind settings, a seq above seqBefore), within limitMs.
+ * At the base the write's own trigger inserts that row in the write's transaction; at a head with
+ * the change outbox the write commits its pending row, and the drain moves it in later.
+ */
+async function followChangeLog(
+  phase: Phase,
+  marker: string,
+  seqBefore: number,
+  limitMs: number
+): Promise<ChangeArrival> {
+  const arrival: ChangeArrival = {
+    marker,
+    committed_us: null,
+    arrived_us: null,
+    seq: null,
+    at_us: null,
+    arrival_ms: null,
+  };
+  const by = performance.now() + limitMs;
+  while (arrival.arrived_us === null && performance.now() < by) {
+    const rows: { committed: boolean; seq: number | null; at_us: number | null; t_us: number }[] =
+      await phase.watch`
+        select exists (select 1 from delivery_settings where ${marker} = any(excluded_repos)) as committed,
+               c.seq::float8 as seq, (extract(epoch from c.at) * 1000000)::float8 as at_us,
+               (extract(epoch from clock_timestamp()) * 1000000)::float8 as t_us
+        from (select 1) one
+        left join lateral (select seq, at from delivery_changes
+                           where kind = 'settings' and seq > ${seqBefore}::bigint
+                           order by seq limit 1) c on true`;
+    const row = rows[0];
+    if (row?.committed === true && arrival.committed_us === null)
+      arrival.committed_us = Math.round(row.t_us);
+    if (row !== undefined && row.seq !== null && arrival.committed_us !== null) {
+      arrival.arrived_us = Math.round(row.t_us);
+      arrival.seq = row.seq;
+      arrival.at_us = row.at_us === null ? null : Math.round(row.at_us);
+      arrival.arrival_ms = (arrival.arrived_us - arrival.committed_us) / 1000;
+    } else {
+      await Bun.sleep(20);
+    }
+  }
+  return arrival;
+}
+
+/**
+ * deliverySettingsBody is the intake's delivery settings (intakeServer) as `PUT
+ * /api/v2/settings/delivery` writes them, with marker, a repository name of the drive's own, among
+ * the excluded repositories, which tells this write's row from every other's.
+ */
+function deliverySettingsBody(c: SiteContext, marker: string): Record<string, unknown> {
+  return withActor(c, {
+    deploy_repo: INTAKE_REPO,
+    deploy_workflow_path: INTAKE_DEPLOY_WORKFLOW,
+    production_job_names: [INTAKE_RELEASE_JOB],
+    pr_checks_workflow_path: INTAKE_PR_CHECKS_WORKFLOW,
+    population_authors: [INTAKE_AUTHOR],
+    excluded_repos: [marker],
+  });
+}
+
+/**
+ * intakeEnvelope is the envelope Envoy's relay publishes for one GitHub webhook delivery: GitHub's
+ * delivery id as its source event, the subject as its topic and the webhook's facts as its
+ * payload, a JSON object of strings (delivery.flatPayload), as the delivery tests publish it.
+ */
+function intakeEnvelope(delivery: string, topic: string, payload: Record<string, string>): string {
+  const id = `short-transactions-${crypto.randomUUID()}`;
+  return JSON.stringify({
+    event_id: id,
+    source: "github",
+    source_event_id: delivery,
+    topic,
+    dedupe_key: id,
+    issued_at: Math.floor(Date.now() / 1000),
+    payload_summary: "",
+    payload: JSON.stringify(payload),
+    trace_id: id,
+  });
+}
+
+/**
+ * claimSite is one claim site (lock "claim"): its setup stages the delivery the intake server
+ * handles (intake-pull-request or intake-run, after which c.o.delivery names it), the holder holds
+ * an older uncommitted claim of effect for that delivery, and the request publishes the delivery's
+ * envelope, as Envoy's relay hands GitHub's redelivery of the webhook on. The effect's claim
+ * try, its wait and the effect's write are the intake server's (INTAKE_APPLICATION), the
+ * redelivery's work completes after the holder's rollback, and its proof is the server's claim of
+ * effect, which commits with the effect's write, committed after the hold. The sites' code is at
+ * 7a8110f0 (delivery.claimEffect's 1 ms try, then waitForClaim's rollback-only probes outside the
+ * effect's transaction); at 605c67fb the claim waits inside it.
+ */
+function claimSite(
+  id: string,
+  site: string,
+  effect: (c: SiteContext) => string,
+  setup: SetupName[],
+  what: string
+): Site {
+  return {
+    id,
+    site: `${site}, a redelivered webhook through the intake (an older claim of the same delivery held)`,
+    lock: "claim",
+    key: (c) => c.o.delivery ?? "",
+    claim: effect,
+    setup,
+    eventual: true,
+    waitingApplication: INTAKE_APPLICATION,
+    request: (c) => ({
+      method: "PUBLISH",
+      path: c.o.publishSubject ?? "",
+      as: "agent",
+      body: c.o.publishBody ?? "",
+    }),
+    proof: (c) =>
+      rowProof(
+        `the redelivery's ${what}, committed with its claim of ${c.o.claimEffect ?? ""}`,
+        `select 1 from applied_deliveries where delivery_id = $1 and effect = $2
+           and applied_at >= to_timestamp($3::float8 / 1000000)`,
+        [c.o.delivery ?? "", c.o.claimEffect ?? "", c.o.heldUs ?? "0"]
+      ),
   };
 }
 
@@ -3933,15 +5798,56 @@ function threadRead(c: SiteContext): SiteProof {
 
 /**
  * Every moved wait without an implemented real-process drive remains listed here. There are no
- * named-test exceptions: this list prevents a complete passing verdict. Source locations below
- * name the inventory at 7401925d; a shared helper does not hide its distinct loop entry points.
+ * named-test exceptions: this list prevents a complete passing verdict. The entries below are the
+ * owner-lock audit's at 5e03e96a: each takes an owner lock inside a transaction it has begun, its
+ * fix is not integrated, and no drive of the recipe executes its call site. An existing site is
+ * reused only for the same call site, which none of them shares.
  */
-const UNDRIVEN_SITES: UndrivenSite[] = [];
+const AUDIT_REASON =
+  "not driven: the owner-lock audit at 5e03e96a found this owner lock taken inside the transaction; no fix is integrated and no real-process drive executes this call site yet, so it holds the run nonpassing";
+const UNDRIVEN_SITES: UndrivenSite[] = [
+  {
+    id: "deploy-fan-out",
+    site: "delivery.fanOutBatch (delivery/deploy_fan_out.go:72, begin :73, broker.LockOwners :101)",
+    lock: "owner",
+    reason: AUDIT_REASON,
+  },
+  {
+    id: "pull-request-head-attribution",
+    site: "delivery.UpsertPullRequestHead when the attribution moves (delivery/pull_request_heads.go:308, begin :311, broker.LockOwners :460)",
+    lock: "owner",
+    reason: AUDIT_REASON,
+  },
+  {
+    id: "decisions-restore-issue",
+    site: "docs.DecisionStep.restoreIssue (docs/decision_step_restore.go:191, begin :193 and :228)",
+    lock: "owner",
+    reason: AUDIT_REASON,
+  },
+  {
+    id: "orphaned-gone",
+    site: "graphcensus.StateOrphanedGone (graphcensus/orphans.go:92, events.LockOwnerRows :107 inside pgx.BeginFunc)",
+    lock: "owner",
+    reason: `${AUDIT_REASON}; its fix is underway`,
+  },
+  {
+    id: "stale-lenses-gone",
+    site: "graphcensus.StateStaleLensesGone (graphcensus/orphans.go:217, events.LockOwnerRows :229 inside pgx.BeginFunc)",
+    lock: "owner",
+    reason: `${AUDIT_REASON}; its fix is underway`,
+  },
+];
 
 /** LockPlan is the lock-wait phase every run of a comparison runs, which inputs.json holds. */
 interface LockPlan {
   /** The driven sites, each with the lock its holder takes, in the order the phase drives them. */
-  sites: { id: string; lock: LockKind; expected_answer?: ExpectedAnswer }[];
+  sites: {
+    id: string;
+    lock: LockKind;
+    expected_answer?: ExpectedAnswer;
+    contention?: SiteContention;
+    base_bound?: BaseBound;
+  }[];
   /** The sites no request reaches, each with its reason (UNDRIVEN_SITES). */
   not_driven: { id: string; reason: string }[];
   /** How long the holder keeps the lock after the watch saw the work reach it. */
@@ -3982,8 +5888,12 @@ interface LockPlan {
  * fold with room for the queue's backoff.
  */
 const LOCK_PLAN: LockPlan = {
-  sites: SITES.map(({ id, lock, expectedAnswer }) => ({
-    id, lock, ...(expectedAnswer === undefined ? {} : { expected_answer: expectedAnswer }),
+  sites: SITES.map(({ id, lock, expectedAnswer, contention, baseBound }) => ({
+    id,
+    lock,
+    ...(expectedAnswer === undefined ? {} : { expected_answer: expectedAnswer }),
+    ...(contention === undefined ? {} : { contention }),
+    ...(baseBound === undefined ? {} : { base_bound: baseBound }),
   })),
   not_driven: UNDRIVEN_SITES.map(({ id, reason }) => ({ id, reason })),
   hold_after_reached_s: 8,
@@ -3999,9 +5909,14 @@ const LOCK_PLAN: LockPlan = {
 /** The application names of the lock-wait phase's own sessions. */
 const HOLDER_APPLICATION = "short-transactions-holder";
 const WATCH_APPLICATION = "short-transactions-watch";
+const CONTENTION_APPLICATION = "short-transactions-contention";
 
 /** The session the phase's agent writes name as their actor. */
 const LOCK_WAIT_SESSION = "short-transactions-lock-waits";
+
+/** The repository and program the deploy site records a deploy of, which no other write names. */
+const LOCK_WAIT_DEPLOY_REPO = "short-transactions/lock-waits";
+const LOCK_WAIT_DEPLOY_PROGRAM = "lock-wait";
 
 /** The Verification document of the check-result sites: one check, k1, which a result names. */
 const LOCK_WAIT_VERIFICATION =
@@ -4011,8 +5926,11 @@ const LOCK_WAIT_VERIFICATION =
 
 /** One more paragraph than the in-request block-index bound, plus the heading. */
 function deferredBlockMarkdown(): string {
-  return "# Deferred blocks\n\n" +
-    Array.from({ length: 2001 }, (_, index) => `Paragraph ${index + 1}.`).join("\n\n") + "\n";
+  return (
+    "# Deferred blocks\n\n" +
+    Array.from({ length: 2001 }, (_, index) => `Paragraph ${index + 1}.`).join("\n\n") +
+    "\n"
+  );
 }
 
 /** The result the check-result sites record against k1, as a Legion implementer records one. */
@@ -4056,7 +5974,7 @@ const LOCK_WAIT_PREMORTEM = [
 
 /** RecipeSession is a backend of the recipe's own, whose transactions are none of the server's. */
 interface RecipeSession {
-  role: "holder" | "watch" | "stage";
+  role: "holder" | "watch" | "stage" | "contention";
   pid: number;
   backend_start_us: number;
   application_name: string;
@@ -4087,10 +6005,120 @@ interface Waiter {
   sightings: number;
 }
 
+/**
+ * The contention sampler's spacing. Its reads must stand at most MAX_GAP_US apart, as the
+ * samples' do, so it reads twice as often; a read takes a few milliseconds.
+ */
+const CONTENTION_INTERVAL_MS = 50;
+
+/**
+ * ContentionRequest is one lock request pg_locks showed not granted and blocked by the holder
+ * (pg_blocking_pids names it), by the backend that asked and the virtualtransaction it asked in,
+ * with what it asked for and the first and last reads that saw it.
+ */
+interface ContentionRequest {
+  pid: number;
+  backend_start_us: number | null;
+  vxid: string;
+  locktype: string;
+  mode: string;
+  classid: number | null;
+  objid: number | null;
+  objsubid: number | null;
+  application_name: string;
+  first_us: number;
+  last_us: number;
+  sightings: number;
+}
+
+/**
+ * CapturedWrite is one write statement of a waiting backend as the phase's write capture recorded
+ * it (installWriteCapture): the backend, the virtualtransaction that holds the statement's lock on
+ * the table it writes, the table and the operation, and the advisory locks the backend held at
+ * that statement, each [classid, objid, objsubid]. The capture writes inside the writing
+ * transaction, so it holds only writes that committed.
+ */
+interface CapturedWrite {
+  at_us: number;
+  pid: number;
+  backend_start_us: number | null;
+  vxid: string;
+  relation: string;
+  operation: string;
+  advisory: [number, number, number][];
+}
+
+/**
+ * ContentionRecord is a site's drive as the contention sampler read it: its reads of pg_locks,
+ * from before the holder took the lock until after the proof found the work's writes committed,
+ * the requests those reads saw the holder block, and the captured writes of those requests'
+ * backends from the first read on.
+ */
+interface ContentionRecord {
+  samples: number;
+  first_us: number | null;
+  last_us: number | null;
+  max_gap_ms: number | null;
+  /** What ended the widest gap: the read's lateness after its due time and its answer time. */
+  max_gap_ended_by?: { late_ms: number | null; query_ms: number };
+  requests: ContentionRequest[];
+  writes: CapturedWrite[];
+  problems: string[];
+}
+
+/**
+ * CaptureRecord is the run's write capture (installWriteCapture): the tables it covered, those
+ * it could not, the tables whose every row write it records (CAPTURE_ROW_TABLES), what it cost a
+ * write statement as calibrated at its install, and what went wrong installing or removing it.
+ */
+interface CaptureRecord {
+  tables: number;
+  missing: string[];
+  row_tables: string[];
+  installed_us: number | null;
+  removed_us: number | null;
+  overhead: CaptureOverhead | null;
+  failures: string[];
+}
+
+/**
+ * CapturedRow is one row write of a CAPTURE_ROW_TABLES table as the row capture recorded it,
+ * whoever wrote it: the backend, the virtualtransaction that holds the write's lock on the table,
+ * the table, the operation and the row as written (the old row of a delete). It is written inside
+ * the writing transaction, so it holds only writes that committed.
+ */
+interface CapturedRow {
+  at_us: number;
+  pid: number;
+  backend_start_us: number | null;
+  vxid: string;
+  relation: string;
+  operation: string;
+  row: Record<string, unknown>;
+}
+
+/**
+ * CaptureOverhead is the capture's cost, measured on a probe table at its install: the mean time
+ * of one single-row insert statement with no trigger, with the trigger on a backend no sampler
+ * watches (every write of the server but the waiting calls'), and with it on a watched backend.
+ */
+interface CaptureOverhead {
+  statements: number;
+  plain_us: number;
+  unwatched_us: number;
+  watched_us: number;
+}
+
 /** WaitRecord is what lock-waits.json keeps of one driven site. */
 interface WaitRecord {
   id: string;
   site: string;
+  /**
+   * "hold": the holder holds past 5 s once the work is seen waiting. "contention": the holder
+   * lets go Site.contention.release_after_ms after it, before the site's own deadline, so the
+   * waiting call succeeds (a site whose drive past 5 s ends in a refusal).
+   */
+  mode: "hold" | "contention";
   /** The holder's lock and statement and its arguments, and the transaction it holds a row in. */
   holder: { lock: LockKind; statement: string; args: string[]; vxid: string };
   /** Each setup request, made before the hold, and what it answered. */
@@ -4124,6 +6152,56 @@ interface WaitRecord {
   completion: { ok: boolean; detail: string; t_us: number } | null;
   /** What went wrong that the fields above do not show. */
   failures: string[];
+  /** The contention sampler's reading of the drive and the waiting backends' captured writes. */
+  contention: ContentionRecord | null;
+  /** A site with Site.contention: its second drive, in which the waiting call succeeds. */
+  contention_drive: WaitRecord | null;
+  /** The no-wait site's three invocations (the cursor's drive), null for every other site. */
+  no_wait?: NoWaitRecord | null;
+  /**
+   * A claim site's delivery and effect, and every committed write of that claim's row the row
+   * capture recorded from the hold on: the server's claim, committed with its effect's write
+   * (the holder's own rolled back and left none). Its virtualtransaction is the protected
+   * write's, which contentionVerdict pairs the waiting requests with whatever connection they
+   * waited on, since the head's retry can run on another pooled connection than its probe.
+   */
+  claim?: { delivery: string; effect: string; rows: CapturedRow[] } | null;
+  /**
+   * The change-log site's two settings writes, one with no holder and one under the hold, each
+   * from its commit to its change row's arrival in delivery_changes (followChangeLog).
+   */
+  change_log?: { free: ChangeArrival | null; held: ChangeArrival } | null;
+}
+
+/**
+ * NoWaitRecord is the cursor's no-wait drive past its hold: the suggestion whose judgement is the
+ * deferred work; the held pass, as the calls of the statement only a pass that found the cursor
+ * row held runs (api/suggestion_outcomes.go judgeSuggestionPage's `select exists`) at the hold and
+ * the release; the later pass, as the first captured write of the suggestion that judged it, with
+ * the virtualtransaction of that write and of the cursor's advance in it; the further pass, as a
+ * call of the cursor's lock statement after the later pass had committed, and the suggestion as it
+ * stood once that pass had run; and every captured write of the suggestion's row and of the
+ * cursor's from the hold on (CapturedRow).
+ */
+interface NoWaitRecord {
+  suggestion: string;
+  held_pass: { held_calls_at_hold: number; held_calls_at_release: number } | null;
+  later_pass: {
+    at_us: number;
+    pid: number;
+    vxid: string;
+    outcome: string;
+    outcome_at: string;
+    cursor_vxid: string | null;
+  } | null;
+  further_pass: {
+    seen_us: number;
+    lock_calls_before: number;
+    lock_calls_after: number;
+    outcome: string | null;
+    outcome_at: string | null;
+  } | null;
+  row_writes: CapturedRow[];
 }
 
 interface LockWaitsFile {
@@ -4135,9 +6213,10 @@ interface LockWaitsFile {
   sessions: RecipeSession[];
   waits: WaitRecord[];
   failures: string[];
+  capture: CaptureRecord;
 }
 
-const LOCK_WAITS_VERSION = 2;
+const LOCK_WAITS_VERSION = 3;
 
 /** connect opens a pool of one connection on conninfo, so every statement runs on one backend. */
 function connect(conninfo: Conninfo): SQL {
@@ -4177,6 +6256,568 @@ async function sessionOf(sql: SQL): Promise<Omit<RecipeSession, "role">> {
   return row;
 }
 
+/** The write capture's tables, function and trigger name (installWriteCapture). */
+const CAPTURE_TABLE = "short_transactions_writes";
+const CAPTURE_WATCHED = "short_transactions_watched";
+const CAPTURE_WATCHED_KEYS = "short_transactions_watched_keys";
+const CAPTURE_FUNCTION = "short_transactions_capture";
+const CAPTURE_PROBE = "short_transactions_probe";
+const CAPTURE_ROWS = "short_transactions_rows";
+const CAPTURE_ROW_FUNCTION = "short_transactions_capture_row";
+
+/**
+ * The tables whose every row write the capture records, whoever writes it (CapturedRow): the
+ * suggestion outcome cursor and the suggestions it judges, the protected writes of the cursor's
+ * no-wait drive, which no waiting backend makes; and the delivery claims, whose wait is on another
+ * transaction rather than on a lock the holder names. Each is written a few times a minute.
+ */
+const CAPTURE_ROW_TABLES = ["suggestion_outcome_cursor", "write_suggestions", "applied_deliveries"];
+
+/** How many probe statements each of the capture's calibration's means is over. */
+const CAPTURE_PROBE_STATEMENTS = 2000;
+
+/**
+ * installWriteCapture makes the run's write capture on the run's database, through the
+ * administrative login: a statement-level trigger after each insert, update and delete of every
+ * table of the public schema but the capture's own. The trigger reads one indexed row of
+ * CAPTURE_WATCHED, the backends the contention sampler saw wait on the holder (startContention),
+ * and returns at once for any other backend. For a watched backend, where the backend's own start
+ * is the one the sampler saw (the same backend, not one given its pid again), it records in
+ * CAPTURE_TABLE the virtualtransaction that holds the statement's lock on the table it writes and
+ * the advisory locks the backend holds, read once from pg_locks. A brief write transaction is seen
+ * whole this way, where a sample of pg_locks every 50 ms might fall on either side of it. The
+ * trigger's insert runs inside the writing transaction, so a write that rolls back leaves no
+ * record, and it writes only CAPTURE_TABLE, which has no trigger, so nothing recurs. A row-level
+ * trigger on each CAPTURE_ROW_TABLES table records every row written there in CAPTURE_ROWS the
+ * same way, for every backend. The capture is the recipe's own. It is made with no Dispatch
+ * process running, between the first boot's stop and the measured boot (short-transactions.sh),
+ * because making a trigger takes a lock that would queue every writer of its table behind the
+ * load's writes; so it stands through the cold phase and the measured window of both arms alike,
+ * and is removed once the measured server has stopped. Its cost is calibrated first
+ * (CaptureOverhead) and kept in the record. Each table's trigger is made in a transaction of its
+ * own under a lock_timeout; a table it cannot reach is named in missing.
+ */
+async function installWriteCapture(stage: SQL): Promise<CaptureRecord> {
+  const capture: CaptureRecord = {
+    tables: 0,
+    missing: [],
+    row_tables: [],
+    installed_us: null,
+    removed_us: null,
+    overhead: null,
+    failures: [],
+  };
+  try {
+    await stage.unsafe(`
+      create unlogged table if not exists public.${CAPTURE_TABLE} (
+        at timestamptz not null default clock_timestamp(),
+        pid int not null,
+        backend_start timestamptz not null,
+        vxid text not null,
+        relation text not null,
+        operation text not null,
+        advisory jsonb not null)`);
+    await stage.unsafe(`
+      create unlogged table if not exists public.${CAPTURE_WATCHED} (
+        pid int primary key,
+        backend_start timestamptz not null)`);
+    await stage.unsafe(`
+      create unlogged table if not exists public.${CAPTURE_WATCHED_KEYS} (
+        classid int8 not null,
+        objid int8 not null,
+        objsubid int not null,
+        primary key (classid, objid, objsubid))`);
+    // A backend the sampler saw wait is recorded at each write; so is any other backend that
+    // writes holding an advisory key a watched request asked for, while one is watched: a call
+    // that waited on one connection can write on another (a retry the pool hands another one).
+    await stage.unsafe(`
+      create or replace function public.${CAPTURE_FUNCTION}() returns trigger
+      language plpgsql security definer set search_path = pg_catalog, pg_temp as $capture$
+      declare watched timestamptz;
+      begin
+        select w.backend_start into watched from public.${CAPTURE_WATCHED} w where w.pid = pg_backend_pid();
+        if watched is null
+           or watched is distinct from (select a.backend_start from pg_stat_activity a where a.pid = pg_backend_pid()) then
+          if not exists (select 1 from public.${CAPTURE_WATCHED_KEYS})
+             or not exists (select 1 from pg_locks l join public.${CAPTURE_WATCHED_KEYS} k
+                              on l.classid::int8 = k.classid and l.objid::int8 = k.objid and l.objsubid = k.objsubid
+                            where l.pid = pg_backend_pid() and l.locktype = 'advisory' and l.granted) then
+            return null;
+          end if;
+          watched := (select a.backend_start from pg_stat_activity a where a.pid = pg_backend_pid());
+        end if;
+        insert into public.${CAPTURE_TABLE} (pid, backend_start, vxid, relation, operation, advisory)
+        select pg_backend_pid(), watched,
+               coalesce(max(l.virtualtransaction) filter (where l.locktype = 'relation' and l.relation = tg_relid), ''),
+               tg_table_name, tg_op,
+               coalesce(jsonb_agg(jsonb_build_array(l.classid::int8, l.objid::int8, l.objsubid))
+                          filter (where l.locktype = 'advisory'), '[]'::jsonb)
+        from pg_locks l where l.pid = pg_backend_pid() and l.granted;
+        return null;
+      end $capture$`);
+    await stage.unsafe(`
+      create unlogged table if not exists public.${CAPTURE_ROWS} (
+        at timestamptz not null default clock_timestamp(),
+        pid int not null,
+        backend_start timestamptz,
+        vxid text not null,
+        relation text not null,
+        operation text not null,
+        row jsonb not null)`);
+    await stage.unsafe(`
+      create or replace function public.${CAPTURE_ROW_FUNCTION}() returns trigger
+      language plpgsql security definer set search_path = pg_catalog, pg_temp as $capture$
+      declare written jsonb;
+      begin
+        if tg_op = 'DELETE' then written := to_jsonb(old); else written := to_jsonb(new); end if;
+        insert into public.${CAPTURE_ROWS} (pid, backend_start, vxid, relation, operation, row)
+        select pg_backend_pid(),
+               (select a.backend_start from pg_stat_activity a where a.pid = pg_backend_pid()),
+               coalesce((select max(l.virtualtransaction) from pg_locks l
+                          where l.pid = pg_backend_pid() and l.granted
+                            and l.locktype = 'relation' and l.relation = tg_relid), ''),
+               tg_table_name, tg_op, written;
+        return null;
+      end $capture$`);
+    capture.overhead = await calibrateCapture(stage);
+  } catch (error) {
+    capture.failures.push(`the write capture could not be made: ${messageOf(error)}`);
+    return capture;
+  }
+  const tables: { name: string }[] = await stage`
+    select format('%I.%I', n.nspname, c.relname) as name
+    from pg_class c join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relkind in ('r', 'p') and not c.relispartition
+      and c.relname not in (${CAPTURE_TABLE}, ${CAPTURE_WATCHED}, ${CAPTURE_WATCHED_KEYS}, ${CAPTURE_PROBE}, ${CAPTURE_ROWS})
+      and not exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass
+                        and d.objid = c.oid and d.deptype = 'e')
+    order by 1`;
+  for (const { name } of tables) {
+    try {
+      await stage.begin(async (tx) => {
+        await tx`set local lock_timeout = '5s'`;
+        await tx.unsafe(
+          `create or replace trigger ${CAPTURE_FUNCTION} after insert or update or delete on ${name}
+           for each statement execute function public.${CAPTURE_FUNCTION}()`
+        );
+      });
+      capture.tables++;
+    } catch (error) {
+      capture.missing.push(name);
+      capture.failures.push(`no write capture on ${name}: ${messageOf(error)}`);
+    }
+  }
+  for (const table of CAPTURE_ROW_TABLES) {
+    try {
+      await stage.begin(async (tx) => {
+        await tx`set local lock_timeout = '5s'`;
+        await tx.unsafe(
+          `create or replace trigger ${CAPTURE_ROW_FUNCTION} after insert or update or delete on public.${table}
+           for each row execute function public.${CAPTURE_ROW_FUNCTION}()`
+        );
+      });
+      capture.row_tables.push(table);
+    } catch (error) {
+      capture.failures.push(`no row capture on ${table}: ${messageOf(error)}`);
+    }
+  }
+  capture.installed_us = nowMicros();
+  return capture;
+}
+
+/**
+ * calibrateCapture measures the capture's cost on a probe table of its own: the mean of
+ * CAPTURE_PROBE_STATEMENTS single-row inserts, each a statement of its own, with no trigger, with
+ * the capture's trigger while the staging backend is not watched, and with it watched. It removes
+ * the probe, its function and its captured rows.
+ */
+async function calibrateCapture(stage: SQL): Promise<CaptureOverhead> {
+  await stage.unsafe(
+    `create unlogged table if not exists public.${CAPTURE_PROBE} (id bigserial primary key)`
+  );
+  await stage.unsafe(`
+    create or replace function pg_temp.short_transactions_probe_mean(n int) returns float8 language plpgsql as $probe$
+    declare started timestamptz := clock_timestamp();
+    begin
+      for i in 1..n loop insert into public.${CAPTURE_PROBE} default values; end loop;
+      return extract(epoch from clock_timestamp() - started) * 1000000 / n;
+    end $probe$`);
+  const mean = async (): Promise<number> => {
+    const rows: { us: number }[] = await stage.unsafe(
+      `select pg_temp.short_transactions_probe_mean(${CAPTURE_PROBE_STATEMENTS})::float8 as us`
+    );
+    return Number(rows[0]?.us ?? Number.NaN);
+  };
+  try {
+    const plain = await mean();
+    await stage.unsafe(
+      `create or replace trigger ${CAPTURE_FUNCTION} after insert or update or delete on public.${CAPTURE_PROBE}
+       for each statement execute function public.${CAPTURE_FUNCTION}()`
+    );
+    const unwatched = await mean();
+    await stage.unsafe(`
+      insert into public.${CAPTURE_WATCHED} (pid, backend_start)
+      select pid, backend_start from pg_stat_activity where pid = pg_backend_pid()
+      on conflict (pid) do update set backend_start = excluded.backend_start`);
+    const watched = await mean();
+    return {
+      statements: CAPTURE_PROBE_STATEMENTS,
+      plain_us: Math.round(plain * 10) / 10,
+      unwatched_us: Math.round(unwatched * 10) / 10,
+      watched_us: Math.round(watched * 10) / 10,
+    };
+  } finally {
+    await stage.unsafe(`delete from public.${CAPTURE_WATCHED} where pid = pg_backend_pid()`);
+    await stage.unsafe(`delete from public.${CAPTURE_TABLE} where relation = '${CAPTURE_PROBE}'`);
+    await stage.unsafe(`drop table if exists public.${CAPTURE_PROBE}`);
+    await stage.unsafe(`drop function if exists pg_temp.short_transactions_probe_mean(int)`);
+  }
+}
+
+/**
+ * removeWriteCapture takes the capture's triggers off every table, then its functions and tables,
+ * each trigger in a transaction of its own as installWriteCapture made it.
+ */
+async function removeWriteCapture(stage: SQL, capture: CaptureRecord): Promise<void> {
+  try {
+    const triggers: { trigger: string; name: string }[] = await stage`
+      select t.tgname as trigger, format('%I.%I', n.nspname, c.relname) as name
+      from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_namespace n on n.oid = c.relnamespace
+      where t.tgname in (${CAPTURE_FUNCTION}, ${CAPTURE_ROW_FUNCTION}) order by 2, 1`;
+    for (const { trigger, name } of triggers) {
+      await stage.begin(async (tx) => {
+        await tx`set local lock_timeout = '5s'`;
+        await tx.unsafe(`drop trigger if exists ${trigger} on ${name}`);
+      });
+    }
+    await stage.unsafe(`drop function if exists public.${CAPTURE_FUNCTION}()`);
+    await stage.unsafe(`drop function if exists public.${CAPTURE_ROW_FUNCTION}()`);
+    await stage.unsafe(`drop table if exists public.${CAPTURE_TABLE}`);
+    await stage.unsafe(`drop table if exists public.${CAPTURE_WATCHED}`);
+    await stage.unsafe(`drop table if exists public.${CAPTURE_WATCHED_KEYS}`);
+    await stage.unsafe(`drop table if exists public.${CAPTURE_ROWS}`);
+    capture.removed_us = nowMicros();
+  } catch (error) {
+    capture.failures.push(`the write capture could not be removed: ${messageOf(error)}`);
+  }
+}
+
+/**
+ * runCapture installs the run's write capture (installWriteCapture) on --database-env's database,
+ * the run's copy through the administrative login, and writes its record to --record, a file that
+ * must not exist yet; or removes it (removeWriteCapture) and writes the record again with its
+ * removal. Each exits 1 when the record holds a failure.
+ */
+async function runCapture(flags: Flags, items: string[]): Promise<number> {
+  refuseUnknown(flags, ["--database-env", "--record"]);
+  const action = items[0];
+  if (items.length !== 1 || (action !== "install" && action !== "remove")) {
+    throw new InputError("capture takes install or remove");
+  }
+  const conninfo = parseConninfo(secretFrom(flags, "--database-env"));
+  const path = required(flags, "--record");
+  if (action === "install" && existsSync(path))
+    throw new InputError(`--record ${path} exists already`);
+  const capture = action === "install" ? null : readJSON<CaptureRecord>(path);
+  const stage = connect(conninfo);
+  try {
+    await nameSession(stage, "stage", "short-transactions-capture");
+    let record: CaptureRecord;
+    if (capture === null) {
+      record = await installWriteCapture(stage);
+    } else {
+      record = capture;
+      await removeWriteCapture(stage, record);
+    }
+    writeFileSync(path, canonical(record));
+    console.log(
+      `capture ${action}: ${record.tables} tables, row capture on ${record.row_tables.join(", ") || "none"}${record.failures.length === 0 ? "" : `; failures: ${record.failures.join("; ")}`}`
+    );
+    return record.failures.length === 0 ? 0 : 1;
+  } finally {
+    await stage.close();
+  }
+}
+
+/**
+ * ContentionSampler is a running contention sampler: mark reads once at once, so every backend
+ * waiting then is watched before the holder lets go; stop ends it and answers its record.
+ */
+interface ContentionSampler {
+  mark: () => Promise<void>;
+  stop: () => Promise<ContentionRecord>;
+}
+
+/**
+ * startContention reads pg_locks on the phase's contention session every CONTENTION_INTERVAL_MS:
+ * each lock request not granted that the holder blocks (pg_blocking_pids), with the
+ * virtualtransaction it was asked in. The same statement marks each waiting backend, by its pid
+ * and its start, in CAPTURE_WATCHED, so the write capture records that backend's writes from
+ * then on (installWriteCapture). It runs from before the holder takes a site's lock until stop,
+ * which the drive calls once the proof found the work's writes committed; stop reads once more,
+ * reads the captured writes of every backend a request came from, from the first read on, and
+ * unwatches them.
+ */
+async function startContention(sql: SQL, holderPid: number): Promise<ContentionSampler> {
+  const record: ContentionRecord = {
+    samples: 0,
+    first_us: null,
+    last_us: null,
+    max_gap_ms: null,
+    requests: [],
+    writes: [],
+    problems: [],
+  };
+  const requests = new Map<string, ContentionRequest>();
+  let stopping = false;
+  let lastSent: number | null = null;
+  const read = async (): Promise<void> => {
+    try {
+      const sent = performance.now();
+      const rows: ({ t_us: number } & Partial<
+        Omit<ContentionRequest, "first_us" | "last_us" | "sightings">
+      >)[] = await sql`
+          with now as materialized (select clock_timestamp() as t),
+          waiting as materialized (
+            select l.pid, a.backend_start, coalesce(l.virtualtransaction, '') as vxid, l.locktype, l.mode,
+                   l.classid, l.objid, l.objsubid, coalesce(a.application_name, '') as application_name
+            from pg_locks l join pg_stat_activity a on a.pid = l.pid
+            where not l.granted and a.datname = current_database()
+              and ${holderPid}::int = any(pg_blocking_pids(l.pid))),
+          watched as (
+            insert into public.short_transactions_watched (pid, backend_start)
+            select distinct on (pid) pid, backend_start from waiting order by pid
+            on conflict (pid) do update set backend_start = excluded.backend_start
+            returning pid),
+          keyed as (
+            insert into public.short_transactions_watched_keys (classid, objid, objsubid)
+            select distinct classid::int8, objid::int8, objsubid::int from waiting
+            where locktype = 'advisory'
+            on conflict do nothing
+            returning 1)
+          select (extract(epoch from now.t) * 1000000)::float8 as t_us, w.*
+          from now left join lateral (
+            select pid, (extract(epoch from backend_start) * 1000000)::float8 as backend_start_us,
+                   vxid, locktype, mode, classid::int8::float8 as classid, objid::int8::float8 as objid,
+                   objsubid, application_name
+            from waiting) w on true`;
+      const queryMs = performance.now() - sent;
+      const at = rows[0]?.t_us;
+      if (at === undefined) return;
+      const atUs = Math.round(at);
+      if (record.last_us !== null && (atUs - record.last_us) / 1000 > (record.max_gap_ms ?? 0)) {
+        record.max_gap_ms = (atUs - record.last_us) / 1000;
+        // What ended the widest gap: how late this read began after its due time, and how long
+        // the read took to answer.
+        record.max_gap_ended_by = {
+          late_ms:
+            lastSent === null
+              ? null
+              : Math.round(Math.max(0, sent - lastSent - CONTENTION_INTERVAL_MS) * 1000) / 1000,
+          query_ms: Math.round(queryMs * 1000) / 1000,
+        };
+      }
+      lastSent = sent;
+      record.first_us ??= atUs;
+      record.last_us = atUs;
+      record.samples++;
+      for (const row of rows) {
+        if (row.pid === undefined || row.pid === null) continue;
+        const request: Omit<ContentionRequest, "first_us" | "last_us" | "sightings"> = {
+          pid: row.pid,
+          backend_start_us: row.backend_start_us ?? null,
+          vxid: row.vxid ?? "",
+          locktype: row.locktype ?? "",
+          mode: row.mode ?? "",
+          classid: row.classid ?? null,
+          objid: row.objid ?? null,
+          objsubid: row.objsubid ?? null,
+          application_name: row.application_name ?? "",
+        };
+        const key = canonical(request);
+        const known = requests.get(key);
+        if (known === undefined) {
+          const seen = { ...request, first_us: atUs, last_us: atUs, sightings: 1 };
+          requests.set(key, seen);
+          record.requests.push(seen);
+        } else {
+          known.last_us = atUs;
+          known.sightings++;
+        }
+      }
+    } catch (error) {
+      record.problems.push(`a read of pg_locks failed: ${messageOf(error)}`);
+    }
+  };
+  // The first read completes before the drive goes on, so one stands before the holder's take.
+  let started = performance.now();
+  await read();
+  const loop = (async () => {
+    while (!stopping) {
+      await Bun.sleep(Math.max(0, CONTENTION_INTERVAL_MS - (performance.now() - started)));
+      if (stopping) break;
+      started = performance.now();
+      await read();
+    }
+  })();
+  return {
+    mark: read,
+    stop: async () => {
+      stopping = true;
+      await loop;
+      await read();
+      const pids = [...new Set(record.requests.map((request) => request.pid))];
+      // The advisory keys the waiting requests asked for, as three arrays of one length: each
+      // key's classid, objid and objsubid.
+      const asked = record.requests.filter((request) => request.locktype === "advisory");
+      const column = (of: (request: ContentionRequest) => number | null) =>
+        `{${asked.map((request) => of(request) ?? 0).join(",")}}`;
+      if (pids.length > 0 && record.first_us !== null) {
+        try {
+          // The waiting backends' writes, and then another backend's writes under a key one of
+          // them asked for (the capture records those while the key is watched).
+          const own: CapturedWrite[] = await sql`
+            select (extract(epoch from w.at) * 1000000)::float8 as at_us, w.pid,
+                   (extract(epoch from w.backend_start) * 1000000)::float8 as backend_start_us,
+                   w.vxid, w.relation, w.operation, w.advisory
+            from public.short_transactions_writes w
+            where w.pid = any(${`{${pids.join(",")}}`}::int[])
+              and w.at >= to_timestamp(${record.first_us / 1_000_000})
+            order by w.at
+            limit 1000`;
+          const keyed: CapturedWrite[] = await sql`
+            select (extract(epoch from w.at) * 1000000)::float8 as at_us, w.pid,
+                   (extract(epoch from w.backend_start) * 1000000)::float8 as backend_start_us,
+                   w.vxid, w.relation, w.operation, w.advisory
+            from public.short_transactions_writes w
+            where not (w.pid = any(${`{${pids.join(",")}}`}::int[]))
+              and w.at >= to_timestamp(${record.first_us / 1_000_000})
+              and exists (select 1 from unnest(${column((r) => r.classid)}::int8[],
+                                               ${column((r) => r.objid)}::int8[],
+                                               ${column((r) => r.objsubid)}::int8[]) k (classid, objid, objsubid)
+                          where w.advisory @> jsonb_build_array(jsonb_build_array(k.classid, k.objid, k.objsubid)))
+            order by w.at
+            limit 200`;
+          record.writes = [...own, ...keyed];
+        } catch (error) {
+          record.problems.push(`the captured writes could not be read: ${messageOf(error)}`);
+        }
+      }
+      try {
+        await sql`delete from public.short_transactions_watched`;
+        await sql`delete from public.short_transactions_watched_keys`;
+      } catch (error) {
+        record.problems.push(`the watched backends could not be unwatched: ${messageOf(error)}`);
+      }
+      return record;
+    },
+  };
+}
+
+/**
+ * ContentionWorker runs the contention sampler in a worker thread of its own, on a connection of
+ * its own named CONTENTION_APPLICATION, so the drive's work on the main thread (its requests,
+ * proofs and second boots) cannot delay the sampler's reads past CONTENTION_INTERVAL_MS. Each
+ * call is one message the worker answers in turn (runContentionWorker).
+ */
+class ContentionWorker {
+  private readonly worker: Worker;
+  private readonly waiting = new Map<
+    number,
+    { resolve: (value: unknown) => void; reject: (error: Error) => void }
+  >();
+  private next = 0;
+  private failure: Error | undefined;
+
+  constructor(conninfo: Conninfo) {
+    this.worker = new Worker(new URL(import.meta.url), {
+      workerData: { mode: "contention", conninfo },
+      name: "short-transactions-contention",
+    });
+    this.worker.on("message", (message: { id: number; value?: unknown; error?: string }) => {
+      const waiter = this.waiting.get(message.id);
+      if (waiter === undefined) return;
+      this.waiting.delete(message.id);
+      if (message.error !== undefined) waiter.reject(new Error(message.error));
+      else waiter.resolve(message.value);
+    });
+    const fail = (error: Error) => {
+      this.failure ??= error;
+      for (const waiter of this.waiting.values()) waiter.reject(error);
+      this.waiting.clear();
+    };
+    this.worker.on("error", fail);
+    this.worker.on("exit", (code) =>
+      fail(new Error(`the contention sampler's worker exited ${code}`))
+    );
+  }
+
+  private call<T>(
+    kind: "session" | "start" | "mark" | "stop" | "close",
+    holderPid = 0
+  ): Promise<T> {
+    if (this.failure !== undefined) return Promise.reject(this.failure);
+    const id = this.next++;
+    const { promise, resolve, reject } = Promise.withResolvers<T>();
+    this.waiting.set(id, { resolve: resolve as (value: unknown) => void, reject });
+    this.worker.postMessage({ id, kind, holderPid });
+    return promise;
+  }
+
+  /** The worker's own backend, a session of the recipe's that the analysis leaves out. */
+  session(): Promise<Omit<RecipeSession, "role">> {
+    return this.call("session");
+  }
+
+  /** A sampler for one drive, which answers once its first read of pg_locks is done. */
+  async start(holderPid: number): Promise<ContentionSampler> {
+    await this.call("start", holderPid);
+    return { mark: () => this.call("mark"), stop: () => this.call("stop") };
+  }
+
+  async close(): Promise<void> {
+    if (this.failure === undefined) await this.call("close");
+  }
+}
+
+/** runContentionWorker answers a ContentionWorker's calls, one at a time, on its own connection. */
+async function runContentionWorker(conninfo: Conninfo): Promise<void> {
+  const port = parentPort;
+  if (port === null) throw new Error("the contention sampler has no parent channel");
+  const sql = connect(conninfo);
+  await sql`select set_config('application_name', ${CONTENTION_APPLICATION}, false)`;
+  let sampler: ContentionSampler | null = null;
+  const done = Promise.withResolvers<void>();
+  let calls = Promise.resolve();
+  port.on("message", (message: { id: number; kind: string; holderPid: number }) => {
+    calls = calls.then(async () => {
+      try {
+        let value: unknown = null;
+        if (message.kind === "session") {
+          value = await sessionOf(sql);
+        } else if (message.kind === "start") {
+          sampler = await startContention(sql, message.holderPid);
+        } else if (message.kind === "mark") {
+          await sampler?.mark();
+        } else if (message.kind === "stop") {
+          value = (await sampler?.stop()) ?? null;
+          sampler = null;
+        } else {
+          await sql.close();
+          port.postMessage({ id: message.id, value: null });
+          port.close();
+          done.resolve();
+          return;
+        }
+        port.postMessage({ id: message.id, value });
+      } catch (error) {
+        port.postMessage({ id: message.id, error: messageOf(error) });
+      }
+    });
+  });
+  await done.promise;
+}
+
 /** editRequest is the edit the load and the lock waits send: one revision line to the next. */
 function editRequest(
   artifactID: string,
@@ -4214,25 +6855,36 @@ function reachLimitS(plan: LockPlan, id: string, lock: LockKind): number {
 function answerProblems(record: WaitRecord, expected?: ExpectedAnswer): string[] {
   const status = record.answer?.status ?? 0;
   if (expected === undefined) {
-    return status >= 200 && status < 300 ? [] : [
-      `its request answered ${record.answer === null ? "nothing" : `${status}${record.answer.code ? ` ${record.answer.code}` : ""}${record.answer.error ? ` (${record.answer.error})` : ""}`}, not 2xx`,
-    ];
+    return status >= 200 && status < 300
+      ? []
+      : [
+          `its request answered ${record.answer === null ? "nothing" : `${status}${record.answer.code ? ` ${record.answer.code}` : ""}${record.answer.error ? ` (${record.answer.error})` : ""}`}, not 2xx`,
+        ];
   }
   const problems: string[] = [];
   if (status !== expected.status) {
-    problems.push(`its request answered ${status}, not the expected ${expected.status}: ${expected.reason}`);
+    problems.push(
+      `its request answered ${status}, not the expected ${expected.status}: ${expected.reason}`
+    );
   }
   const answer = record.answer;
   const starts = record.waiters
     .map((waiter) => waiter.query_start_us)
-    .filter((start): start is number =>
-      typeof start === "number" && Number.isFinite(start) && answer !== null && start >= answer.sent_us);
+    .filter(
+      (start): start is number =>
+        typeof start === "number" &&
+        Number.isFinite(start) &&
+        answer !== null &&
+        start >= answer.sent_us
+    );
   if (answer === null || starts.length === 0) {
     problems.push("its bounded refusal has no recorded waiting-query start");
   } else {
     const waitedMs = (answer.end_us - Math.min(...starts)) / 1000;
     if (waitedMs < expected.wait_ms) {
-      problems.push(`its bounded refusal answered after ${waitedMs} ms, before the ${expected.wait_ms} ms wait bound`);
+      problems.push(
+        `its bounded refusal answered after ${waitedMs} ms, before the ${expected.wait_ms} ms wait bound`
+      );
     }
   }
   return problems;
@@ -4240,26 +6892,402 @@ function answerProblems(record: WaitRecord, expected?: ExpectedAnswer): string[]
 
 /**
  * waitProblems is why a wait's record does not show its work reaching the held lock while the
- * holder held it more than 5 s, and that work then answering and completing as it does today. It
- * is empty for a wait that was driven whole. The phase's status and the analysis both read it.
+ * holder held it more than 5 s, and that work then answering and completing as it does today, or,
+ * for a site driven a second time (Site.contention), why that drive does not show the holder
+ * letting go before the site's own deadline and the waiting call then succeeding; and why either
+ * drive's contention evidence is incomplete (contentionVerdict). It is empty for a wait that was
+ * driven whole. The phase's status and the analysis both read it.
  */
 function waitProblems(record: WaitRecord, plan: LockPlan): string[] {
   const problems = [...record.failures];
+  const planned = plan.sites.find((site) => site.id === record.id);
   if (record.reached === null) {
     problems.push(
       `no work reached the lock within ${reachLimitS(plan, record.id, record.holder.lock)} s of its hold`
     );
   }
-  if (record.held_ms === null || record.held_ms <= LONG_US / 1000) {
-    problems.push(
-      `the holder held the lock ${record.held_ms === null ? "for no measured time" : `${Math.round(record.held_ms)} ms`}, not more than 5 s`
-    );
+  if (record.mode === "contention") {
+    const deadline = planned?.contention?.deadline_ms;
+    const reached = record.marks.find((mark) => mark.what === "reached");
+    const released = record.marks.find((mark) => mark.what === "released");
+    if (deadline === undefined) {
+      problems.push("the plan gives this site no contention drive");
+    } else if (
+      reached === undefined ||
+      released === undefined ||
+      released.mono_ms - reached.mono_ms >= deadline
+    ) {
+      problems.push(
+        `the holder did not let go within ${deadline} ms of the waiting request, the site's own deadline (${reached === undefined || released === undefined ? "no reach or release" : `${Math.round(released.mono_ms - reached.mono_ms)} ms`})`
+      );
+    }
+    problems.push(...answerProblems(record));
+  } else {
+    if (record.held_ms === null || record.held_ms <= LONG_US / 1000) {
+      problems.push(
+        `the holder held the lock ${record.held_ms === null ? "for no measured time" : `${Math.round(record.held_ms)} ms`}, not more than 5 s`
+      );
+    }
+    problems.push(...answerProblems(record, planned?.expected_answer));
   }
-  problems.push(...answerProblems(record, plan.sites.find((site) => site.id === record.id)?.expected_answer));
   if (record.completion?.ok !== true) {
     problems.push(`its work did not complete: ${record.completion?.detail ?? "nothing was read"}`);
   }
+  if (record.mode === "hold") {
+    if (planned?.contention !== undefined && record.contention_drive === null) {
+      problems.push("the plan's contention drive did not run");
+    }
+    if (record.contention_drive !== null) {
+      problems.push(
+        ...waitProblems(record.contention_drive, plan).map(
+          (problem) => `its contention drive: ${problem}`
+        )
+      );
+    } else {
+      problems.push(...contentionVerdict(record).problems);
+    }
+  } else {
+    problems.push(...contentionVerdict(record).problems);
+  }
   return problems;
+}
+
+/** ContentionPair is a waiting request and the first captured write of the same call. */
+interface ContentionPair {
+  pid: number;
+  request_vxid: string;
+  request_first_seen: string;
+  write_vxid: string;
+  write_at: string;
+  relation: string;
+}
+
+/**
+ * ContentionVerdict is a site's contention evidence, from the drive in which its waiting call
+ * succeeds (its contention drive, else its drive past 5 s): "separate" where the
+ * virtualtransaction of every waiting request the holder blocked differs from that of the same
+ * call's protected writes, "shared" where one is the same, so that wait stood inside the
+ * protected transaction, and null where the evidence cannot say (problems). The cursor, the
+ * no-wait site, has its own two (noWaitProblems): "no-wait" where no request waited on the held
+ * row and its three invocations show the work deferred whole and done once, "waited" where a pass
+ * asked for the held row and waited, as the base's does.
+ */
+interface ContentionVerdict {
+  verdict: "separate" | "shared" | "no-wait" | "waited" | null;
+  pairs: ContentionPair[];
+  samples: number;
+  max_gap_ms: number | null;
+  problems: string[];
+}
+
+/**
+ * contentionVerdict pairs each lock request the contention sampler saw the holder block, from the
+ * hold on, with the same call's protected writes: the first captured write of the request's
+ * backend, at or after the request was first seen, that holds the lock it asked for (the same
+ * advisory classid, objid and objsubid), or, for the cursor, that writes the cursor's row. A
+ * backend that waits holds its connection until it is granted, and the head's BeginHolding and
+ * the base's transaction both write on the connection that waited, under the lock it waited for,
+ * so that write is the call's. Where the waiting backend wrote nothing under that key, a call
+ * whose try rolled back and waited, then began again on the connection the pool handed it, the
+ * first write of another pid under the key at or after the request is the call's: the drive's
+ * key is its own issue's, document's or project's, which nothing else writes during its drive, and
+ * the capture records such a write while the key is watched. A write of the same pid under
+ * another backend start is a reused pid, never paired. A claim's write is the server's committed
+ * claim (WaitRecord.claim). The evidence counts only where the sampler read pg_locks before the
+ * holder took the lock and on until the proof found the writes committed, with no two reads more
+ * than MAX_GAP_US apart, and at least one request found its write.
+ */
+function contentionVerdict(record: WaitRecord): ContentionVerdict {
+  const evidence = record.contention;
+  if (evidence === null) {
+    return {
+      verdict: null,
+      pairs: [],
+      samples: 0,
+      max_gap_ms: null,
+      problems: ["its drive holds no contention record"],
+    };
+  }
+  const problems = evidence.problems.map((problem) => `its contention sampler: ${problem}`);
+  const held = record.marks.find((mark) => mark.what === "held");
+  if (held === undefined || evidence.first_us === null || evidence.first_us >= held.t_us) {
+    problems.push("its contention sampler did not read pg_locks before the holder took the lock");
+  }
+  // A drive whose work did not complete has no end to its evidence; waitProblems says so once.
+  if (
+    record.completion?.ok === true &&
+    (evidence.last_us === null || evidence.last_us < record.completion.t_us)
+  ) {
+    problems.push(
+      "its contention sampler did not read on until the proof found the call's writes committed"
+    );
+  }
+  if (evidence.max_gap_ms === null || evidence.max_gap_ms > MAX_GAP_US / 1000) {
+    problems.push(
+      `two of its contention sampler's reads stand ${evidence.max_gap_ms ?? "an unknown number of"} ms apart, more than ${MAX_GAP_US / 1000} ms`
+    );
+  }
+  const requests = evidence.requests.filter(
+    (request) => held !== undefined && request.last_us >= held.t_us
+  );
+  if (record.holder.lock === "cursor") {
+    const released = record.marks.find((mark) => mark.what === "released");
+    const asked = requests.filter(
+      (request) => released === undefined || request.first_us <= released.t_us
+    );
+    if (asked.length === 0) problems.push(...noWaitProblems(record, held, released));
+    const verdict =
+      problems.length > 0 || record.completion?.ok !== true
+        ? null
+        : asked.length > 0
+          ? "waited"
+          : "no-wait";
+    return {
+      verdict,
+      pairs: [],
+      samples: evidence.samples,
+      max_gap_ms: evidence.max_gap_ms,
+      problems,
+    };
+  }
+  if (requests.length === 0)
+    problems.push("no read of pg_locks saw a lock request the holder blocked");
+  // A claim's protected write is the server's committed claim of the delivery's effect, whichever
+  // connection wrote it: a waiting request is a wait for the holder's transaction (transactionid).
+  const claimed =
+    record.holder.lock === "claim"
+      ? (record.claim?.rows ?? []).find((row) => row.operation === "INSERT")
+      : undefined;
+  if (record.holder.lock === "claim" && claimed === undefined) {
+    problems.push(
+      "the row capture recorded no committed claim of the delivery's effect, so no protected write of the same call is known"
+    );
+  }
+  const pairs: ContentionPair[] = [];
+  // A write under the key a request asked for, at or after it.
+  const underKey = (request: ContentionRequest, candidate: CapturedWrite): boolean =>
+    candidate.at_us >= request.first_us &&
+    request.locktype === "advisory" &&
+    candidate.advisory.some(
+      ([classid, objid, objsubid]) =>
+        classid === request.classid && objid === request.objid && objsubid === request.objsubid
+    );
+  for (const request of requests) {
+    const write =
+      record.holder.lock === "claim"
+        ? request.locktype === "transactionid"
+          ? claimed
+          : undefined
+        : (evidence.writes.find(
+            (candidate) =>
+              candidate.pid === request.pid &&
+              candidate.backend_start_us === request.backend_start_us &&
+              underKey(request, candidate)
+          ) ??
+          // The call waited on one connection and wrote on another (a try that rolled back and
+          // waited, then began again on the connection the pool handed it), the key its own.
+          evidence.writes.find(
+            (candidate) => candidate.pid !== request.pid && underKey(request, candidate)
+          ));
+    if (write !== undefined) {
+      pairs.push({
+        pid: request.pid,
+        request_vxid: request.vxid,
+        request_first_seen: isoOf(request.first_us),
+        write_vxid: write.vxid,
+        write_at: isoOf(write.at_us),
+        relation: write.relation,
+      });
+    }
+  }
+  if (requests.length > 0 && pairs.length === 0) {
+    problems.push(
+      "no captured write of a waiting backend holds the lock it waited for, so no protected write of the same call is known"
+    );
+  }
+  if (pairs.some((pair) => pair.request_vxid === "" || pair.write_vxid === "")) {
+    problems.push("a waiting request or its write has no virtualtransaction");
+  }
+  const verdict =
+    problems.length > 0 || record.completion?.ok !== true
+      ? null
+      : pairs.some((pair) => pair.request_vxid === pair.write_vxid)
+        ? "shared"
+        : "separate";
+  return { verdict, pairs, samples: evidence.samples, max_gap_ms: evidence.max_gap_ms, problems };
+}
+
+/**
+ * noWaitProblems is why the cursor's drive, in which no pass asked for the held row, does not
+ * show a no-wait site's three invocations (Verification v11): a held pass, which found the row
+ * held while the holder held it; no protected write while it was held; a later pass after the
+ * release that judged the suggestion; and a further pass after that one, which left the judgement
+ * as it was, with no second write of the suggestion and its outcome_at unchanged.
+ */
+function noWaitProblems(
+  record: WaitRecord,
+  held: Mark | undefined,
+  released: Mark | undefined
+): string[] {
+  const noWait = record.no_wait;
+  if (noWait === undefined || noWait === null || held === undefined || released === undefined) {
+    return ["the drive holds no record of the cursor's three invocations"];
+  }
+  const problems: string[] = [];
+  const heldPass = noWait.held_pass;
+  if (heldPass === null || heldPass.held_calls_at_release <= heldPass.held_calls_at_hold) {
+    problems.push("no pass found the cursor row held while the holder held it");
+  }
+  const whileHeld = noWait.row_writes.filter(
+    (row) => row.at_us >= held.t_us && row.at_us <= released.t_us
+  );
+  if (whileHeld.length > 0) {
+    problems.push(
+      `a pass wrote while the holder held the cursor row: ${whileHeld.map((row) => `${row.relation} ${row.operation} in ${row.vxid}`).join(", ")}`
+    );
+  }
+  const later = noWait.later_pass;
+  if (later === null) {
+    problems.push(`no pass after the release judged the suggestion ${noWait.suggestion}`);
+    return problems;
+  }
+  if (later.cursor_vxid === null) {
+    problems.push(
+      `the pass that judged the suggestion in ${later.vxid} did not advance the cursor in the same transaction`
+    );
+  }
+  const further = noWait.further_pass;
+  if (further === null) {
+    problems.push("no further pass ran after the later pass");
+    return problems;
+  }
+  const again = noWait.row_writes.filter(
+    (row) => row.relation === "write_suggestions" && row.at_us > later.at_us
+  );
+  if (again.length > 0) {
+    problems.push(
+      `the suggestion was written again after the later pass: ${again.map((row) => `${row.operation} in ${row.vxid}`).join(", ")}`
+    );
+  }
+  if (further.outcome !== later.outcome || further.outcome_at !== later.outcome_at) {
+    problems.push(
+      `after the further pass the suggestion stood ${further.outcome ?? "nowhere"} at ${further.outcome_at ?? "no time"}, not the later pass's ${later.outcome} at ${later.outcome_at}`
+    );
+  }
+  return problems;
+}
+
+/**
+ * followNoWait follows the cursor's drive past the release (NoWaitRecord): it waits, for at most
+ * complete_limit_s, for the later pass's captured write of the suggestion that judges it, then
+ * for a call of the cursor's lock statement from a pass that starts after that one: a pass's
+ * pages run back to back, so five seconds after its write the later pass has ended, and the next
+ * pass the sweep starts at least a minute after it. It reads the suggestion as that further pass
+ * left it and every captured write of the suggestion's row and of the cursor's from the hold on,
+ * and answers the drive's completion: the later pass's judgement, kept by the further pass.
+ */
+async function followNoWait(
+  phase: Phase,
+  plan: LockPlan,
+  noWait: NoWaitRecord,
+  held: Mark,
+  released: Mark,
+  cursorCalls: () => Promise<number>
+): Promise<NonNullable<WaitRecord["completion"]>> {
+  // The row capture's table is the administrative login's (installWriteCapture), which the
+  // application login the watch connects as may not read.
+  const rowsSince = async (): Promise<CapturedRow[]> =>
+    await phase.stage`
+      select (extract(epoch from r.at) * 1000000)::float8 as at_us, r.pid,
+             (extract(epoch from r.backend_start) * 1000000)::float8 as backend_start_us,
+             r.vxid, r.relation, r.operation, r.row
+      from public.short_transactions_rows r
+      where r.at >= to_timestamp(${held.t_us / 1_000_000})
+        and (r.relation = 'suggestion_outcome_cursor'
+             or (r.relation = 'write_suggestions' and r.row->>'id' = ${noWait.suggestion}))
+      order by r.at
+      limit 1000`;
+  const laterBy = released.mono_ms + plan.complete_limit_s * 1000;
+  let later: CapturedRow | undefined;
+  while (true) {
+    noWait.row_writes = await rowsSince();
+    later = noWait.row_writes.find(
+      (row) =>
+        row.relation === "write_suggestions" &&
+        row.at_us >= released.t_us &&
+        row.row.outcome !== "ignored"
+    );
+    if (later !== undefined || performance.now() >= laterBy) break;
+    await Bun.sleep(1000);
+  }
+  if (later === undefined) {
+    return {
+      ok: false,
+      detail: `no pass judged the suggestion ${noWait.suggestion} within ${plan.complete_limit_s} s of the release`,
+      t_us: nowMicros(),
+    };
+  }
+  const laterWrite = later;
+  noWait.later_pass = {
+    at_us: laterWrite.at_us,
+    pid: laterWrite.pid,
+    vxid: laterWrite.vxid,
+    outcome: String(laterWrite.row.outcome),
+    outcome_at: String(laterWrite.row.outcome_at),
+    cursor_vxid:
+      noWait.row_writes.find(
+        (row) => row.relation === "suggestion_outcome_cursor" && row.vxid === laterWrite.vxid
+      )?.vxid ?? null,
+  };
+  await Bun.sleep(5000);
+  const before = await cursorCalls();
+  const furtherBy = performance.now() + plan.complete_limit_s * 1000;
+  let after = before;
+  while (after <= before && performance.now() < furtherBy) {
+    await Bun.sleep(1000);
+    after = await cursorCalls();
+  }
+  if (after <= before) {
+    return {
+      ok: false,
+      detail: `no further pass ran within ${plan.complete_limit_s} s of the later pass, which judged the suggestion ${later.row.outcome}`,
+      t_us: nowMicros(),
+    };
+  }
+  const seenUs = nowMicros();
+  // The further pass's page commits in milliseconds; three seconds lets its writes land.
+  await Bun.sleep(3000);
+  const stood: { outcome: string | null; outcome_at: string | null }[] = await phase.watch`
+    select outcome, to_jsonb(outcome_at) #>> '{}' as outcome_at from write_suggestions where id = ${noWait.suggestion}::uuid`;
+  noWait.further_pass = {
+    seen_us: seenUs,
+    lock_calls_before: before,
+    lock_calls_after: after,
+    outcome: stood[0]?.outcome ?? null,
+    outcome_at: stood[0]?.outcome_at ?? null,
+  };
+  noWait.row_writes = await rowsSince();
+  return {
+    ok:
+      stood[0]?.outcome === noWait.later_pass.outcome &&
+      stood[0]?.outcome_at === noWait.later_pass.outcome_at,
+    detail: `the later pass judged the suggestion ${noWait.later_pass.outcome} at ${noWait.later_pass.outcome_at} in ${noWait.later_pass.vxid}; after the further pass it stands ${stood[0]?.outcome ?? "nowhere"} at ${stood[0]?.outcome_at ?? "no time"}`,
+    t_us: nowMicros(),
+  };
+}
+
+/** describePairs names each waiting request's virtualtransaction and its write's, for a failure. */
+function describePairs(contention: ContentionVerdict | null): string {
+  if (contention === null) return "no contention record";
+  if (contention.pairs.length === 0) {
+    return contention.problems.length > 0 ? contention.problems.join("; ") : "no request waited";
+  }
+  return contention.pairs
+    .map(
+      (pair) =>
+        `pid ${pair.pid}: request ${pair.request_vxid}, ${pair.relation} write ${pair.write_vxid}`
+    )
+    .join("; ");
 }
 
 /** What every wait of one phase shares. */
@@ -4273,6 +7301,8 @@ interface Phase {
   stats: SQL;
   /** The administrative login, on the run's copy, for explicitly recorded staged preconditions. */
   stage: SQL;
+  /** The contention sampler's own session, which reads pg_locks while a site's lock is held. */
+  contention: ContentionWorker;
   sessions: RecipeSession[];
   database: string;
   context: Omit<SiteContext, "o">;
@@ -4288,6 +7318,9 @@ interface Phase {
   /** The auxiliary server, once a site booted it (auxServer). */
   aux: AuxServer | null;
   auxStarts: number;
+  /** The intake server, once a claim site booted it (intakeServer). */
+  intake: IntakeServer | null;
+  intakeStarts: number;
 }
 
 /**
@@ -4314,6 +7347,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
     "--listener-url",
     "--nats-url",
     "--listener-token-file",
+    "--capture",
   ]);
   const url = required(flags, "--url").replace(/\/+$/, "");
   const bearer = { bearer: secretFrom(flags, "--token-env") };
@@ -4326,6 +7360,9 @@ async function runLockWaits(flags: Flags): Promise<number> {
   const listenerUrl = optional(flags, "--listener-url")?.replace(/\/+$/, "");
   const natsUrl = optional(flags, "--nats-url");
   const listenerIdentity = optional(flags, "--listener-token-file");
+  // The write capture the drive installed before its measured boot (runCapture), which this phase
+  // reads through and leaves for the drive to remove once the measured server has stopped.
+  const installed = readJSON<CaptureRecord>(required(flags, "--capture"));
   if (fixture.fingerprint !== inputs.fixture_fingerprint) {
     throw new InputError("the inputs name another fixture than --fixture holds");
   }
@@ -4352,6 +7389,12 @@ async function runLockWaits(flags: Flags): Promise<number> {
       `the inputs' plan holds sites the auxiliary server reaches (${aux.map(({ id }) => id).join(", ")}), which need --boot-script and --listener-url`
     );
   }
+  const claims = plan.sites.filter(({ lock }) => lock === "claim");
+  if (claims.length > 0 && (bootScript === undefined || natsUrl === undefined)) {
+    throw new InputError(
+      `the inputs' plan holds claim sites the intake server reaches (${claims.map(({ id }) => id).join(", ")}), which need --boot-script and --nats-url`
+    );
+  }
   const gate = listenerUrl === undefined ? null : startListenerGate(listenerUrl);
   const model = listenerUrl === undefined ? null : startStandInModel();
   const person = { cookie: await signIn(url, fixture.person) };
@@ -4359,11 +7402,15 @@ async function runLockWaits(flags: Flags): Promise<number> {
   const watch = connect(database);
   const stats = connect(statistics);
   const stage = connect({ ...statistics, dbname: database.dbname });
+  // The contention sampler writes the capture's watched backends (CAPTURE_WATCHED), a table the
+  // administrative login made (installWriteCapture), so it runs on that login, on the run's copy.
+  const contention = new ContentionWorker({ ...statistics, dbname: database.dbname });
   try {
     const sessions = [
       await nameSession(holder, "holder", HOLDER_APPLICATION),
       await nameSession(watch, "watch", WATCH_APPLICATION),
       await nameSession(stage, "stage", "short-transactions-staging"),
+      { ...(await contention.session()), role: "contention" as const },
     ];
     const named: { name: string }[] = await watch`select current_database() as name`;
     const file: LockWaitsFile = {
@@ -4375,6 +7422,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
       sessions,
       waits: [],
       failures: [],
+      capture: installed,
     };
     const phase: Phase = {
       url,
@@ -4385,6 +7433,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
       watch,
       stats,
       stage,
+      contention,
       sessions,
       database: file.database,
       context: {
@@ -4401,11 +7450,32 @@ async function runLockWaits(flags: Flags): Promise<number> {
       model,
       aux: null,
       auxStarts: 0,
+      intake: null,
+      intakeStarts: 0,
     };
+    // Every trigger the install made must still stand, so each site's writes are captured.
+    const standing: { statement: number; row: number }[] = await stage`
+      select count(*) filter (where tgname = ${CAPTURE_FUNCTION})::int as statement,
+             count(*) filter (where tgname = ${CAPTURE_ROW_FUNCTION})::int as row
+      from pg_trigger where tgname in (${CAPTURE_FUNCTION}, ${CAPTURE_ROW_FUNCTION})`;
+    if (installed.installed_us === null || installed.removed_us !== null) {
+      file.failures.push("the write capture's record holds no install that still stands");
+    } else if (
+      standing[0]?.statement !== installed.tables ||
+      standing[0]?.row !== installed.row_tables.length
+    ) {
+      file.failures.push(
+        `the write capture's triggers stand on ${standing[0]?.statement ?? 0} tables and ${standing[0]?.row ?? 0} row tables, not the ${installed.tables} and ${installed.row_tables.length} its install made`
+      );
+    }
     try {
       for (const { id } of plan.sites) {
         const site = SITES.find((candidate) => candidate.id === id) as Site;
-        const record = await driveSite(phase, site);
+        const record = await driveSite(phase, site, "hold");
+        // A site whose drive past 5 s ends in a refusal is driven again, its holder letting go
+        // before the site's own deadline, so the waiting call succeeds (Site.contention).
+        if (site.contention !== undefined)
+          record.contention_drive = await driveSite(phase, site, "contention");
         file.waits.push(record);
         // A later site can wait for a natural claim lapse or compaction. Preserve completed-site
         // evidence if the enclosing process is interrupted before the final record is written.
@@ -4417,13 +7487,33 @@ async function runLockWaits(flags: Flags): Promise<number> {
       }
     } finally {
       // The auxiliary server goes with the phase, as each second boot goes with its site.
-      await phase.aux?.booted.stop();
+      try {
+        await phase.aux?.booted.stop();
+      } catch (error) {
+        file.failures.push(`the auxiliary server's stop: ${messageOf(error)}`);
+      }
       phase.aux = null;
+      // So does the intake server, its loopback GitHub, and the delivery settings it staged.
+      try {
+        await stopIntake(phase);
+      } catch (error) {
+        file.failures.push(`the intake server's stop: ${messageOf(error)}`);
+      }
     }
+    file.failures.push(...installed.failures);
     for (const { id, reason } of plan.not_driven) console.log(`not driven ${id}: ${reason}`);
     // The analysis leaves these backends' transactions out of the server's, so they must still be
     // the backends they were named as.
-    for (const [index, sql] of [holder, watch].entries()) {
+    const contentionNow = await contention.session();
+    const contentionNamed = sessions.find((session) => session.role === "contention");
+    if (
+      contentionNamed !== undefined &&
+      (contentionNow.pid !== contentionNamed.pid ||
+        contentionNow.backend_start_us !== contentionNamed.backend_start_us)
+    ) {
+      file.failures.push("the contention session's backend changed during the phase");
+    }
+    for (const [index, sql] of [holder, watch, stage].entries()) {
       const named = sessions[index];
       const now = await sessionOf(sql);
       if (
@@ -4443,7 +7533,13 @@ async function runLockWaits(flags: Flags): Promise<number> {
   } finally {
     gate?.stop();
     model?.stop();
-    await Promise.all([holder.close(), watch.close(), stats.close(), stage.close()]);
+    await Promise.all([
+      holder.close(),
+      watch.close(),
+      stats.close(),
+      stage.close(),
+      contention.close(),
+    ]);
   }
 }
 
@@ -4454,6 +7550,11 @@ interface SiteResources {
   /** Processes a site paused (SIGSTOP), resumed when the site ends however it ends. */
   paused: number[];
   gates: Gate[];
+  /**
+   * What lets a second boot's held work finish before it stops: each runs before the site's
+   * sockets close and its servers stop, so their shutdown drains in full.
+   */
+  drains: (() => Promise<void>)[];
   cleanups: (() => void | Promise<void>)[];
 }
 
@@ -4514,13 +7615,74 @@ async function setupSite(
       const suffix = name === "second-issue" ? "2" : "";
       c.o[`key${suffix}`] = id(stringMember(created, "key"), name);
       c.o[`doc${suffix}`] = id(stringMember(created, "primary_artifact_id"), name);
+    } else if (name === "cursor-suggestion") {
+      // The suggestion outcome cursor's deferred work: a write_suggestions row a real issue create
+      // records. A target issue holds a word of its own; once the keyword search finds it, a source
+      // issue whose title holds the same word is created, and its related-item check offers the
+      // target, which persistSuggestions records against the source as the agent's. The request,
+      // the agent's comment on the source after it, is what the sweep judges the suggestion
+      // overridden by (api/suggestion_outcomes.go suggestionOverridden), no sooner than a minute
+      // after both, so no pass can judge it before the holder takes the cursor.
+      const word = `zq${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+      const target = await send(
+        name,
+        "POST",
+        "/api/v1/issues",
+        "agent",
+        withActor(c, { project: c.project, title: `Cursor drive target ${word}`, force: true })
+      );
+      c.o.target = id(stringMember(target, "key"), name);
+      const searchBy = performance.now() + phase.plan.boot_reach_limit_s * 1000;
+      while (true) {
+        const found = await call(
+          phase.url,
+          "GET",
+          `/api/v1/search?q=${word}&keywords_only=true&limit=20`,
+          phase.bearer
+        );
+        if (found.status === 200 && found.text.includes(`"${c.o.target}"`)) break;
+        if (performance.now() >= searchBy) {
+          throw new Error(
+            `the keyword search did not find the target issue ${c.o.target} within ${phase.plan.boot_reach_limit_s} s`
+          );
+        }
+        await Bun.sleep(1000);
+      }
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `the keyword search finds the target issue ${c.o.target}`,
+      });
+      const source = await send(
+        name,
+        "POST",
+        "/api/v1/issues",
+        "agent",
+        withActor(c, { project: c.project, title: `Cursor drive source ${word}`, force: true })
+      );
+      c.o.key = id(stringMember(source, "key"), name);
+      const offered: { id: string }[] = await phase.watch`
+        select id::text as id from write_suggestions
+        where source_issue_key = ${c.o.key} and suggested_kind = 'issue' and suggested_id = ${c.o.target}
+          and actor_id = ${c.session} and outcome = 'ignored' and not swept`;
+      c.o.suggestion = id(offered[0]?.id, name);
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `the source issue ${c.o.key}'s related-item check recorded suggestion ${c.o.suggestion} of ${c.o.target}, pending and unswept`,
+      });
     } else if (name === "comment") {
       const written = await send(
         name,
         "POST",
         `/api/v1/issues/${c.o.key}/comments`,
         "agent",
-        withActor(c, { body: site.id === "scope-reindex" ? "See #lock-wait-question." : "A comment the lock wait acts on." })
+        withActor(c, {
+          body:
+            site.id === "scope-reindex"
+              ? "See #lock-wait-question."
+              : "A comment the lock wait acts on.",
+        })
       );
       c.o.comment = id(stringMember(written, "id"), name);
     } else if (name === "resolved-comment") {
@@ -4557,7 +7719,10 @@ async function setupSite(
       c.o.ask = id(stringMember(written, "id"), name);
     } else if (name === "deferred-blocks") {
       const written = await send(
-        name, "POST", `/api/v1/issues/${c.o.key}/artifacts`, "agent",
+        name,
+        "POST",
+        `/api/v1/issues/${c.o.key}/artifacts`,
+        "agent",
         withActor(c, { name: "lock-wait-block-index.md", content: deferredBlockMarkdown() })
       );
       const document = id(stringMember(member(written, "artifact"), "id"), name);
@@ -4566,7 +7731,8 @@ async function setupSite(
         const rows: { owed: boolean }[] = await phase.watch`
           select exists(select 1 from doc_settlements_pending where artifact_id = ${document}::uuid) as owed`;
         if (rows[0]?.owed === false) break;
-        if (performance.now() >= by) throw new Error("the deferred upload did not finish its settlement");
+        if (performance.now() >= by)
+          throw new Error("the deferred upload did not finish its settlement");
         await Bun.sleep(phase.plan.poll_ms);
       }
       // The unchanged re-upload writes a version without a live write or new settlement.
@@ -4577,21 +7743,31 @@ async function setupSite(
         select a.id::text as id, a.issue_key as key from artifacts a join issues i on i.key = a.issue_key
         where a.kind = 'doc' and i.closed_at is null order by a.id limit 1`;
       const document = documents[0];
-      if (document === undefined) throw new Error("no open issue document can receive the browser's update");
+      if (document === undefined)
+        throw new Error("no open issue document can receive the browser's update");
       c.o.doc = document.id;
       c.o.key = document.key;
-      const server = bootServer(phase.bootScript, "boot-backfill-writer", {
-        DISPATCH_TEST_HOOKS: "1", DISPATCH_TEST_SETTLE_DELAY: "10m",
-      }, phase.plan.boot_reach_limit_s);
+      const server = bootServer(
+        phase.bootScript,
+        "boot-backfill-writer",
+        {
+          DISPATCH_TEST_HOOKS: "1",
+          DISPATCH_TEST_SETTLE_DELAY: "10m",
+        },
+        phase.plan.boot_reach_limit_s
+      );
       resources.servers.push(server);
       const boot = await server.answer;
-      if (boot.status !== 200) throw new Error(`the backfill's browser process did not boot: ${boot.error}`);
+      if (boot.status !== 200)
+        throw new Error(`the backfill's browser process did not boot: ${boot.error}`);
       const base = stringMember(parseJSON(boot.text), "address") ?? "";
       const cookie = await signIn(base, c.login);
       const socket = await openDocumentSocket(base, cookie, document.id);
       resources.sockets.push(socket);
       const text = `Browser paragraph for the block-id backfill ${crypto.randomUUID()}.`;
-      await socket.send(browserParagraphUpdate(text, crypto.getRandomValues(new Uint32Array(1))[0] || 1));
+      await socket.send(
+        browserParagraphUpdate(text, crypto.getRandomValues(new Uint32Array(1))[0] || 1)
+      );
       const by = performance.now() + phase.plan.reach_limit_s * 1000;
       while (true) {
         const rows: { head: string | null }[] = await phase.watch`
@@ -4603,48 +7779,113 @@ async function setupSite(
           c.o.browserHead = head;
           break;
         }
-        if (performance.now() >= by) throw new Error("the browser update did not reach stored history");
+        if (performance.now() >= by)
+          throw new Error("the browser update did not reach stored history");
         await Bun.sleep(phase.plan.poll_ms);
       }
-      record.setup.push({ name, status: 200, detail: "the block-id-less browser update is stored" });
+      record.setup.push({
+        name,
+        status: 200,
+        detail: "the block-id-less browser update is stored",
+      });
     } else if (name === "unsettleable-closed-document") {
       const aux = await auxServer(phase);
-      await send(name, "POST", `/api/v1/artifacts/${c.o.doc}/_test/outside-schema`, "agent", {}, aux.url);
-      await send(name, "PATCH", `/api/v1/issues/${c.o.key}`, "agent", withActor(c, { status: "done" }), aux.url);
+      await send(
+        name,
+        "POST",
+        `/api/v1/artifacts/${c.o.doc}/_test/outside-schema`,
+        "agent",
+        {},
+        aux.url
+      );
+      await send(
+        name,
+        "PATCH",
+        `/api/v1/issues/${c.o.key}`,
+        "agent",
+        withActor(c, { status: "done" }),
+        aux.url
+      );
       const owed: { exists: boolean }[] = await phase.watch`
         select exists(select 1 from doc_settlements_pending where artifact_id = ${c.o.doc}::uuid)`;
-      if (owed[0]?.exists !== true) throw new Error("the closed document did not retain its owed settlement");
+      if (owed[0]?.exists !== true)
+        throw new Error("the closed document did not retain its owed settlement");
     } else if (name === "last-actor-room") {
       if (phase.bootScript === undefined) throw new Error("the live reader needs --boot-script");
-      const server = bootServer(phase.bootScript, "boot-last-actor-reader", {
-        DISPATCH_TEST_HOOKS: "1", DISPATCH_TEST_SETTLE_DELAY: "10m",
-        PGAPPNAME: "short-transactions-last-actor",
-      }, phase.plan.boot_reach_limit_s);
+      const server = bootServer(
+        phase.bootScript,
+        "boot-last-actor-reader",
+        {
+          DISPATCH_TEST_HOOKS: "1",
+          DISPATCH_TEST_SETTLE_DELAY: "10m",
+          PGAPPNAME: "short-transactions-last-actor",
+        },
+        phase.plan.boot_reach_limit_s
+      );
       resources.servers.push(server);
       const boot = await server.answer;
       if (boot.status !== 200) throw new Error(`the browser's reader did not boot: ${boot.error}`);
       const base = stringMember(parseJSON(boot.text), "address") ?? "";
       const socket = await openDocumentSocket(base, await signIn(base, c.login), c.o.doc ?? "");
       resources.sockets.push(socket);
-      await socket.send(browserParagraphUpdate(
-        `A browser edit before closing ${crypto.randomUUID()}.`,
-        crypto.getRandomValues(new Uint32Array(1))[0] || 1
-      ));
-      await send(name, "POST", `/api/v1/artifacts/${c.o.doc}/_test/hold-persistence`, "agent",
-        { duration: "45s" }, base);
+      await socket.send(
+        browserParagraphUpdate(
+          `A browser edit before closing ${crypto.randomUUID()}.`,
+          crypto.getRandomValues(new Uint32Array(1))[0] || 1
+        )
+      );
+      await send(
+        name,
+        "POST",
+        `/api/v1/artifacts/${c.o.doc}/_test/hold-persistence`,
+        "agent",
+        { duration: "45s" },
+        base
+      );
+      // Before the reader stops, its hold ends (the hook keeps the latest deadline, so 1 ms ends
+      // it), so the browser's held append persists and its shutdown drains in full and writes its
+      // observer's stop record. Its stop then must find that record; a reader killed at the stop
+      // bound fails the site (bootServer).
+      resources.drains.push(async () => {
+        await send(
+          name,
+          "POST",
+          `/api/v1/artifacts/${c.o.doc}/_test/hold-persistence`,
+          "agent",
+          { duration: "1ms" },
+          base
+        );
+      });
+      resources.cleanups.push(() => {
+        const log =
+          readIfPresent(`${process.env.ST_BOOT_WORK ?? ""}/logs/boot-last-actor-reader.log`) ?? "";
+        if (!log.includes('msg="dispatch: transaction observer stopped"')) {
+          record.failures.push(
+            "the browser's reader stopped with no observer stop record in boot-last-actor-reader.log"
+          );
+        }
+      });
     } else if (name === "undeliverable-mention") {
       // Park the listener call after its pending attempt committed. Block the completion's
       // owner, then shut the sender down: its bounded lifetime drain cancels the blocked settle
       // rather than committing a failed send. Its observer can still record a clean stop.
       const aux = await auxServer(phase);
-      if (phase.gate === null) throw new Error("the stopped mention sender needs the listener gate");
+      if (phase.gate === null)
+        throw new Error("the stopped mention sender needs the listener gate");
       c.o.listenerSession = `short-transactions-unreachable-${crypto.randomUUID()}`;
       const target = `session:${listenerSession(c)}`;
       const gate = phase.gate.arm("GET", `/v1/registry/${listenerSession(c)}`);
       let completionOwnerHeld = false;
+      let completionOwnerFreed = true;
       try {
-        const written = await send(name, "POST", `/api/v1/issues/${c.o.key}/comments`, "agent",
-          mentioning(c, { body: "A comment whose mention the lock wait takes away." }), aux.url);
+        const written = await send(
+          name,
+          "POST",
+          `/api/v1/issues/${c.o.key}/comments`,
+          "agent",
+          mentioning(c, { body: "A comment whose mention the lock wait takes away." }),
+          aux.url
+        );
         c.o.comment = id(stringMember(written, "id"), name);
         const arrived = await Promise.race([
           gate.arrived.then(() => true),
@@ -4657,7 +7898,8 @@ async function setupSite(
         phase.gate.disarm();
         await aux.booted.stop();
         phase.aux = null;
-        const stopped = readIfPresent(`${process.env.ST_BOOT_WORK ?? ""}/logs/${aux.logName}.log`) ?? "";
+        const stopped =
+          readIfPresent(`${process.env.ST_BOOT_WORK ?? ""}/logs/${aux.logName}.log`) ?? "";
         if (!stopped.includes('msg="dispatch: transaction observer stopped"')) {
           throw new Error("the stopped sender left no clean observer stop record");
         }
@@ -4665,12 +7907,20 @@ async function setupSite(
         await gate.open();
         phase.gate.disarm();
         if (completionOwnerHeld) {
-          const freed: { freed: boolean }[] = await phase.stage.unsafe(HOLDS.owner.free, [issueKey(c)]);
-          if (freed[0]?.freed !== true) throw new Error("the staging session lost the sender completion's owner hold");
+          const freed: { freed: boolean }[] = await phase.stage.unsafe(HOLDS.owner.free, [
+            issueKey(c),
+          ]);
+          completionOwnerFreed = freed[0]?.freed === true;
         }
       }
-      record.setup.push({ name, status: 200,
-        detail: "staged: the sender's completion owner was held through its graceful shutdown, because an ordinary listener refusal would settle failed instead of leaving a real pending attempt; no attempt state or claim timestamp was rewritten" });
+      if (!completionOwnerFreed)
+        throw new Error("the staging session lost the sender completion's owner hold");
+      record.setup.push({
+        name,
+        status: 200,
+        detail:
+          "staged: the sender's completion owner was held through its graceful shutdown, because an ordinary listener refusal would settle failed instead of leaving a real pending attempt; no attempt state or claim timestamp was rewritten",
+      });
       const attempts: { attempt: number; eligible_us: number }[] = await phase.watch`
         select attempt, (extract(epoch from greatest(created_at,coalesce(claimed_at,created_at))
           + interval '1 minute 2 seconds')*1000000)::float8 as eligible_us
@@ -4683,7 +7933,8 @@ async function setupSite(
       // natural claim lapse before accepting a blocked waiter as the witness.
       c.o.reachNotBeforeUs = String(attempts[0].eligible_us);
       record.setup.push({
-        name, status: 200,
+        name,
+        status: 200,
         detail: `the sender ${aux.pid} stopped at its held listener lookup, leaving pending attempt ${c.o.attempt}; reach cannot be accepted before the real claim lapse plus one sweep interval (${attempts[0].eligible_us} PostgreSQL epoch microseconds)`,
       });
       const deleted: { n: number }[] = await phase.stage`
@@ -4696,18 +7947,34 @@ async function setupSite(
         detail: `staged: deleted comment_mentions (${c.o.comment}, ${target}) of owed attempt ${c.o.attempt}, because no supported write deletes a comment's mention`,
       });
     } else if (name === "abandoned-mention") {
-      if (phase.natsUrl === undefined || phase.listenerIdentity === undefined || phase.listenerUrl === undefined) {
-        throw new Error("the abandoned mention needs the real NATS server and authenticated listener");
+      if (
+        phase.natsUrl === undefined ||
+        phase.listenerIdentity === undefined ||
+        phase.listenerUrl === undefined
+      ) {
+        throw new Error(
+          "the abandoned mention needs the real NATS server and authenticated listener"
+        );
       }
       // No publisher may consume the comment before its delayed-outbox precondition is staged.
       await phase.aux?.booted.stop();
       phase.aux = null;
       // A person's comment notifies its route; an ordinary agent comment need not notify it.
-      const written = await send(name, "POST", `/api/v1/issues/${c.o.key}/comments`, "person",
-        { body: "A comment left to its abandoned mention's own outbox copy." });
+      const written = await send(name, "POST", `/api/v1/issues/${c.o.key}/comments`, "person", {
+        body: "A comment left to its abandoned mention's own outbox copy.",
+      });
       c.o.comment = id(stringMember(written, "id"), name);
-      const session = listenerSession(c), target = `session:${session}`;
-      await phase.stage`update issues set route=${target} where key=${c.o.key ?? ""}`;
+      const session = listenerSession(c),
+        target = `session:${session}`;
+      // The route goes through the issue PATCH, the one writer of an issue's route, which appends
+      // its issue.updated event in the same transaction.
+      await send(
+        name,
+        "PATCH",
+        `/api/v1/issues/${c.o.key}`,
+        "agent",
+        withActor(c, { route: target })
+      );
       await phase.stage`
         insert into comment_mentions(comment_id,target,delivery,resolved_session_id)
         values(${c.o.comment}::uuid,${target},'steer',${session})`;
@@ -4721,43 +7988,78 @@ async function setupSite(
           'mentions_decide_routes',true)
         where issue_key=${c.o.key ?? ""} and type='comment.created' and payload->>'id'=${c.o.comment}
           and published_at is null returning id::text`;
-      if (events.length !== 1) throw new Error("the comment has no unique unpublished event to stage");
+      if (events.length !== 1)
+        throw new Error("the comment has no unique unpublished event to stage");
       c.o.commentEvent = events[0]?.id ?? "";
       c.o.natsURL = phase.natsUrl;
       c.o.listenerURL = phase.listenerUrl;
       c.o.listenerIdentity = phase.listenerIdentity;
-      record.setup.push({ name, status: 200,
-        detail: `staged: comment ${c.o.comment}'s mention, route, suppressed-route event and unclaimed pending attempt aged 73 hours, because no bounded real-process drive can wait out the 72-hour abandonment window; the real outbox must settle and publish it after release` });
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: comment ${c.o.comment}'s mention, route, suppressed-route event and unclaimed pending attempt aged 73 hours, because no bounded real-process drive can wait out the 72-hour abandonment window; the real outbox must settle and publish it after release`,
+      });
     } else if (name === "compaction-sweep-room") {
-      if (phase.bootScript === undefined) throw new Error("the compaction sweep site needs --boot-script");
-      const server = bootServer(phase.bootScript, "boot-forget-compaction", {
-        DISPATCH_TEST_HOOKS: "1", DISPATCH_TEST_COMPACTION_SWEEP_INTERVAL: "2s",
-        PGAPPNAME: "short-transactions-compaction-sweep",
-      }, phase.plan.boot_reach_limit_s);
+      if (phase.bootScript === undefined)
+        throw new Error("the compaction sweep site needs --boot-script");
+      const server = bootServer(
+        phase.bootScript,
+        "boot-forget-compaction",
+        {
+          DISPATCH_TEST_HOOKS: "1",
+          DISPATCH_TEST_COMPACTION_SWEEP_INTERVAL: "2s",
+          PGAPPNAME: "short-transactions-compaction-sweep",
+        },
+        phase.plan.boot_reach_limit_s
+      );
       resources.servers.push(server);
       const boot = await server.answer;
-      if (boot.status !== 200) throw new Error(`the compaction sweep process did not boot: ${boot.error}`);
+      if (boot.status !== 200)
+        throw new Error(`the compaction sweep process did not boot: ${boot.error}`);
       const base = stringMember(parseJSON(boot.text), "address") ?? "";
       for (let revision = 0; revision < COMPACTION_SWEEP_EDITS; revision++) {
-        const edit = editRequest(c.o.doc ?? "", revision, `lock wait ${site.id} ${revision}`, c.session);
+        const edit = editRequest(
+          c.o.doc ?? "",
+          revision,
+          `lock wait ${site.id} ${revision}`,
+          c.session
+        );
         await send(name, edit.method, edit.path, "agent", edit.body);
       }
-      const gate = await armDocumentGate(base, phase.bearer, c.o.doc ?? "", "compaction-sweep-before-check");
+      const gate = await armDocumentGate(
+        base,
+        phase.bearer,
+        c.o.doc ?? "",
+        "compaction-sweep-before-check"
+      );
       resources.gates.push(gate);
       await gate.arrived;
-      record.setup.push({ name, status: 200, detail: "the real sweep parked before checking this candidate, holding no transaction or room lock" });
+      record.setup.push({
+        name,
+        status: 200,
+        detail:
+          "the real sweep parked before checking this candidate, holding no transaction or room lock",
+      });
       const foldedBy = performance.now() + phase.plan.fold_limit_s * 1000;
       for (;;) {
         const rows: { n: number }[] = await phase.watch`
           select count(*)::int as n from doc_updates where artifact_id=${c.o.doc ?? ""}::uuid`;
         if (rows[0]?.n === 1) break;
-        if (performance.now() >= foldedBy) throw new Error(`the candidate did not compact to one row within ${phase.plan.fold_limit_s} s`);
+        if (performance.now() >= foldedBy)
+          throw new Error(
+            `the candidate did not compact to one row within ${phase.plan.fold_limit_s} s`
+          );
         await Bun.sleep(1000);
       }
-      const log = readIfPresent(`${process.env.ST_BOOT_WORK ?? ""}/logs/boot-forget-compaction.log`) ?? "";
+      const log =
+        readIfPresent(`${process.env.ST_BOOT_WORK ?? ""}/logs/boot-forget-compaction.log`) ?? "";
       c.o.sweepLogOffset = String(log.length);
-      record.setup.push({ name, status: 200,
-        detail: "the document now holds one real compacted row; the parked sweep still holds its previously listed candidate" });
+      record.setup.push({
+        name,
+        status: 200,
+        detail:
+          "the document now holds one real compacted row; the parked sweep still holds its previously listed candidate",
+      });
     } else if (name === "github-deployed" || name === "github-close") {
       githubWaitServer(c, name, record, resources);
       const repo = c.o.githubRepo ?? "";
@@ -4792,8 +8094,11 @@ async function setupSite(
         await phase.stage`
           insert into pull_request_deploys(repo,number,merge_sha,deploy_id)
           values(${repo},${number},${sha},${deploy[0]?.id ?? ""}::bigint)`;
-        record.setup.push({ name, status: 200,
-          detail: `staged: delivery settings, merged ${repo}#${number}, its production deploy and attribution, because the recipe has no real GitHub deploy history; the running reconcile must append issue.deployed itself` });
+        record.setup.push({
+          name,
+          status: 200,
+          detail: `staged: delivery settings, merged ${repo}#${number}, its production deploy and attribution, because the recipe has no real GitHub deploy history; the running reconcile must append issue.deployed itself`,
+        });
       } else {
         await phase.stage`
           insert into pull_request_heads(repo,number,head_sha,head_ref,base_ref,state,issue_key,title,url,event_at,checked_at)
@@ -4802,19 +8107,28 @@ async function setupSite(
         await phase.stage`
           insert into pull_request_closes(repo,number,issue_key,rule,status,entered_at,comment_id,commented_at,close_sent_at)
           values(${repo},${number},${c.o.key ?? ""},'done','done',now()-interval '2 minutes',73,now()-interval '1 minute',now())`;
-        record.setup.push({ name, status: 200,
-          detail: `staged: unfinished close attempt with a comment and sent close for ${repo}#${number}, because this represents GitHub applying the close before a process lost its record; the real close loop must recover it and write its event` });
+        record.setup.push({
+          name,
+          status: 200,
+          detail: `staged: unfinished close attempt with a comment and sent close for ${repo}#${number}, because this represents GitHub applying the close before a process lost its record; the real close loop must recover it and write its event`,
+        });
       }
     } else if (name === "external-issue") {
       // An issue that links an external GitHub issue: a create naming that issue again answers
       // the one that already links it. Creating the link reads nothing from GitHub.
       c.o.external = `short-transactions/lock-waits#${crypto.getRandomValues(new Uint32Array(1))[0] ?? 1}`;
-      const created = await send(name, "POST", "/api/v1/issues", "agent", withActor(c, {
-        project: c.project,
-        title: `Lock wait ${site.id}`,
-        external: c.o.external,
-        force: true,
-      }));
+      const created = await send(
+        name,
+        "POST",
+        "/api/v1/issues",
+        "agent",
+        withActor(c, {
+          project: c.project,
+          title: `Lock wait ${site.id}`,
+          external: c.o.external,
+          force: true,
+        })
+      );
       c.o.key = id(stringMember(created, "key"), name);
     } else if (name === "replaced-history-room") {
       // A second server holds the document's room live at its head and is paused (SIGSTOP), as a
@@ -4822,13 +8136,20 @@ async function setupSite(
       // fold the document (compactMinRows, 16 rows after the first older than compactTail), and
       // folds the paused room's whole prefix into a later row. Resumed, the paused room's catch-up
       // finds its history replaced and confirms that under the room lock (closeReplaced).
-      if (phase.bootScript === undefined) throw new Error("the paused room's process needs --boot-script");
-      const server = bootServer(phase.bootScript, "boot-room-history-replaced", {
-        PGAPPNAME: REPLACED_HISTORY_APPLICATION,
-      }, phase.plan.boot_reach_limit_s);
+      if (phase.bootScript === undefined)
+        throw new Error("the paused room's process needs --boot-script");
+      const server = bootServer(
+        phase.bootScript,
+        "boot-room-history-replaced",
+        {
+          PGAPPNAME: REPLACED_HISTORY_APPLICATION,
+        },
+        phase.plan.boot_reach_limit_s
+      );
       resources.servers.push(server);
       const boot = await server.answer;
-      if (boot.status !== 200) throw new Error(`the paused room's process did not boot: ${boot.error}`);
+      if (boot.status !== 200)
+        throw new Error(`the paused room's process did not boot: ${boot.error}`);
       const booted = parseJSON(boot.text);
       const base = stringMember(booted, "address") ?? "";
       const pid = Number(member(booted, "pid") ?? 0);
@@ -4852,7 +8173,8 @@ async function setupSite(
           process.kill(pid, "SIGCONT");
           resources.paused.pop();
         }
-        if (performance.now() >= idleBy) throw new Error("the paused room's process never stood idle");
+        if (performance.now() >= idleBy)
+          throw new Error("the paused room's process never stood idle");
         await Bun.sleep(phase.plan.poll_ms);
       }
       c.o.pausedPid = String(pid);
@@ -4860,7 +8182,12 @@ async function setupSite(
         select coalesce(max(version), 0)::float8 as head from doc_updates where artifact_id = ${c.o.doc ?? ""}::uuid`;
       const cursor = heads[0]?.head ?? 0;
       for (let revision = 0; revision < REPLACED_HISTORY_EDITS; revision++) {
-        const edit = editRequest(c.o.doc ?? "", revision, `lock wait ${site.id} ${revision}`, c.session);
+        const edit = editRequest(
+          c.o.doc ?? "",
+          revision,
+          `lock wait ${site.id} ${revision}`,
+          c.session
+        );
         await send(name, edit.method, edit.path, "agent", edit.body);
       }
       const foldBy = performance.now() + phase.plan.fold_limit_s * 1000;
@@ -4871,7 +8198,9 @@ async function setupSite(
         low = rows[0]?.low ?? 0;
         if (low > cursor) break;
         if (performance.now() >= foldBy) {
-          throw new Error(`no compaction folded the paused room's rows through version ${cursor} within ${phase.plan.fold_limit_s} s`);
+          throw new Error(
+            `no compaction folded the paused room's rows through version ${cursor} within ${phase.plan.fold_limit_s} s`
+          );
         }
         await Bun.sleep(1000);
       }
@@ -4883,10 +8212,14 @@ async function setupSite(
     } else if (name === "block-ask") {
       const aux = await auxServer(phase);
       await send(
-        name, "POST", `/api/v1/issues/${c.o.key}/artifacts`, "agent",
+        name,
+        "POST",
+        `/api/v1/issues/${c.o.key}/artifacts`,
+        "agent",
         withActor(c, {
           name: "spec.md",
-          content: 'Context\n\n:::ask{#lock-wait-question urgency="med" multiple="false"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n',
+          content:
+            'Context\n\n:::ask{#lock-wait-question urgency="med" multiple="false"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n',
         }),
         aux.url
       );
@@ -4896,7 +8229,10 @@ async function setupSite(
         const rows: { found: boolean }[] = await phase.watch`
           select exists (select 1 from asks where issue_key = ${c.o.key}
                          and block_id = 'lock-wait-question' and state = 'open') as found`;
-        if (rows[0]?.found === true) { found = true; break; }
+        if (rows[0]?.found === true) {
+          found = true;
+          break;
+        }
         await Bun.sleep(phase.plan.poll_ms);
       }
       if (!found) throw new Error("the block ask did not settle open before the close");
@@ -4925,6 +8261,17 @@ async function setupSite(
         })
       );
       c.o[name === "lens" ? "lens" : "premortem"] = id(stringMember(written, "address"), name);
+    } else if (name === "empty-document") {
+      // A document made by its title alone: one version and nothing in it, the one document a
+      // removal removes (api.artifactIsUntouched).
+      const uploaded = await send(
+        name,
+        "POST",
+        `/api/v1/issues/${c.o.key}/artifacts`,
+        "agent",
+        withActor(c, { name: "lock-wait-empty.md", content: "" })
+      );
+      c.o.document = id(stringMember(member(uploaded, "artifact"), "id"), name);
     } else if (name === "document") {
       const uploaded = await send(
         name,
@@ -4972,7 +8319,8 @@ async function setupSite(
         "agent",
         withActor(c, {
           name: "plan.md",
-          content: '# Plan\n\n:::plan_task{#default steps="implementer"}\nOne task, written behind a held lock.\n:::\n',
+          content:
+            '# Plan\n\n:::plan_task{#default steps="implementer"}\nOne task, written behind a held lock.\n:::\n',
         })
       );
       c.o.planDocument = id(stringMember(member(uploaded, "artifact"), "id"), name);
@@ -4998,19 +8346,28 @@ async function setupSite(
       await phase.stage`insert into refs_store_forms_owed(kind,id,enqueued_at)
         values('comment',${c.o.comment}::uuid,clock_timestamp())
         on conflict(kind,id) do update set enqueued_at=excluded.enqueued_at`;
-      record.setup.push({ name, status: 200,
-        detail: `staged refs_store_forms_owed(comment, ${c.o.comment}) under the holder, as a preceding writer can leave it` });
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged refs_store_forms_owed(comment, ${c.o.comment}) under the holder, as a preceding writer can leave it`,
+      });
     } else if (name === "owed-scope") {
       await phase.stage`delete from refs where from_kind='comment' and from_id=${c.o.comment}`;
       await phase.stage`insert into refs_grammar_owed(kind,id,enqueued_at)
         values('scope',${c.o.doc}::uuid,clock_timestamp())
         on conflict(kind,id) do update set enqueued_at=excluded.enqueued_at`;
-      record.setup.push({ name, status: 200,
-        detail: `staged refs_grammar_owed(scope, ${c.o.doc}) and removed comment ${c.o.comment}'s question edge under the holder, as a moved question's preceding index can leave them` });
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged refs_grammar_owed(scope, ${c.o.doc}) and removed comment ${c.o.comment}'s question edge under the holder, as a moved question's preceding index can leave them`,
+      });
     } else if (name === "owed-item-blocks") {
       await phase.stage`update comment_block_state set owed_at=clock_timestamp() where comment_id=${c.o.comment}::uuid`;
-      record.setup.push({ name, status: 200,
-        detail: `staged comment_block_state.owed_at for ${c.o.comment} under the holder, as a preceding writer can leave it` });
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged comment_block_state.owed_at for ${c.o.comment} under the holder, as a preceding writer can leave it`,
+      });
     } else if (name === "due-edit-notice") {
       await phase.stage`insert into document_edit_notices(artifact_id,from_version,to_version,editors,last_editor,due_at)
         select ${c.o.doc}::uuid,0,max(number),jsonb_build_array(${c.login}::text),
@@ -5018,38 +8375,192 @@ async function setupSite(
         from artifact_versions where artifact_id=${c.o.doc}::uuid
         on conflict(artifact_id) do update set from_version=excluded.from_version,to_version=excluded.to_version,
           editors=excluded.editors,last_editor=excluded.last_editor,due_at=excluded.due_at`;
-      record.setup.push({ name, status: 200,
-        detail: `staged due document_edit_notices for ${c.o.doc} under the holder, naming the real latest version and fixture person` });
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged due document_edit_notices for ${c.o.doc} under the holder, naming the real latest version and fixture person`,
+      });
     } else if (name === "excerpt-document") {
-      const uploaded = await send(name, "POST", `/api/v1/issues/${c.o.key}/artifacts`, "agent",
-        withActor(c, {name:"citing.md",content:`# A citing document\n\nSee dispatch://${c.o.key}.\n`}));
-      c.o.excerptDocument=id(stringMember(member(uploaded,"artifact"),"id"),name);
-      c.o.excerptVersion=String(member(member(uploaded,"version"),"number") ?? "");
+      const uploaded = await send(
+        name,
+        "POST",
+        `/api/v1/issues/${c.o.key}/artifacts`,
+        "agent",
+        withActor(c, {
+          name: "citing.md",
+          content: `# A citing document\n\nSee dispatch://${c.o.key}.\n`,
+        })
+      );
+      c.o.excerptDocument = id(stringMember(member(uploaded, "artifact"), "id"), name);
+      c.o.excerptVersion = String(member(member(uploaded, "version"), "number") ?? "");
     } else if (name === "owed-excerpt") {
-      const owed: {from_id:string}[] = await phase.stage`update refs set excerpt_version=null
+      const owed: { from_id: string }[] = await phase.stage`update refs set excerpt_version=null
         where from_kind='artifact' and from_id=${c.o.excerptDocument} and to_kind='issue' and to_id=${c.o.key}
         returning from_id`;
-      if (owed.length!==1) throw new Error(`the citing document has ${owed.length} issue mentions, wanted one`);
-      record.setup.push({name,status:200,
-        detail:`staged refs.excerpt_version=null on ${c.o.excerptDocument}'s mention of ${c.o.key} under the holder, as a preceding index can leave it`});
+      if (owed.length !== 1)
+        throw new Error(`the citing document has ${owed.length} issue mentions, wanted one`);
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged refs.excerpt_version=null on ${c.o.excerptDocument}'s mention of ${c.o.key} under the holder, as a preceding index can leave it`,
+      });
     } else if (name === "owed-document-windows") {
-      const owed: {artifact_id:string}[] = await phase.stage`
+      const owed: { artifact_id: string }[] = await phase.stage`
         update document_block_versions set windows_owed_at=clock_timestamp()
         where artifact_id=${c.o.doc}::uuid returning artifact_id::text`;
-      if (owed.length !== 1) throw new Error("the document has no block-index state to owe windows on");
-      record.setup.push({name,status:200,
-        detail:`staged document_block_versions.windows_owed_at for ${c.o.doc} under the holder; the running block-index tick must rewrite its windows`});
-    } else if (name === "unstated-ask-event") {
-      const staged: {id:string}[] = await phase.stage`
-        with owner as (update issues set last_seq=last_seq+1 where key=${c.o.key} returning last_seq),
-        opened as (select type,actor,payload from events where issue_key=${c.o.key}
-          and type='ask.opened' and payload->>'id'=${c.o.ask} order by id desc limit 1)
-        insert into events(issue_key,seq,type,actor,payload,notify)
-        select ${c.o.key},owner.last_seq,opened.type,opened.actor,opened.payload,false from owner,opened
-        returning id::text`;
-      c.o.catchUpEvent=id(staged[0]?.id,name);
-      record.setup.push({name,status:200,
-        detail:`staged ask.opened event ${c.o.catchUpEvent} for ${c.o.ask}, with its next owner sequence and no graph tuple, as a preceding writer can leave it`});
+      if (owed.length !== 1)
+        throw new Error("the document has no block-index state to owe windows on");
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged document_block_versions.windows_owed_at for ${c.o.doc} under the holder; the running block-index tick must rewrite its windows`,
+      });
+    } else if (name === "unloadable-history") {
+      // After the spec's stored updates, one update ygo refuses from its clocks (client 7 deletes
+      // 2 items at clock 2^53), as an earlier release could store: the history no longer loads
+      // (docs.ErrDocumentUnloadable), the one history the rebuild route rebuilds, from the latest
+      // saved version; a history that loads is refused 409 DOCUMENT_LOADS at both builds. It is
+      // the update docs/rebuild_test.go's
+      // TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument stores and repairs.
+      const update = Buffer.from([0, 1, 7, 1, ...varUint(2n ** 53n), 2]).toString("hex");
+      const staged: { version: string }[] = await phase.stage`
+        insert into doc_updates (artifact_id, version, update, content_changed)
+        select ${c.o.doc}::uuid, coalesce(max(version), 0) + 1, decode(${update}, 'hex'), true
+        from doc_updates where artifact_id = ${c.o.doc}::uuid
+        returning version::text`;
+      c.o.unloadableVersion = id(staged[0]?.version, name);
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged doc_updates version ${c.o.unloadableVersion} of ${c.o.doc}, an update ygo refuses from its clocks, so the stored history no longer loads`,
+      });
+    } else if (name === "fresh-unnoded-comment") {
+      // The last step before the hold. The staging session first takes the block-index lease
+      // (duty.Exclusive's session lock: the lease namespace and the hashtext of
+      // docs.BlockIndexLease), as another process of the fleet holds it while its pass runs, so the
+      // running server's ticks skip until it is given back; a pass that holds it now ends first.
+      // Then a real comment, whose comment.created event the broker appends, and its row unmarked
+      // (node_kind null), as a writer of the release before leaves a comment's row. Under the hold,
+      // comment-event-pending gives the lease back, and the next tick's read of the events after
+      // its cursor names the comment (readEventPage) and waits for the comment's owner lock.
+      // The issue's own document windowing is the block-index tick's too, so it finishes first:
+      // the drive's quiet-owner check reads the same thing once the lease is held.
+      const quietBy = performance.now() + phase.plan.boot_reach_limit_s * 1000;
+      while (true) {
+        const rows: { ready: boolean }[] = await phase.watch`
+          select not exists(
+            select 1 from artifacts a join document_block_versions b on b.artifact_id=a.id
+            where a.issue_key=${c.o.key} and (b.version is null or b.windows_owed_at is not null)) as ready`;
+        if (rows[0]?.ready === true) break;
+        if (performance.now() >= quietBy)
+          throw new Error("the issue's documents were not windowed before the lease was taken");
+        await Bun.sleep(phase.plan.poll_ms);
+      }
+      await phase.stage.unsafe(
+        `select pg_advisory_lock(${DUTY_LEASE_NAMESPACE}, hashtext('${BLOCK_INDEX_LEASE}'))`
+      );
+      resources.cleanups.push(async () => {
+        await phase.stage.unsafe(
+          `select pg_advisory_unlock(${DUTY_LEASE_NAMESPACE}, hashtext('${BLOCK_INDEX_LEASE}'))`
+        );
+      });
+      const written = await send(
+        name,
+        "POST",
+        `/api/v1/issues/${c.o.key}/comments`,
+        "agent",
+        withActor(c, { body: "A comment the block-index tick gives its node again." })
+      );
+      c.o.comment = id(stringMember(written, "id"), name);
+      const unmarked: { event: string }[] = await phase.stage`
+        with unnoded as (update comments set node_kind = null where id = ${c.o.comment}::uuid returning id)
+        select coalesce((select e.id::text from events e where e.issue_key = ${c.o.key}
+          and e.type = 'comment.created' and e.payload->>'id' = ${c.o.comment} order by e.id desc limit 1), '') as event
+        from unnoded`;
+      c.o.unnodedEvent = id(unmarked[0]?.event, name);
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `took the block-index lease, wrote comment ${c.o.comment} (its comment.created event ${c.o.unnodedEvent}) and staged its row's node_kind null, as the release before writes a comment's row`,
+      });
+    } else if (name === "comment-event-pending") {
+      // Under the hold: the tick's cursor still stands below the comment's event, so its next
+      // read names the comment; then the lease goes back to the running server.
+      const read: { cursor: number | null }[] = await phase.watch`
+        select max(event_id)::float8 as cursor from block_index_event_cursors`;
+      const cursor = read[0]?.cursor ?? null;
+      if (cursor !== null && cursor >= Number(c.o.unnodedEvent ?? "0")) {
+        throw new Error(
+          `the block-index tick read the comment's event ${c.o.unnodedEvent} before the hold (its cursor stands at ${cursor})`
+        );
+      }
+      await phase.stage.unsafe(
+        `select pg_advisory_unlock(${DUTY_LEASE_NAMESPACE}, hashtext('${BLOCK_INDEX_LEASE}'))`
+      );
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `the block-index cursor stands at ${cursor ?? "no row"}, below the comment's event ${c.o.unnodedEvent}, under the holder; the block-index lease was given back`,
+      });
+    } else if (name === "flip-gated-steps") {
+      // The other project's gated steps flipped between none and the spec step, so the patch
+      // changes them and writes the project's event; an unchanged list writes none.
+      const rows: { steps: string[] | null }[] = await phase.watch`
+        select gated_steps::text[] as steps from projects where key = ${c.otherProject}`;
+      c.o.gatedSteps = JSON.stringify((rows[0]?.steps ?? []).length === 0 ? ["spec"] : []);
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `the patch sets ${c.otherProject}'s gated steps to ${c.o.gatedSteps}`,
+      });
+    } else if (name === "stale-excerpt") {
+      // The citing document's freshness and owed rows gone and its mention stamped below its
+      // latest version, as a writer of the release before leaves it, so a process's first sweep
+      // lists the document (staleExcerptDocumentsQuery) and owes the mention again.
+      await phase.stage`delete from reference_excerpt_freshness where artifact_id=${c.o.excerptDocument}::uuid`;
+      await phase.stage`delete from reference_excerpt_owed where artifact_id=${c.o.excerptDocument}::uuid`;
+      const stale: { from_id: string }[] = await phase.stage`update refs set excerpt_version=0
+        where from_kind='artifact' and from_id=${c.o.excerptDocument} and to_kind='issue' and to_id=${c.o.key}
+        returning from_id`;
+      if (stale.length !== 1)
+        throw new Error(`the citing document has ${stale.length} issue mentions, wanted one`);
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged ${c.o.excerptDocument}'s mention of ${c.o.key} stamped at version 0 with no freshness or owed row, under the holder`,
+      });
+    } else if (name === "unmarked-ask") {
+      // The ask's row unmarked, as the release before wrote every ask, so a booted process's
+      // decisions step owes it the backfill (graphcensus.AsksOwed).
+      const unmarked: { id: string }[] = await phase.stage`update asks set node_kind=null
+        where id=${c.o.ask}::uuid returning id::text`;
+      if (unmarked.length !== 1) throw new Error("the ask's row is not there to unmark");
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged asks.node_kind null for ${c.o.ask} under the holder, as the release before wrote the row`,
+      });
+    } else if (name === "untupled-ask-opened") {
+      // Under the hold: the ask's real opening event, which the broker appended, left with no
+      // tuple of the ask's node stating it (its tuples sourced from it removed), as a writer of
+      // the release before appends ask.opened with no tuple. A booted process's catch-up reads
+      // such an event (caughtUpRead) and states it under the ask's owner lock.
+      const opened: { id: string; removed: number }[] = await phase.stage`
+        with opened as (select e.id from events e where e.issue_key = ${c.o.key} and e.type = 'ask.opened'
+          and e.payload->>'id' = ${c.o.ask} order by e.id desc limit 1),
+        removed as (delete from graph_tuples t using opened
+          where t.source_event = opened.id and t.from_kind = 'ask' and t.from_id = ${c.o.ask} returning 1)
+        select opened.id::text as id, (select count(*) from removed)::int as removed from opened`;
+      c.o.catchUpEvent = id(opened[0]?.id, name);
+      if ((opened[0]?.removed ?? 0) === 0)
+        throw new Error(
+          `the ask's opening event ${c.o.catchUpEvent} had no tuple of the ask's node to remove`
+        );
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged the ask's opening event ${c.o.catchUpEvent} with no tuple of ${c.o.ask}'s node stating it (${opened[0]?.removed} removed), as a preceding writer can leave it`,
+      });
     } else if (name === "premortem-document") {
       const uploaded = await send(
         name,
@@ -5062,7 +8573,8 @@ async function setupSite(
     } else if (name === "listener-session") {
       // A session of the site's own at the phase's listener, following the issue's topic and
       // taking every delivery mode, as a session's plugin registers one.
-      if (phase.listenerIdentity === undefined) throw new Error("the real listener needs --listener-token-file");
+      if (phase.listenerIdentity === undefined)
+        throw new Error("the real listener needs --listener-token-file");
       const session = site.id === "withdrawals" ? crypto.randomUUID() : `${c.session}-${site.id}`;
       const answer = await fetch(`${phase.listenerUrl}/v1/interests/subscribe`, {
         method: "POST",
@@ -5080,13 +8592,21 @@ async function setupSite(
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
       const text = await answer.text();
-      record.setup.push({ name, status: answer.status, detail: answer.ok ? "" : text.slice(0, 500) });
+      record.setup.push({
+        name,
+        status: answer.status,
+        detail: answer.ok ? "" : text.slice(0, 500),
+      });
       if (!answer.ok) throw new Error(`its setup step ${name} answered ${answer.status}`);
       c.o.listenerSession = session;
     } else if (name === "stop-session") {
       if (phase.natsUrl === undefined) throw new Error("the stop session needs --nats-url");
       resources.stops.push(await startStopSession(phase.natsUrl, listenerSession(c)));
-      record.setup.push({ name, status: 200, detail: "the session's NATS control subscription is live" });
+      record.setup.push({
+        name,
+        status: 200,
+        detail: "the session's NATS control subscription is live",
+      });
     } else if (name === "mention" || name === "session-message") {
       // A comment mentioning the site's listener session, or a message to it, written on the
       // auxiliary server, whose own send delivers it through the listener; the step ends once
@@ -5121,8 +8641,311 @@ async function setupSite(
         await Bun.sleep(phase.plan.poll_ms);
       }
       if (state === "" || state === "pending") {
-        throw new Error(`its setup step ${name}'s first delivery did not settle (${state || "no attempt"})`);
+        throw new Error(
+          `its setup step ${name}'s first delivery did not settle (${state || "no attempt"})`
+        );
       }
+    } else if (name === "closed-issue") {
+      // The issue closed through the API, its close's sweep done (its block ask withdrawn) and its
+      // documents settled, so the reopen that follows is the one write of them the drive waits on.
+      await send(
+        name,
+        "PATCH",
+        `/api/v1/issues/${c.o.key}`,
+        "agent",
+        withActor(c, { status: "done" })
+      );
+      const by = performance.now() + phase.plan.complete_limit_s * 1000;
+      while (true) {
+        const rows: { settled: boolean }[] = await phase.watch`
+          select exists (select 1 from asks where issue_key = ${c.o.key}
+                           and block_id = 'lock-wait-question' and state = 'resolved')
+             and not exists (select 1 from doc_settlements_pending p join artifacts a on a.id = p.artifact_id
+                             where a.issue_key = ${c.o.key}) as settled`;
+        if (rows[0]?.settled === true) break;
+        if (performance.now() >= by)
+          throw new Error("the closed issue's ask was not withdrawn and its documents settled");
+        await Bun.sleep(phase.plan.poll_ms);
+      }
+      record.setup.push({
+        name,
+        status: 200,
+        detail: "the issue is closed, its block ask withdrawn and its documents settled",
+      });
+    } else if (name === "staged-coverage-delta") {
+      // Under the hold: a delta of nothing (0 items) on a class the counts already hold, as a
+      // counting trigger appends one, so the fold that takes the counts lock after the release
+      // deletes it and adds nothing to its class.
+      const staged: { id: string }[] = await phase.stage`
+        insert into search_coverage_deltas (kind, model, matched, dead, items)
+        select kind, model, matched, dead, 0 from search_coverage_counts order by kind, model limit 1
+        returning id::text`;
+      c.o.coverageDelta = id(staged[0]?.id, name);
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged search_coverage_deltas ${c.o.coverageDelta}, 0 items on a class the counts hold, under the holder`,
+      });
+    } else if (name === "rename-pair") {
+      // The other project's default repository written through the API under a name of the
+      // drive's own, and that name mapped as renamed to another (repo_projects.renamed_to), as an
+      // operator records a renamed repository; the next boot's pass rewrites the project's name.
+      const suffix = crypto.randomUUID().slice(0, 8);
+      const from = `short-transactions/rename-from-${suffix}`;
+      c.o.renamedTo = `short-transactions/rename-to-${suffix}`;
+      await send(
+        name,
+        "PUT",
+        `/api/v1/projects/${c.otherProject}/default-repository`,
+        "agent",
+        withActor(c, { repo: from })
+      );
+      await phase.stage`
+        insert into repo_projects (repo, project, created_by, renamed_to)
+        values (${from}, ${c.otherProject}, '{"kind":"system","id":"short-transactions"}'::jsonb, ${c.o.renamedTo})`;
+      resources.cleanups.push(async () => {
+        await phase.stage`delete from repo_projects where repo = ${from}`;
+      });
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged repo_projects ${from} renamed to ${c.o.renamedTo}, the name ${c.otherProject}'s default repository holds`,
+      });
+    } else if (name === "lens-kind-id") {
+      // An id no catalogue holds yet: a lowercase slug of letters and digits joined by a hyphen.
+      c.o.lensKind = `lockwait-${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+    } else if (name === "session-group") {
+      const created = await send(
+        name,
+        "POST",
+        "/api/v1/delivery/session-groups",
+        "agent",
+        withActor(c, {
+          name: `Lock wait group ${crypto.randomUUID().slice(0, 8)}`,
+          sessions: [`short-transactions-group-${crypto.randomUUID().slice(0, 8)}`],
+        })
+      );
+      c.o.group = id(stringMember(created, "id"), name);
+    } else if (name === "project-owner-target") {
+      // A full member who does not own the other project, signed in at the dev sign-in route
+      // (which records the person's row), whom the command gives the project to; the project goes
+      // back to its owner once the site has ended.
+      c.o.ownerTarget = `short-transactions-owner-${crypto.randomUUID().slice(0, 8)}`;
+      await signIn(phase.url, c.o.ownerTarget);
+      const owned: { owner: string | null }[] = await phase.watch`
+        select owner from projects where key = ${c.otherProject}`;
+      const before = owned[0]?.owner ?? "";
+      // The owner the command takes the project from, whose sessions it takes (store.SessionOwnerLock).
+      c.o.ownerBefore = before;
+      if (before !== "" && phase.bootScript !== undefined) {
+        const script = phase.bootScript;
+        const limitS = phase.plan.command_complete_limit_s;
+        const logName = `command-${site.id}-give-back`;
+        resources.cleanups.push(async () => {
+          const back = await runCommand(
+            script,
+            limitS,
+            "project-owner",
+            [c.otherProject, before],
+            logName
+          ).answer;
+          if (back.status !== 200) {
+            record.failures.push(
+              `the other project could not be given back to its owner: ${back.error ?? back.status}`
+            );
+          }
+        });
+      }
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `the command gives ${c.otherProject} (owned by ${before || "nobody"}) to the full member ${c.o.ownerTarget}`,
+      });
+    } else if (name === "priorities") {
+      // Two priorities of the drive's own, each written last in the one order, so the second
+      // stands below the first and a move above it changes its rank.
+      const stem = `lockwait-${crypto.randomUUID().slice(0, 8)}`;
+      for (const which of ["first", "second"] as const) {
+        await send(
+          name,
+          "POST",
+          "/api/v1/priorities",
+          "agent",
+          withActor(c, { id: `${stem}-${which}`, title: `Lock wait ${which} priority ${stem}` })
+        );
+      }
+      c.o.firstPriority = `${stem}-first`;
+      c.o.secondPriority = `${stem}-second`;
+    } else if (name === "project-document") {
+      // A document of the fixture's project that no issue holds, once its first version is
+      // stored and settled, so the correction is the document's only writer.
+      const uploaded = await send(
+        name,
+        "POST",
+        `/api/v1/projects/${c.project}/artifacts`,
+        "agent",
+        withActor(c, {
+          name: `short-transactions-rename-${crypto.randomUUID().slice(0, 8)}.md`,
+          content: "# A project document whose title the lock wait corrects\n",
+          summary: "short-transactions lock wait",
+        })
+      );
+      c.o.projectDocument = id(stringMember(member(uploaded, "artifact"), "id"), name);
+      const settledBy = performance.now() + phase.plan.reach_limit_s * 1000;
+      for (;;) {
+        const rows: { ready: boolean }[] = await phase.watch`
+          select exists(select 1 from artifact_versions where artifact_id = ${c.o.projectDocument}::uuid)
+             and not exists(select 1 from doc_settlements_pending where artifact_id = ${c.o.projectDocument}::uuid)
+             as ready`;
+        if (rows[0]?.ready === true) break;
+        if (performance.now() >= settledBy)
+          throw new Error("the project document's first version was not stored and settled");
+        await Bun.sleep(phase.plan.poll_ms);
+      }
+    } else if (name === "change-log-free-write") {
+      // A settings write with no holder, followed from its commit to its change row's arrival, as
+      // the time the held write's is set beside; then the change log's watermark for the held one.
+      const intake = await intakeServer(phase);
+      const seq = async (): Promise<number> => {
+        const rows: { seq: number }[] = await phase.watch`
+          select coalesce(max(seq), 0)::float8 as seq from delivery_changes`;
+        return rows[0]?.seq ?? 0;
+      };
+      const marker = `short-transactions/free-${crypto.randomUUID().slice(0, 8)}`;
+      const before = await seq();
+      const following = followChangeLog(phase, marker, before, phase.plan.reach_limit_s * 1000);
+      await send(
+        name,
+        "PUT",
+        "/api/v2/settings/delivery",
+        "agent",
+        deliverySettingsBody(c, marker),
+        intake.url
+      );
+      const free = await following;
+      if (free.arrival_ms === null)
+        throw new Error("the free settings write's change row did not arrive in delivery_changes");
+      c.o.changeFree = JSON.stringify(free);
+      c.o.changeSeq = String(await seq());
+      c.o.changeMarker = `short-transactions/held-${crypto.randomUUID().slice(0, 8)}`;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `a settings write with no holder committed and its change row ${free.seq} arrived ${free.arrival_ms} ms later`,
+      });
+    } else if (name === "published-controller") {
+      // The other project's controller as its Legion daemon publishes one (only the daemon's own
+      // broker credential can), so the manual clear changes it, writes the row and appends the
+      // project's event under the project's owner lock.
+      await phase.stage`
+        insert into project_controllers (project_key, session, written_at)
+        values (${c.otherProject}, 'short-transactions-controller', clock_timestamp())
+        on conflict (project_key) do update set session = excluded.session, written_at = excluded.written_at`;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: ${c.otherProject}'s controller short-transactions-controller, as its daemon publishes one, because only the daemon's broker credential may and a clear of no controller writes nothing`,
+      });
+    } else if (name === "intake-pull-request") {
+      // A merged pull request of INTAKE_REPO whose title names the setup's issue, which the
+      // loopback GitHub answers for, and the envelope Envoy's relay publishes for its `closed`
+      // webhook under a delivery id of the drive's own. The issue's repository is made
+      // INTAKE_REPO first: the attribution keeps an issue only of the pull request's repository.
+      const intake = await intakeServer(phase);
+      await send(
+        name,
+        "PATCH",
+        `/api/v1/issues/${c.o.key}`,
+        "agent",
+        withActor(c, { repo: INTAKE_REPO })
+      );
+      const random = (crypto.getRandomValues(new Uint32Array(1))[0] ?? 1) % 100000000;
+      // A commit id: 40 random hex digits.
+      const sha = () =>
+        Array.from(crypto.getRandomValues(new Uint8Array(20)), (byte) =>
+          byte.toString(16).padStart(2, "0")
+        ).join("");
+      const pull: IntakePullRequest = {
+        number: 100000 + random,
+        title: `${c.o.key}: a lock wait`,
+        headSha: sha(),
+        headRef: `lock-wait-${random}`,
+        mergeSha: sha(),
+        createdAt: new Date(Date.now() - 3600000).toISOString().replace(/\.\d+Z$/, "Z"),
+        mergedAt: new Date(Date.now() - 60000).toISOString().replace(/\.\d+Z$/, "Z"),
+      };
+      intake.pulls.set(pull.number, pull);
+      c.o.delivery = `short-transactions-${crypto.randomUUID()}`;
+      c.o.intakeNumber = String(pull.number);
+      c.o.intakeMergeSha = pull.mergeSha;
+      c.o.publishSubject = `notifications.github.${INTAKE_OWNER}.${INTAKE_NAME}.pr.${pull.number}`;
+      c.o.publishBody = intakeEnvelope(c.o.delivery, c.o.publishSubject, {
+        kind: "pr",
+        action: "closed",
+        merged: "true",
+        repo: INTAKE_REPO,
+        number: String(pull.number),
+        title: pull.title,
+        author: INTAKE_AUTHOR,
+        url: `https://github.com/${INTAKE_REPO}/pull/${pull.number}`,
+        head_repo: INTAKE_REPO,
+        head_ref: pull.headRef,
+        base_ref: "main",
+        head_sha: pull.headSha,
+        merge_commit_sha: pull.mergeSha,
+        updated_at: pull.mergedAt,
+        merged_at: pull.mergedAt,
+      });
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: the loopback GitHub answers merged ${INTAKE_REPO}#${pull.number} (author ${INTAKE_AUTHOR}, label non-task), whose title names ${c.o.key}, because the drive must not read a real repository; its webhook's envelope is published under delivery ${c.o.delivery}`,
+      });
+    } else if (name === "intake-shipped") {
+      // A recorded production deploy that shipped the pull request's merge commit, so the
+      // delivery's issue.deployed pass appends the pull request's event (RecordDeployedEvents).
+      const deploy: { id: string }[] = await phase.stage`
+        insert into deploys (repo, program, commit_sha, deployed_at, source, run_id, run_attempt, recorded_by)
+        values (${INTAKE_REPO}, 'recipe', ${c.o.intakeMergeSha ?? ""}, now(), 'delivery_run',
+          ${Number(c.o.intakeNumber)}, 1, '{"kind":"system","id":"short-transactions"}'::jsonb)
+        returning id::text`;
+      await phase.stage`
+        insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
+        values (${INTAKE_REPO}, ${Number(c.o.intakeNumber)}, ${c.o.intakeMergeSha ?? ""},
+          ${deploy[0]?.id ?? ""}::bigint)`;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: a production deploy of ${INTAKE_REPO} that shipped #${c.o.intakeNumber}'s merge commit, because the recipe has no real GitHub deploy history; the intake must append issue.deployed itself`,
+      });
+    } else if (name === "intake-run") {
+      // A finished production deploy run of INTAKE_REPO, which the loopback GitHub answers for,
+      // and the envelope Envoy's relay publishes for its `completed` webhook.
+      const intake = await intakeServer(phase);
+      const id = 100000 + ((crypto.getRandomValues(new Uint32Array(1))[0] ?? 1) % 100000000);
+      intake.runs.set(id, {
+        id,
+        headSha: Array.from(crypto.getRandomValues(new Uint8Array(20)), (byte) =>
+          byte.toString(16).padStart(2, "0")
+        ).join(""),
+        startedAt: new Date(Date.now() - 600000).toISOString().replace(/\.\d+Z$/, "Z"),
+        completedAt: new Date(Date.now() - 60000).toISOString().replace(/\.\d+Z$/, "Z"),
+      });
+      c.o.delivery = `short-transactions-${crypto.randomUUID()}`;
+      c.o.intakeRun = String(id);
+      c.o.publishSubject = `notifications.github.${INTAKE_OWNER}.${INTAKE_NAME}.workflow.${INTAKE_DEPLOY_SEGMENT}.completed`;
+      c.o.publishBody = intakeEnvelope(c.o.delivery, c.o.publishSubject, {
+        kind: "workflow",
+        action: "completed",
+        repo: INTAKE_REPO,
+        path: INTAKE_DEPLOY_WORKFLOW,
+        run_id: String(id),
+      });
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: the loopback GitHub answers ${INTAKE_REPO}'s production deploy run ${id} and its succeeded ${INTAKE_RELEASE_JOB} job, because the drive must not read a real repository; its webhook's envelope is published under delivery ${c.o.delivery}`,
+      });
     } else {
       // not-started-parent: the setup's issue, not started, over a child in work, the pair R25's
       // fix moves the parent of (api.parentStatusFixSteps). The server under test runs with
@@ -5140,7 +8963,13 @@ async function setupSite(
         })
       );
       c.o.child = id(stringMember(created, "key"), name);
-      await send(name, "PATCH", `/api/v1/issues/${c.o.key}`, "agent", withActor(c, { status: "backlog" }));
+      await send(
+        name,
+        "PATCH",
+        `/api/v1/issues/${c.o.key}`,
+        "agent",
+        withActor(c, { status: "backlog" })
+      );
       await send(
         name,
         "PATCH",
@@ -5185,17 +9014,36 @@ function wireString(value: string): number[] {
  *  it has no blockId before settlement stamps it. */
 export function browserParagraphUpdate(text: string, client: number): Uint8Array {
   return Uint8Array.from([
-    1, 3, ...wireUint(client), 0,
-    7, 1, ...wireString("prosemirror"), 3, ...wireString("paragraph"),
-    7, 0, ...wireUint(client), 0, 6,
-    4, 0, ...wireUint(client), 1, ...wireString(text),
+    1,
+    3,
+    ...wireUint(client),
+    0,
+    7,
+    1,
+    ...wireString("prosemirror"),
+    3,
+    ...wireString("paragraph"),
+    7,
+    0,
+    ...wireUint(client),
+    0,
+    6,
+    4,
+    0,
+    ...wireUint(client),
+    1,
+    ...wireString(text),
     0,
   ]);
 }
 
 /** A browser connection following loadtest/editors.go. SyncStatus means the room accepted
  *  its update, not that it is durable; drives separately read doc_updates for durability. */
-export async function openDocumentSocket(base: string, cookie: string, artifact: string): Promise<{
+export async function openDocumentSocket(
+  base: string,
+  cookie: string,
+  artifact: string
+): Promise<{
   send: (update: Uint8Array) => Promise<void>;
   close: () => void;
 }> {
@@ -5205,7 +9053,8 @@ export async function openDocumentSocket(base: string, cookie: string, artifact:
     throw new Error(`reading the socket's schema answered ${schema.status}: ${schema.text}`);
   }
   const Client = WebSocket as unknown as new (
-    url: string, options: { headers: Record<string, string> }
+    url: string,
+    options: { headers: Record<string, string> }
   ) => WebSocket;
   const socket = new Client(
     `${base.replace(/^http/, "ws")}/ws/doc/${artifact}?schema_version=${version}`,
@@ -5238,7 +9087,8 @@ export async function openDocumentSocket(base: string, cookie: string, artifact:
         let shift = 0;
         for (;;) {
           const byte = data[at++];
-          if (byte === undefined || shift > 49) throw new Error("truncated document socket integer");
+          if (byte === undefined || shift > 49)
+            throw new Error("truncated document socket integer");
           value += (byte % 128) * 2 ** shift;
           if (byte < 128) return value;
           shift += 7;
@@ -5348,42 +9198,156 @@ function bootServer(
       if (server === undefined) {
         const code = await child.exited;
         const said = (await new Response(child.stderr).text()).trim().split("\n").slice(-3);
-        return failed(`the second boot ended (exit ${code}) before it listened: ${said.join(" | ")}`);
+        return failed(
+          `the second boot ended (exit ${code}) before it listened: ${said.join(" | ")}`
+        );
       }
       return { status: 200, text: JSON.stringify(server), startUs, endUs: nowMicros() };
     }),
-    Bun.sleep(limitS * 1000).then(() => failed(`the second boot did not listen within ${limitS} s`)),
+    Bun.sleep(limitS * 1000).then(() =>
+      failed(`the second boot did not listen within ${limitS} s`)
+    ),
   ]);
+  // The boot script gives the server its 30 s stop grace and 5 s more (stop_boot); this waits
+  // 10 s past that for the script itself.
   const stop = async (): Promise<void> => {
     if (child.exitCode !== null) return;
     child.kill("SIGTERM");
-    const ended = await Promise.race([child.exited.then(() => true), Bun.sleep(30_000).then(() => false)]);
+    const ended = await Promise.race([
+      child.exited.then(() => true),
+      Bun.sleep(45_000).then(() => false),
+    ]);
     if (!ended) {
       child.kill("SIGKILL");
       await child.exited;
+      // A killed process writes no observer stop record; the coverage it leaves is not whole.
+      throw new Error(
+        "it did not stop within 45 s of SIGTERM and was killed, so its observer wrote no stop record"
+      );
     }
   };
   return { answer, stop };
 }
 
-/** Run the drive's own existing backfill command. Its observer and output are kept beside
- *  the servers' logs, in boot-backfill-command.log. Completion requires the command's exit 0. */
-function runBackfillCommand(script: string, limitS: number): BootedServer {
+/**
+ * runBackfillCommand runs `envoy-dispatch backfill-block-ids` through the boot script and answers
+ * 200 only where the command exits 0, a successful invocation. The answer keeps the raw exit code,
+ * the staged document's own report line (artifactID) and the number of the command's other error
+ * lines, so a failure says whether it was the staged document's or another document's. Its log is
+ * command-backfill-block-ids.log: a command is no server and runs no transaction observer, so its
+ * log is no source of R3's reading, which reads the boot-*.log of each server (short-transactions.sh).
+ */
+function runBackfillCommand(script: string, limitS: number, artifactID: string): BootedServer {
   const startUs = nowMicros();
-  const child = Bun.spawn(["bash", script, "boot-backfill-command", "--command", "backfill-block-ids"], {
-    stdout: "ignore", stderr: "ignore",
+  const child = Bun.spawn(
+    ["bash", script, "command-backfill-block-ids", "--command", "backfill-block-ids"],
+    {
+      stdout: "ignore",
+      stderr: "ignore",
+    }
+  );
+  return {
+    answer: Promise.race([
+      child.exited.then((code) => {
+        const lines = (
+          readIfPresent(`${process.env.ST_BOOT_WORK ?? ""}/logs/command-backfill-block-ids.log`) ??
+          ""
+        ).split("\n");
+        const own =
+          lines.find((line) => artifactID !== "" && line.startsWith(`${artifactID} `)) ?? "";
+        const others = lines.filter((line) => / error \(/.test(line) && line !== own).length;
+        return {
+          status: code === 0 ? 200 : 0,
+          text: JSON.stringify({
+            command: "backfill-block-ids",
+            exit: code,
+            document: own,
+            other_errors: others,
+          }),
+          error:
+            code === 0
+              ? undefined
+              : `backfill-block-ids exited ${code}; its line for the staged document is ${own === "" ? "missing" : JSON.stringify(own)}, and ${others} other documents' lines are errors; see command-backfill-block-ids.log`,
+          startUs,
+          endUs: nowMicros(),
+        };
+      }),
+      Bun.sleep(limitS * 1000).then(() => ({
+        status: 0,
+        text: "",
+        error: `backfill-block-ids did not exit within ${limitS} s`,
+        startUs,
+        endUs: nowMicros(),
+      })),
+    ]),
+    stop: async () => {
+      if (child.exitCode === null) child.kill("SIGTERM");
+      await child.exited;
+    },
+  };
+}
+
+/**
+ * The commands a site runs through the boot script (st_write_boot_script's `--command`), each an
+ * operator's `envoy-dispatch <command>` on the run's database, under the application name
+ * short-transactions-<command>, which the site's reach witness names.
+ */
+const SITE_COMMANDS = ["project-owner", "lens-kind-add"];
+
+/**
+ * runCommand runs `envoy-dispatch <command> <args...>` through the boot script and answers 200
+ * only where the command exits 0, with its exit code and the last lines of its log, which it
+ * writes as `<name>.log` among the harness's logs: each run under a name of its own, so a later
+ * run leaves an earlier one's log whole.
+ */
+function runCommand(
+  script: string,
+  limitS: number,
+  command: string,
+  args: string[],
+  name: string
+): BootedServer {
+  const startUs = nowMicros();
+  if (!SITE_COMMANDS.includes(command)) {
+    return {
+      answer: Promise.resolve({
+        status: 0,
+        text: "",
+        error: `no site runs the command ${command}`,
+        startUs,
+        endUs: startUs,
+      }),
+      stop: async () => {},
+    };
+  }
+  const child = Bun.spawn(["bash", script, name, "--command", command, ...args], {
+    stdout: "ignore",
+    stderr: "ignore",
   });
   return {
     answer: Promise.race([
-      child.exited.then((code) => ({
-        status: code === 0 ? 200 : 0,
-        text: JSON.stringify({ command: "backfill-block-ids", exit: code }),
-        error: code === 0 ? undefined : `backfill-block-ids exited ${code}; see boot-backfill-command.log`,
-        startUs, endUs: nowMicros(),
-      })),
+      child.exited.then((code) => {
+        const tail = (readIfPresent(`${process.env.ST_BOOT_WORK ?? ""}/logs/${name}.log`) ?? "")
+          .trim()
+          .split("\n")
+          .slice(-3);
+        return {
+          status: code === 0 ? 200 : 0,
+          text: JSON.stringify({ command, exit: code, last_lines: tail }),
+          error:
+            code === 0
+              ? undefined
+              : `${command} exited ${code}: ${tail.join(" | ")}; see ${name}.log`,
+          startUs,
+          endUs: nowMicros(),
+        };
+      }),
       Bun.sleep(limitS * 1000).then(() => ({
-        status: 0, text: "", error: `backfill-block-ids did not exit within ${limitS} s`,
-        startUs, endUs: nowMicros(),
+        status: 0,
+        text: "",
+        error: `${command} did not exit within ${limitS} s`,
+        startUs,
+        endUs: nowMicros(),
       })),
     ]),
     stop: async () => {
@@ -5414,7 +9378,7 @@ export async function startStopSession(url: string, session: string): Promise<St
       open(socket) {
         socket.write(
           'CONNECT {"verbose":false,"pedantic":false,"lang":"bun","version":"short-transactions","protocol":1}\r\n' +
-          `SUB agentstream.${session}.control 1\r\nPING\r\n`
+            `SUB agentstream.${session}.control 1\r\nPING\r\n`
         );
       },
       data(socket, bytes) {
@@ -5427,9 +9391,10 @@ export async function startStopSession(url: string, session: string): Promise<St
             buffer = buffer.subarray(incoming.length + 2);
             incoming = undefined;
             if (stringMember(request, "type") === "interrupt" && reply !== "") {
-              const answer = stringMember(request, "turnId") === "short-transactions-turn"
-                ? { v: 1, outcome: "stopped", withdrawn: [...queued] }
-                : { v: 1, outcome: "nothing_to_stop" };
+              const answer =
+                stringMember(request, "turnId") === "short-transactions-turn"
+                  ? { v: 1, outcome: "stopped", withdrawn: [...queued] }
+                  : { v: 1, outcome: "nothing_to_stop" };
               const body = JSON.stringify(answer);
               socket.write(`PUB ${reply} ${Buffer.byteLength(body)}\r\n${body}\r\n`);
               if (answer.outcome === "stopped") queued.clear();
@@ -5449,20 +9414,28 @@ export async function startStopSession(url: string, session: string): Promise<St
             const fields = line.split(" ");
             const length = Number(fields.at(-1));
             if (!Number.isSafeInteger(length) || length < 0) {
-              ready.reject(new Error(`the session received an invalid NATS message header: ${line}`));
+              ready.reject(
+                new Error(`the session received an invalid NATS message header: ${line}`)
+              );
               socket.end();
               return;
             }
-            incoming = { reply: fields.length === 5 ? fields[3] ?? "" : "", length };
+            incoming = { reply: fields.length === 5 ? (fields[3] ?? "") : "", length };
           }
         }
       },
-      error(_socket, error) { ready.reject(error); },
-      close() { ready.reject(new Error("the session's NATS connection closed before subscribing")); },
+      error(_socket, error) {
+        ready.reject(error);
+      },
+      close() {
+        ready.reject(new Error("the session's NATS connection closed before subscribing"));
+      },
     },
   });
   const timeout = setTimeout(() => {
-    ready.reject(new Error("the session did not subscribe to its real NATS control subject within 10 s"));
+    ready.reject(
+      new Error("the session did not subscribe to its real NATS control subject within 10 s")
+    );
     socket.end();
   }, 10_000);
   try {
@@ -5470,7 +9443,12 @@ export async function startStopSession(url: string, session: string): Promise<St
   } finally {
     clearTimeout(timeout);
   }
-  return { queue: (message) => { queued.add(message); }, close: () => socket.end() };
+  return {
+    queue: (message) => {
+      queued.add(message);
+    },
+    close: () => socket.end(),
+  };
 }
 
 /**
@@ -5502,7 +9480,10 @@ function armGate<T>(matches: ArmedGate<T>["matches"], how: T): { armed: ArmedGat
 /** An existing live-write test pause. After commit it lets the holder acquire the owner;
  *  after the first append, the holder queues before the paused transaction commits. */
 async function armDocumentGate(
-  base: string, credential: Credential, artifact: string, point: "after-commit" | "after-first-append" | "compaction-sweep-before-check"
+  base: string,
+  credential: Credential,
+  artifact: string,
+  point: "after-commit" | "after-first-append" | "compaction-sweep-before-check"
 ): Promise<Gate> {
   const path = `/api/v1/artifacts/${artifact}/_test/live-write-pauses/${point}`;
   const armed = await call(base, "PUT", path, credential);
@@ -5511,7 +9492,9 @@ async function armDocumentGate(
   }
   const arrived = call(base, "GET", `${path}?wait=20s`, credential).then((answer) => {
     if (answer.status !== 200 || member(parseJSON(answer.text), "parked") !== true) {
-      throw new Error(`the document write did not park at ${point}: ${answer.status} ${answer.text}`);
+      throw new Error(
+        `the document write did not park at ${point}: ${answer.status} ${answer.text}`
+      );
     }
   });
   let released = false;
@@ -5522,7 +9505,9 @@ async function armDocumentGate(
       released = true;
       const answer = await call(base, "DELETE", path, credential);
       if (answer.status !== 200) {
-        throw new Error(`releasing the document's ${point} pause answered ${answer.status}: ${answer.text}`);
+        throw new Error(
+          `releasing the document's ${point} pause answered ${answer.status}: ${answer.text}`
+        );
       }
     },
   };
@@ -5551,7 +9536,9 @@ function startListenerGate(listener: string): ListenerGate {
     async fetch(request) {
       const url = new URL(request.url);
       const body =
-        request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer();
+        request.method === "GET" || request.method === "HEAD"
+          ? undefined
+          : await request.arrayBuffer();
       const gate = armed;
       if (gate?.matches(request.method, url.pathname)) {
         armed = null;
@@ -5617,7 +9604,10 @@ function startStandInModel(): StandInModel {
     async fetch(request) {
       const url = new URL(request.url);
       if (request.method !== "POST" || url.pathname !== "/v1/messages") {
-        return Response.json({ error: { message: "no such route", type: "api_error" }, type: "error" }, { status: 404 });
+        return Response.json(
+          { error: { message: "no such route", type: "api_error" }, type: "error" },
+          { status: 404 }
+        );
       }
       const body = (parseJSON(await request.text()) ?? {}) as { model?: string; stream?: boolean };
       const gate = armed;
@@ -5639,18 +9629,41 @@ function startStandInModel(): StandInModel {
         type: "message",
       };
       if (body.stream !== true) {
-        return Response.json({ ...message, content: [{ text, type: "text" }], stop_reason: "end_turn", usage });
+        return Response.json({
+          ...message,
+          content: [{ text, type: "text" }],
+          stop_reason: "end_turn",
+          usage,
+        });
       }
-      const event = (name: string, data: unknown) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
+      const event = (name: string, data: unknown) =>
+        `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
       return new Response(
         event("message_start", {
-          message: { ...message, content: [], stop_reason: null, usage: { ...usage, output_tokens: 0 } },
+          message: {
+            ...message,
+            content: [],
+            stop_reason: null,
+            usage: { ...usage, output_tokens: 0 },
+          },
           type: "message_start",
         }) +
-          event("content_block_start", { content_block: { text: "", type: "text" }, index: 0, type: "content_block_start" }) +
-          event("content_block_delta", { delta: { text, type: "text_delta" }, index: 0, type: "content_block_delta" }) +
+          event("content_block_start", {
+            content_block: { text: "", type: "text" },
+            index: 0,
+            type: "content_block_start",
+          }) +
+          event("content_block_delta", {
+            delta: { text, type: "text_delta" },
+            index: 0,
+            type: "content_block_delta",
+          }) +
           event("content_block_stop", { index: 0, type: "content_block_stop" }) +
-          event("message_delta", { delta: { stop_reason: "end_turn", stop_sequence: null }, type: "message_delta", usage }) +
+          event("message_delta", {
+            delta: { stop_reason: "end_turn", stop_sequence: null },
+            type: "message_delta",
+            usage,
+          }) +
           event("message_stop", { type: "message_stop" }),
         { headers: { "Cache-Control": "no-cache", "Content-Type": "text/event-stream" } }
       );
@@ -5698,7 +9711,8 @@ async function auxServer(phase: Phase, nats?: boolean): Promise<AuxServer> {
   if (phase.aux !== null && (nats === undefined || phase.aux.nats === nats)) return phase.aux;
   await phase.aux?.booted.stop();
   phase.aux = null;
-  if (nats === true && phase.natsUrl === undefined) throw new Error("the NATS server needs --nats-url");
+  if (nats === true && phase.natsUrl === undefined)
+    throw new Error("the NATS server needs --nats-url");
   if (phase.bootScript === undefined || phase.gate === null || phase.model === null) {
     throw new Error("the auxiliary server needs --boot-script and --listener-url");
   }
@@ -5708,7 +9722,9 @@ async function auxServer(phase: Phase, nats?: boolean): Promise<AuxServer> {
     logName,
     {
       BASELINE_ENVOY_URL: phase.gate.url,
-      ...(phase.listenerIdentity === undefined ? {} : { ENVOY_ACCOUNT_TOKEN_FILE: phase.listenerIdentity }),
+      ...(phase.listenerIdentity === undefined
+        ? {}
+        : { ENVOY_ACCOUNT_TOKEN_FILE: phase.listenerIdentity }),
       ...(nats === true ? { BASELINE_NATS_URL: phase.natsUrl ?? "" } : {}),
       DISPATCH_TEST_HOOKS: "1",
       DISPATCH_TEST_MODEL_URL: phase.model.url,
@@ -5748,10 +9764,18 @@ async function auxServer(phase: Phase, nats?: boolean): Promise<AuxServer> {
  * place of a request (bootServer) and stops it once the site has ended; and a site whose work
  * completes after the release reads its proof again each second (Site.eventual).
  */
-async function driveSite(phase: Phase, site: Site): Promise<WaitRecord> {
+async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Promise<WaitRecord> {
   const { url, plan, holder, watch } = phase;
   const c: SiteContext = { ...phase.context, o: {} };
-  const resources: SiteResources = { sockets: [], servers: [], stops: [], paused: [], cleanups: [], gates: [] };
+  const resources: SiteResources = {
+    sockets: [],
+    servers: [],
+    stops: [],
+    paused: [],
+    cleanups: [],
+    gates: [],
+    drains: [],
+  };
   const record: WaitRecord = {
     id: site.id,
     site: site.site,
@@ -5767,6 +9791,9 @@ async function driveSite(phase: Phase, site: Site): Promise<WaitRecord> {
     answer: null,
     completion: null,
     failures: [],
+    mode,
+    contention: null,
+    contention_drive: null,
   };
   const mark = (what: string): Mark => {
     const at = { what, t_us: nowMicros(), mono_ms: performance.now() };
@@ -5818,10 +9845,21 @@ async function driveSite(phase: Phase, site: Site): Promise<WaitRecord> {
         and query ~* ${CURSOR_LOCK_STATEMENT}`;
     return Number(rows[0]?.calls ?? 0);
   };
+  // The calls of the statement only a head pass that found the cursor row held runs (the held pass).
+  const heldCalls = async (): Promise<number> => {
+    const rows: { calls: number }[] = await phase.stats`
+      select coalesce(sum(calls), 0)::float8 as calls from pg_stat_statements
+      where dbid = (select oid from pg_database where datname = ${phase.database})
+        and query ~* ${CURSOR_HELD_STATEMENT}`;
+    return Number(rows[0]?.calls ?? 0);
+  };
   let release: (() => Promise<boolean>) | null = null;
   let pending: Promise<Answer> | null = null;
   let booted: BootedServer | null = null;
   let gated: Gate | null = null;
+  // The change-log site's held write, followed from its send to its change row's arrival.
+  let changeFollow: Promise<ChangeArrival> | null = null;
+  let sampler: ContentionSampler | null = null;
   let answerText = "";
   const answered = async (): Promise<void> => {
     if (pending === null || record.answer !== null) return;
@@ -5840,25 +9878,46 @@ async function driveSite(phase: Phase, site: Site): Promise<WaitRecord> {
   };
   const prove = async (released: Mark): Promise<void> => {
     const completeBy = released.mono_ms + (site.eventual ? plan.complete_limit_s * 1000 : 0);
-    let proof = site.proof(c, parseJSON(answerText));
+    const proofOf =
+      mode === "contention" && site.contentionProof !== undefined
+        ? site.contentionProof
+        : site.proof;
+    let proof = proofOf(c, parseJSON(answerText));
     let ok = await proofHolds(watch, proof);
     while (!ok && performance.now() < completeBy) {
       await Bun.sleep(site.proofBeforeAnswer ? plan.poll_ms : 1000);
-      if ("answered" in proof) proof = site.proof(c, parseJSON(answerText));
+      if ("answered" in proof) proof = proofOf(c, parseJSON(answerText));
       ok = await proofHolds(watch, proof);
     }
     record.completion = {
-      ok, detail: `${ok ? "found" : "found no"} ${proof.what}`, t_us: nowMicros(),
+      ok,
+      detail: `${ok ? "found" : "found no"} ${proof.what}`,
+      t_us: nowMicros(),
     };
   };
   try {
     // A site the auxiliary server reaches boots it first, if no site has (auxServer).
-    const base = site.on === "aux" ? (await auxServer(phase, site.nats ?? false)).url : url;
+    const base =
+      site.on === "aux"
+        ? (await auxServer(phase, site.nats ?? false)).url
+        : site.on === "intake"
+          ? (await intakeServer(phase)).url
+          : url;
     if (site.on === "aux") mark("auxiliary server listening");
-    await setupSite(phase, site, c, record, resources);
-    if (site.afterHold !== undefined) {
+    if (site.on === "intake") mark("intake server listening");
+    await setupSite(
+      phase,
+      mode === "contention" && site.contentionSetup !== undefined
+        ? { ...site, setup: site.contentionSetup }
+        : site,
+      c,
+      record,
+      resources
+    );
+    if (site.afterHold !== undefined && c.o.key !== undefined) {
       // Finish ordinary creation work first: its windowing must not stand in for this loop's
       // later wait on the same owner. Only the afterHold stage introduces the debt being tested.
+      // A site with no issue of its own has no owner's work to wait for.
       const by = performance.now() + plan.boot_reach_limit_s * 1000;
       while (true) {
         const rows: { ready: boolean }[] = await watch`
@@ -5869,11 +9928,15 @@ async function driveSite(phase: Phase, site: Site): Promise<WaitRecord> {
             select 1 from doc_settlements_pending p join artifacts a on a.id=p.artifact_id
             where a.issue_key=${c.o.key}) as ready`;
         if (rows[0]?.ready === true) break;
-        if (performance.now() >= by) throw new Error("the owner's ordinary creation work did not settle before staging");
+        if (performance.now() >= by)
+          throw new Error("the owner's ordinary creation work did not settle before staging");
         await Bun.sleep(plan.poll_ms);
       }
-      record.setup.push({ name: "quiet-owner", status: 200,
-        detail: "the owner's document creation, settlement and windowing finished before its hold" });
+      record.setup.push({
+        name: "quiet-owner",
+        status: 200,
+        detail: "the owner's document creation, settlement and windowing finished before its hold",
+      });
     }
     mark("set up");
     // The proof's watermarks: what the event log and the graph held before the hold.
@@ -5885,6 +9948,9 @@ async function driveSite(phase: Phase, site: Site): Promise<WaitRecord> {
       c.o.tuples = String(marked[0]?.tuples ?? 0);
     };
     await watermark();
+    // The contention sampler reads pg_locks from here, before the holder takes the lock, until
+    // the proof has found the call's writes committed.
+    sampler = await phase.contention.start(holderPid);
     // The real request, or the second boot (bootServer), sent once: after the hold, or before it
     // for a site whose work is a pass the request arms (Site.send "first") or a site whose gate
     // holds a call of that request (Site.gate).
@@ -5898,20 +9964,35 @@ async function driveSite(phase: Phase, site: Site): Promise<WaitRecord> {
         // open sends the real DELETE and requires its observed 200 answer. Reuse its idempotence
         // flag so cleanup does not DELETE an already-disarmed point and get PAUSE_NOT_ARMED.
         pending = Promise.resolve(gate.open()).then(() => ({
-          status: 200, text: "", startUs, endUs: nowMicros(),
+          status: 200,
+          text: "",
+          startUs,
+          endUs: nowMicros(),
         }));
       } else if (request.method === "BOOT") {
-        if (phase.bootScript === undefined) throw new Error("no --boot-script boots a second server");
+        if (phase.bootScript === undefined)
+          throw new Error("no --boot-script boots a second server");
+        // Each drive's boot logs under its own name, so a contention drive's boot leaves the
+        // hold drive's log, which its proof and R3's reading of the run read, whole.
         booted = bootServer(
           phase.bootScript,
-          `boot-${site.id}`,
+          `boot-${site.id}${mode === "contention" ? "-contention" : ""}`,
           request.env ?? {},
           plan.boot_reach_limit_s + plan.complete_limit_s
         );
         pending = booted.answer;
       } else if (request.method === "COMMAND") {
-        if (phase.bootScript === undefined) throw new Error("no --boot-script runs the backfill command");
-        booted = runBackfillCommand(phase.bootScript, plan.command_complete_limit_s);
+        if (phase.bootScript === undefined) throw new Error("no --boot-script runs the command");
+        booted =
+          request.path === "backfill-block-ids"
+            ? runBackfillCommand(phase.bootScript, plan.command_complete_limit_s, c.o.doc ?? "")
+            : runCommand(
+                phase.bootScript,
+                plan.command_complete_limit_s,
+                request.path,
+                request.args ?? [],
+                `command-${site.id}${mode === "contention" ? "-contention" : ""}`
+              );
         pending = booted.answer;
       } else if (request.method === "RESUME") {
         // The process a setup step paused goes on (SIGCONT): its own work reaches the lock.
@@ -5920,7 +10001,17 @@ async function driveSite(phase: Phase, site: Site): Promise<WaitRecord> {
         process.kill(pid, "SIGCONT");
         resources.paused.splice(resources.paused.indexOf(pid), 1);
         const at = nowMicros();
-        pending = Promise.resolve({ status: 200, text: JSON.stringify({ resumed: pid }), startUs: at, endUs: at });
+        pending = Promise.resolve({
+          status: 200,
+          text: JSON.stringify({ resumed: pid }),
+          startUs: at,
+          endUs: at,
+        });
+      } else if (request.method === "PUBLISH") {
+        // A GitHub webhook's envelope, published on its subject as Envoy's relay publishes it,
+        // which the intake server's durable hands to its intake (intakeServer).
+        if (phase.natsUrl === undefined) throw new Error("no --nats-url publishes the delivery");
+        pending = natsPublish(phase.natsUrl, request.path, String(request.body ?? ""));
       } else {
         pending = call(
           base,
@@ -5931,6 +10022,14 @@ async function driveSite(phase: Phase, site: Site): Promise<WaitRecord> {
         );
       }
       mark("sent");
+      if (site.lock === "change-log") {
+        changeFollow = followChangeLog(
+          phase,
+          c.o.changeMarker ?? "",
+          Number(c.o.changeSeq ?? 0),
+          (plan.hold_after_reached_s + plan.complete_limit_s) * 1000
+        );
+      }
     };
     if (site.send === "first") {
       send();
@@ -5945,7 +10044,8 @@ async function driveSite(phase: Phase, site: Site): Promise<WaitRecord> {
     // again then, so the proof counts nothing the request wrote before its call.
     let gate: Gate | null = null;
     if (site.gate !== undefined) {
-      if (phase.gate === null || phase.model === null) throw new Error("no --listener-url gives it a door");
+      if (phase.gate === null || phase.model === null)
+        throw new Error("no --listener-url gives it a door");
       gate =
         site.gate.door === "listener"
           ? phase.gate.arm(site.gate.method, site.gate.path(c))
@@ -5980,13 +10080,20 @@ async function driveSite(phase: Phase, site: Site): Promise<WaitRecord> {
         // Its append is held past the close. The room credits the editor now, and the closed
         // issue's gate later refuses those bytes. persistLastActor must preserve that editor
         // independently of the append's eventual refusal.
-        void socket.send(browserParagraphUpdate(
-          `The browser's final edit ${crypto.randomUUID()}.`,
-          crypto.getRandomValues(new Uint32Array(1))[0] || 1
-        )).catch((error: unknown) => {
-          record.setup.push({ name: "last-actor-room", status: 0,
-            detail: `the append held past the close ended: ${messageOf(error)}` });
-        });
+        void socket
+          .send(
+            browserParagraphUpdate(
+              `The browser's final edit ${crypto.randomUUID()}.`,
+              crypto.getRandomValues(new Uint32Array(1))[0] || 1
+            )
+          )
+          .catch((error: unknown) => {
+            record.setup.push({
+              name: "last-actor-room",
+              status: 0,
+              detail: `the append held past the close ended: ${messageOf(error)}`,
+            });
+          });
       }
       await watermark();
     }
@@ -6000,6 +10107,28 @@ async function driveSite(phase: Phase, site: Site): Promise<WaitRecord> {
       const rows: unknown[] =
         await holder`select event_id from suggestion_outcome_cursor for update`;
       if (rows.length !== 1) throw new Error(`suggestion_outcome_cursor holds ${rows.length} rows`);
+      const own: { vxid: string }[] = await holder`
+        select coalesce((select virtualxid from pg_locks where pid = pg_backend_pid()
+                          and locktype = 'virtualxid' and mode = 'ExclusiveLock' limit 1), '') as vxid`;
+      record.holder.vxid = own[0]?.vxid ?? "";
+    } else if (site.lock === "claim") {
+      // An older claim of the delivery's effect, uncommitted, as a delivery in flight on another
+      // process holds it; rolled back at the release, so the redelivery's effect is written.
+      const effect = site.claim?.(c) ?? "";
+      const delivery = c.o.delivery ?? "";
+      if (effect === "" || delivery === "")
+        throw new Error("the claim site names no effect or delivery");
+      c.o.claimEffect = effect;
+      record.holder.statement =
+        "begin; insert into applied_deliveries (delivery_id, effect) values ($1, $2)";
+      record.holder.args = [delivery, effect];
+      record.claim = { delivery, effect, rows: [] };
+      await holder.unsafe("begin");
+      release = async () => {
+        await holder.unsafe("rollback");
+        return true;
+      };
+      await holder`insert into applied_deliveries (delivery_id, effect) values (${delivery}, ${effect})`;
       const own: { vxid: string }[] = await holder`
         select coalesce((select virtualxid from pg_locks where pid = pg_backend_pid()
                           and locktype = 'virtualxid' and mode = 'ExclusiveLock' limit 1), '') as vxid`;
@@ -6022,7 +10151,8 @@ async function driveSite(phase: Phase, site: Site): Promise<WaitRecord> {
           const rows: { queued: boolean }[] = await watch`
             select exists(select 1 from pg_locks where pid = ${holderPid} and not granted) as queued`;
           if (rows[0]?.queued === true) break;
-          if (performance.now() >= by) throw new Error("the holder did not queue behind the parked close");
+          if (performance.now() >= by)
+            throw new Error("the holder did not queue behind the parked close");
           await Bun.sleep(plan.poll_ms);
         }
         await gate?.open();
@@ -6030,25 +10160,34 @@ async function driveSite(phase: Phase, site: Site): Promise<WaitRecord> {
         const rows: { xid: string }[] = await watch`
           select xmin::text as xid from doc_settlements_pending where artifact_id = ${c.o.doc}::uuid`;
         c.o.lastActorXid = rows[0]?.xid ?? "";
-        if (c.o.lastActorXid === "") throw new Error("the committed close left no pending-settlement row");
+        if (c.o.lastActorXid === "")
+          throw new Error("the committed close left no pending-settlement row");
       } else {
         await holder.unsafe(hold.take, args);
       }
     }
     const held = mark("held");
+    // A proof of work that must postdate the hold reads its time (a claim's applied_at).
+    c.o.heldUs = String(held.t_us);
     if (site.afterHold !== undefined) {
       await setupSite(phase, { ...site, setup: site.afterHold }, c, record, resources);
       mark("staged under hold");
     }
     await gate?.open();
     const callsAtHold = site.lock === "cursor" ? await cursorCalls() : null;
-    if (site.send !== "first" && site.gate === undefined) send();
-    let wakingEvent: number | null = null;
+    const heldCallsAtHold = site.lock === "cursor" ? await heldCalls() : null;
     if (site.lock === "cursor") {
-      await answered();
-      const rows: { id: number | null }[] = await watch`select max(id)::float8 as id from events`;
-      wakingEvent = rows[0]?.id ?? null;
+      record.no_wait = {
+        suggestion: c.o.suggestion ?? "",
+        held_pass: null,
+        later_pass: null,
+        further_pass: null,
+        row_writes: [],
+      };
     }
+    if (site.send !== "first" && site.gate === undefined) send();
+    // The cursor's request writes the event the suggestion is judged by; it waits on nothing.
+    if (site.lock === "cursor") await answered();
     const reachBy = held.mono_ms + reachLimitS(plan, site.id, site.lock) * 1000;
     while (record.reached === null && performance.now() < reachBy) {
       if (await poll()) {
@@ -6060,48 +10199,77 @@ async function driveSite(phase: Phase, site: Site): Promise<WaitRecord> {
       }
     }
     if (record.reached !== null) {
-      const holdUntil = record.reached.mono_ms + plan.hold_after_reached_s * 1000;
+      const holdUntil =
+        record.reached.mono_ms +
+        (mode === "contention" && site.contention !== undefined
+          ? site.contention.release_after_ms
+          : plan.hold_after_reached_s * 1000);
       while (performance.now() < holdUntil) {
         await poll();
         await Bun.sleep(plan.poll_ms);
       }
     }
-    if (callsAtHold !== null) {
+    if (callsAtHold !== null && heldCallsAtHold !== null && record.no_wait) {
       record.cursor_calls = { at_hold: callsAtHold, at_release: await cursorCalls() };
+      record.no_wait.held_pass = {
+        held_calls_at_hold: heldCallsAtHold,
+        held_calls_at_release: await heldCalls(),
+      };
     }
+    // Every backend waiting now is watched before it is granted, so the write capture records the
+    // writes it makes once it holds the lock (startContention).
+    await sampler?.mark();
     const freed = await release();
     release = null;
     const released = mark("released");
+    // A proof of work a pass does after the release reads its time (the heartbeat's).
+    c.o.releasedUs = String(released.t_us);
     record.held_ms = released.mono_ms - held.mono_ms;
     if (!freed) record.failures.push("the holder's session no longer held the lock it released");
     if (site.proofBeforeAnswer) await prove(released);
     await answered();
-    const answersWrong = answerProblems(record, site.expectedAnswer);
+    const expected = mode === "contention" ? undefined : site.expectedAnswer;
+    const answersWrong = answerProblems(record, expected);
     if (answersWrong.length > 0) {
       record.completion = {
         ok: false,
-        detail: site.expectedAnswer === undefined ? "the request was not answered 2xx" : answersWrong.join("; "),
+        detail:
+          expected === undefined ? "the request was not answered 2xx" : answersWrong.join("; "),
         t_us: nowMicros(),
       };
-    } else if (site.lock === "cursor") {
-      const completeBy = released.mono_ms + plan.complete_limit_s * 1000;
-      let cursor: number | null = null;
-      while (performance.now() < completeBy) {
-        const rows: { event_id: number | null }[] =
-          await watch`select event_id::float8 as event_id from suggestion_outcome_cursor`;
-        cursor = rows[0]?.event_id ?? null;
-        if (cursor !== null && wakingEvent !== null && cursor >= wakingEvent) break;
-        await Bun.sleep(1000);
-      }
-      record.completion = {
-        ok: cursor !== null && wakingEvent !== null && cursor >= wakingEvent,
-        detail: `the cursor stands at event ${cursor ?? "none"}; the edit that woke the sweep wrote up to event ${wakingEvent ?? "none"}`,
-        t_us: nowMicros(),
-      };
+    } else if (site.lock === "cursor" && record.no_wait) {
+      record.completion = await followNoWait(
+        phase,
+        plan,
+        record.no_wait,
+        held,
+        released,
+        cursorCalls
+      );
     } else if (record.completion === null) {
       await prove(released);
     }
     if (record.completion?.ok === true) mark("completed");
+    if (record.claim) {
+      // Every committed write of the claim's row from the hold on: the holder's rolled back.
+      record.claim.rows = await phase.stage`
+        select (extract(epoch from r.at) * 1000000)::float8 as at_us, r.pid,
+               (extract(epoch from r.backend_start) * 1000000)::float8 as backend_start_us,
+               r.vxid, r.relation, r.operation, r.row
+        from public.short_transactions_rows r
+        where r.at >= to_timestamp(${held.t_us / 1_000_000}) and r.relation = 'applied_deliveries'
+          and r.row->>'delivery_id' = ${record.claim.delivery} and r.row->>'effect' = ${record.claim.effect}
+        order by r.at
+        limit 100`;
+    }
+    if (changeFollow !== null) {
+      record.change_log = {
+        free: parseJSON(c.o.changeFree ?? "null") as ChangeArrival | null,
+        held: await changeFollow,
+      };
+    }
+    record.contention = await sampler.stop();
+    sampler = null;
   } catch (error) {
     record.failures.push(`the wait failed: ${messageOf(error)}`);
   } finally {
@@ -6143,12 +10311,32 @@ async function driveSite(phase: Phase, site: Site): Promise<WaitRecord> {
       }
     }
     for (const gate of resources.gates) {
-      try { await gate.open(); } catch (error) { record.failures.push(`releasing the setup pause failed: ${messageOf(error)}`); }
+      try {
+        await gate.open();
+      } catch (error) {
+        record.failures.push(`releasing the setup pause failed: ${messageOf(error)}`);
+      }
+    }
+    for (const drain of resources.drains) {
+      try {
+        await drain();
+      } catch (error) {
+        record.failures.push(
+          `a second boot's held work could not be let go before its stop: ${messageOf(error)}`
+        );
+      }
     }
     for (const socket of resources.sockets) socket.close();
     for (const session of resources.stops) session.close();
-    for (const server of resources.servers) await server.stop();
+    for (const server of resources.servers) {
+      try {
+        await server.stop();
+      } catch (error) {
+        record.failures.push(`a second server's stop: ${messageOf(error)}`);
+      }
+    }
     for (const close of resources.cleanups) await close();
+    if (sampler !== null) record.contention = await sampler.stop();
   }
   return record;
 }
@@ -6312,6 +10500,108 @@ const PATHS: PathDef[] = [
     kinds: [],
   },
   {
+    id: "counts-wait",
+    title:
+      "the search coverage counts lock as the fold waits for it (embedqueue.countsLock, the head's countsKey)",
+    role: "moved-wait",
+    wait: "counts",
+    patterns: [
+      /\bpg_advisory_(?:xact_)?lock\s*\(\s*hashtext\s*\(\s*'search-coverage-counts'\s*\)\s*\)/i,
+    ],
+    kinds: [],
+  },
+  {
+    id: "registry-lock",
+    title: "the server process registry lock (processes.registryLock, the head's registry_hold)",
+    role: "moved-wait",
+    wait: "registry",
+    patterns: [/\bpg_advisory_(?:xact_)?lock\s*\(\s*\$1\s*\)(?:\s+as\s+registry_hold)?\s*$/i],
+    kinds: [],
+  },
+  {
+    id: "search-items-lock",
+    title: "the search items lock (store's lockSearchItemsQuery, the head's searchItemsKey)",
+    role: "moved-wait",
+    wait: "search-items",
+    patterns: [/hashtext\s*\(\s*'dispatch-search-items'\s*\)\s*,\s*0\s*\)/i],
+    kinds: [],
+  },
+  {
+    // The Legion observations' lock is spelled the same, ($1, 0); its first key tells them apart
+    // in pg_locks, not in the statement's text.
+    id: "repo-rename-lock",
+    title:
+      "the repository rename pass's lock (store.repoRenameLockNamespace, the head's repoRenameKey)",
+    role: "moved-wait",
+    wait: "repo-rename",
+    patterns: [/\bpg_advisory_(?:xact_)?lock\s*\(\s*\$1\s*,\s*0\s*\)/i],
+    kinds: [],
+  },
+  {
+    id: "deploy-program-lock",
+    title: "a program's deploy lock (delivery.lockDeployProgram, the head's deployProgramKey)",
+    role: "moved-wait",
+    wait: "deploy-program",
+    patterns: [/hashtextextended\s*\(\s*'deploy:'/i],
+    kinds: [],
+  },
+  {
+    id: "session-groups-lock",
+    title:
+      "the delivery session groups' lock (delivery.lockSessionGroups, the head's sessionGroupsKey)",
+    role: "moved-wait",
+    wait: "session-groups",
+    patterns: [/hashtext\s*\(\s*'delivery-session-groups'\s*\)/i],
+    kinds: [],
+  },
+  {
+    id: "lens-kind-lock",
+    title: "a lens kind's lock (graphstore.LensKindKey), which lens-kind-add takes",
+    role: "moved-wait",
+    wait: "lens-kind",
+    patterns: [/hashtext\s*\(\s*'lens-kind:'/i],
+    kinds: [],
+  },
+  {
+    id: "priority-rank-lock",
+    title:
+      "the priorities' rank allocation lock (prioritystore.lockRankAllocation, the head's RankAllocationKey)",
+    role: "moved-wait",
+    wait: "priority-rank",
+    patterns: [/hashtext\s*\(\s*'priority-rank'\s*\)/i],
+    kinds: [],
+  },
+  {
+    id: "session-owners-lock",
+    title:
+      "a person's sessions lock (store.SessionOwnerLock: RecordReachedProjects, the head's sessionOwnerKey)",
+    role: "moved-wait",
+    wait: "session-owners",
+    patterns: [/hashtext\s*\(\s*'dispatch-session-owner'\s*\)/i],
+    kinds: [],
+  },
+  {
+    id: "delivery-claim",
+    title:
+      "a delivery's claim of an effect (delivery.claimEffect: insert into applied_deliveries, waiting for an older claim's transaction)",
+    role: "moved-wait",
+    wait: "claim",
+    patterns: [/\binsert\s+into\s+applied_deliveries\b/i],
+    kinds: [],
+  },
+  {
+    id: "change-log-lock",
+    title:
+      "the delivery change log's lock (6900, 0): delivery_change_log's insert at the base, the change outbox's drain (delivery_changes_drain) at the head",
+    role: "moved-wait",
+    wait: "change-log",
+    patterns: [
+      /\bpg_advisory_(?:xact_)?lock\s*\(\s*6900\s*,\s*0\s*\)/i,
+      /\bdelivery_changes_drain\s*\(/i,
+    ],
+    kinds: [],
+  },
+  {
     id: "suggestion-cursor",
     title:
       "suggestion outcome cursor (suggestion_outcome_cursor), which the sweep's pass waits for",
@@ -6435,7 +10725,13 @@ interface CacheState {
   hnsw_indexes: { index: string; bytes: number; buffers: number }[] | null;
   database_stats_reset?: string | null;
   index_statio?:
-    | { indexrelid: string; index: string; bytes: number; idx_blks_read: number; idx_blks_hit: number }[]
+    | {
+        indexrelid: string;
+        index: string;
+        bytes: number;
+        idx_blks_read: number;
+        idx_blks_hit: number;
+      }[]
     | null;
 }
 
@@ -6476,6 +10772,48 @@ interface Run {
   tail_s: number;
   logs: { boot1: string; measured: string; stub: string };
   inputs: Inputs;
+  /** A cold case's run (short-transactions.sh cold-case), absent from a drive's. */
+  cold_case?: ColdCaseRecord;
+}
+
+/**
+ * ColdCaseRecord is what short-transactions.sh cold-case records of its case in run.json: PostgreSQL
+ * stopped under the measured load (cleanly for restart, with no shutdown checkpoint for failover),
+ * every file of its data directory hinted out of the page cache, and PostgreSQL started again on the
+ * same data directory while Dispatch kept running and reconnected. The times are microseconds
+ * since the epoch; the files are the run directory's.
+ */
+interface ColdCaseRecord {
+  case: "restart" | "failover";
+  /** pg_ctl stop's mode: fast (a shutdown checkpoint) or immediate (none). */
+  stop_mode: string;
+  /** When pg_ctl stop was asked for: the run's sessions end from here. */
+  stop_us: number;
+  /** When pg_ctl stop returned: the old postmaster and every backend of it had exited. */
+  stopped_us: number;
+  /** pg_postmaster_start_time() of the new start: no transaction after the stop predates it. */
+  postmaster_start_us: number;
+  /**
+   * When the new start began to accept connections, from its log (milliseconds), or the
+   * postmaster's start where no such line was found: no client transaction begins before it.
+   */
+  ready_us?: number;
+  /** Taken just before the read of statements-measured-start.json. */
+  statements_start_us: number;
+  /** When Dispatch's /healthz first answered db true after the start, or null where it never did. */
+  reconnected_us: number | null;
+  /**
+   * When the stub embedder stopped answering (SIGSTOP, before the stop) and answered again (after
+   * the baseline read): no embedding commit, which needs its vectors, can land in between.
+   */
+  embedder_paused_us?: number;
+  embedder_resumed_us?: number;
+  /** The no-row executions of the embedding commit's statement before the baseline read (0 or 1). */
+  primed_calls?: number;
+  /** The page-cache hint's record (short-transactions.ts page-cache). */
+  residency: string;
+  /** The new start's own log lines of the shutdown it found and the recovery it ran. */
+  recovery: string;
 }
 
 /** LoadSummary is the part of load/<phase>/summary.json the analysis reads. */
@@ -6748,6 +11086,13 @@ interface WaitReport {
   /** The waiting transactions both seen past 5 s in the samples and confirmed long by R3. */
   confirmed_long: number;
   longest: Record<string, unknown> | null;
+  /**
+   * The virtualtransaction of each waiting request beside that of the same call's protected
+   * writes, from the drive in which the waiting call succeeds (contentionVerdict).
+   */
+  contention: ContentionVerdict | null;
+  /** The base's own bound on this wait, where the plan names one (Site.baseBound). */
+  base_bound: BaseBound | null;
 }
 
 /** CensusPath is one path's part of the census: its long transactions, which fail nothing. */
@@ -7073,16 +11418,27 @@ function statementPair(
   };
   const first = entriesOf(before, where.before);
   const second = entriesOf(after, where.after);
-  const sums = { calls: 0, rows: 0, total_exec_time: 0, shared_blks_hit: 0, shared_blks_read: 0, shared_blk_read_time: 0 };
+  const sums = {
+    calls: 0,
+    rows: 0,
+    total_exec_time: 0,
+    shared_blks_hit: 0,
+    shared_blks_read: 0,
+    shared_blk_read_time: 0,
+  };
   for (const key of new Set([...first.keys(), ...second.keys()])) {
     const was = first.get(key);
     const now = second.get(key);
     if (was === undefined || now === undefined) {
-      problems.push(`entry ${key} is not in the read at ${was === undefined ? where.before : where.after}`);
+      problems.push(
+        `entry ${key} is not in the read at ${was === undefined ? where.before : where.after}`
+      );
       continue;
     }
     if (was.stats_since !== now.stats_since) {
-      problems.push(`entry ${key}'s stats_since changed from ${was.stats_since} to ${now.stats_since}`);
+      problems.push(
+        `entry ${key}'s stats_since changed from ${was.stats_since} to ${now.stats_since}`
+      );
     }
     for (const counter of STATEMENT_COUNTERS) {
       if (now[counter] < was[counter]) {
@@ -7129,6 +11485,15 @@ function embeddingCommitRows(rows: StatementRow[] | null): StatementRow[] | null
   return rows.filter((row) => pattern?.test(row.query) === true);
 }
 
+/**
+ * The top-level entries of embeddingCommitRows: Dispatch's commits. A nested entry is a statement
+ * another ran inside its own, such as the `prepare ... as update embeddings ...` the cold case's
+ * priming plans under EXPLAIN, which counts no commit.
+ */
+function topLevelCommitRows(rows: StatementRow[] | null): StatementRow[] | null {
+  return embeddingCommitRows(rows)?.filter((row) => row.toplevel !== false) ?? null;
+}
+
 /** The embedding commit's entries of one snapshot as reads statementPair takes. */
 function embeddingCommitReads(rows: StatementRow[] | null): Record<string, unknown>[] | null {
   return embeddingCommitRows(rows)?.map((row) => ({ ...row })) ?? null;
@@ -7155,12 +11520,17 @@ function productionReads(path: string): {
   const reads = Object.values(value)
     .filter(
       (member): member is Record<string, unknown> =>
-        member !== null && typeof member === "object" && !Array.isArray(member) && "queryid" in member
+        member !== null &&
+        typeof member === "object" &&
+        !Array.isArray(member) &&
+        "queryid" in member
     )
     .sort((a, b) => String(a.at ?? "").localeCompare(String(b.at ?? "")));
   const [before, after] = reads;
   if (reads.length !== 2 || before === undefined || after === undefined) {
-    throw new InputError(`--production-io ${path} holds ${reads.length} reads of a statement, not the pair of 2`);
+    throw new InputError(
+      `--production-io ${path} holds ${reads.length} reads of a statement, not the pair of 2`
+    );
   }
   return {
     before,
@@ -7188,7 +11558,11 @@ interface IndexShare {
   bytes: number | null;
 }
 
-function indexShare(start: CacheState | undefined, end: CacheState | undefined, index: string): IndexShare {
+function indexShare(
+  start: CacheState | undefined,
+  end: CacheState | undefined,
+  index: string
+): IndexShare {
   const problems: string[] = [];
   const entryOf = (state: CacheState | undefined, label: string) => {
     if (state === undefined) {
@@ -7199,9 +11573,12 @@ function indexShare(start: CacheState | undefined, end: CacheState | undefined, 
     if (entry === undefined) {
       problems.push(`cache-state-${label}.json holds no block counts of ${index}`);
     } else if (
-      typeof entry.indexrelid !== "string" || entry.indexrelid === "" ||
-      !Number.isFinite(entry.idx_blks_read) || entry.idx_blks_read < 0 ||
-      !Number.isFinite(entry.idx_blks_hit) || entry.idx_blks_hit < 0
+      typeof entry.indexrelid !== "string" ||
+      entry.indexrelid === "" ||
+      !Number.isFinite(entry.idx_blks_read) ||
+      entry.idx_blks_read < 0 ||
+      !Number.isFinite(entry.idx_blks_hit) ||
+      entry.idx_blks_hit < 0
     ) {
       problems.push(`cache-state-${label}.json holds invalid block counts or identity of ${index}`);
     }
@@ -7210,7 +11587,8 @@ function indexShare(start: CacheState | undefined, end: CacheState | undefined, 
   const was = entryOf(start, "measured-start");
   const now = entryOf(end, "measured-end");
   if (was !== undefined && now !== undefined) {
-    if (was.indexrelid !== now.indexrelid) problems.push(`${index} is another index at the end (${was.indexrelid}, ${now.indexrelid})`);
+    if (was.indexrelid !== now.indexrelid)
+      problems.push(`${index} is another index at the end (${was.indexrelid}, ${now.indexrelid})`);
     if ((start?.database_stats_reset ?? null) !== (end?.database_stats_reset ?? null)) {
       problems.push("the database's statistics were reset between the two reads");
     }
@@ -7220,7 +11598,8 @@ function indexShare(start: CacheState | undefined, end: CacheState | undefined, 
   }
   const read = was === undefined || now === undefined ? 0 : now.idx_blks_read - was.idx_blks_read;
   const hit = was === undefined || now === undefined ? 0 : now.idx_blks_hit - was.idx_blks_hit;
-  if (problems.length === 0 && read + hit <= 0) problems.push(`no block of ${index} was accessed between the two reads`);
+  if (problems.length === 0 && read + hit <= 0)
+    problems.push(`no block of ${index} was accessed between the two reads`);
   const valid = problems.length === 0;
   return {
     valid,
@@ -7393,27 +11772,49 @@ function readR3(
 }
 
 async function runAnalyze(flags: Flags): Promise<number> {
-  refuseUnknown(flags, ["--run", "--expect", "--historical-fixes", "--production-io", "--compared-run"]);
+  refuseUnknown(flags, [
+    "--run",
+    "--expect",
+    "--historical-fixes",
+    "--production-io",
+    "--compared-run",
+  ]);
   const dir = required(flags, "--run").replace(/\/+$/, "");
   const expect = optional(flags, "--expect") ?? "none";
-  if (!["baseline", "head", "none"].includes(expect)) {
-    throw new InputError("--expect must be baseline, head or none");
+  if (!["baseline", "head", "reverted", "control", "none"].includes(expect)) {
+    throw new InputError("--expect must be baseline, head, reverted, control or none");
   }
   const historicalFixes = parseHistoricalFixes(optional(flags, "--historical-fixes"));
+  if (expect === "reverted" && historicalFixes.size === 0) {
+    throw new InputError(
+      "--expect reverted is the control of the groups --historical-fixes names, and it names none"
+    );
+  }
   const run = readJSON<Run>(`${dir}/run.json`);
+  const coldCase = run.cold_case ?? null;
+  if (coldCase === null ? expect === "control" : expect === "baseline" || expect === "reverted") {
+    throw new InputError(
+      coldCase === null
+        ? "--expect control is a cold case's expectation: this run is a drive's"
+        : `a cold case's control build is judged with --expect control, not ${expect}`
+    );
+  }
   // Production's pair of reads of the embedding commit, which each window's time per block read
   // is compared with, and the base run a head run is compared with, each as the caller names it.
   const productionPath = optional(flags, "--production-io");
   const production = productionPath === undefined ? null : productionReads(productionPath);
   const comparedDir = optional(flags, "--compared-run")?.replace(/\/+$/, "");
   const windowStart = run.window_start_us;
-  // The window holds the cold phase, the measured load and the lock-wait phase after it, and the
-  // tail after all of them.
+  // The window holds the cold phase, the measured load with the lock-wait phase inside it, and the
+  // tail after both. The end is the later of the two, so a lock-wait phase that outlasted its load
+  // is still read whole, though the check below fails it.
   const windowEnd =
     Math.max(run.load_end_us, run.lock_waits_end_us ?? run.load_end_us) + run.tail_s * 1_000_000;
   // The measured window, the span the head is decided on, starts with the measured load; what
   // ends before it is the cold phase's.
-  const measuredStart = run.load_start_us;
+  // A cold case's measured window starts with PostgreSQL's new start: every transaction from there
+  // on runs on what the stop and the page-cache drop left.
+  const measuredStart = coldCase?.postmaster_start_us ?? run.load_start_us;
   const evidenceFailures: string[] = [];
   const failures: string[] = [];
   const notes: string[] = [];
@@ -7427,8 +11828,22 @@ async function runAnalyze(flags: Flags): Promise<number> {
       "run.json names no cold phase and measured window in order, so no transaction can be told the cold phase's from the measured window's"
     );
   }
+  // A drive's lock-wait phase runs inside the measured load (st_drive_window, load --until): every
+  // moved wait is driven in the measured window, under the load.
+  if (
+    coldCase === null &&
+    (run.lock_waits_start_us === undefined ||
+      run.lock_waits_end_us === undefined ||
+      !(run.load_start_us <= run.lock_waits_start_us && run.lock_waits_end_us <= run.load_end_us))
+  ) {
+    evidenceFailures.push(
+      `the lock-wait phase (${run.lock_waits_start_us === undefined ? "no start" : isoOf(run.lock_waits_start_us)} to ${run.lock_waits_end_us === undefined ? "no end" : isoOf(run.lock_waits_end_us)}) did not run inside the measured load (${isoOf(run.load_start_us)} to ${isoOf(run.load_end_us)}), so its waits were not driven under the load`
+    );
+  }
   if (run.inputs.cache_preparation === undefined) {
-    evidenceFailures.push("inputs.json states no cache preparation, so the run's cache state is not known");
+    evidenceFailures.push(
+      "inputs.json states no cache preparation, so the run's cache state is not known"
+    );
   }
   // shared_buffers' state at each boundary of the window (st_cache_state), whose sessions are the
   // recipe's own as well.
@@ -7453,7 +11868,9 @@ async function runAnalyze(flags: Flags): Promise<number> {
     value === ""
       ? null
       : value !== null && typeof value === "object" && !Array.isArray(value)
-        ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, unknownWhenEmpty(item)]))
+        ? Object.fromEntries(
+            Object.entries(value).map(([key, item]) => [key, unknownWhenEmpty(item)])
+          )
         : value;
   const settings = recorded("postgres-settings.json");
   const resources = {
@@ -7478,7 +11895,9 @@ async function runAnalyze(flags: Flags): Promise<number> {
   }
   // The lock-wait phase: its sessions, whose transactions are the recipe's own, and each
   // transaction it saw wait on its holder, which takes its wait's path.
-  const lockWaits = readLockWaits(dir, run.inputs.lock_waits, evidenceFailures);
+  // A cold case has no lock-wait phase: its moved waits are the drive's.
+  const lockWaits =
+    coldCase === null ? readLockWaits(dir, run.inputs.lock_waits, evidenceFailures) : null;
   const recipeSessions = lockWaits?.sessions ?? [];
   const waiterPaths = new Map<string, number>();
   for (const record of lockWaits?.waits ?? []) {
@@ -7528,6 +11947,10 @@ async function runAnalyze(flags: Flags): Promise<number> {
   let present = new Set<Transaction>();
   let awaitingAfterFirst: Transaction[] = [];
   let awaitingAfterGone: Transaction[] = [];
+  // A cold case's outage, which the first sample after PostgreSQL's new start crosses, and the
+  // sampler's errors while PostgreSQL was down, which are the outage's rather than the sampler's.
+  let outageCrossed = false;
+  let outageErrors = 0;
   for await (const line of gzipLines(`${dir}/samples.ndjson.gz`)) {
     // A line of the sampler's own file, in the shape runSample writes it.
     const record: {
@@ -7556,13 +11979,45 @@ async function runAnalyze(flags: Flags): Promise<number> {
     }
     const tUs = record.t_us ?? 0;
     if (record.type === "error") {
-      if (tUs >= windowStart && tUs <= windowEnd) {
+      if (coldCase !== null && !outageCrossed && tUs >= coldCase.stop_us) {
+        outageErrors++;
+      } else if (tUs >= windowStart && tUs <= windowEnd) {
         sampleErrors++;
         notes.push(`sampler error at ${isoOf(tUs)}: ${record.message}`);
       }
       continue;
     }
     if (record.type !== "sample") continue;
+    // A cold case's outage: the stop was asked for at stop_us and the old postmaster had exited by
+    // stopped_us, so no backend was open then, and no client transaction after it begins before the
+    // new start accepts connections (ready_us, else the postmaster's start). The first sample after
+    // the start stands behind an empty sample at stopped_us, which ends each transaction the last
+    // sample before the stop saw, and the gaps judged are the stop's (stop_us less the last sample
+    // before it) and the start's (this sample less ready_us), never the outage or the recovery.
+    if (
+      coldCase !== null &&
+      !outageCrossed &&
+      previousUs !== null &&
+      previousUs < coldCase.postmaster_start_us &&
+      tUs >= coldCase.postmaster_start_us
+    ) {
+      judgeGap(Math.max(0, coldCase.stop_us - previousUs), previousUs, null);
+      sampleIndex++;
+      for (const tx of awaitingAfterFirst) tx.afterFirstUs = coldCase.stopped_us;
+      for (const tx of awaitingAfterGone) tx.afterGoneUs = coldCase.stopped_us;
+      awaitingAfterFirst = [];
+      awaitingAfterGone = [];
+      for (const tx of present) {
+        tx.goneUs = coldCase.stopped_us;
+        tx.afterGoneUs = coldCase.stopped_us;
+      }
+      present = new Set();
+      previousUs = Math.max(
+        coldCase.postmaster_start_us,
+        coldCase.ready_us ?? coldCase.postmaster_start_us
+      );
+      outageCrossed = true;
+    }
     sampleIndex++;
     firstUs ??= tUs;
     if (previousUs !== null) {
@@ -7712,6 +12167,18 @@ async function runAnalyze(flags: Flags): Promise<number> {
     previousUs = tUs;
   }
   const lastUs = previousUs;
+  if (coldCase !== null) {
+    if (!outageCrossed) {
+      evidenceFailures.push(
+        "no sample follows PostgreSQL's new start, so the cold case's window after it is not sampled"
+      );
+    }
+    if (outageErrors > 0) {
+      notes.push(
+        `the sampler failed ${outageErrors} times while PostgreSQL was stopped, before its first sample after the start`
+      );
+    }
+  }
   if (sampleVersion !== SAMPLE_VERSION) {
     evidenceFailures.push(
       `the samples are of version ${sampleVersion ?? "none"}, not ${SAMPLE_VERSION}: a backend that held a vxid need not be a row of them, so no transaction's bounds hold`
@@ -7726,6 +12193,17 @@ async function runAnalyze(flags: Flags): Promise<number> {
     max_gap_ms: maxGapUs / 1000,
     max_gap_after: maxGapAt === 0 ? null : isoOf(maxGapAt),
     max_gap_ended_by: maxGapEndedBy,
+    // The sampler's own account of every gap past 100 ms, with what held it off across each: its
+    // lateness, its statement, CPU-quota throttling, its own CPU and the container's CPU stall.
+    sampler_wide_gaps: (() => {
+      const summary = parseJSON(readIfPresent(`${dir}/samples.ndjson.gz.summary.json`) ?? "null");
+      return summary === null || summary === undefined
+        ? null
+        : {
+            count: member(summary, "wide_gap_count") ?? null,
+            gaps: member(summary, "wide_gaps") ?? null,
+          };
+    })(),
     sampler_errors: sampleErrors,
     cpu: clockTicksPerSecond === null ? "unknown" : `${clockTicksPerSecond} ticks a second`,
   };
@@ -7869,7 +12347,9 @@ async function runAnalyze(flags: Flags): Promise<number> {
     ["statements-measured-end.json", measuredEnd],
   ] as const) {
     if (rows === null) {
-      evidenceFailures.push(`${name} is missing: the phases' statement statistics cannot be told apart`);
+      evidenceFailures.push(
+        `${name} is missing: the phases' statement statistics cannot be told apart`
+      );
     }
   }
   const phaseStatements: Record<RunPhase, StatementRow[]> = {
@@ -8187,60 +12667,67 @@ async function runAnalyze(flags: Flags): Promise<number> {
 
   // Each driven site of the plan as the lock-wait phase drove it, with every transaction the phase
   // saw wait on its holder as the samples and R3 saw it.
-  const waits: WaitReport[] = run.inputs.lock_waits.sites.map(({ id, lock }) => {
-    const record = lockWaits?.waits.find((candidate) => candidate.id === id) ?? null;
-    const site = SITES.find((candidate) => candidate.id === id);
-    const problems =
-      record === null
-        ? [`the lock-wait phase holds no record of it${lockWaits === null ? " (no phase)" : ""}`]
-        : waitProblems(record, run.inputs.lock_waits);
-    if (site?.lock !== lock) problems.push(`this recipe drives no such site on the ${lock} lock`);
-    if (record !== null && record.holder.lock !== lock) {
-      problems.push(`the phase held the ${record.holder.lock} lock, not the plan's ${lock}`);
+  const waits: WaitReport[] = (coldCase === null ? run.inputs.lock_waits.sites : []).map(
+    ({ id, lock, base_bound }) => {
+      const record = lockWaits?.waits.find((candidate) => candidate.id === id) ?? null;
+      const site = SITES.find((candidate) => candidate.id === id);
+      const problems =
+        record === null
+          ? [`the lock-wait phase holds no record of it${lockWaits === null ? " (no phase)" : ""}`]
+          : waitProblems(record, run.inputs.lock_waits);
+      if (site?.lock !== lock) problems.push(`this recipe drives no such site on the ${lock} lock`);
+      if (record !== null && record.holder.lock !== lock) {
+        problems.push(`the phase held the ${record.holder.lock} lock, not the plan's ${lock}`);
+      }
+      const waiting = (record?.waiters ?? []).map((waiter) => {
+        const key = `${waiter.pid}:${waiter.backend_start_us}:${waiter.vxid}`;
+        return { waiter, judgement: judgedByKey.get(key), r3: r3ByKey.get(key) };
+      });
+      if (
+        record?.reached?.how === "blocked waiter" &&
+        !waiting.some(({ judgement }) => judgement !== undefined)
+      ) {
+        problems.push("no sample saw a transaction of a waiter the holder blocked");
+      }
+      let longest: Judged | undefined;
+      for (const { judgement } of waiting) {
+        if (
+          judgement !== undefined &&
+          (longest === undefined || judgement.lowerUs > longest.lowerUs)
+        )
+          longest = judgement;
+      }
+      const over = waiting.filter(({ judgement }) => judgement?.verdict === "over 5 s");
+      return {
+        id,
+        lock,
+        path: PATHS.find((path) => path.wait === lock)?.id ?? "other",
+        site: site?.site ?? record?.site ?? "",
+        driven: problems.length === 0,
+        problems,
+        phase: record,
+        waiting_transactions: waiting.map(({ waiter, judgement, r3 }) => ({
+          pid: waiter.pid,
+          backend_start: isoOf(waiter.backend_start_us),
+          vxid: waiter.vxid,
+          application_name: waiter.application_name,
+          first_blocked: isoOf(waiter.first_us),
+          last_blocked: isoOf(waiter.last_us),
+          sampled: judgement?.verdict ?? "no sample saw it",
+          open_at_least_ms: judgement === undefined ? null : judgement.lowerUs / 1000,
+          open_at_most_ms:
+            judgement === undefined || judgement.upperUs === null ? null : judgement.upperUs / 1000,
+          r3: r3 === undefined ? null : { tx: r3.Tx, age_ms: r3.AgeMs, path: r3.Path },
+        })),
+        sampled_over_5s: over.length,
+        r3_confirmed: waiting.filter(({ r3 }) => r3 !== undefined).length,
+        confirmed_long: over.filter(({ r3 }) => r3 !== undefined).length,
+        longest: longest === undefined ? null : describe(longest),
+        contention: record === null ? null : contentionVerdict(record.contention_drive ?? record),
+        base_bound: base_bound ?? null,
+      };
     }
-    const waiting = (record?.waiters ?? []).map((waiter) => {
-      const key = `${waiter.pid}:${waiter.backend_start_us}:${waiter.vxid}`;
-      return { waiter, judgement: judgedByKey.get(key), r3: r3ByKey.get(key) };
-    });
-    if (
-      record?.reached?.how === "blocked waiter" &&
-      !waiting.some(({ judgement }) => judgement !== undefined)
-    ) {
-      problems.push("no sample saw a transaction of a waiter the holder blocked");
-    }
-    let longest: Judged | undefined;
-    for (const { judgement } of waiting) {
-      if (judgement !== undefined && (longest === undefined || judgement.lowerUs > longest.lowerUs))
-        longest = judgement;
-    }
-    const over = waiting.filter(({ judgement }) => judgement?.verdict === "over 5 s");
-    return {
-      id,
-      lock,
-      path: PATHS.find((path) => path.wait === lock)?.id ?? "other",
-      site: site?.site ?? record?.site ?? "",
-      driven: problems.length === 0,
-      problems,
-      phase: record,
-      waiting_transactions: waiting.map(({ waiter, judgement, r3 }) => ({
-        pid: waiter.pid,
-        backend_start: isoOf(waiter.backend_start_us),
-        vxid: waiter.vxid,
-        application_name: waiter.application_name,
-        first_blocked: isoOf(waiter.first_us),
-        last_blocked: isoOf(waiter.last_us),
-        sampled: judgement?.verdict ?? "no sample saw it",
-        open_at_least_ms: judgement === undefined ? null : judgement.lowerUs / 1000,
-        open_at_most_ms:
-          judgement === undefined || judgement.upperUs === null ? null : judgement.upperUs / 1000,
-        r3: r3 === undefined ? null : { tx: r3.Tx, age_ms: r3.AgeMs, path: r3.Path },
-      })),
-      sampled_over_5s: over.length,
-      r3_confirmed: waiting.filter(({ r3 }) => r3 !== undefined).length,
-      confirmed_long: over.filter(({ r3 }) => r3 !== undefined).length,
-      longest: longest === undefined ? null : describe(longest),
-    };
-  });
+  );
 
   // The census: every transaction of a census path that the samples saw open past 5 s or could
   // not judge against it, and every one R3 confirmed long that is no target, each with its path,
@@ -8355,9 +12842,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
   const coldJudged = all
     .filter((tx) => tx.firstSeenUs < measuredStart)
     .map((tx) => judgedByKey.get(txKey(tx)) ?? judge(tx))
-    .filter(
-      (judgement) => judgement.verdict !== "5 s or less" || r3ByKey.has(txKey(judgement.tx))
-    )
+    .filter((judgement) => judgement.verdict !== "5 s or less" || r3ByKey.has(txKey(judgement.tx)))
     .sort((a, b) => b.lowerUs - a.lowerUs);
   const coldPlans = await readPlans(
     `${dir}/logs/postgresql.log`,
@@ -8419,8 +12904,10 @@ async function runAnalyze(flags: Flags): Promise<number> {
   for (const [key, confirmed] of r3Cold.byKey) {
     if (!transactions.has(key)) coldUnmatched.push(confirmed);
   }
-  const coldPaths: Record<string, { transactions: number; over_5s: number; longest_open_at_least_ms: number }> =
-    {};
+  const coldPaths: Record<
+    string,
+    { transactions: number; over_5s: number; longest_open_at_least_ms: number }
+  > = {};
   for (const entry of coldInventory) {
     const name = entry.path ?? `left out: ${entry.excluded_as}`;
     const counted = coldPaths[name] ?? { transactions: 0, over_5s: 0, longest_open_at_least_ms: 0 };
@@ -8463,11 +12950,15 @@ async function runAnalyze(flags: Flags): Promise<number> {
       vxid: row.vxid === "" ? null : row.vxid,
       reported_xact_start: row.xactStartUs === null ? null : isoOf(row.xactStartUs),
     })),
-    not_judged_against_5s: coldInventory.filter((entry) => entry.sampled === "indeterminate").length,
+    not_judged_against_5s: coldInventory.filter((entry) => entry.sampled === "indeterminate")
+      .length,
   };
   if (
-    coldUnknown.r3_coverage.length + coldUnknown.r3_gaps.length + coldUnknown.r3_problems.length +
-      coldSuspects.length + coldUnknown.not_judged_against_5s >
+    coldUnknown.r3_coverage.length +
+      coldUnknown.r3_gaps.length +
+      coldUnknown.r3_problems.length +
+      coldSuspects.length +
+      coldUnknown.not_judged_against_5s >
     0
   ) {
     notes.push(
@@ -8480,8 +12971,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
   const coldStart = cacheStates.get("cold-start");
   const coldDefinition = {
     cache_preparation: run.inputs.cache_preparation ?? null,
-    postgres_started:
-      coldStart === undefined ? null : isoOf(coldStart.postmaster_start_us),
+    postgres_started: coldStart === undefined ? null : isoOf(coldStart.postmaster_start_us),
     postgres_restarted_since_the_first_boot:
       coldStart === undefined ? null : coldStart.postmaster_start_us > run.boot1_start_us,
     before_it: [
@@ -8520,16 +13010,24 @@ async function runAnalyze(flags: Flags): Promise<number> {
   const measuredShares = (cacheStates.get("measured-end")?.index_statio ?? []).map((row) =>
     indexShare(cacheStates.get("measured-start"), cacheStates.get("measured-end"), row.index)
   );
-  const share = indexShare(cacheStates.get("measured-start"), cacheStates.get("measured-end"), PRESSURE_INDEX);
+  const share = indexShare(
+    cacheStates.get("measured-start"),
+    cacheStates.get("measured-end"),
+    PRESSURE_INDEX
+  );
   if (!share.valid) {
     evidenceFailures.push(
       `the measured window gives no share of ${PRESSURE_INDEX}'s block accesses read from outside the buffer cache: ${share.problems.join("; ")}`
     );
   }
-  const windowPair = statementPair(embeddingCommitReads(measuredStartRows), embeddingCommitReads(measuredEnd), {
-    before: "the measured window's start (statements-measured-start.json)",
-    after: "the measured load's end (statements-measured-end.json)",
-  });
+  const windowPair = statementPair(
+    embeddingCommitReads(measuredStartRows),
+    embeddingCommitReads(measuredEnd),
+    {
+      before: "the measured window's start (statements-measured-start.json)",
+      after: "the measured load's end (statements-measured-end.json)",
+    }
+  );
   if (!windowPair.valid) {
     evidenceFailures.push(
       `the measured window has no valid pair of reads of the embedding commit's statement, so it gives no time per block read: ${windowPair.problems.join("; ")}`
@@ -8570,14 +13068,17 @@ async function runAnalyze(flags: Flags): Promise<number> {
       dir: comparedDir,
       same,
       pressure:
-        theirs !== null && typeof theirs === "object" && "pressure" in theirs ? theirs.pressure : null,
+        theirs !== null && typeof theirs === "object" && "pressure" in theirs
+          ? theirs.pressure
+          : null,
     };
   }
   const pressure = {
     index: PRESSURE_INDEX,
     index_bytes: pressureBytes,
     shared_buffers_bytes: buffersBytes,
-    index_to_shared_buffers: pressureBytes === null || !buffersBytes ? null : pressureBytes / buffersBytes,
+    index_to_shared_buffers:
+      pressureBytes === null || !buffersBytes ? null : pressureBytes / buffersBytes,
     required_index_to_shared_buffers: PRESSURE_INDEX_RATIO,
     track_io_timing: settings?.track_io_timing ?? null,
     cache_preparation: run.inputs.cache_preparation ?? null,
@@ -8595,14 +13096,21 @@ async function runAnalyze(flags: Flags): Promise<number> {
       production:
         production === null
           ? null
-          : { file: productionPath, sha256: production.sha256, sources: production.sources, reads_at: production.at, pair: productionPair },
+          : {
+              file: productionPath,
+              sha256: production.sha256,
+              sources: production.sources,
+              reads_at: production.at,
+              pair: productionPair,
+            },
       storage,
     },
     hnsw_insert_cost: {
       production_reported: {
         shared_blk_read_ms: PRODUCTION_HNSW_INSERT.shared_blk_read_s * 1000,
         rows: PRODUCTION_HNSW_INSERT.rows,
-        shared_blk_read_ms_per_row: (PRODUCTION_HNSW_INSERT.shared_blk_read_s * 1000) / PRODUCTION_HNSW_INSERT.rows,
+        shared_blk_read_ms_per_row:
+          (PRODUCTION_HNSW_INSERT.shared_blk_read_s * 1000) / PRODUCTION_HNSW_INSERT.rows,
       },
       measured_window: {
         elapsed_ms_per_row: windowPair.elapsed_ms_per_row,
@@ -8621,7 +13129,8 @@ async function runAnalyze(flags: Flags): Promise<number> {
               rows_per_call: productionPair.rows_per_call,
             },
       cold_phase_since_the_reset: (embeddingCommitRows(measuredStartRows) ?? []).map(statementCost),
-      lock_wait_phase_and_tail: statementPair(embeddingCommitReads(measuredEnd), embeddingCommitReads(statementRows), {
+      // The lock-wait phase runs inside the measured load, so what follows its end is the tail.
+      tail: statementPair(embeddingCommitReads(measuredEnd), embeddingCommitReads(statementRows), {
         before: "the measured load's end (statements-measured-end.json)",
         after: "the tail's end (statements.json)",
       }),
@@ -8630,6 +13139,233 @@ async function runAnalyze(flags: Flags): Promise<number> {
   };
 
   failures.push(...evidenceFailures);
+  // A cold case's own record, kept whole: the stop under the measured load, the page-cache hint,
+  // the start's recovery lines, Dispatch's reconnection and what the load got on each side of
+  // it. A record it lacks leaves the case incomplete, whatever its transactions show.
+  const caseIncomplete: string[] = [];
+  const caseServerErrors: string[] = [];
+  let caseReport: Record<string, unknown> | null = null;
+  if (coldCase !== null) {
+    const residencyText = readIfPresent(`${dir}/${coldCase.residency}`);
+    const residency =
+      residencyText === undefined
+        ? null
+        : (parseJSON(residencyText) as Record<string, unknown> | null);
+    const database = member(residency, "database");
+    const files = member(database, "files");
+    if (residency === null) {
+      caseIncomplete.push(`${coldCase.residency} is missing: the run records no page-cache drop`);
+    } else if (member(residency, "applied") !== true || typeof files !== "number" || !(files > 0)) {
+      caseIncomplete.push(
+        `${coldCase.residency} records no page-cache hint applied to every file of the database`
+      );
+    } else if (member(database, "unmeasured_files") !== 0) {
+      caseIncomplete.push(
+        `${coldCase.residency} leaves files of the database without a mincore reading`
+      );
+    } else {
+      // The hint is only a request: a database whose pages the page cache still holds is no cold
+      // start. A hundredth of its pages, the remainder the hint leaves, is allowed.
+      const pages = Number(member(database, "pages") ?? 0);
+      const left = Number(member(database, "resident_after") ?? 0);
+      if (left > pages / 100) {
+        caseIncomplete.push(
+          `the page cache still held ${left} of the database's ${pages} pages after the hint (${coldCase.residency})`
+        );
+      }
+    }
+    const recovery = readIfPresent(`${dir}/${coldCase.recovery}`) ?? null;
+    const recoveryLines =
+      recovery === null ? [] : recovery.split("\n").filter((line) => line.trim() !== "");
+    const crashed =
+      recoveryLines.some((line) =>
+        /database system was (interrupted|not properly shut down)/.test(line)
+      ) && recoveryLines.some((line) => /automatic recovery in progress/.test(line));
+    const cleanStart = recoveryLines.some((line) => /database system was shut down at/.test(line));
+    if (recovery === null) {
+      caseIncomplete.push(
+        `${coldCase.recovery} is missing: the run records no log line of the start`
+      );
+    } else if (coldCase.case === "failover" && !crashed) {
+      caseIncomplete.push(
+        `${coldCase.recovery} holds no crash recovery line of the start, so the failover's stop is not shown to have skipped its shutdown checkpoint`
+      );
+    } else if (coldCase.case === "restart" && (!cleanStart || crashed)) {
+      caseIncomplete.push(
+        `${coldCase.recovery} holds no clean shutdown line of the start, so the restart is not shown to have stopped cleanly`
+      );
+    }
+    if (!(run.load_start_us < coldCase.stop_us && coldCase.stop_us < run.load_end_us)) {
+      caseIncomplete.push(
+        "the stop did not fall inside the measured load, so it was not made under load"
+      );
+    }
+    if (
+      !(
+        coldCase.stop_us <= coldCase.stopped_us &&
+        coldCase.stopped_us <= coldCase.postmaster_start_us &&
+        coldCase.postmaster_start_us <= coldCase.statements_start_us
+      )
+    ) {
+      caseIncomplete.push(
+        "the stop, the start and the first statement read are not recorded in order"
+      );
+    }
+    // The barrier that keeps the window's pair whole: the stub embedder paused before the stop and
+    // resumed only after the baseline read (statements-measured-start.json), so no embedding commit,
+    // which needs its vectors, can land between the read before the stop and that baseline. The
+    // baseline's commit entries must count the read before the stop's calls, where an entry kept its
+    // stats_since across the stop, and the no-row execution that primed it, and nothing more.
+    const paused = coldCase.embedder_paused_us;
+    const resumed = coldCase.embedder_resumed_us;
+    if (
+      typeof paused !== "number" ||
+      typeof resumed !== "number" ||
+      !(paused <= coldCase.stop_us && resumed >= coldCase.statements_start_us)
+    ) {
+      caseIncomplete.push(
+        "the stub embedder is not recorded paused before the stop and resumed after the window's first read, so an embedding commit can have landed before that read"
+      );
+    }
+    const beforeStop = topLevelCommitRows(readStatements(`${dir}/statements-before-stop.json`));
+    const baseline = topLevelCommitRows(measuredStartRows);
+    let landedBeforeBaseline: number | null = null;
+    if (beforeStop === null || baseline === null) {
+      caseIncomplete.push(
+        "statements-before-stop.json or statements-measured-start.json is missing, so no embedding commit is shown absent between the stop and the window's first read"
+      );
+    } else {
+      const keyOf = (row: StatementRow) =>
+        `${row.queryid}/${row.userid}/${row.dbid}/${row.toplevel}`;
+      const kept = new Map(beforeStop.map((row) => [keyOf(row), row]));
+      landedBeforeBaseline = -(coldCase.primed_calls ?? 0);
+      for (const row of baseline) {
+        const was = kept.get(keyOf(row));
+        landedBeforeBaseline +=
+          Number(row.calls ?? 0) -
+          (was !== undefined && was.stats_since === row.stats_since ? Number(was.calls ?? 0) : 0);
+      }
+      if (landedBeforeBaseline > 0) {
+        caseIncomplete.push(
+          `the window's first read counts ${landedBeforeBaseline} more embedding commit calls than the read before the stop and the priming, so a commit landed before it, which the window's pair would hide`
+        );
+      }
+    }
+    const reconnected = coldCase.reconnected_us;
+    if (reconnected === null || !(reconnected >= coldCase.postmaster_start_us)) {
+      caseIncomplete.push(
+        "Dispatch is not recorded answering /healthz with its database again after the start"
+      );
+    }
+    // The load across the stop: what failed before Dispatch reconnected is the outage's; a 5xx or
+    // no answer to a request sent after it is the head's.
+    const outageFailed: Record<string, number> = {};
+    const afterFailed: Record<string, number> = {};
+    let requestsRead = false;
+    if (existsSync(`${dir}/load/measured/requests.ndjson.gz`)) {
+      requestsRead = true;
+      for await (const line of gzipLines(`${dir}/load/measured/requests.ndjson.gz`)) {
+        const request = parseJSON(line) as {
+          kind?: string;
+          sent_us?: number;
+          status?: number;
+        } | null;
+        if (request === null || typeof request.sent_us !== "number") continue;
+        const status = request.status ?? 0;
+        if (status !== 0 && status < 500) continue;
+        const tally =
+          reconnected !== null && request.sent_us >= reconnected ? afterFailed : outageFailed;
+        tally[request.kind ?? "unknown"] = (tally[request.kind ?? "unknown"] ?? 0) + 1;
+      }
+    } else {
+      caseIncomplete.push(
+        "load/measured/requests.ndjson.gz is missing: the load's answers across the stop are not known"
+      );
+    }
+    for (const [kind, count] of Object.entries(afterFailed)) {
+      caseServerErrors.push(
+        `${kind}: ${count} answers of 5xx or none to requests sent after Dispatch reconnected`
+      );
+    }
+    if (Object.keys(outageFailed).length > 0) {
+      notes.push(
+        `the measured load's requests that got a 5xx or no answer before Dispatch reconnected, the outage's: ${JSON.stringify(outageFailed)}`
+      );
+    }
+    // The cold long transaction: an embedding commit of the window after the start that the
+    // samples saw open past 5 s or that R3 confirmed long. The control must show one; the head
+    // fails on one.
+    const embeddingCommit = PATHS.findIndex((path) => path.id === "embedding-commit");
+    const coldLong = [
+      ...judged
+        .filter(
+          (judgement) =>
+            judgement.phase === "measured" &&
+            judgement.path === embeddingCommit &&
+            judgement.verdict === "over 5 s"
+        )
+        .map(
+          (judgement) =>
+            `sampled: pid ${judgement.tx.pid}, vxid ${judgement.tx.vxid}, open at least ${judgement.lowerUs / 1000} ms`
+        ),
+      ...[...r3.byKey]
+        .filter(([key]) => {
+          const judgement = judgedByKey.get(key);
+          return (
+            judgement !== undefined &&
+            judgement.path === embeddingCommit &&
+            judgement.phase === "measured"
+          );
+        })
+        .map(([, confirmed]) => `R3 confirmed: ${confirmed.Tx}, ${confirmed.AgeMs} ms`),
+    ];
+    if (expect === "control" && coldLong.length === 0) {
+      failures.push(
+        "the control did not reproduce the cold long transaction: no embedding commit after PostgreSQL's start was seen open past 5 s or confirmed long by R3"
+      );
+    }
+    caseReport = {
+      case: coldCase.case,
+      stop_mode: coldCase.stop_mode,
+      incomplete: caseIncomplete,
+      outage: {
+        stop: isoOf(coldCase.stop_us),
+        stopped: isoOf(coldCase.stopped_us),
+        postmaster_start: isoOf(coldCase.postmaster_start_us),
+        stop_to_start_ms: (coldCase.postmaster_start_us - coldCase.stop_us) / 1000,
+        reconnected: reconnected === null ? null : isoOf(reconnected),
+        start_to_reconnect_ms:
+          reconnected === null ? null : (reconnected - coldCase.postmaster_start_us) / 1000,
+        sampler_errors_while_stopped: outageErrors,
+        embedder_paused: typeof paused === "number" ? isoOf(paused) : null,
+        embedder_resumed: typeof resumed === "number" ? isoOf(resumed) : null,
+        primed_calls: coldCase.primed_calls ?? null,
+        commit_calls_landed_before_first_read: landedBeforeBaseline,
+      },
+      residency:
+        residency === null
+          ? null
+          : {
+              applied: member(residency, "applied") ?? null,
+              database,
+              cluster: member(residency, "cluster") ?? null,
+              relations: member(residency, "relations") ?? null,
+            },
+      recovery_lines: recoveryLines,
+      load_failures: requestsRead
+        ? { before_reconnect: outageFailed, after_reconnect: afterFailed }
+        : null,
+      cold_long_transactions: coldLong,
+      reproduced: expect === "control" ? coldLong.length > 0 : null,
+      storage: {
+        valid: windowPair.valid,
+        ms_per_block_read: windowPair.ms_per_block_read,
+        production_ms_per_block_read: productionPair?.ms_per_block_read ?? null,
+        storage,
+        problems: windowPair.problems,
+      },
+    };
+  }
   // On storage slower per block read than production's, a long transaction of an R1 group or a
   // moved wait that waited on I/O at every sample of it does not count until the run is made
   // again on storage no slower than production's; these are its lines, apart from the failures.
@@ -8703,9 +13439,54 @@ async function runAnalyze(flags: Flags): Promise<number> {
     for (const wait of waits) {
       if (!wait.driven) {
         failures.push(`moved wait ${wait.id} was not driven: ${wait.problems.join("; ")}`);
+      } else if (wait.base_bound !== null) {
+        // A wait the base bounds itself (Site.baseBound) cannot hold a transaction past 5 s at the
+        // base; its control is that the waiting request stood in the protected transaction.
+        if (wait.contention?.verdict !== "shared") {
+          failures.push(
+            `moved wait ${wait.id}, which the base bounds at ${wait.base_bound.bound_ms} ms (${wait.base_bound.bound}): its contention drive shows no waiting request in the same virtualtransaction as the same call's protected writes (${describePairs(wait.contention)})`
+          );
+        }
       } else if (wait.confirmed_long === 0) {
         failures.push(
           `moved wait ${wait.id}: no transaction that waited on the holder was both seen open past 5 s in the samples and confirmed long by R3 (${wait.sampled_over_5s} seen past 5 s, ${wait.r3_confirmed} confirmed by R3)`
+        );
+      } else if (wait.lock === "cursor" && wait.contention?.verdict !== "waited") {
+        // The no-wait drive at the base shows the pass asking for the held row and waiting.
+        failures.push(
+          `moved wait ${wait.id}: no pass asked for the held cursor row while it was held (${describePairs(wait.contention)})`
+        );
+      }
+    }
+  }
+  if (expect === "reverted") {
+    // The failing control of an R1 group accepted through the commit that removed its cause
+    // (--historical-fixes): the base with that commit's change reverted, driven the same way. Each
+    // group named there must reproduce here, a transaction of it seen open past 5 s in the samples
+    // and confirmed long by R3, in either phase, with R3's observation complete and the measured
+    // window under production's cache pressure, as the base's own run must; the head, driven the
+    // same way, then shows it no longer does. Groups it does not name and the moved waits are the
+    // base run's to reproduce, not this one's.
+    failures.push(...r3Cold.problems, ...r3Problems);
+    if (share.read_share !== null && share.read_share < PRESSURE_READ_SHARE_FLOOR) {
+      failures.push(
+        `the measured window read ${share.read_share.toFixed(3)} of ${PRESSURE_INDEX}'s ${share.accesses} block accesses from outside the buffer cache, below the base's floor of ${PRESSURE_READ_SHARE_FLOOR}, so it is no run under production's cache pressure`
+      );
+    }
+    for (const [index, def] of PATHS.entries()) {
+      const commit = historicalFixes.get(def.id);
+      if (def.role !== "r1" || commit === undefined) continue;
+      const confirmed = long.filter(
+        (judgement) => judgement.path === index && r3ByKey.has(txKey(judgement.tx))
+      );
+      const top = confirmed[0];
+      if (top === undefined) {
+        failures.push(
+          `R1 group ${def.id} does not reproduce with ${commit} reverted: no transaction of it was both seen open past 5 s and confirmed long by R3 (its longest was open at least ${paths[index]?.longest?.open_at_least_ms ?? 0} ms), so ${commit} is not shown to have removed its cause`
+        );
+      } else {
+        notes.push(
+          `R1 group ${def.id} reproduces with ${commit} reverted: ${confirmed.length} confirmed by R3, longest open at least ${top.lowerUs / 1000} ms in the ${top.phase === "cold" ? "cold phase" : "measured window"} (pid ${top.tx.pid}, vxid ${top.tx.vxid})`
         );
       }
     }
@@ -8716,7 +13497,10 @@ async function runAnalyze(flags: Flags): Promise<number> {
     // complete; each of them is driven there; and a transaction of that window whose sightings
     // disagree, or a row there that names none, is evidence that cannot be judged on any path. A
     // census path's long transaction fails nothing, and the cold phase's long transactions are
-    // the cold inventory's.
+    // the cold inventory's. A cold case's window after the start decides on every path: each of
+    // its transactions past 5 s, or that cannot be judged against 5 s, census paths among them,
+    // is unresolved, so none is passed as the census's.
+    const decides = (judgement: Judged) => coldCase !== null || target(judgement);
     const targetLines: string[] = [];
     const evidenceLines: string[] = [];
     for (const judgement of [...long, ...indeterminate]) {
@@ -8725,11 +13509,11 @@ async function runAnalyze(flags: Flags): Promise<number> {
       const name = `a ${pathID(judgement.path)} transaction (pid ${tx.pid}, vxid ${tx.vxid}, first seen ${isoOf(tx.firstSeenUs)})`;
       if (tx.gaps > 0) {
         evidenceLines.push(`${name} cannot be judged against 5 s: ${why}`);
-      } else if (target(judgement) && verdict === "over 5 s") {
+      } else if (decides(judgement) && verdict === "over 5 s") {
         (ioWaitAlone(judgement) ? ioWaitLines : targetLines).push(
           `${name} was open at least ${lowerUs / 1000} ms${ioWaitAlone(judgement) ? `, waiting on I/O at each of its ${judgement.activity.rows} samples` : ""}`
         );
-      } else if (target(judgement)) {
+      } else if (decides(judgement)) {
         targetLines.push(
           `${name} cannot be judged against 5 s: ${why}; open at least ${lowerUs / 1000} ms, at most ${upperUs === null ? "unknown" : `${upperUs / 1000} ms`}`
         );
@@ -8738,21 +13522,23 @@ async function runAnalyze(flags: Flags): Promise<number> {
     listFailures(targetLines, "transactions of an R1 group or a moved wait past 5 s or not judged");
     listFailures(evidenceLines, "transactions whose sightings disagree");
     listFailures(
-      suspects.filter((row) => row.atUs >= measuredStart).map(
-        (row) =>
-          `pid ${row.pid} reported at ${isoOf(row.atUs)} a transaction ${
-            row.vxid === ""
-              ? `open since ${isoOf(row.xactStartUs ?? row.atUs)} with no vxid`
-              : `with vxid ${row.vxid} and no backend_start`
-          }, which no sighting bounds`
-      ),
+      suspects
+        .filter((row) => row.atUs >= measuredStart)
+        .map(
+          (row) =>
+            `pid ${row.pid} reported at ${isoOf(row.atUs)} a transaction ${
+              row.vxid === ""
+                ? `open since ${isoOf(row.xactStartUs ?? row.atUs)} with no vxid`
+                : `with vxid ${row.vxid} and no backend_start`
+            }, which no sighting bounds`
+        ),
       "rows that name no transaction"
     );
     failures.push(...r3Problems);
     const r3TargetLines: string[] = [];
     for (const [key, confirmed] of r3.byKey) {
       const judgement = judgedByKey.get(key);
-      if (judgement !== undefined && target(judgement) && judgement.phase === "measured") {
+      if (judgement !== undefined && decides(judgement) && judgement.phase === "measured") {
         (ioWaitAlone(judgement) ? ioWaitLines : r3TargetLines).push(
           `R3 confirmed a ${pathID(judgement.path)} transaction long: ${confirmed.Tx}, ${confirmed.AgeMs} ms`
         );
@@ -8765,7 +13551,12 @@ async function runAnalyze(flags: Flags): Promise<number> {
     }
     listFailures(r3TargetLines, "long transactions R3 confirmed");
     for (const report of paths) {
-      if (report.role === "r1" && !report.phases.measured.driven_by_evidence) {
+      // A cold case decides on the embedding commit alone; the other R1 groups need not run there.
+      if (
+        report.role === "r1" &&
+        !report.phases.measured.driven_by_evidence &&
+        (coldCase === null || report.id === "embedding-commit")
+      ) {
         failures.push(
           `R1 group ${report.id} shows no evidence that the measured window drove its work: no sampled transaction, no call of its statements and no log line of it there`
         );
@@ -8774,9 +13565,19 @@ async function runAnalyze(flags: Flags): Promise<number> {
     for (const wait of waits) {
       if (!wait.driven) {
         failures.push(`moved wait ${wait.id} was not driven: ${wait.problems.join("; ")}`);
+      } else if (
+        wait.lock === "cursor"
+          ? wait.contention?.verdict !== "no-wait"
+          : wait.contention?.verdict !== "separate"
+      ) {
+        failures.push(
+          wait.lock === "cursor"
+            ? `moved wait ${wait.id}: a pass asked for the held cursor row and waited, where the head leaves its page to a later pass (${describePairs(wait.contention)})`
+            : `moved wait ${wait.id}: its waiting request and the same call's protected writes share a virtualtransaction, so the wait stood inside the protected transaction (${describePairs(wait.contention)})`
+        );
       }
     }
-    failures.push(...serverErrorsOf(load));
+    failures.push(...(coldCase === null ? serverErrorsOf(load) : caseServerErrors));
     // A head run counts beside the base run it is compared with: the same inputs (fixture, cache
     // preparation, phase lengths, rate and concurrency among them), processors, memory and
     // PostgreSQL settings (shared_buffers and track_io_timing among them). Its own window's share
@@ -8792,17 +13593,25 @@ async function runAnalyze(flags: Flags): Promise<number> {
         if (!same) failures.push(`${name} is not the compared base run's (${compared.dir})`);
       }
       if (compared.pressure === null) {
-        failures.push(`the compared base run (${compared.dir}) holds no analysis.json with its window's cache pressure`);
+        failures.push(
+          `the compared base run (${compared.dir}) holds no analysis.json with its window's cache pressure`
+        );
       } else {
         // The base the head stands beside must itself be a run under production's cache pressure:
         // its share at the floor or above, and a valid pair of reads for its time per block read.
-        const baseShare = member(member(member(compared.pressure, "measured_window"), "read_share"), "read_share");
+        const baseShare = member(
+          member(member(compared.pressure, "measured_window"), "read_share"),
+          "read_share"
+        );
         if (typeof baseShare !== "number" || !(baseShare >= PRESSURE_READ_SHARE_FLOOR)) {
           failures.push(
             `the compared base run (${compared.dir}) read ${typeof baseShare === "number" ? baseShare.toFixed(3) : "no share"} of ${PRESSURE_INDEX}'s block accesses from outside the buffer cache, not at least ${PRESSURE_READ_SHARE_FLOOR}, so it is no base run under production's cache pressure`
           );
         }
-        const basePair = member(member(member(compared.pressure, "time_per_block_read"), "measured_window"), "valid");
+        const basePair = member(
+          member(member(compared.pressure, "time_per_block_read"), "measured_window"),
+          "valid"
+        );
         if (basePair !== true) {
           failures.push(
             `the compared base run (${compared.dir}) has no valid pair of reads of the embedding commit, so its time per block read stands beside nothing`
@@ -8816,10 +13625,46 @@ async function runAnalyze(flags: Flags): Promise<number> {
         "no --production-io: the window's time per block read stands beside no production pair, so the run is not shown to be on storage no faster than production's"
       );
     } else if (!productionPair.valid) {
-      failures.push(`production's two reads are no valid pair: ${productionPair.problems.join("; ")}`);
+      failures.push(
+        `production's two reads are no valid pair: ${productionPair.problems.join("; ")}`
+      );
     } else if (storage === "faster" && failures.length === 0 && ioWaitLines.length === 0) {
       failures.push(
         `the drive's storage is faster per block read than production's (${driveMs} ms against ${productionMs} ms), so its pass does not count: run it again on storage no faster than production's`
+      );
+    }
+  }
+  if (expect === "control") {
+    // A control's reproduction counts only on whole evidence of the window after the start: the
+    // samples (their gaps, transactions whose sightings disagree, rows naming none), R3's complete
+    // observation, a valid pair of statement reads beside production's pair. The reproduction
+    // itself stays recorded in cold_case.reproduced whatever the evidence; a missing or invalid
+    // piece of it makes the control's verdict nonpassing with its reason among the failures.
+    listFailures(
+      [...long, ...indeterminate]
+        .filter((judgement) => judgement.phase === "measured" && judgement.tx.gaps > 0)
+        .map(
+          (judgement) =>
+            `a ${pathID(judgement.path)} transaction (pid ${judgement.tx.pid}, vxid ${judgement.tx.vxid}, first seen ${isoOf(judgement.tx.firstSeenUs)}) cannot be judged against 5 s: ${judgement.why}`
+        ),
+      "transactions whose sightings disagree"
+    );
+    listFailures(
+      suspects
+        .filter((row) => row.atUs >= measuredStart)
+        .map(
+          (row) => `pid ${row.pid} reported at ${isoOf(row.atUs)} a transaction no sighting bounds`
+        ),
+      "rows that name no transaction"
+    );
+    failures.push(...r3Problems);
+    if (productionPair === null) {
+      failures.push(
+        "no --production-io: the window's time per block read stands beside no production pair"
+      );
+    } else if (!productionPair.valid) {
+      failures.push(
+        `production's two reads are no valid pair: ${productionPair.problems.join("; ")}`
       );
     }
   }
@@ -8833,7 +13678,8 @@ async function runAnalyze(flags: Flags): Promise<number> {
       `on storage slower per block read than production's (${driveMs} ms against ${productionMs} ms), the long transactions of an R1 group or a moved wait below waited on I/O at every sample, and count only after a run on storage no slower than production's`,
       ...ioWaitLines.slice(0, FAILURE_LINES)
     );
-    if (ioWaitLines.length > FAILURE_LINES) into.push(`and ${ioWaitLines.length - FAILURE_LINES} more of them`);
+    if (ioWaitLines.length > FAILURE_LINES)
+      into.push(`and ${ioWaitLines.length - FAILURE_LINES} more of them`);
   }
   const protectedPathVerdict =
     expect === "none"
@@ -8847,9 +13693,25 @@ async function runAnalyze(flags: Flags): Promise<number> {
   // result for the driven paths is not a complete run while any moved wait remains undriven.
   const missingDrives = run.inputs.lock_waits.not_driven;
   const verdict =
-    protectedPathVerdict === "pass" && missingDrives.length > 0
-      ? "incomplete: undriven moved waits"
-      : protectedPathVerdict;
+    coldCase !== null
+      ? expect === "none"
+        ? "recorded"
+        : caseIncomplete.length > 0
+          ? "incomplete"
+          : expect === "control"
+            ? failures.length === 0
+              ? "reproduced"
+              : caseReport?.reproduced === true
+                ? "fail"
+                : "not reproduced"
+            : protectedPathVerdict
+      : expect === "reverted"
+        ? failures.length === 0
+          ? "reproduced"
+          : "not reproduced"
+        : protectedPathVerdict === "pass" && missingDrives.length > 0
+          ? "incomplete: undriven moved waits"
+          : protectedPathVerdict;
   const withPath = (judgement: Judged) => ({
     path: pathID(judgement.path),
     role: PATHS[judgement.path]?.role ?? "census",
@@ -8873,6 +13735,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     historical_fixes: Object.fromEntries(historicalFixes),
     verdict,
     protected_path_verdict: protectedPathVerdict,
+    cold_case: caseReport,
     failures,
     notes,
     samples: coverage,
@@ -8924,6 +13787,14 @@ async function runAnalyze(flags: Flags): Promise<number> {
     })),
     paths,
     lock_waits: waits,
+    // The capture's record with its removal (capture.json), else the one the lock-wait phase read.
+    write_capture:
+      (parseJSON(readIfPresent(`${dir}/capture.json`) ?? "null") as
+        | CaptureRecord
+        | null
+        | undefined) ??
+      lockWaits?.capture ??
+      null,
     lock_waits_not_driven: run.inputs.lock_waits.not_driven,
     census: { paths: censusPaths, transactions: census },
     cold_phase: {
@@ -8970,12 +13841,18 @@ async function runAnalyze(flags: Flags): Promise<number> {
   const pressureLines = [
     `- cache pressure: ${PRESSURE_INDEX} ${pressureBytes ?? "unknown"} bytes, ${fraction(pressure.index_to_shared_buffers)} times shared_buffers (${buffersBytes ?? "unknown"} bytes; at least ${PRESSURE_INDEX_RATIO} required); track_io_timing ${String(settings?.track_io_timing ?? "unknown")}; cache preparation ${JSON.stringify(run.inputs.cache_preparation ?? null)}`,
     `- the measured window's share of ${PRESSURE_INDEX}'s block accesses read from outside the buffer cache: ${
-      share.valid ? `${fraction(share.read_share)} of ${share.accesses}` : `none (${share.problems.join("; ")})`
+      share.valid
+        ? `${fraction(share.read_share)} of ${share.accesses}`
+        : `none (${share.problems.join("; ")})`
     } (the base's floor ${PRESSURE_READ_SHARE_FLOOR})${
-      compared === null ? "" : `; the compared base run's pressure: ${JSON.stringify(compared.pressure)}`
+      compared === null
+        ? ""
+        : `; the compared base run's pressure: ${JSON.stringify(compared.pressure)}`
     }`,
     `- the embedding commit's time per block read: this window ${
-      windowPair.valid ? `${windowPair.ms_per_block_read} ms` : `none (${windowPair.problems.join("; ")})`
+      windowPair.valid
+        ? `${windowPair.ms_per_block_read} ms`
+        : `none (${windowPair.problems.join("; ")})`
     }, production ${
       productionPair === null
         ? "not given (--production-io)"
@@ -8985,6 +13862,17 @@ async function runAnalyze(flags: Flags): Promise<number> {
     }; this storage is ${storageText}`,
     `- the embedding commit's HNSW insert cost (elapsed time, I/O time and blocks per row apart): ${JSON.stringify(pressure.hnsw_insert_cost)}`,
   ];
+  if (caseReport !== null) {
+    pressureLines.push(
+      `- cold case ${coldCase?.case} (${coldCase?.stop_mode} stop): ${verdict}${caseIncomplete.length > 0 ? `, incomplete: ${caseIncomplete.join("; ")}` : ""}`,
+      `- the stop and the start: ${JSON.stringify(caseReport.outage)}`,
+      `- the page cache after the hint (mincore): ${JSON.stringify(caseReport.residency)}`,
+      `- the start's log lines: ${JSON.stringify(caseReport.recovery_lines)}`,
+      `- the embedding commit's time per block read after the start: ${JSON.stringify(caseReport.storage)}`,
+      `- embedding commits past 5 s after the start: ${JSON.stringify(caseReport.cold_long_transactions)}`,
+      `- the load's failures across the stop: ${JSON.stringify(caseReport.load_failures)}`
+    );
+  }
   const markdown = analysisMarkdown(
     analysis,
     pressureLines,
@@ -8996,8 +13884,9 @@ async function runAnalyze(flags: Flags): Promise<number> {
   );
   writeFileSync(`${dir}/analysis.md`, markdown);
   process.stdout.write(markdown);
-  if (expect === "none") return evidenceFailures.length === 0 ? 0 : 1;
-  return verdict === "pass" ? 0 : 1;
+  if (expect === "none")
+    return evidenceFailures.length === 0 && caseIncomplete.length === 0 ? 0 : 1;
+  return verdict === "pass" || verdict === "reproduced" ? 0 : 1;
 }
 
 function analysisMarkdown(
@@ -9013,6 +13902,7 @@ function analysisMarkdown(
     phases: Record<string, unknown>;
     resources: Record<string, unknown>;
     transactions: Record<string, unknown>;
+    write_capture: CaptureRecord | null;
   },
   pressureLines: string[],
   paths: PathReport[],
@@ -9032,6 +13922,7 @@ function analysisMarkdown(
     `- resources (the processors this machine reports, its cgroup's limits, the Job's Downward API limits, GOMAXPROCS, shared_buffers; null where unknown): ${JSON.stringify(analysis.resources)}`,
     `- phases: ${JSON.stringify(analysis.phases)}`,
     `- transactions: ${JSON.stringify(analysis.transactions)}`,
+    `- write capture of the lock-wait phase (its triggers' cost per write statement, calibrated at its install): ${JSON.stringify(analysis.write_capture)}`,
     ...pressureLines,
     "",
     "| path | role | transactions | over 5 s | indeterminate | confirmed by R3 | over 5 s, cold / measured | longest open, at least (ms) | longest statement, at least (ms) | driven by |",
@@ -9057,8 +13948,8 @@ function analysisMarkdown(
   }
   lines.push(
     "",
-    "| moved wait | lock | driven | reached | held (ms) | answered | completed | waiting transactions | seen past 5 s | confirmed by R3 | longest waiting, at least (ms) |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    "| moved wait | lock | driven | reached | held (ms) | answered | completed | waiting transactions | seen past 5 s | confirmed by R3 | longest waiting, at least (ms) | request and write virtualtransaction |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
   );
   for (const wait of waits) {
     const held = wait.phase?.held_ms;
@@ -9069,7 +13960,7 @@ function analysisMarkdown(
         wait.waiting_transactions.length
       } | ${wait.sampled_over_5s} | ${wait.r3_confirmed} | ${
         wait.longest === null ? "not seen" : wait.longest.open_at_least_ms
-      } |`
+      } | ${wait.contention?.verdict ?? "incomplete"}${wait.contention?.pairs[0] === undefined ? "" : ` (${wait.contention.pairs[0].request_vxid} / ${wait.contention.pairs[0].write_vxid})`} |`
     );
   }
   if (notDriven.length > 0) {
@@ -9105,7 +13996,9 @@ function analysisMarkdown(
       `| ${entry.path ?? `left out: ${entry.excluded_as}`} | ${entry.pid} | ${entry.vxid} | ${entry.sampled ?? "-"} | ${
         entry.open_at_least_ms ?? "-"
       } | ${entry.code_path ?? "-"} | ${entry.wait_events.join(", ") || "-"} | ${
-        entry.pages_read.plans.length === 0 ? "-" : `${read} in ${entry.pages_read.plans.length} plans`
+        entry.pages_read.plans.length === 0
+          ? "-"
+          : `${read} in ${entry.pages_read.plans.length} plans`
       } |`
     );
   }
@@ -9228,7 +14121,9 @@ async function runGet(flags: Flags): Promise<number> {
   return 0;
 }
 
-if (!isMainThread && member(workerData, "mode") === "sample-output") {
+if (!isMainThread && member(workerData, "mode") === "contention") {
+  await runContentionWorker(member(workerData, "conninfo") as Conninfo);
+} else if (!isMainThread && member(workerData, "mode") === "sample-output") {
   await runSampleOutputWorker(String(member(workerData, "path")));
 } else if (import.meta.main) {
   process.exit(await main(process.argv.slice(2)));

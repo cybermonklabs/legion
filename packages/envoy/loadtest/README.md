@@ -5642,9 +5642,12 @@ production's interval from the source evidence; counters alone do not establish 
 
 ### The lock-wait phase
 
-After the load, `drive` runs `short-transactions.ts lock-waits` on the same server, inside the
-same window. It drives, in turn, each lock wait the head moves out of its transaction that the
-recipe reaches: 97 sites in `short-transactions.ts` `SITES`, each the code that waits, the lock it
+Inside the measured window, under its load, `drive` runs `short-transactions.ts lock-waits` on the
+same server. The measured load runs its `--duration-s` and then on, at the same rates, until the
+phase has ended (`load --until`), so every drive runs under the load and the window is at least its
+length; the analysis fails a phase that started before the load or outlasted it. It drives, in
+turn, each lock wait the head moves out of its transaction that the recipe reaches: the sites in
+`short-transactions.ts` `SITES`, each the code that waits, the lock it
 waits on, the objects its work needs, the real request (or the second boot) that reaches it, and
 the proof that its work completed. The holder takes each lock at session level with the key the
 base's statement waits on:
@@ -5657,7 +5660,7 @@ base's statement waits on:
 | `rank` | `pg_advisory_lock(hashtext('issue-rank:<project>'))` | an issue's patch with `rank` |
 | `marks` | `pg_advisory_lock(1296126539, hashtext('<login>'))`, the person's marks lock | the Inbox's read and dismiss, a session's state, a document's read mark |
 | `project-documents`, `agent-documents` | the upload locks of a project's documents and of a conversation's files | a project document's upload, a conversation file's upload |
-| `cursor` | `select event_id from suggestion_outcome_cursor for update`, in a transaction of the holder's | the next pass of the suggestion outcome sweep, which an edit's event wakes |
+| `cursor` | `select event_id from suggestion_outcome_cursor for update`, in a transaction of the holder's | the suggestion outcome sweep's passes, which a comment's event wakes: the no-wait site (below) |
 
 Each site:
 
@@ -5673,8 +5676,8 @@ Each site:
    person (`api.isIssueDaemon`);
 2. sends the real request, as the agent bearer with the phase's own session
    (`short-transactions-lock-waits`) as its actor, or as the fixture's person where the route
-   needs the person; for the cursor it waits for the edit's answer and reads the newest event id,
-   the event that wakes the sweep. Two sites reach their lock otherwise. The settlement's edit
+   needs the person; for the cursor it waits for the comment's answer, the event that wakes the
+   sweep and that the sweep judges the setup's suggestion by. Two sites reach their lock otherwise. The settlement's edit
    is sent, and answered, before the hold: a document no room holds arms its settlement
    `docs.DefaultSettle` (2 s) after the edit, and that settlement takes the issue's owner and then
    the document's room, where it waits. R25's parent status fix runs only at a boot with
@@ -5683,7 +5686,15 @@ Each site:
    through `lib-baseline.sh`'s own `baseline_boot` with the harness's settings, bearer and sign-in
    key and `DISPATCH_PARENT_STATUS_RULE=on` added (the program `st_write_boot_script` writes), and
    the fix waits on the holder to lock the parent it moves. That server is stopped once its site
-   has ended, and its log is kept as `logs/boot-parent-status-fix.log`;
+   has ended, and its log is kept as `logs/boot-parent-status-fix.log`. Each drive's second boot
+   logs under a name of its own: `boot-<site>.log` for the drive past 5 s and
+   `boot-<site>-contention.log` for its contention drive, so the second never overwrites the
+   first, whose proof (the rename pass's give-up line) and observer records R3 reads. A stopped
+   boot gets the server's own 30 s stop grace and 5 s more before SIGKILL (the boot program's
+   `stop_boot`), so its transaction observer writes its stop record. A site's
+   `envoy-dispatch <command>` (`project-owner`, `lens-kind-add`, `backfill-block-ids`) logs as
+   `command-<site>.log`; a command is no server and starts no observer, so R3's reading reads
+   only the `boot-*.log`;
 3. reads, every 100 ms from a second session, the watch, which transactions of the run's database
    wait on the holder (`pg_blocking_pids`), each with its backend and the `vxid` it holds, and for
    the cursor how many calls of the cursor's lock statement `pg_stat_statements` counts. The work
@@ -5780,8 +5791,26 @@ document socket first stores a paragraph without a block ID. The writer's existi
 `DISPATCH_TEST_SETTLE_DELAY=10m`, gated by `DISPATCH_TEST_HOOKS=1`, keeps its timer from stamping
 the paragraph before the command reads it. The holder takes the document's room key; the
 backfill's durable `blockId` update past the browser update proves completion. The command
-visits every document and must exit 0, within 3,600 s. Its target is the smallest-ID document
-on an open issue, so its wait is reached early. It runs after the load.
+visits every document and must exit 0, within 3,600 s; its answer keeps the raw exit code, the
+staged document's own report line and the count of the other documents' error lines. On the
+sealed fixture at `rc99h-p7dx8` it exits 1 at both builds: `cmd/dispatch-seed` writes no CRDT
+history, so 110,089 of the fixture's 110,240 documents load outside the Proof schema ("doc
+requires block children"). The site stays failing until a corrected fixture is sealed. Its target
+is the smallest-ID document on an open issue, so its wait is reached early. It runs after the
+load.
+
+The rebuild site's document must be one the rebuild route rebuilds: its stored history no longer
+loads. Before the hold, setup `unloadable-history` appends to the spec's `doc_updates` the update
+that ygo refuses from its clocks: client 7 deletes 2 items at clock 2^53. It is the update
+`docs/rebuild_test.go`'s `TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument`
+stores and repairs. The rebuild replaces the history from the latest saved version. A history that
+loads is refused `409 DOCUMENT_LOADS` at both builds.
+
+The suggestion cursor's work after the release is the sweep's next batch: completion is the
+cursor moving past where it stood at the hold. The measured load leaves the sweep a backlog of the
+window's events, which it reads a batch a pass. In the base arm at `605c67fb`, that backlog left
+the cursor at event 1,549,163, short of the waking edit's 1,673,877, 240 s after release. The
+waking event stays in the completion's detail.
 
 The latest-editor site opens a browser room on a separately named Dispatch process. The close
 parks at its existing `after-first-append` hook, and the browser types after the close's initial
@@ -5814,6 +5843,89 @@ held the lock for 8,171 ms: 162 transaction-reporting samples had a maximum repo
 sample reported the backend idle with no transaction. The widest gap during the hold was
 61.811 ms. The whole smoke's widest gap was 171.931 ms, so it is not evidence of complete
 100 ms sampling coverage for a full arm.
+
+**Contention evidence (Verification v8).** Each drive's waiting call must also show that it waited
+outside the transaction that makes its protected writes. While a drive runs, a worker thread of
+the lock-wait process reads `pg_locks` every 50 ms on a session of its own,
+`short-transactions-contention`, so the drive's own requests and proofs on the main thread cannot
+delay its reads. Its record names what ended its widest gap: how late the read began and how long
+it took to answer. It starts before the holder takes the lock, after its first read has answered,
+and stops once the proof has found the call's writes committed. Each read
+records every lock request that is not granted and that the holder blocks (`pg_blocking_pids`),
+with the `virtualtransaction` it was asked in. The same statement marks each waiting backend,
+by its pid and `backend_start`, in `short_transactions_watched`. The drive reads once more before
+it releases the holder, so every waiting backend is marked before it is granted.
+
+A brief write transaction can fall between two samples, so its virtualtransaction comes from a
+write capture. This is a test-only PostgreSQL trigger set `drive` installs on the run's copy
+between the first boot's stop and the measured boot (`short-transactions.ts capture install`,
+`capture.json`), while no Dispatch process runs, because making a trigger takes a lock that would
+queue that table's writers behind the load's writes; it stands through the cold phase and the
+measured window of both arms alike, and `capture remove` takes it off once the measured server
+has stopped. It is a statement-level
+trigger after each insert, update and delete of every table of the public schema, except the
+capture's own tables. For a backend not marked as watched, it reads one indexed row and
+returns. For a watched backend whose own `backend_start` is the one marked, it reads `pg_locks`
+once. It records in `short_transactions_writes` the virtualtransaction holding the statement's
+lock on the table it writes and the advisory locks the backend holds. The record is written
+inside the writing transaction, so a write that rolls back leaves none. It writes only the capture
+table, which has no trigger, so nothing recurs. A row-level trigger on
+`suggestion_outcome_cursor`, `write_suggestions` and `applied_deliveries` records every row
+written there, by any backend, with its virtualtransaction (`short_transactions_rows`): the
+cursor's protected writes, which no waiting backend makes. Each table's trigger is made and
+removed in a transaction of its own under a 5 s `lock_timeout`; a table it cannot reach fails the
+drive, and `lock-waits --capture` fails the phase when a trigger the install made no longer stands.
+
+The capture's cost is calibrated at its install, on a probe table of its own. It measures the mean
+of 2,000 single-row insert statements three ways: with no trigger, with the trigger on an unwatched
+backend, and on a watched one. `lock-waits.json` keeps the result as `capture.overhead`; the
+analysis shows it as `write_capture`. A local smoke on an issue pod's PostgreSQL 18, a busy 2-CPU
+pod, calibrated 15.7 µs a statement with no trigger, 64.0 µs unwatched and 1,066.9 µs watched.
+Reading `pg_locks` is most of the watched cost, so only the waiting calls' own statements, after
+they are granted, pay it. Every other write pays the one indexed read, about 48 µs there. A Job's
+own figures are the ones its run records.
+
+The analysis pairs each request with the first captured write on the request's backend, made at or
+after the request was first seen, that holds the lock it asked for: the same advisory `classid`,
+`objid` and `objsubid`. A waiting backend keeps its
+connection until it is granted. The head's `BeginHolding` and the base's transaction both write on
+that connection under that lock, so that write is the same call's.
+
+- "separate": every pair's virtualtransactions differ. Any other answer fails the head.
+- "shared": a pair has the same one, so the wait stood inside the protected transaction.
+- No verdict: the sampler did not read before the hold or on until the proof, or two of its reads
+  stood more than 100 ms apart. Also when no request was seen, or no request found its write. The
+  site is then not driven, at either build.
+
+The cursor is the one site judged otherwise.
+
+**The cursor's no-wait drive (Verification v9, v11).** The head's sweep takes the cursor row `for
+update skip locked` and leaves a held row's page to a later pass, so its site has no waiting
+request to pair. Its setup records a real suggestion: a target issue with a word of its own, then,
+once the keyword search finds it, a source issue whose title holds the same word, whose
+related-item check records a pending `write_suggestions` row offering the target. The request is
+the agent's comment on the source, the event the sweep judges the suggestion `overridden` by, a
+minute after both. The holder takes the row; the drive then follows three invocations: the held
+pass, a call of the statement only a pass that found the row held runs (`select exists (select
+from suggestion_outcome_cursor)`), between the hold and the release; the later pass, the first
+captured write of the suggestion after the release, which must advance the cursor in the same
+virtualtransaction; and a further pass, a call of the cursor's lock statement from a pass that
+starts at least five seconds after the later one's write. At the head no request waits on the
+held row, no captured write lands while it is held, the later pass judges the suggestion, and
+after the further pass it stands as the later pass left it, written once, its `outcome_at`
+unchanged (verdict `no-wait`). At the base the same drive shows the pass's backend asking for the
+held row and waiting (verdict `waited`) beside its transaction over 5 s.
+
+A site whose drive with a holder past 5 s ends in its own refusal is driven a second time
+(`Site.contention`). The holder lets go `release_after_ms` after the waiting request is seen, before
+the site's own `deadline_ms`, and the waiting call must answer 2xx and complete. Document removal
+is one: the holder lets go 1 s after the removal is seen, inside its 5 s room-wait bound. Its proof
+there is the document gone. Its drive past 5 s, with the 500 refusal and the base's 6,050 ms
+transaction, stays as it was.
+
+A wait the pull request's lock audit adds that the base bounds itself carries `Site.baseBound`: its
+bound in ms and what sets it. Such a wait can show no base transaction over 5 s. At the base it
+needs its contention drive's "shared" verdict in place of a transaction over 5 s.
 
 The holder, watch and administrative staging connection are sessions of the recipe's own, named
 `short-transactions-holder`, `short-transactions-watch` and `short-transactions-staging`. The
@@ -5902,21 +6014,224 @@ caught up and sees no other build has no reason to run catch-up again
 | `item-block-index` | `refs.IndexOwedItemBlocks`, `refs/item_blocks.go:1210,1215` | Set the real comment's `comment_block_state.owed_at`; the block-index drain must clear it, retaining a positive revision |
 | `edit-notice` | `docs.Service.sendEditNotice`, `docs/edit_notices.go:297,302` | Insert a due notice for the real document's latest version and fixture person; the sweep must claim it and append `artifact.human_edited` |
 | `reference-excerpt` | `docs.Service.recordReconciledExcerpts`, `docs/reference_excerpts.go:959,964` | Upload a citing document, then clear its issue mention's excerpt stamp; reconciliation must restore that version's stamp |
-| `decision-step-catch-up` | `docs.DecisionStep.catchUpAsk`, `docs/decision_step_catch_up.go:285,303` | Copy the real ask's `ask.opened` event into its next owner sequence with no corresponding graph tuple, as an older writer can; the decisions step must state that event on the ask's node |
+| `decision-step-catch-up` | `docs.DecisionStep.catchUpAsk`, `docs/decision_step_catch_up.go:285,303` | Under the hold, remove the tuples of the ask's node that state its real `ask.opened` event (which the broker appended), as an older writer appends that event with no tuple; a booted process's catch-up must state that event on the ask's node again |
 | `document-window` | `docs.Service.windowDrift`, document arm, `docs/block_index.go:658,1277` | Once ordinary windowing finishes, set the document's `windows_owed_at` under the issue-owner hold; the running block-index tick must clear it after release |
 
 The holder remains past 5 s once the waiter is seen. At the head each sampled waiter transaction
 must remain within 2.25 s, on the hold statement; the persisted completion proof must appear
-after release. `UNDRIVEN_SITES` is empty. If a future moved wait lacks a drive, its entry prevents
-an otherwise clean run from passing: `verdict: "incomplete: undriven moved waits"`, exit 1.
-No named test or inventory entry substitutes for driving that wait.
+after release.
+
+The owner-lock audit at `5e03e96a` found nine more call sites that take an owner lock inside a
+transaction they began. Their fixes are not integrated. Four have drives now, which fail at a
+build that still waits inside the transaction:
+
+| Drive | Call site, relative to `internal/dispatch` | Staged precondition and completion proof |
+| --- | --- | --- |
+| `excerpt-stale-sweep` | `refs.markStaleExcerptsBatch` (`refs/excerpts.go:975`, begin `:976`, `store.LockOwners` `:1003`) | A citing document's mention stamped at version 0 with no freshness or owed row; a booted process's first reference-excerpt sweep owes it, and a recorder stamps its latest version again |
+| `project-patch-v2` | `api.patchProjectV2` (`api/v2_projects.go:215`, begin `:264`) | `PATCH /api/v2/projects/{key}` that flips the project's `gated_steps` between none and `["spec"]`, so the patch changes them; the project's event is written after release |
+| `backfill-asks` | `graphcensus.BackfillAsks` (`graphcensus/backfill_asks.go:438`; `writeAskBatch` `:177`, `lockAskOwners` `:125`) | The ask's row unmarked (`node_kind` null), as the release before wrote it; a booted process's decisions-step backfill marks it again |
+| `block-index-comment-nodes` | `docs.Service.readEventsAfterCursor` for a comment naming no node (`docs/block_index_roll.go:223`, begin `:241`, `refs.LockCommentOwners` `:321`) | Once the issue's documents are windowed, the staging session takes the block-index lease (`duty.Exclusive`'s session lock, as another process of the fleet holds it), so the server's ticks skip. Then write a real comment (the broker appends its `comment.created`) and unmark its row (`node_kind` null), as the release before writes a comment's row. Under the hold, the block-index cursor must still stand below that event, or the site fails saying the tick read it first; the lease goes back, and the next tick gives the comment its node again |
+
+No drive of the recipe executes the other five yet, so each is listed in `UNDRIVEN_SITES`:
+
+| Undriven site | Call site, relative to `internal/dispatch` |
+| --- | --- |
+| `deploy-fan-out` | `delivery.fanOutBatch` (`delivery/deploy_fan_out.go:72`, begin `:73`, `broker.LockOwners` `:101`) |
+| `pull-request-head-attribution` | `delivery.UpsertPullRequestHead` when the attribution moves (`delivery/pull_request_heads.go:308`, begin `:311`, `broker.LockOwners` `:460`) |
+| `decisions-restore-issue` | `docs.DecisionStep.restoreIssue` (`docs/decision_step_restore.go:191`, begin `:193` and `:228`) |
+| `orphaned-gone` | `graphcensus.StateOrphanedGone` (`graphcensus/orphans.go:92`, `events.LockOwnerRows` `:107`); fix underway |
+| `stale-lenses-gone` | `graphcensus.StateStaleLensesGone` (`graphcensus/orphans.go:217`, `events.LockOwnerRows` `:229`); fix underway |
+
+While any entry is listed, an otherwise clean drive is `verdict: "incomplete: undriven moved
+waits"`, exit 1. A drive's site replaces an entry only when it executes that same call site. No
+named test or inventory entry substitutes for driving a wait.
+
+### Drives of the integrated head `7a8110f0`
+
+Each drive below holds its lock past 5 s once a backend waits on it, at both arms. At the head
+the waiting request and the call's protected write stand in different virtualtransactions; at
+`605c67fb` one transaction waits past 5 s and writes.
+
+| Drive | Lock (holder's statement) | Real request | Completion proof |
+| --- | --- | --- | --- |
+| `priority-create` | `priority-rank`: `pg_advisory_lock(hashtext('priority-rank'))` | `POST /api/v1/priorities` (`api.createPriorityFrom` holds the allocation before `BEGIN`) | The priority's row with its rank |
+| `priority-move` | `priority-rank` | `PATCH /api/v1/priorities/{second}` with `rank.before` the first (`prioritystore.Move` tries, rolls back and waits outside) | The second priority ranked above the first |
+| `project-document-rename` | `project-documents` | `PATCH /api/v1/artifacts/{id}` with a new `name`, a document of the project that no issue holds (`api.beginArtifactWrite`) | The document's name corrected |
+| `project-owner-session-owners` | `session-owners`: `pg_advisory_lock(hashtext('dispatch-session-owner'), hashtext(<previous owner>))` | `envoy-dispatch project-owner <other project> <target>` (`access.TransferProject` tries the sessions' lock, rolls back and waits in `store.WaitForSessionOwners`) | The project given to the target, with its `project.access_changed` event |
+| `claim-pull-request-head`, `claim-attribution`, `claim-pull-request`, `claim-deployed-event` | `claim`: `begin; insert into applied_deliveries (delivery_id, effect)`, uncommitted, rolled back at the release | A merged pull request's `closed` webhook envelope, published on `notifications.github.short-transactions.intake.pr.<n>` under the claimed delivery id | The server's claim of the effect, committed after the hold (it commits with the effect's write) |
+| `claim-run`, `claim-run-jobs`, `claim-deploy-recorded` | `claim` | A production deploy run's `completed` webhook envelope, on `notifications.github.short-transactions.intake.workflow.deploy_yml.completed` | The same |
+
+The claim drives model a delivery redelivered while an older handling of it still holds its claim
+of one effect (`pull_request_head`, `attribution_event`, `pull_request`,
+`deployed_event <repo>#<n>`, `run`, `run_jobs`, `deploy_recorded`). The head tries each claim for
+1 ms (`delivery.claimEffect`), rolls the attempt back and waits in rollback-only probes
+(`waitForClaim`), each a transaction of its own; the base waits inside the effect's transaction.
+The redelivery's waits and its write are the phase's intake server's: a second boot of the
+server under test with NATS and a throwaway GitHub App whose calls go to a loopback GitHub
+(`intakeServer`). The auxiliary server with NATS is stopped first, since the intake's durable has
+one holder. Before the boot the drive stages the delivery settings: deploy repository
+`short-transactions/intake`, its deploy workflow, the production job
+`lock-wait-release / lock-wait-release`, and the population author `octocat`. The settings that
+stood before are put back when the phase ends. The loopback answers the App's own reads and the
+pull requests and runs the drives registered: a merged pull request whose title names the drive's
+issue, labelled `non-task`, with its commits, and a finished deploy run with one succeeded
+production job. The issue's repository is set to `short-transactions/intake` through `PATCH
+/api/v1/issues/{key}`, so the attribution keeps it. `claim-deployed-event` also stages a
+recorded production deploy that shipped the pull request's merge commit (`deploys`,
+`pull_request_deploys`), so the delivery's `issue.deployed` pass appends the event. A head retry
+can claim on another pooled connection than its probe, so the contention verdict pairs each
+waiting request (a `transactionid` wait on the holder) with the server's committed claim row,
+which the row capture records whoever writes it (`applied_deliveries` is a `CAPTURE_ROW_TABLES`
+table), not with a write of the same backend.
+
+`change-log-settings` holds the change log's lock, `pg_advisory_lock(6900, 0)`, while a delivery
+settings write (`PUT /api/v2/settings/delivery`, on the intake server, whose loopback answers the
+route's GitHub access check) lands its change row. At `605c67fb` the write's own trigger
+(`delivery_change_log`) takes the lock inside the write's one statement, so that statement's
+transaction waits past 5 s and writes `delivery_settings` and `delivery_changes` in one
+virtualtransaction. At a head with the change outbox (plan v18) the write commits its pending row
+at once, and only the drain takes the lock, at session level before its statement, so the drain's
+waiting request and its insert into `delivery_changes` stand in different virtualtransactions and
+the row arrives after the release. The site's setup first makes one settings write with no holder.
+For that write and the held one, `lock-waits.json` keeps `change_log`: when the watch first read
+each write's row committed (its own marker repository among the excluded ones), when it first read
+its change row in `delivery_changes`, that row's `seq` and `at`, and the time from commit to
+arrival, read every 20 ms. The site stays out of the plan and among its sites not driven
+(`Site.awaits`) until the outbox's build is in the tree the run builds.
+
+`project-controller` now clears a controller the setup stages first as the project's daemon
+publishes one (`project_controllers`), since only the daemon's own broker credential may publish one
+and a clear of no controller writes nothing, which left the drive no protected write.
+
+The write capture also records, while a waiting request's advisory key is watched
+(`short_transactions_watched_keys`, which the contention sampler fills from the requests it sees),
+each write of any backend that holds that key. A call whose try rolled back and waited, then began
+again on the connection the pool handed it, writes on another backend than the one seen waiting
+(the head's block-index window arm does). The verdict pairs a request with its own backend's write
+under the key first, and else with another pid's first write under the key at or after it; a write
+of the same pid under another backend start is a reused pid and never paired. The row capture's and
+the write capture's tables are read on the administrative login that made them, never on the
+application login the watch uses.
+
+`rebuild-refs` (`refs.replaceInTx`) is not driven. Its wait is source-reindex's own,
+`BeginUnderSourceOwner`, which that drive drives. A full rebuild in the measured window would
+mark every document and item owed a block index and windows (`refs/rebuild.go:144-161`) and so
+flood the window-write path, an R1 group. Its Go test is
+`TestTheRebuildAndTheExcerptMarkingWaitForTheirOwnersOutsideTheirTransactions`.
+
+### The cold cases (`cold-case`)
+
+`cold-case` drives the two cold cases of c-cold-index on a restored fixture: a PostgreSQL restart
+and a failover. Cloud SQL's high-availability page says an HA instance replicates synchronously to
+the persistent disk of each zone, and that on a failover the standby serves data from that disk
+(https://docs.cloud.google.com/sql/docs/postgres/high-availability). The recipe reads that as a new
+primary starting PostgreSQL on the replicated disk with crash recovery and an empty buffer cache.
+That reading is the rationale for this emulation, not observed Cloud SQL runtime behaviour: the
+failover case is a crash of the primary followed by a start on the same data directory, not a
+promoted streaming standby. A streaming standby replays the WAL into its own caches, so it could
+start warmer than the case the emulation stands for.
+
+```bash
+S=packages/envoy/scripts/short-transactions.sh
+# The cluster postgres-start started on a restored archive; --dir is the directory restore made.
+bash "$S" cold-case --case failover --pgbin "$PGBIN" --dir "$RUN/pg" \
+  --admin-dsn-env ST_ADMIN_DSN --app-dsn-env ST_APP_DSN \
+  --fixture-dir "$RUN/pg/fixture" --database st_failover_head \
+  --server-commit "$HEAD" --server-binary "$BIN/envoy-dispatch-head" \
+  --loadgen-binary "$RUN/pg/bin/loadgen" --r3-reader "$BIN/envoy-dispatch-head" \
+  --production-io "$PRODUCTION_IO" --expect head --out "$OUT/failover-head"
+```
+
+It runs the drive's preparation, first boot, fills, sampler and cold phase. The measured load then
+runs in the background, and `--event-at-s` seconds into it (60 by default) PostgreSQL stops:
+
+| Case | Stop | What the new start must log (`recovery.txt`) |
+| --- | --- | --- |
+| `restart` | `pg_ctl stop -m fast`: sessions end, a shutdown checkpoint runs | `database system was shut down at`, and no crash recovery |
+| `failover` | `pg_ctl stop -m immediate`: no shutdown checkpoint | `database system was interrupted` or `not properly shut down`, and `automatic recovery in progress` |
+
+With the cluster stopped, `short-transactions.ts page-cache` asks the kernel with
+`posix_fadvise(POSIX_FADV_DONTNEED)` to drop every regular file of the data directory from the page
+cache. It reads each file's residency with `mincore(2)` before and after, tallied for the cluster,
+the run's database and `embeddings` with its indexes (`residency.json`). This is a hint and a
+reading, not proof of eviction: device, controller and hypervisor caches are not controlled.
+PostgreSQL then starts on the same data directory with the same `shared_buffers`, and keeps its
+log. Dispatch keeps running: its connections fail and it reconnects. The case records when
+`/healthz` answers `db: true` again, within `--reconnect-limit` seconds (300 by default).
+
+The window's pair of `pg_stat_statements` reads is kept whole by a barrier with no open
+transaction. An embedding commit needs vectors from the stub embedder, and Dispatch waits for them
+outside any transaction. So the stub stops answering (SIGSTOP) 5 s before the stop. That leaves a
+commit already holding its vectors its 3.5 s work deadline to end. Then `pg_stat_statements` is
+read (`statements-before-stop.json`), and the stub answers again (SIGCONT) only after the
+baseline read after the start (`statements-measured-start.json`). The sampler and R3 observe
+from PostgreSQL's readiness on. Before the baseline read, `short-transactions.ts prime` runs the
+embedding commit's statement once as the application role Dispatch connects as, with every
+parameter NULL: it updates no row, so no HNSW insert runs and the index is not read.
+`pg_stat_statements` keeps a statement's constants as parameters numbered after its own. So
+`prime` asks `EXPLAIN (VERBOSE)`, which runs nothing, for the Query Identifier of each form, with
+the constants written back from each cutoff on. It executes only the form whose identifier is the
+entry's in the read before the stop (`prime.json`), so the entry stands in the baseline read even
+where a crash lost it. shared_buffers' state is read at the baseline and at the measured load's
+end.
+
+`run.json`'s `cold_case` records the case, the stop mode, and the times of the stop, the old
+postmaster's exit, the new postmaster's start, the moment it accepted connections (its log's
+`database system is ready to accept connections`, in milliseconds), the first statement read, the
+stub's pause and resume, the priming's calls and the reconnection. The analysis is `analyze`'s,
+with these differences:
+
+- **The window the case decides on** starts at the new postmaster's start
+  (`pg_postmaster_start_time()`). Everything before it is the cold phase's inventory, the drive's
+  rule.
+- **The outage.** No backend was open when the old postmaster exited, and no later client
+  transaction begins before the new start accepts connections. So the first sample after the start
+  stands behind an empty sample at the exit. The gaps judged are the stop's (the stop less the last
+  sample before it) and the start's (the first sample less the moment it accepted connections, or
+  the postmaster's start where the log has no such line). The outage and the crash recovery between
+  them are not judged as gaps. The sampler's errors while PostgreSQL was down are a note.
+- **The load across the stop.** A 5xx or no answer to a request sent before Dispatch reconnected
+  is the outage's (a note). The same to a request sent after it fails the head.
+- **The time per block read** is the embedding commit's pair over the window after the start, by
+  the drive's rule, beside production's 0.687 ms. An entry missing from either read is no part of
+  a pair, whatever its `stats_since`, and the ratio stays unknown. The baseline read may count
+  exactly the read before the stop's calls (for an entry whose `stats_since` held across the stop)
+  and the priming's call. A larger count means a commit landed before the baseline, which the pair
+  would hide, so the case is `incomplete`. Only top-level entries count as Dispatch's commits. The
+  storage rule is the drive's: a head pass on storage faster than production's does not count,
+  and a failure whose every sample waited on I/O, on slower storage, waits for a rerun.
+- **No lock-wait phase**, so no moved wait is judged. Of the R1 groups, only the embedding commit
+  must show work in the window.
+- **No census exemption.** Every transaction of the window after the start that was open past 5 s,
+  or that cannot be judged against 5 s, fails the head, on any path, a meaning search among them.
+  So does each one R3 confirmed long. The drive's census rule is unchanged.
+
+`--expect head` passes when nothing fails as at the drive's head, with the rules above. That
+requires R3's full coverage of the window after the start and no transaction there past 5 s.
+`--expect control` is the same drive on `35211d35`'s four-insert bound. It is `reproduced`
+(exit 0) when an embedding commit after the start was sampled open past 5 s or confirmed long by
+R3, and `not reproduced` (exit 1) otherwise. Either way `analysis.json`'s `cold_case` lists what it
+saw. The case is `incomplete` (exit 1), whatever its transactions show, on any of these:
+a missing or unapplied `residency.json`; a database of which the page cache still holds more than
+a hundredth of the pages after the hint; a `recovery.txt` that does not show the case's stop;
+a stub not recorded paused before the stop and resumed after the baseline read; a baseline read
+counting a commit beyond the priming; no reconnection; a stop outside the measured load; or no
+`load/measured/requests.ndjson.gz`. `analysis.json`'s `cold_case` holds the case's verdict
+inputs: the outage's times, the residency, the recovery lines, the load's failures on each side of
+the reconnection, the embedding commits past 5 s and the storage figures. Whatever the run could not
+judge stays `null` or appears in `incomplete`.
+
+Each case needs a fixture whose PostgreSQL the drive may stop. Run restart and failover on fresh
+restores, at both builds. Give the control's output to the head's `--match-run`, so their inputs,
+resources and settings match.
 
 
 ### What a run directory holds
 
 | File | What it is |
 | --- | --- |
-| `run.json` | The server commit and binary's sha256, the recipe's commit, the fixture, the application role, the times of the first boot, the window, both phases' loads and the lock-wait phase (microseconds since the epoch), the lock-wait phase's exit status, the fills' bound and record, R3's reader and its sha256, and the inputs |
+| `run.json` | The server commit and binary's sha256, the recipe's commit, the fixture, the application role, the times of the first boot, the window, both phases' loads and the lock-wait phase (microseconds since the epoch), the lock-wait phase's exit status, the fills' bound and record, R3's reader and its sha256, and the inputs; a cold case's has `cold_case` in place of the lock-wait phase |
+| `residency.json`, `recovery.txt`, `statements-before-stop.json`, `prime.json`, `logs/pg-stop.log`, `logs/pg-start.log`, `logs/prime.log`, `logs/load-measured.log`, `logs/postgresql-before.log` | A cold case's page-cache hint and residency, the new start's log lines of the shutdown it found and the recovery it ran, `pg_stat_statements` before the stop, the priming's forms tried and the one executed, `pg_ctl`'s output, the priming's output, the measured load's output, and PostgreSQL's log before the stop (`logs/postgresql.log` is the one after the start) |
 | `inputs.json`, `preflight.json`, `postgres-settings.json` | The inputs, the preflight's answers, and the PostgreSQL settings the run read, each as `SHOW` gives it, with `shared_buffers` in bytes beside it |
 | `resources.json` | What the drive ran on: the processors the machine reports (a container sees the host's whatever its quota), the cgroup's CPU and memory limits as its files say them, the limits a Job hands in through its Downward API as `ST_LIMITS_CPU` and `ST_LIMITS_MEMORY`, and `GOMAXPROCS` as the drive's shell had it; a value no file or variable holds is empty, which the analysis reports as unknown. The servers run with Go's own `GOMAXPROCS`, which `lib-baseline.sh` leaves to Go and the server reports nowhere, so it stays unknown |
 | `fills.json` | The first boot's fill passes (FILL_LEASES): each lease's line that ended its pass, what any lease still owed, and the verdict, with the bound and how long the boot waited |
@@ -5928,7 +6243,7 @@ No named test or inventory entry substitutes for driving that wait.
 | `lock-waits.json`, `logs/lock-waits.log` | The lock-wait phase's record (The lock-wait phase, above) and its output, a line per wait |
 | `logs/boot1.log`, `logs/measured.log` | The server's own log of each boot |
 | `logs/boot-parent-status-fix.log` | The log of the second server the lock-wait phase boots for R25's parent status fix (The lock-wait phase, above) |
-| `logs/boot-*.log`, `logs/natsd.log`, `logs/listener.log`, `logs/dev-oidc-issuer.log` | The auxiliary processes and backfill command, the NATS server, authenticated Envoy listener and local identity issuer |
+| `logs/boot-*.log`, `logs/command-*.log`, `logs/natsd.log`, `logs/listener.log`, `logs/dev-oidc-issuer.log` | The auxiliary and second-boot servers (R3 reads these), the commands a site runs (R3 does not: no observer), the NATS server, authenticated Envoy listener and local identity issuer |
 | `logs/stub-embed.log`, `logs/sampler.log`, `logs/postgresql.log` | The stub's batches, each with how many of its texts it answered from the query vectors, the sampler's output, and PostgreSQL's log with the slow statements and their plans |
 | `r3-cold.json`, `r3-cold.txt`, `r3-cold.status`, `r3.json`, `r3.txt`, `r3.status` | R3's reader verdict over the cold phase and over the measured window and tail, each as JSON, text report and exit status (0 pass, 1 nonpassing evidence, 2 unreadable) |
 | `analysis.json`, `analysis.md` | The analysis, below |
@@ -5961,8 +6276,13 @@ writes `analysis.json` and `analysis.md`:
 
 - **The evidence.** The samples must be of version 3, begin before the window, end after its tail
   with at least two samples past it, and never be more than 100 ms apart inside the window, both
-  phases included, or in the gap on either side of it, with no sampler error; the
-  widest gap names what ended it (`samples.max_gap_ended_by`). Each phase's load must have run its
+  phases included, or in the gap on either side of it, with no sampler error. The widest gap names
+  what ended it (`samples.max_gap_ended_by`): how late the sampler's timer fired and how long its
+  read took. It also names what held the sampler off across that gap: `throttled_ms`, the cgroup's
+  CPU-quota throttling (`cpu.stat`), and `self_cpu_ms`, the sampler's own CPU time. Throttling
+  as long as the gap names the quota, the sampler's own CPU names its own work, and neither names
+  the host. The base arm's 339 ms gap at `605c67fb` came with an idle database, a 288.5 ms late
+  timer and a 1.3 ms read; its run recorded neither cause, so it stands as a failure. Each phase's load must have run its
   whole length with every kind of a rate above 0 answered 2xx at least once, and `lock-waits.json`
   must hold the run's plan and both of the phase's sessions; the run's plan must be the one this
   recipe drives, so a run that leaves a site out fails, naming it. `run.json` must name the cold
@@ -6067,8 +6387,12 @@ writes `analysis.json` and `analysis.md`:
   under production's cache pressure. The embedding commit must have a valid pair of reads, below.
   `--historical-fixes GROUP=COMMIT,...` names the R1 groups accepted through the commit that removed
   their cause before this build. Such a group must have no transaction past 5 s here, in either
-  phase, and the analysis names its commit. Its control is a drive of the base with that commit's
-  change reverted, on the same inputs, held to the baseline expectation without the flag.
+  phase, and the analysis names its commit.
+- **`--expect reverted`**: the failing control of the groups `--historical-fixes` names (required):
+  the base with each named commit's change reverted, driven on the same inputs. Each named group
+  must have a transaction the samples see `over 5 s` that R3 confirms long, in either phase, with
+  both of R3's readings complete and the 0.521 floor met; the verdict is `reproduced` or `not
+  reproduced`. Groups it does not name and the lock-wait sites are the base run's to reproduce.
 - **`--expect head`**: in the measured window, no transaction of an R1 group or of a moved wait is
   `over 5 s` or `indeterminate`, and R3's measured reading confirms none of them long, subject to
   the storage-speed rule below. That reading ran, its observation is complete and its span holds the measured
