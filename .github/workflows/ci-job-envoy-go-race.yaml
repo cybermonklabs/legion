@@ -480,7 +480,8 @@ jobs:
   # three minutes of the 900-second target bound for compilation and listing. The other targets
   # use GO_TEST_TIMEOUT=10m. The three non-exclusive targets can overlap; the exclusive
   # forced_order_v2_10_29_test runs alone after them. The 45-minute job ceiling also covers
-  # service startup, setup and Bazel analysis.
+  # service startup, setup, the build of pg-counters, Bazel analysis and the service's two
+  # readings around the tests, a minute each at most.
   # why: .github/ci-notes/ci-job-envoy-go-race.md#the-forced-order-execution-and-time-budget
   envoy-go-race-forced-order:
     name: envoy-go-race (forced-order share)
@@ -533,6 +534,10 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
+      # The checkpoint counters' reader the wrapper runs (.github/scripts/go-cpu-exec.py's header).
+      - name: Build pg-counters for envoy-go-race-forced-order
+        run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
+        working-directory: packages/envoy
       - name: Read the service's settings back
         timeout-minutes: 2
         env:
@@ -552,6 +557,16 @@ jobs:
         with:
           job: envoy-go-race
           export-go-env: 'true'
+      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
+      - name: Read the service's counters before the tests
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py before
+      # With go-cpu-exec, bazel-test passes the wrapper's directories under
+      # $RUNNER_TEMP/go-test-events; RUNNER_TEMP beside them has forced-order.sh keep its go test
+      # events there and run each test binary through the wrapper, so each binary's row, spans and
+      # events reach this job's artifact.
+      # why: .github/ci-notes/ci-job-envoy-go-race.md#the-wrapper-around-the-forced-order-test-binaries
       - name: Run the forced-order tests on the hooked nats-server
         uses: ./.github/actions/bazel-test
         with:
@@ -559,7 +574,29 @@ jobs:
           job: envoy-go-race
           changes: ${{ inputs.ci-ok-changes }}
           unit: forced-order
-          flags: --test_timeout=900 --test_env=GO_TEST_TIMEOUT=10m
+          flags: --test_timeout=900 --test_env=GO_TEST_TIMEOUT=10m --test_env=RUNNER_TEMP
+          go-cpu-exec: .github/scripts/go-cpu-exec.py
+      - name: Read the service's counters after the tests
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py after
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
+      - name: See whether the leg kept go test events
+        id: go-test-events
+        if: always()
+        run: |
+          kept=false
+          if [ -d "$RUNNER_TEMP/go-test-events" ]; then
+            evidence=$(find -L "$RUNNER_TEMP/go-test-events" -type f -print -quit)
+            [ -z "$evidence" ] || kept=true
+          fi
+          echo "kept=$kept" >> "$GITHUB_OUTPUT"
+      - name: Upload the go test events
+        if: always() && steps.go-test-events.outputs.kept == 'true'
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

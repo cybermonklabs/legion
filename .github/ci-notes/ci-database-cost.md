@@ -45,6 +45,12 @@ The leg's `go-test-events/bazel/<job>-<unit>-<leg>/executed.jsonl` names each su
 Timeline readers follow the CPU row's `live` file, never timestamp a replay, infer missing times or count both files' events twice.
 A leg whose share of a unit holds no Go test target keeps no test events.
 A Bazel test that runs `go test` itself gets no `GOFLAGS` from the job, so the binaries it runs write no nested row.
+`packages/envoy/scripts/forced-order.sh` is the one such test that wraps its own binaries: where `GO_CPU_DIR` and `DATABASE_COST_DIR` are the `cpu/` and `database-cost/` directories of `$RUNNER_TEMP/go-test-events`, it passes `-exec <repository>/.github/scripts/go-cpu-exec.py` to its `go test -list` and to its test run.
+`envoy-go-race (forced-order share)`'s step passes `--test_env=RUNNER_TEMP` beside its `go-cpu-exec` input, so the script keeps its `forced-order-*.jsonl` events at the top of the artifact, and each binary of `internal/dispatch/legion` and `cmd/listener` writes a native row (no `target`, no `parent`) in `cpu/` and its spans in `database-cost/`.
+The reader pairs each such row with its package's execution in those events, as it pairs a native leg's row.
+daemon-go's `legs` step runs `forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test` under its `go-cpu-exec` input but passes no `RUNNER_TEMP`, so those runs keep no events and run no wrapper; `packages/daemon/internal/testnats` is not on `database-users.sh`'s list.
+With `-exec`, go caches no `go test -list` result either, so `forced-order.sh`'s list run executes each binary on every call; its row holds `-test.list`, which the reader pairs with no execution.
+`envoy-go-race (forced-order share)` reads its service before and after its one Bazel step, as the other jobs of its workflow do.
 The native jobs, `envoy-go`'s legs and `envoy-go-race-docs`, set GOFLAGS to `-exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py` in the workflow-level `env:`.
 `pi-legion` sets no GOFLAGS: where `LABEL_TEXTS_EVENTS` is set, `packages/pi-legion/scripts/skill-scenarios/label-texts.sh#run_test` runs each daemon test binary through `go tool test2json` and the wrapper itself, and `packages/pi-legion/scripts/skill-scenarios/rig.sh#label_texts` sets that variable on a runner.
 `label-texts.sh` writes a batch's name to `$RUNNER_TEMP/label-texts-batches`, one line per batch, before each test binary it runs for that batch with `LABEL_TEXTS_EVENTS` set.

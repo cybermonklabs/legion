@@ -52,10 +52,24 @@
 # The log shows Go's verbose output. The script keeps stdout from go test -json in
 # $RUNNER_TEMP/go-test-events/forced-order-*.jsonl for the job's artifact, or in its temporary
 # directory, removed on exit.
+# Where GO_CPU_DIR is $RUNNER_TEMP/go-test-events/cpu and DATABASE_COST_DIR is
+# $RUNNER_TEMP/go-test-events/database-cost, both go test commands run each test binary through
+# the CPU record's wrapper (go test -exec <repository>/.github/scripts/go-cpu-exec.py). It writes
+# the binary's row under cpu/, reads the checkpoint counters of each Postgres server the binary's
+# environment names around it, and gives the binary its row's id as GO_CPU_PARENT, so testdbcost
+# names the binary's span file in database-cost/ after that row (.github/scripts/go-cpu-exec.py's
+# header). The rows and spans then sit beside the events, in the one artifact where the database
+# cost reader pairs each row with its package's events. The bazel-test action passes both
+# variables for its go-cpu-exec input, and envoy-go-race's forced-order step passes RUNNER_TEMP
+# beside them. With RUNNER_TEMP unset, or either variable unset or naming another directory, no
+# wrapper runs: a run outside CI, daemon-go's forced-order targets, whose step passes no
+# RUNNER_TEMP, and forced-order.test.sh's cases, each of which sets a RUNNER_TEMP of its own or
+# none, run as without the variables.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 envoy="$(dirname "$here")"
+root="$(dirname "$(dirname "$envoy")")"
 hooked="$envoy/internal/testnats/testdata/hooked"
 nats_server='github.com/nats-io/nats-server/v2'
 
@@ -159,6 +173,12 @@ else
   build="a copy of $module/go.mod, with no workspace"
 fi
 flags=(${modflags[@]+"${modflags[@]}"} -tags odatrace -race)
+# The CPU record's wrapper, only where its directories are the ones beside the events this script
+# keeps (the header).
+if [ -n "${RUNNER_TEMP:-}" ] && [ "${GO_CPU_DIR:-}" = "$RUNNER_TEMP/go-test-events/cpu" ] &&
+  [ "${DATABASE_COST_DIR:-}" = "$RUNNER_TEMP/go-test-events/database-cost" ]; then
+  flags+=(-exec "$root/.github/scripts/go-cpu-exec.py")
+fi
 # The version the build requires, and the module that replaces it, if any: for a replaced module
 # go list's .Version is the requirement, not what the build links, and the hooked copy's replace
 # below would take the replacement's place, so a module that replaces nats-server is refused.

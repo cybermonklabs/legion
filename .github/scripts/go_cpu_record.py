@@ -2977,8 +2977,8 @@ def kept_command(args: argparse.Namespace) -> int:
                 if head_events is None:
                     hint = "; use --head-job for a missing job" if head_missing else ""
                     verdicts.fail(f"head run {head}, {name}: no head evidence ({why}){hint}")
-                    # Its proofs are in its log and its Bazel targets, not in its Go events, which
-                    # the forced-order job of a Bazel run keeps none of: judge them still.
+                    # A proof job's proofs are in its log and its Bazel targets, not in its Go
+                    # events alone: a run that kept no events is still judged on them.
                     if not proof_job or not kept_job_ran(jobs[head_run].get(head_name)):
                         continue
                 for base, old in sources:

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `scripts/forced-order.sh` runs each test binary of its `go test -list` and of its test run through CI's CPU record wrapper (`go test -exec <repository>/.github/scripts/go-cpu-exec.py`) where `GO_CPU_DIR` and `DATABASE_COST_DIR` name the `cpu/` and `database-cost/` directories of `$RUNNER_TEMP/go-test-events`, beside the events it keeps there.
+  envoy-go-race's forced-order job passes them with `RUNNER_TEMP`, so its `internal/dispatch/legion` and `cmd/listener` binaries each write a CPU row, their Postgres checkpoint counters and their database spans beside the job's go test events, which the job now uploads with its service's readings before and after the tests.
+  Every other run, daemon-go's forced-order targets and a run outside CI among them, runs no wrapper and runs as before.
+time: 2026-12-10T12:27:46Z
+custom:
+  Issue: pr7215

@@ -453,6 +453,10 @@ exports_files(
 # yet (dedupe.reset), a point v2.10.29 has not (internal/testnats/hooks.go's missing), so the rows
 # of both packages would all skip there, and forced-order.sh fails a package whose every
 # forced-order test skipped.
+# envoy-go-race's three runs also hold the CPU record's wrapper, .github/scripts/go-cpu-exec.py,
+# which forced-order.sh runs each test binary through where that job's step hands it RUNNER_TEMP
+# beside the wrapper's directories (its header). daemon-go's step passes no RUNNER_TEMP, so its
+# runs never read the wrapper.
 # keep
 harness_test(
     name = "forced_order_daemon_test",
@@ -524,6 +528,7 @@ harness_test(
         ":files",
         ":forced_order_go_srcs",
         ":forced_order_linked_go_srcs",
+        "//.github/scripts:go-cpu-exec.py",
         "//:go_work",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/consumernames:all_files",
@@ -559,6 +564,7 @@ harness_test(
     data = [
         ":files",
         ":forced_order_go_srcs",
+        "//.github/scripts:go-cpu-exec.py",
         "//:go_work",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/consumernames:all_files",
@@ -594,6 +600,7 @@ harness_test(
     data = [
         ":files",
         ":forced_order_go_srcs",
+        "//.github/scripts:go-cpu-exec.py",
         "//:go_work",
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/internal/testnats:all_files",
