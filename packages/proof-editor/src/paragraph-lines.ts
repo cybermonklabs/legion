@@ -41,8 +41,8 @@
  * converts the paragraph's offsets with the view's `at`, the containers are built from the
  * ancestors' offsets converted the same way, and the line offsets the judges take, and the offset
  * the reader gives, count into the view's text. They read the judged lines, and the enclosing
- * containers' prefixes on their opening lines once per document, not a document prefix and not
- * the rest of an opening line.
+ * containers' prefixes on their opening lines, with all of a list marker's spacing, once per
+ * document, not a document prefix and not the rest of an opening line.
  */
 
 import type { LineFeedText } from "./line-feeds.js";
@@ -171,10 +171,7 @@ function paragraphLineEnd(
 
 /** A list item's content starts after its marker and one to four columns of spacing. A marker
  *  ending its line, or followed by five or more columns, contributes only one spacing column.
- *  mdast's listItem starts at the marker, so its preceding indentation belongs to the width too.
- *  It reads the marker and the spaces and tabs after it, up to the one that takes them past four
- *  columns; within four columns it reads the character after them too, to tell whether the marker
- *  ends its line. */
+ *  mdast's listItem starts at the marker, so its preceding indentation belongs to the width too. */
 function listContent(text: string, marker: Cursor): Cursor {
   let offset = marker.offset + 1;
   if (/[0-9]/.test(text[marker.offset])) {
@@ -182,16 +179,13 @@ function listContent(text: string, marker: Cursor): Cursor {
     offset++; // The ordered marker's `.` or `)`.
   }
   const afterMarker = { offset, column: marker.column + offset - marker.offset };
-  let column = afterMarker.column;
-  while (column - afterMarker.column <= 4 && (text[offset] === " " || text[offset] === "\t")) {
-    column = nextColumn(text[offset], column);
-    offset++;
-  }
-  const blank = offset === text.length || text[offset] === "\n";
-  if (blank || column - afterMarker.column > 4) {
+  const indent = pastIndent(text, afterMarker);
+  const width = indent.column - afterMarker.column;
+  const blank = indent.offset === text.length || text[indent.offset] === "\n";
+  if (blank || width > 4) {
     return takeIndent(text, afterMarker, 1);
   }
-  return { offset, column };
+  return indent;
 }
 
 /** The container `node` opens inside the containers `outer`, with the prefix Go's block parser
@@ -243,9 +237,8 @@ function containerOf(
  *  container of each node a paragraph met before, or null for a node that opens none. A node's
  *  container depends only on the text and the containers outside it, so it is the same for every
  *  paragraph under the node: a node met for the first time is built from the containers of the
- *  nodes outside it, which `built` holds already. Each container is built once per document and
- *  its scans stop at the container's prefix, so a long opening line costs nothing for each
- *  paragraph inside the container. */
+ *  nodes outside it, which `built` holds already. Each container is built once per document, so
+ *  a long opening line costs nothing for each paragraph inside the container. */
 function containersOf(
   source: LineFeedText,
   built: Map<MarkdownContainer, Container | null>,
@@ -373,8 +366,9 @@ interface LineRefusal {
  *  (block-schema's `unsupportedDirectiveReason`). The block parser's reading asks it at the
  *  paragraph's count of typed blocks, and the browser's at none, since the browser's parser reads
  *  a typed block's opening as text at any nesting. The reader builds the container a node opens
- *  the first time it judges a paragraph under that node, and keeps it for every later paragraph
- *  under it, so it serves the paragraphs of the one tree remark parsed from `source`. */
+ *  the first time it judges a later line of a paragraph under that node, and keeps it for every
+ *  later paragraph under it, so it serves the paragraphs of the one tree remark parsed from
+ *  `source`. */
 export function paragraphLineReader(
   source: LineFeedText,
   lineReason: (line: string, directives: number) => string | undefined
