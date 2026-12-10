@@ -111,7 +111,6 @@ test("a scroll of the page moves the popover with the words while they are in vi
   const dialog = await screen.findByRole("dialog", { name: "What “lease” means" });
   expect(await within(dialog).findByText("A timed claim on a shard.")).toBeTruthy();
   const placed = () => [dialog.style.left, dialog.style.top];
-  // On the column's left edge, 6 px under the words.
   expect(placed()).toEqual(["16px", "66px"]);
 
   // The page scrolls by itself, and the words stay in view: the popover follows them.

@@ -2664,7 +2664,7 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
   // --- The Conversation list's own ---
   {
     covers: [
-      // Every comment turn's "Expand thread" (`ConversationTab.tsx`'s `CommentTurn`).
+      // Every comment turn's "Expand thread" (`ConversationCards.tsx`'s `CommentTurn`).
       `${CONVERSATION_TURNS} > li[data-turn^="comment:"] > div > button[aria-expanded]`,
       // The turn's thread card, which carries the same expanded state, and the card's collapsed
       // preview, a button that opens the same thread (`ThreadCard.tsx`).
@@ -2687,7 +2687,7 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
     prepare: (writes, seed) => writes.commentThread(seed),
   },
   {
-    // Every handoff turn's "Show fields" (`ConversationTab.tsx`'s `HandoffTurn`).
+    // Every handoff turn's "Show fields" (`HandoffTurn.tsx`'s `HandoffTurn`).
     covers: [`${CONVERSATION_TURNS} > li[data-turn^="handoff:"] button[aria-expanded]`],
     name: "fields-shown",
     open: async (page) => {
@@ -4572,7 +4572,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // difference no pixel bound can absorb. It is the same race the phone copy of this page
     // was taken out of the shot set for. The binding the shots of it carried - the docked
     // composer's `SURFACE`, in both schemes - is read off the live element by the kept row of
-    // `e2e/theme.e2e.ts` instead, which is a stronger claim than a snapshot made. A scan
+    // `e2e/theme.stub.e2e.ts` instead, which is a stronger claim than a snapshot made. A scan
     // reads the DOM and does not care which turns have landed, so this page keeps that layer.
     layers: ["scan"],
     name: "issue-conversation",
