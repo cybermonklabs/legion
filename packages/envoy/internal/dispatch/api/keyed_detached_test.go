@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -112,7 +113,7 @@ func TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed(t *testing.T) {
 		}
 		rig.handler.ServeHTTP(w, r)
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	defer releaseOnce() // Do not leave the first handler held when server.Close runs on failure.
 
 	ctx := testwait.Context(t)
@@ -531,7 +532,7 @@ func TestAKeyedClaimFinishesWhenItsClientGivesUpDuringIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = hold.Rollback(ctx) })
+	testcleanup.Add(t, func() { _ = hold.Rollback(ctx) })
 	if _, err := hold.Exec(ctx, `
 		insert into request_keys (login, idempotency_key, request_digest, method, path)
 		values ('alice', 'cut-claim', 'held', 'POST', '/test/a/writes')
@@ -771,7 +772,7 @@ func TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(t *te
 	// Registered after the server's cleanups, so it runs before them: a failure below lets the held
 	// sweep go on.
 	releaseHold := sync.OnceFunc(func() { close(hold.release) })
-	t.Cleanup(releaseHold)
+	testcleanup.Add(t, releaseHold)
 
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
