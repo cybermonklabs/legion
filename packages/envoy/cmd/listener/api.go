@@ -195,6 +195,7 @@ func hasCaseVariantSibling(keys map[string]json.RawMessage, exact string) bool {
 }
 
 func writeJSON(w http.ResponseWriter, status int, value interface{}) {
+	noteRegistrationAnswer(w, value)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
@@ -3995,6 +3996,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			return
 		}
 		body.SessionID = strings.TrimSpace(body.SessionID)
+		noteRegistrationBody(w, body)
+		d.records.panicAt(censusHookPanicBeforeStatus)
 		if body.SessionID == "" {
 			refusals.writeError(w, r, refusedSessionIDMissing, http.StatusBadRequest, "session_id is required", "session_id")
 			return
@@ -4496,6 +4499,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	notice.answeredOK()
 	move.answeredOK()
 	writeJSON(w, http.StatusOK, answer)
+	d.records.panicAt(censusHookPanicAfterCommit)
 }
 
 // registerV1Routes builds the /v1 routes over the listener's dependencies, which main hands over
@@ -4503,7 +4507,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 // registry is the one that may be unavailable, and its routes answer that themselves
 // (legionAgentRegistry).
 func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logger *logging.Logger) {
-	v1.HandleFunc(subscribeRoute, subscribeHandler(d, machineID, logger))
+	v1.Handle(subscribeRoute, d.records.registrationRoute(subscribeHandler(d, machineID, logger)))
 	v1.HandleFunc("/v1/interests/unsubscribe", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")

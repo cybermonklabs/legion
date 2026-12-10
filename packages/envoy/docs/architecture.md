@@ -488,6 +488,9 @@ A listener that may not run the census ("The counting listener", below) serves n
 | `envoy_service_durable_uncounted_total` | listener | counter | `durable`; `reason`: `unread`, `bound`, `recreated`, `other` | the committed total of messages the floor counting could not count, by reason | maximum for each `durable` and `reason`, never the sum |
 | `envoy_service_durable_pending_sequences` | listener | gauge | none | the matching sequences the census holder keeps for the floor counting, at most 1,000,000 | per listener, against that bound |
 | `envoy_service_durable_ack_floor` | listener | gauge | `durable` | the lowest acknowledgement floor (`AckFloor.Stream`) among the durables of the value, from the last read of the consumer list; only the census holder serves it, and only while it holds the pin: after a pin lapses on a quiet stream, no listener serves it until the next stored message pins one | the holder's sample: no other listener serves one; a missing sample is no observation, never a zero or a durable that stopped |
+| `envoy_census_record_sequence_issued` | listener | gauge | none | the highest census record sequence number the process issued, each number issued before its record is written ("Census records") | per process, read with that process's lifetime below |
+| `envoy_jetstream_api_lifetime_id` | listener | gauge | `part`: `0`, `1`, `2`, `3` | the id of the process's lifetime as four unsigned 32-bit parts, part 0 the id's first 8 hexadecimal digits; registered once from the process's one identity (`metrics.RegisterProcessLifetime`), which the JetStream API counter bank serves beside its counters too | per process: the four parts give back the 128-bit id exactly |
+| `envoy_jetstream_api_lifetime_start_seconds` | listener | gauge | none | the UTC time the process's lifetime started, in Unix seconds | per process |
 | `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role` | the time of the path's last send the listener accepted | maximum |
 | `envoy_probe_oldest_unreceived_send_timestamp_seconds` | probe | gauge | `path` | the send time of the path's oldest message with no receipt, 0 when none | per path: the probe runs as one process |
 | `envoy_probe_overdue_messages_total` | probe | counter | `path` | each message with no receipt 60 s after its send, by the probe's own clock, once; served at 0 for each path from the start | sum |
@@ -1267,6 +1270,95 @@ The line `session relays follow the durable binding`, with its `relaying` attrib
 With the setting off, the listener writes none of these records, and neither the counting this section and "Delivery and traffic series" describe nor the loss latch writes a line of its own: the relay's lifecycle (a bind, a loss of the binding and the bind that follows it, a relay start, a run replacement, a new pass, a consumer recreation, a forget and a relay end) writes the lines of the relay's own work alone.
 The one exception is a loss and a gain that reach the relay loop together: each run of a lost relay that held a pull writes the hand-over line that `sessionRelays.handOver` writes for a binding loss (`relayHandOverLines`), the same line it writes when the loop reads a loss alone.
 No other line is added.
+
+## Census records
+
+The listener writes four kinds of INFO record for the count of registrations that name no client instance (dispatch://INFRA-7049's R6b): registration records, relay-socket records, process records and a stopping record (`cmd/listener/census_records.go`).
+They are always written, with no setting, and they stay apart from the relay log records above: their own message, `envoy census record`, and their own keys.
+No record carries a payload, a request body, a frame, a token or a DPoP proof.
+No record changes a request, a delivery, a wait, a role outcome, the panic handling of `net/http` or a close frame.
+No record joins a connection to a registration: a registration record and a relay-socket record share no key that ties one to the other, and a reading takes none as such a join.
+
+Every record carries these keys, beside the logger's `time`, `machine_id` and `instance`:
+
+| Key | What it holds |
+| --- | --- |
+| `kind` | `registration`, `relay_socket_opened`, `relay_socket_closed`, `process` or `stopping` |
+| `record_seq` | the record's sequence number in its process: 1 for the process's first record, and one more for each record of every kind after it |
+| `replica` | the process's replica: `ENVOY_INSTANCE_ID`, else the host name, which in Kubernetes is the pod's name (`listenerInstance`) |
+| `lifetime_id` | the id of the process's lifetime, 32 hexadecimal digits (`metrics.ProcessIdentity`), made when the process starts, so a container restart that keeps the replica's name gives a new id |
+| `lifetime_start` | the UTC time the process's lifetime started, in RFC 3339 with nanoseconds |
+
+The lifetime id is the one the relay log records name as their `process_id`: the process makes one `metrics.ProcessIdentity` at its start, and every writer takes it.
+The record sequence is apart from the relay sockets' pairing number.
+A record's number is issued before the record exists: one atomic step takes the next number and raises the served number to it, and only then is the record written, with no lock held across the write.
+Each process serves the highest number it issued as the gauge `envoy_census_record_sequence_issued`, and beside it its lifetime from the same identity: the id as `envoy_jetstream_api_lifetime_id{part}`, four unsigned 32-bit parts with the fixed parts `0` to `3` (part 0 the id's first 8 hexadecimal digits), and the start as `envoy_jetstream_api_lifetime_start_seconds`, in Unix seconds, each registered once (`metrics.RegisterProcessLifetime`), the names the JetStream API counter bank serves its lifetime under.
+The id and start never change within a lifetime, so a scrape reads the sequence with the lifetime that issued it; dispatch://INFRA-8418's scrape reads them each minute, on a path apart from the log store.
+Since the number is issued first, the served number is never below the number of a record a reader can see, and at a quiet moment it equals the number of the last record the process wrote.
+A served number above the last kept record shows the records above it as missing until they are kept.
+
+### Registration records
+
+A registration record covers each request to `POST /v1/interests/subscribe` that the route's handler answers, accepted or refused.
+A wrapper at the route's registration (`censusRecords.registrationRoute`) observes the status the handler commits, and a deferred function writes one record when the handler returns and while a panic unwinds through it.
+It recovers no panic and writes no status, so the native panic handling of `net/http` is unchanged.
+A committed answer is recorded exactly once, a handler that later panics included.
+A panic before any status gives an uncommitted record with no status, never an invented 200.
+
+| Key | When | What it holds |
+| --- | --- | --- |
+| `committed` | always | whether the handler committed a status; a handler that returned with none is the 200 `net/http` then answers |
+| `status` | committed | the status: 200 is accepted, a 200 with a known-session warning among them, and any other status refused |
+| `refusal_code` | a refusal names one | the refusal's `code`, or its `reason` |
+| `refusal_fields` | a refusal names any | the fields the refusal names, its `expected` |
+| `body` | always | `decoded` for a body the route decoded, `undecoded` for one it never decoded: a method it refuses, a body past the limit, a body that is no JSON |
+| `session_id`, `plugin`, `plugin_version` | decoded | the session id, trimmed, and the plugin and its version the body names |
+| `client_instance_id_empty` | decoded | whether the body's trimmed `client_instance_id` is empty, which an omitted, an empty and a blank value all are |
+
+A record of an undecoded body holds none of the decoded keys.
+A missing `client_instance_id_empty` is no evidence of an empty instance id.
+
+### Relay-socket records
+
+An edge listener writes a `relay_socket_opened` record right after each successful WebSocket upgrade, and a `relay_socket_closed` record at every end of such a socket.
+Both hold `session_id` and `pairing`, a number the process mints at the open only to pair the two, from one counter across every session.
+A closed record also holds `ended_by`: `listener`, with the close frame's `code` and `reason`, or `client_or_connection` for a client's close frame, a lost connection or a write that failed.
+A socket upgraded while the listener stops, before it is attached, records the listener's `1012` `stopping` close before that close frame is written, and the frame is unchanged.
+
+### Process and stopping records
+
+A `process` record is written every 60 seconds while the process runs, from a ticker that starts with the process (a test build sets the interval with `-X main.censusProcessRecordIntervalBuild=<d>`).
+Its `record_seq` is the latest the process has used, so a gap between kept records shows even when no registration comes.
+
+On a graceful shutdown, the process writes a `stopping` record after the shutdown's existing steps: the relay sockets' stop, the relays, the tasks, the HTTP server's `Shutdown`, the delivery drain and the drains after it, which keep their order and timing.
+It adds no wait of its own but the one for the process-record ticker: the ticker is stopped and its write in progress has finished before the record.
+Each producer of records joins one count of pending producers when it starts, a registration when the wrapper starts, before any other work, and a relay socket when the route admits it, before its upgrade; it leaves once it has written its records, or once it ended with none.
+
+| Key | What it holds |
+| --- | --- |
+| `pending` | the count of pending producers when the record is written |
+| `shutdown_completed` | whether the HTTP server's `Shutdown` returned with no error, so every request that was not hijacked had returned |
+| `final` | true only when `Shutdown` completed, the process-record ticker stopped with its last write finished, and `pending` is zero |
+
+With `final` true the stopping record is the process's last record and carries its final record sequence number, and dispatch://INFRA-8418 takes it, or the start of the replica's next lifetime, as the lifetime's end.
+With `final` false a record can follow it, and it ends nothing.
+A killed process writes no stopping record.
+
+### Where the records are kept, and how they are read
+
+The records are kept in the `_Default` Cloud Logging bucket of the project that runs the envoy cluster, with a retention of 30 days, as its configuration read on 2026-12-08 showed.
+dispatch://INFRA-8418's measurement Job is their exporter: each UTC day it exports the records, whole for every process and with coverage, before they expire, and those exports are the source a later reading keeps.
+
+A reading takes the kept records of each lifetime (`lifetime_id`) in `record_seq` order, which runs 1, 2, 3 and so on, and the scraped `envoy_census_record_sequence_issued` of each lifetime:
+
+- A number missing between two kept records of a lifetime is a gap: a record that was not kept.
+- A tail after a lifetime's last kept record stays unproven until a later kept record, or a scraped number at or above the tail's numbers, bounds it; a scraped number above the last kept record shows the records up to it as missing.
+- The rest of a lifetime after its last scrape stays unproven to the end of R6b's window, unless a stopping record with `final` true or the replica's next lifetime ends it.
+- A lifetime that the scrape shows and no kept record names is a missing lifetime.
+- Each UTC day that such a part reaches is unproven.
+
+From the records alone a reading finds a gap between kept records and nothing more.
+These cases stay unproven: a refusal before the route's handler (the startup gate, authentication), a panic before any status, missing closed records after the process ended, a tail after a process's last kept record that no later kept record or scraped number bounds, the rest of a lifetime after its last scrape when no stopping record and no next lifetime of the replica ends it, a killed process, a lifetime that the scrape shows and no kept record names, and a socket's client build and instance status, which the relay-socket records do not hold.
 
 ## Profile server
 

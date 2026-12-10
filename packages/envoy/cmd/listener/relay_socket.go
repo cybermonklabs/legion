@@ -220,7 +220,11 @@ type relaySockets struct {
 	// sets the relay's, one reader for the whole listener, and it is nil until then and on every
 	// other listener.
 	repositories *edgeRepositories
-	upgrader     websocket.Upgrader
+	// records writes each socket's opened and closed census records and counts it pending from
+	// its admission (census_records.go); main sets it, and it is nil, which writes none, in a test
+	// that builds the sockets without it.
+	records  *censusRecords
+	upgrader websocket.Upgrader
 	// relaySocketCheckEvery is how often an open socket pings its client and asks the broker
 	// about its token: relaySocketCheckDefault, which only a test lowers.
 	relaySocketCheckEvery time.Duration
@@ -354,19 +358,27 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, status, refusal)
 		return
 	}
+	// The socket is a pending producer of census records from its admission, before its upgrade,
+	// until it has written its records or ended with none; the deferred leave runs once read has
+	// returned, after end's closed record.
+	s.records.join()
+	defer s.records.leave()
 	defer s.release(socket)
-	conn, err := s.upgrader.Upgrade(w, r, nil)
+	conn, err := s.upgrader.Upgrade(s.records.upgradeWriter(w), r, nil)
 	if err != nil {
 		// Upgrade has answered the request itself.
 		return
 	}
+	socket.pairing = s.records.socketOpened(session)
+	s.records.reach(censusHookSocketBeforeAttach)
 	if !s.attach(socket, conn) {
-		// The listener began to stop during the upgrade.
+		// The listener began to stop during the upgrade: the socket's closed record names the
+		// stopping close before the close frame is written.
+		s.records.socketClosed(socket.pairing, session, websocket.CloseServiceRestart, relaySocketReasonStopping)
 		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseServiceRestart, relaySocketReasonStopping), time.Now().Add(relaySocketWriteWait))
 		_ = conn.Close()
 		return
 	}
-	s.logger.Info("listener: relay socket opened", slog.String("session_id", session))
 	socket.read()
 }
 
@@ -416,6 +428,9 @@ type relaySocket struct {
 	sockets *relaySockets
 	conn    *websocket.Conn
 	session string
+	// pairing is the socket's pairing number, which its opened and closed census records both
+	// name (censusRecords.socketOpened).
+	pairing uint64
 	// admitted is the caller the upgrade was admitted as, which every later answer is compared
 	// with.
 	admitted ciphertoken.Caller
@@ -914,6 +929,9 @@ func (socket *relaySocket) endNATS(step string, err error) {
 // relaySockets.closeGrace from then, whatever the client reads.
 func (socket *relaySocket) end(code int, reason string) {
 	socket.endOnce.Do(func() {
+		// The closed census record comes first, before the early return of a connection whose
+		// read or write failed (code 0), so every end of an attached socket writes it once.
+		socket.sockets.records.socketClosed(socket.pairing, socket.session, code, reason)
 		socket.ended.Store(true)
 		socket.subsMu.Lock()
 		subs := socket.subs
