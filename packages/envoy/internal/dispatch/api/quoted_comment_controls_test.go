@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // These two rows also run against main, where the served tree does not carry the live IDs.
@@ -40,7 +41,7 @@ func swapQuotedControlTwins(t *testing.T) (handler http.Handler, documents *docs
 	t.Helper()
 	handler, _ = newInteractionHandler(t, func(database *store.Store) docs.API {
 		documents = docs.New(docs.Deps{Store: database, Settle: pastTheRun})
-		t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 		return documents
 	})
 	quote = "left hit right"

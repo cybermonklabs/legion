@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type sourceWriterFixture struct {
@@ -168,7 +169,7 @@ func TestEveryVersionWriterStoresItsLiveRecord(t *testing.T) {
 			// that starts the room's replica after a collection took that rendering renders the
 			// document once more (renderedReplica.startAt), a render no version writer makes.
 			old := debug.SetGCPercent(-1)
-			t.Cleanup(func() { debug.SetGCPercent(old) })
+			testcleanup.Add(t, func() { debug.SetGCPercent(old) })
 			f := newSourceWriter(t, row.document, row.comment)
 			if row.write != nil {
 				row.write(t, f)

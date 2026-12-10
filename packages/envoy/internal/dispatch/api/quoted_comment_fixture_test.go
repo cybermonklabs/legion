@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type quotedCommentRig struct {
@@ -44,7 +45,7 @@ func (r quotedCommentRig) textRoute() string {
 func (r quotedCommentRig) peer(t *testing.T) *syncedPeer {
 	t.Helper()
 	peer := connectBrowserPeer(t, r.documents, r.artifact)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	return peer
 }
 

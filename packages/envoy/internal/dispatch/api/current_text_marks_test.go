@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const (
@@ -316,7 +317,7 @@ func TestAColdTextReadsTreeMarksACommentOnACacheHit(t *testing.T) {
 		t.Fatalf("new API dependencies for a cold reader: %v", err)
 	}
 	coldHandler := http.NewServeMux()
-	t.Cleanup(Register(coldHandler, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(coldHandler, t.Context(), deps).Wait)
 	first := readSourceText(t, coldHandler, id, true, false)
 	if got := persistence.folds.Load(); got != 1 {
 		t.Errorf("first cold text read folded history %d times, want 1", got)

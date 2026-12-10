@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -94,7 +95,7 @@ func newDocumentViewRig(t *testing.T, rereads *clocktest.Fake) *documentViewRig 
 	}
 	served.deps.LiveSocketClock, served.deps.LiveSocketPingClock = clocktest.Held(), clocktest.Held()
 	httpServer := httptest.NewServer(handler)
-	t.Cleanup(httpServer.Close)
+	testcleanup.Add(t, httpServer.Close)
 	return &documentViewRig{
 		handler: handler, database: database, documents: documents, served: served,
 		url:   "ws" + strings.TrimPrefix(httpServer.URL, "http") + liveSocketPattern,
@@ -297,7 +298,7 @@ func newDocumentViewReads(t *testing.T) *documentViewReads {
 		started: map[string]int{}, waiting: map[string]int{}, gates: map[string]chan struct{}{},
 		failing: map[string]error{}, done: make(chan struct{}),
 	}
-	t.Cleanup(func() { close(reads.done) })
+	testcleanup.Add(t, func() { close(reads.done) })
 	return reads
 }
 
@@ -1255,7 +1256,7 @@ func TestADocumentViewMissesNoChangeThatRacesItsStart(t *testing.T) {
 	held := uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "held.md", "The held text.\n").Artifact.ID
 	client := rig.dial(t)
 	var edits sync.WaitGroup
-	t.Cleanup(edits.Wait)
+	testcleanup.Add(t, edits.Wait)
 
 	const rounds = 8
 	for round := range rounds {
