@@ -17,7 +17,7 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
-import { isLiveSocketUrl, untilCountSettled } from "./live-socket-watch";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { expect, type Locator, test, type WebSocket } from "./test";
 import { asUser } from "./users";
 
@@ -590,11 +590,6 @@ test("live: a fresh page load opens the socket without reading the event backlog
   for (let index = 0; index < 5; index += 1) {
     await createMessage(issue.key, { body: `Backlog message ${index}` }, bob);
   }
-  // The issue's count is stored before the load, with the count work the messages left done, so
-  // the backlink_count view's first frame carries the number the page's first read answered, no
-  // leftover mark sends a notice during the load, and the page reads the issue once
-  // (useBacklinkCountNotice).
-  await untilCountSettled(issue.key);
 
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
