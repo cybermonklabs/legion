@@ -748,12 +748,14 @@ export function layoutRowTimeoutMs(layoutCase: LayoutCase): number {
 }
 
 /** Only checked shell inputs may differ between equal-B drawings: the shared inset, the rail,
- *  the touch floor, and the staged editor box's height cap, which comes from the window and the
- *  identity band laid out at P, not from B (`holdBoxInRow`). */
+ *  the touch floor, and two heights that come from the window and from the identity band laid
+ *  out at P, not from B: the staged editor box's cap (`holdBoxInRow`) and the Contents pane's
+ *  height (`IssueContentsPane`). */
 export function bodyReferenceStyle(
   candidate: FrameReading,
   referenceViewport: number,
-  editorBox?: CheckedEditorBoxCap
+  editorBox?: CheckedEditorBoxCap,
+  contentsPane?: number
 ): string {
   const inset = candidate.page.right - candidate.page.left >= 48 * candidate.rem ? 24 : 14;
   return (
@@ -762,7 +764,10 @@ export function bodyReferenceStyle(
     (candidate.viewport >= 1280 && referenceViewport < 1280 ? WITHOUT_TOUCH_FLOOR : "") +
     (editorBox === undefined
       ? ""
-      : `[data-node-row][data-row-key=${JSON.stringify(editorBox.rowKey)}] [data-editor-box] { max-height: ${editorBox.cap}px !important; }\n`)
+      : `[data-node-row][data-row-key=${JSON.stringify(editorBox.rowKey)}] [data-editor-box] { max-height: ${editorBox.cap}px !important; }\n`) +
+    (contentsPane === undefined
+      ? ""
+      : `[data-testid="issue-contents"] { height: ${contentsPane}px !important; }\n`)
   );
 }
 
@@ -941,6 +946,10 @@ export async function checkLayout(
       if (route.issueView === "conversation" && read.body !== undefined && !state?.pinnedFoot)
         await expectContentsFit(page, true);
       const open = originalCandidate;
+      // The candidate's Contents pane height, which its own rule checked above.
+      const candidatePane = open.snapshot?.elements.find(
+        (entry) => entry.contentsHeight !== undefined
+      )?.box.height;
       expect(Number.isInteger(body), "the live measured B must be an exact viewport input").toBe(
         true
       );
@@ -978,7 +987,7 @@ export async function checkLayout(
         "unmodified reference staged editor box cap"
       ).toEqual([]);
       await page.addStyleTag({
-        content: bodyReferenceStyle(frames, body, candidateBox.checked),
+        content: bodyReferenceStyle(frames, body, candidateBox.checked, candidatePane),
       });
       await settleForComparison(page, inFlight);
       expect(
@@ -990,6 +999,7 @@ export async function checkLayout(
         snapshot: true,
         originalInsets: false,
         comparisonViewport: read.width,
+        contentsHeight: candidatePane,
       });
       expect(
         judgeIssueGeometry({ ...place, width: body }, closed).map(({ message }) => message),

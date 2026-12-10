@@ -57,12 +57,16 @@ export function measureIssueGeometry({
   snapshot = false,
   originalInsets = true,
   comparisonViewport,
+  contentsHeight: normalizedContentsHeight,
 }: {
   readonly controls?: boolean;
   readonly snapshot?: boolean;
   readonly originalInsets?: boolean;
   /** The other load's declared viewport; only a crossing pair needs a contribution probe. */
   readonly comparisonViewport?: number;
+  /** The Contents pane's height a normalized reference takes from the candidate's checked pane
+   *  (`bodyReferenceStyle`): the pane is read against it in place of its own rule. */
+  readonly contentsHeight?: number;
 }): IssueGeometry {
   const page = document.querySelector("[data-issue-page]");
   const rootSelector = "[data-body-frame]";
@@ -432,22 +436,28 @@ export function measureIssueGeometry({
     let contentsHeight: number | undefined;
     if (el === pane) {
       // The identity source publishes pixels; do not infer its value from the pane's own box.
-      const published = style.getPropertyValue("--issue-identity-height").trim();
-      const identityHeight = /^-?(?:\d+(?:\.\d+)?|\.\d+)px$/.test(published)
-        ? Number.parseFloat(published)
-        : Number.NaN;
-      contentsHeight = window.innerHeight - identityHeight;
+      const px = (value: string) =>
+        /^-?(?:\d+(?:\.\d+)?|\.\d+)px$/.test(value) ? Number.parseFloat(value) : Number.NaN;
+      const identityHeight = px(style.getPropertyValue("--issue-identity-height").trim());
+      // The band between the identity block and the columns' row, where the head publishes one
+      // (`identity-block.ts`'s `--issue-columns-drop`): the pane is that much shorter.
+      const published = style.getPropertyValue("--issue-columns-drop").trim();
+      const drop = published === "" ? 0 : px(published);
+      contentsHeight = normalizedContentsHeight ?? window.innerHeight - identityHeight - drop;
       if (
         !Number.isFinite(contentsHeight) ||
         contentsHeight < 0 ||
         identityHeight < 0 ||
+        drop < 0 ||
         style.position !== "sticky" ||
         !Number.isFinite(Number.parseFloat(style.top)) ||
         Math.abs(Number.parseFloat(style.top) - identityHeight) > 1 ||
         Math.abs(rect.height - contentsHeight) > 1
       )
         problems.push(
-          `Contents height ${rect.height} px, expected viewport ${window.innerHeight} minus resolved --issue-identity-height ${identityHeight} px`
+          normalizedContentsHeight === undefined
+            ? `Contents height ${rect.height} px, expected viewport ${window.innerHeight} minus resolved --issue-identity-height ${identityHeight} px${published === "" ? "" : ` minus --issue-columns-drop ${drop} px`}`
+            : `Contents height ${rect.height} px, expected the candidate's checked ${normalizedContentsHeight} px`
         );
     }
     const inReferences = references?.contains(el) === true;
