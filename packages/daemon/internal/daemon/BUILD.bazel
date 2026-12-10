@@ -845,6 +845,7 @@ go_test(
         "//packages/contracts:fixtures/capability-redaction.json",  # keep
         "//packages/daemon/internal/api:state_golden_test.go",  # keep
         "//packages/daemon/internal/dispatch:testdata/issue-row/no-route-status-writes-v2.json",  # keep
+        "//packages/daemon/internal/intake:testdata/dispatch-events/scratch-status-walk.json",  # keep
         "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
         "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
         "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
