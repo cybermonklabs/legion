@@ -59,15 +59,11 @@ const (
 	defineSelectionMax  = 500
 )
 
-// defineBound bounds a Define's whole run on the server, on the server's clock (server.clock): its
-// reads, its model call, its transaction, its side question's send and its answer. The page shows
-// a Define's definition or its failure within 150 s of the press, so a run past that serves
-// nobody. Past it the run's context ends, the transaction rolls back, and the run answers 500,
-// whose key is released as any 5xx's is (releaseRequestKey); Postgres ends a statement of the
-// transaction that outlives what the bound had left when the transaction began
-// (boundDefineStatements). Every other keyed route runs under the keyed layer's bound alone
-// (keyedHandlerLimit, ten minutes), which would hold a Define whose write the database holds for
-// that long, and its key with it.
+// defineBound limits the request context used for Define's reads, model call, transaction,
+// listener send and answer read. A stalled transaction must not keep a Define and its key for
+// the keyed layer's ten-minute bound (keyedHandlerLimit). Post-commit side-question settlement
+// deliberately uses postContext instead: the request's deadline must not prevent the record of
+// a confirmed delivery or a failed send from being written.
 const defineBound = 150 * time.Second
 
 // The states of a definition's side question (definitionAgent.State).
@@ -187,8 +183,7 @@ type defineSubject struct {
 // the selections the ask's own text holds (heldWords) go to the asking session as one side
 // question, where its session takes one (sideQuestionSession). A Define of an ask whose own text
 // holds none of the selections, and a Define of a document, sends none: the definition then names
-// no writer and no question. The whole run, every helper it calls included, runs on the request's
-// context bounded by defineBound.
+// no writer and no question.
 func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	deadline := s.clock().Now().Add(defineBound)
 	bounded, cancel := s.clock().WithDeadline(r.Context(), deadline)

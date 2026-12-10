@@ -7199,8 +7199,10 @@ A `5xx` carrying Dispatch's `INTERNAL` or `DEFINE_NO_MODEL` code ends the Define
 An unknown or uncoded proxy `5xx` does not establish that Dispatch refused the Define: its process may have committed the definition before its answer was lost.
 After such an answer, a send that got no answer, a `408`, a `429` or a `409 KEY_IN_FLIGHT`, the page sends the Define again under the same `Idempotency-Key`, within the original page bound.
 
-The server bounds its own run at 150 s (`defineBound`, on the server's clock), its model call and each statement of its transaction included, in place of the keyed layer's ten minutes (Keyed writes, below).
-Past that bound the run rolls back and answers `500`, so a database that holds the Define's write longer commits no definition for it, and Postgres ends a statement of the Define's transaction that runs longer than the bound had left when the transaction began (`statement_timeout`).
+The server gives Define a 150 s request context (`defineBound`, on the server's clock), instead of the keyed layer's ten minutes (Keyed writes, below).
+Its reads, model call, transaction, listener send and answer read use that context.
+An expired uncommitted transaction rolls back and answers `500`, and `statement_timeout` ends a transaction statement that exceeds the time left when the transaction began.
+Post-commit side-question settlement uses the server's lifetime instead, so a request timeout cannot prevent the record of a confirmed delivery or failed send.
 
 A keyed Define commits its definition's id as its key's recovery point, in the transaction that commits the definition and its Define use.
 A repeat under the same key whose first answer was lost, its process stopped after the commit or its answer never delivered, is answered `201` with that definition, read now: no second model call, no second definition and no second Define use.

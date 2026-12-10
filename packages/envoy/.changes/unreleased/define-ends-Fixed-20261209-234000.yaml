@@ -5,10 +5,10 @@ body: |-
   A second press of the same words in the same place and document version joins the pending Define.
   An ambiguous proxy failure retries under the same key to recover a committed definition, while
   an explicit Dispatch refusal ends the Define without repeating its model call.
-  A Define on the server ends within 150 seconds. Dispatch bounds the run, its model call and
-  each statement of its transaction included, and a run past the bound rolls back and answers
-  `500`. Before, a database that held the Define's write kept the run and its `Idempotency-Key`
-  for the keyed layer's ten minutes.
+  Define's request context expires after 150 seconds instead of the keyed layer's ten minutes.
+  Its reads, model call and transaction use that context, and an expired uncommitted write
+  rolls back and answers `500`. Post-commit side-question settlement remains independent of
+  that deadline so it can record a delivery even after the request ends.
   A keyed Define commits its definition's id as its key's recovery point, in the transaction that
   commits the definition. A repeat under the same key whose first answer was lost is answered
   `201` with that definition, with no second model call and no second definition, where it was
