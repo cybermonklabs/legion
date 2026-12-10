@@ -280,6 +280,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/cache-superseded.test.sh .github/scripts/cache-superseded.test.sh
       - name: Test the Bazel selector
         run: .github/scripts/harness-pool.sh start bazel/bazel-select.test.sh bash bazel/bazel-select.test.sh
+      - name: Test the shared Bazel bootstrap and setup-bazel's run body
+        run: .github/scripts/harness-pool.sh start .github/scripts/setup-bazel-bootstrap.test.sh .github/scripts/setup-bazel-bootstrap.test.sh
       - name: Test the complete test inventory comparison
         run: .github/scripts/harness-pool.sh start bazel/coverage-list.test.sh bash bazel/coverage-list.test.sh
       - name: Test the Bazel cache fill
