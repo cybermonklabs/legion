@@ -468,6 +468,19 @@
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
+    },
+    {
+      "script": "stale-plugin-no-install-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "STALE_PLUGIN_NO_INSTALL_EVIDENCE_DIR",
+      "timeout_minutes": 90,
+      "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, go, git, kubectl, curl, jq, zstd and a tar that supports --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/stale-plugin-no-install-kind.sh; as shared-clone-kind.sh does, it installs kind v0.33.0 by sha256 and makes its own kind cluster with gVisor on the node image and busybox .github/ci-images.yaml copies by digest, which a GKE Autopilot cluster cannot, and it starts its own Postgres and NATS containers on the kind network. It fetches the head's and main's history without blobs from the public repository, and runs two images ghcr.io/cybermonklabs/legion-worker publishes, read with an anonymous pull token: the newest first-parent ancestor of the merge base with main that has one, whose Claude Code worker pod the head's daemon launches, and the checkout's own commit (sha-<12 hex of HEAD>), which the daemon's second boot configures. Its Claude Code installs from the npm registry and talks to a model stand-in, so it needs no secret. It is dispatch_only: e2e.yaml's head-worker-image job waits on a worker-image.yaml run dispatched on the branch at its head (dispatching one when none is queued, running or succeeded), which publishes the head's image, and no image is built for a label's merge commit",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
     }
   ],
   "elsewhere": [
