@@ -219,7 +219,7 @@ type agentViewFrame struct {
 // agent view, as an agent's page does. The socket closes when the test ends.
 func (p *dispatchProcess) startAgentView(t *testing.T) *gws.Conn {
 	t.Helper()
-	conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live", http.Header{
+	conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{
 		"X-Dispatch-User": {dispatchTestLogin},
 	})
 	if err != nil {

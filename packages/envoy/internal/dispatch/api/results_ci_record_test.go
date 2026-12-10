@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -146,7 +147,7 @@ func (r ciRecordRig) issue(t *testing.T, title string) string {
 }
 
 // read is c1 as the results read of issue answers it, which must send GitHub no request.
-func (r ciRecordRig) read(t *testing.T, issue string) model.CheckBlock {
+func (r ciRecordRig) read(t *testing.T, issue string) displaymodel.CheckBlock {
 	t.Helper()
 	before := len(r.github.requests())
 	check := checkOf(t, readResults(t, r.handler, issue), "c1")
@@ -216,7 +217,7 @@ func TestAFailingRunInIntakesRecordShowsAsFailed(t *testing.T) {
 
 // wantUnreadForTheCopy fails unless check, c1, is unread for the case read_failed at headCommit in
 // ciRecordRepo, holds no result, and does not stand.
-func wantUnreadForTheCopy(t *testing.T, what string, check model.CheckBlock) {
+func wantUnreadForTheCopy(t *testing.T, what string, check displaymodel.CheckBlock) {
 	t.Helper()
 	assertCI(t, check, ciCheckRun, model.CIStateUnread, model.ReasonReadFailed, ciUnconcludedLineOf("c1", ciCheckRun, model.ReasonReadFailed))
 	if check.CI.Commit != headCommit || check.CI.Repo != ciRecordRepo {

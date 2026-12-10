@@ -188,24 +188,21 @@ func pullDurableCalls(stream, durable string) []string {
 // calls alone. Last come the session consumers' selection bucket's leader read and key writes
 // (KVRecordStore of consumernames.SessionBucket), which the fresh consumer naming mode keeps and
 // the operator alone creates. A hub that renders this set for its own listener gives that listener
-// consumer delivery and the task relay; a listener connecting as a host or Dispatch user has
-// neither, and has no session of its own registered at all: every registration it cannot give a
-// consumer is refused by name and writes nothing. It keeps the listener grant's deny of Dispatch's
-// lane and GitHub's lane: the listener that receives GitHub's webhook takes WebhookListener
-// instead.
+// consumer delivery; a listener connecting as a host or Dispatch user has none, and has no session
+// of its own registered at all: every registration it cannot give a consumer is refused by name
+// and writes nothing. It keeps the listener grant's deny of Dispatch's lane and GitHub's lane: the
+// listener that receives GitHub's webhook takes WebhookListener instead.
 //
-// The task relay (cmd/listener's taskRelay) opens and watches the task bucket but never creates or
-// writes it: the reads are the bucket's stream info (the open, and the epoch it reads, the stream's
-// creation time), its direct and stored-message gets, which read one key's value and allow nothing
-// else, its watch's consumer create and delete, and their flow-control replies. The relay itself
-// makes no get: it relays each key from its watch's copy of the bucket, a key's current record on
-// a change of its role's holder included. The watch delivers on a reply inbox, which the listener
-// grant's subscribe already admits. The daemon is the bucket's one writer, so the reads add no
-// create or update of the bucket's stream and no publish to its keys: a listener that tried any of
-// them is refused. The bucket is not one of bus.ListenerBuckets, so listenerGrant, and Host,
-// Dispatch and the session's sets with it, hold none of the reads, and Edge, which is built on
-// this set, takes them out. Daemon holds no subject of the bucket either: the daemon code that
-// writes the bucket brings the daemon's grant.
+// No listener of this build reads the task bucket. The reads stay for a listener of an earlier
+// build, whose task relay opened and watched the bucket: the broker's NATS auth service answers
+// every listener it admits with this set as the broker's own build spells it
+// (internal/cipher/natscallout), whatever build the listener runs, so a set without the reads
+// would take them from such a listener before it is replaced. They are the bucket's stream info,
+// its direct and stored-message gets, which read one key's value and allow nothing else, its
+// watch's consumer create and delete, and their flow-control replies. They add no create or update
+// of the bucket's stream and no publish to its keys. The bucket is not one of bus.ListenerBuckets,
+// so listenerGrant, and Host, Dispatch and the session's sets with it, hold none of the reads, and
+// Edge, which is built on this set, takes them out. Daemon holds no subject of the bucket either.
 func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
@@ -353,11 +350,9 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // not (cmd/listener's sessionConsumerSweep).
 //
 // It holds none of the reads of the Legion daemons' task bucket (KVRead of legiontasks.Bucket) that
-// Listener adds after the session consumers' calls, and the edge listener runs no task relay
-// (cmd/listener's startTaskRelay). One bucket holds every project's claims, under keys no subject
-// can hold to the edge's projects, so a watch of it reads every project's claim tokens; and the
-// reads carry the bucket's direct get, which the edge holds of no bucket. So a session at the edge
-// that holds a claim's role is relayed no task value.
+// Listener adds after the session consumers' calls. One bucket holds every project's claims, under
+// keys no subject can hold to the edge's projects, so a watch of it reads every project's claim
+// tokens; and the reads carry the bucket's direct get, which the edge holds of no bucket.
 //
 // Its publish deny is Listener's: Dispatch's lane and GitHub's lane (dispatchLane, githubLane).
 // An edge listener publishes neither lane, and only Dispatch's user and the webhook listener's
@@ -671,7 +666,7 @@ func LastSeen() []string {
 // stream info, direct and stream message gets, its watchers' consumer create and delete, and their
 // flow-control replies. It holds no write to a key ($KV.<bucket>.>) and no create or update of
 // the bucket's stream, so a holder can neither change an entry nor make the bucket. Listener lists
-// them for the task bucket (legiontasks.Bucket), which the listener's task relay reads.
+// them for the task bucket (legiontasks.Bucket).
 func KVRead(bucket string) []string {
 	stream := kvStream + bucket
 	return []string{
@@ -924,8 +919,7 @@ func ServiceMachineID(id string) bool {
 // receives every reply any client on the server gets, key-value reads and watch updates included,
 // such as the listener's envoy_roles and envoy_sessions watchers.
 //
-// It holds no subject of the task bucket (legiontasks.Bucket), though the daemon is the bucket's
-// one writer: the daemon code that writes the bucket brings the daemon's grant.
+// It holds no subject of the task bucket (legiontasks.Bucket).
 func Daemon() Permissions {
 	return Permissions{
 		Publish: []string{

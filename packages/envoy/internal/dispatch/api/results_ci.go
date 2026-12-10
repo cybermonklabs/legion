@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -131,7 +132,7 @@ type ciRun struct {
 // proves asks nothing of the database. issueKey is the route's issue, whose Verification document
 // holds the checks and whose pull request heads they are read at. A failed read of Dispatch's own
 // database, the copy's among them, is the error.
-func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []model.CheckBlock) (map[string]map[ciHeadKey]*model.CheckCI, error) {
+func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock) (map[string]map[ciHeadKey]*model.CheckCI, error) {
 	var proved []provedCI
 	names := map[string]struct{}{}
 	for index := range checks {
@@ -260,7 +261,7 @@ func ciRunOfCopy(check delivery.CopiedCheck) ciRun {
 // keeps is one intake holds unresolved, from which no pass or fail is derived until a read settles
 // it; and else ciAnswerAtHead's from the run the choice keeps, nil where the complete record holds
 // none, which is the case absent.
-func ciAnswerFromRecord(issueKey string, p provedCI, head delivery.NewestHead, record ciHeadRecord, job jobAtHead, words lineWords) (*model.CheckCI, *model.CheckResult) {
+func ciAnswerFromRecord(issueKey string, p provedCI, head delivery.NewestHead, record ciHeadRecord, job jobAtHead, words lineWords) (*model.CheckCI, *displaymodel.CheckResult) {
 	kept := record.runs[p.name]
 	switch {
 	case !record.held:
@@ -330,7 +331,7 @@ func ciIssueIn(issueKey, repo string) string {
 // job recorded a result at head whose repository Dispatch could not read (jobAtHeadUnresolved), and
 // else ciAnswerOf's, the job's own result there (jobAtHeadRecorded) deciding the head in the run's
 // place. Every answer at a head the copy holds a revision of is derived by it (ciAnswerFromRecord).
-func ciAnswerAtHead(issueKey string, p provedCI, head delivery.NewestHead, run *ciRun, job jobAtHead, words lineWords) (*model.CheckCI, *model.CheckResult) {
+func ciAnswerAtHead(issueKey string, p provedCI, head delivery.NewestHead, run *ciRun, job jobAtHead, words lineWords) (*model.CheckCI, *displaymodel.CheckResult) {
 	if job == jobAtHeadUnresolved {
 		return ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
 			fmt.Sprintf("Dispatch could not read the repository %s resolves to, so whether the result the check's CI job recorded at %s is of %s, and decides that head in place of the run, is not known.",
@@ -345,7 +346,7 @@ func ciAnswerAtHead(issueKey string, p provedCI, head delivery.NewestHead, run *
 // at the first such head. A commit named that none of heads is at holds no result there for the
 // case not_derived_at, which names that commit and each head the check is derived at, and no other:
 // Dispatch reads no check run at that commit, and the run at another head is no answer at it.
-func ciAt(check model.CheckBlock, name, at string, heads []delivery.NewestHead, atHead map[ciHeadKey]*model.CheckCI, words lineWords) *model.CheckCI {
+func ciAt(check displaymodel.CheckBlock, name, at string, heads []delivery.NewestHead, atHead map[ciHeadKey]*model.CheckCI, words lineWords) *model.CheckCI {
 	if at == noCommitNamed {
 		return atHead[ciHeadKeyOf(heads[0].Repo, heads[0].HeadSHA)]
 	}
@@ -546,7 +547,7 @@ func newerCIRun(held, candidate *ciRun) bool {
 
 // newestResultsFirst orders results as the read of the stored ones does (loadCheckResults), by
 // newerResultFirst.
-func newestResultsFirst(results []model.CheckResult) []model.CheckResult {
+func newestResultsFirst(results []displaymodel.CheckResult) []displaymodel.CheckResult {
 	slices.SortStableFunc(results, newerResultFirst)
 	return results
 }
@@ -556,7 +557,7 @@ func newestResultsFirst(results []model.CheckResult) []model.CheckResult {
 // where a comes before b, so a was recorded after b. Every choice of "the newest" result among
 // several reads it (newestResultsFirst, subjectState), so the list and the results that decide a
 // state never disagree on which result is newer.
-func newerResultFirst(a, b model.CheckResult) int {
+func newerResultFirst(a, b displaymodel.CheckResult) int {
 	if order := b.CreatedAt.Compare(a.CreatedAt); order != 0 {
 		return order
 	}
@@ -569,7 +570,7 @@ func newerResultFirst(a, b model.CheckResult) int {
 // scope is repo's scope (ciRepoScopeOf), the key of the heads it is read at; repo, as the check
 // writes it, is what its `ci` names.
 type provedCI struct {
-	check *model.CheckBlock
+	check *displaymodel.CheckBlock
 	name  string
 	repo  string
 	scope string
@@ -580,7 +581,7 @@ type provedCI struct {
 // and "" for every other check. The read sets check.CI for exactly the checks CI proves
 // (deriveCIResults), so the `ci_repo` of an ordinary check, one whose `ci_check` is missing or
 // breaks a rule of a check CI proves, scopes nothing.
-func (s *server) ciRepoScope(check model.CheckBlock) string {
+func (s *server) ciRepoScope(check displaymodel.CheckBlock) string {
 	if check.CI == nil {
 		return ""
 	}
@@ -670,7 +671,7 @@ func withGitHubMessage(reason, body, message string) string {
 // that passed or failed there is then the case job_recorded and derives nothing, since its
 // conclusion is the whole job's. words is the rule the pull-request body line keeps the run's name
 // and the check's words by.
-func ciAnswerOf(check model.CheckBlock, name string, head delivery.NewestHead, run *ciRun, recorded bool, words lineWords) (*model.CheckCI, *model.CheckResult) {
+func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.NewestHead, run *ciRun, recorded bool, words lineWords) (*model.CheckCI, *displaymodel.CheckResult) {
 	at := ciHeadAt(head)
 	switch {
 	case run == nil:
@@ -695,7 +696,7 @@ func ciAnswerOf(check model.CheckBlock, name string, head delivery.NewestHead, r
 				run.name, run.conclusion, at, check.BlockID), words), nil
 	}
 	verdict := proof.Verdict
-	result := model.CheckResult{
+	result := displaymodel.CheckResult{
 		ID:       ciResultIDPrefix + strconv.FormatInt(run.id, 10),
 		IssueKey: check.IssueKey, CheckIssueKey: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
@@ -716,7 +717,7 @@ func ciAnswerOf(check model.CheckBlock, name string, head delivery.NewestHead, r
 
 // ciUnconcluded is the `ci` member of a check its run, the one named name, did not decide, for
 // the case given, at head, nil where Dispatch read no head.
-func ciUnconcluded(check model.CheckBlock, name string, head *delivery.NewestHead, state, ciCase, detail string, words lineWords) *model.CheckCI {
+func ciUnconcluded(check displaymodel.CheckBlock, name string, head *delivery.NewestHead, state, ciCase, detail string, words lineWords) *model.CheckCI {
 	ci := &model.CheckCI{
 		Run: name, State: state, Case: ciCase, Detail: detail,
 		Line: fmt.Sprintf("- Check %s (%s): %s has no result (%s)", check.BlockID, check.When, ciRunOfLine(name, words), ciCase),
@@ -755,7 +756,7 @@ func ciRunOfLine(name string, words lineWords) string {
 // mark here, while a dispatch:// address, which blockWords keeps, does. A check of whose words
 // only marks or nothing remain after the cut ends the line at the run, as a check with no words
 // does.
-func ciVerdictLine(check model.CheckBlock, name, verdict, sha string, words lineWords) string {
+func ciVerdictLine(check displaymodel.CheckBlock, name, verdict, sha string, words lineWords) string {
 	line := fmt.Sprintf("- Check %s (%s): %s at %s, from %s.", check.BlockID, check.When, verdict, sha, ciRunOfLine(name, words))
 	tail := words.cut(words.keepThrough(check.Text, checkResultReadingRunes))
 	if tail == "" {

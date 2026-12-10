@@ -616,11 +616,10 @@ func TestAnOverLongGitHubDeliveryIsNeverRememberedAsAFailure(t *testing.T) {
 // stream, and the stream keeps every message it held (a real server, a small byte limit).
 func TestADeliveryToAFullStreamIsAnswered503(t *testing.T) {
 	const limit = 16 << 10
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithStreamMaxBytes(limit))
+	client, err := connectOwningStream(t, []string{testnats.URL(t)}, bus.WithStreamMaxBytes(limit))
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	t.Cleanup(client.Close)
 	bustest.FillStream(t, client)
 	before, err := client.JS().StreamInfo(bus.Stream)
 	if err != nil {
@@ -663,11 +662,10 @@ func TestADeliveryToAFullStreamIsAnswered503(t *testing.T) {
 func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHasRoom(t *testing.T) {
 	const limit = 16 << 10
 	cluster := testnats.StartCluster(t, 3)
-	client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3), bus.WithStreamMaxBytes(limit))
+	client, err := connectOwningStream(t, cluster.URLs(), bus.WithReplicas(3), bus.WithStreamMaxBytes(limit))
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	t.Cleanup(client.Close)
 	js := cluster.JetStream(t)
 	testnats.AwaitSettledStream(t, js, bus.Stream)
 
@@ -1418,11 +1416,7 @@ func TestGitHubHandlerPublishesAPushOfSeveralMegabytes(t *testing.T) {
 // delivery, and the event was never stored. The subject now cuts such a ref to fit, and the push
 // is answered 200 and stored by a real NATS server.
 func TestGitHubHandlerStoresAPushWhoseRefIsFiveThousandBytes(t *testing.T) {
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect the bus: %v", err)
-	}
-	defer client.Close()
+	client := githubStream(t)
 
 	const secret = "s"
 	ref := "refs/heads/" + strings.Repeat("a", 5000)

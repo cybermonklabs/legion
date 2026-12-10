@@ -805,6 +805,10 @@ func (h *Harness) MergeGroup(head string) {
 	h.Deliver(map[string]any{"kind": "merge_group", "action": "checks_requested", "head_sha": head, "head_ref": "gh-readonly-queue/main/pr-1", "base_sha": h.Origin.SHA("main")})
 }
 
+// Work answers the harness's worktree of the origin, a clone with every named fixture commit, in
+// which Commit commits.
+func (h *Harness) Work() string { return h.work }
+
 // Commit commits files, each path with its content, on parent in the origin, and answers its SHA.
 func (h *Harness) Commit(parent, message string, files map[string]string) string {
 	h.t.Helper()
