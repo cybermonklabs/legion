@@ -78,11 +78,11 @@ type SelectedTarget struct {
 	Tags     []string `json:"tags"`
 }
 type Selection struct {
-	Repository string           `json:"repository"`
-	Commit     string           `json:"commit"`
-	Base       string           `json:"base"`
+	Repository    string           `json:"repository"`
+	Commit        string           `json:"commit"`
+	Base          string           `json:"base"`
 	Configuration string           `json:"configuration"`
-	Targets    []SelectedTarget `json:"targets"`
+	Targets       []SelectedTarget `json:"targets"`
 }
 
 // Answer retains the deciding failure's real job metadata, never the target in

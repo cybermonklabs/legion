@@ -267,6 +267,25 @@ func (v CheckView) ClearCICheck() bool {
 	return present
 }
 
+func (v CheckView) CIConfig() (string, bool) {
+	value, ok := (*v.values)["ci_config"].(string)
+	return value, ok
+}
+
+func (v CheckView) SetCIConfig(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["ci_config"] = value
+}
+
+// ClearCIConfig removes the attribute and reports whether it was present.
+func (v CheckView) ClearCIConfig() bool {
+	_, present := (*v.values)["ci_config"]
+	delete(*v.values, "ci_config")
+	return present
+}
+
 func (v CheckView) CIRepo() (string, bool) {
 	value, ok := (*v.values)["ci_repo"].(string)
 	return value, ok
