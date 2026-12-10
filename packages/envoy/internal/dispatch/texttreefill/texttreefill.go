@@ -27,8 +27,7 @@
 // (comments, messages, broadcasts, asks, reviews and results), to docs (document versions) and to
 // architecture (component prose), and no one of those three can import the other two. It reads
 // the rows directly, which is also the only way to reach the stored texts no API list answers -
-// a broadcast's body and a direct message's are two of them. It imports docs for one constant,
-// docs.ReviewOrder, the order every read of artifact_reviews in this module takes its rows in.
+// a broadcast's body and a direct message's are two of them.
 package texttreefill
 
 import (
@@ -44,7 +43,6 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -77,11 +75,12 @@ var fillWorkers = min(2, max(1, runtime.GOMAXPROCS(0)-1))
 // per text. Fifty of them is an insert of a couple of megabytes at the corpus's average length.
 const fillChunk = 50
 
-// fillBatch is how many stored texts one batch takes. Each batch costs two scans of the rows that
-// hold stored texts (storedTexts), so a small batch pays those scans for every few texts; each
-// also holds its texts in memory while they are read, and the corpus averages 41 KB a text, so a
-// large one holds hundreds of megabytes. A thousand is about 41 MB of markdown and 141 batches
-// over the corpus the change shipped against.
+// fillBatch is how many rows that hold stored texts one batch takes. A batch holds its texts in
+// memory while they are read, and the corpus averages 41 KB a text, so a large one holds hundreds
+// of megabytes; a small one pays a statement per kind it reads and a cursor write for every few
+// texts. A thousand is about 41 MB of markdown. What a batch reads to find its rows is its rows'
+// own index and heap pages, however far the pass has gone (treeSource), so the size bounds the
+// batch's whole cost.
 //
 // It is a variable only so a test can make a pass take several batches over a handful of texts.
 var fillBatch = 1000
@@ -144,97 +143,96 @@ const (
 	kindComponent = "component"
 )
 
-// storedTexts lists every row that holds a stored text as the kind of row it is and the key that
-// reads it back, inside a time range its caller names. It never projects the text itself: the
-// batch is chosen by time alone and the texts are read back by key afterwards (textsOf), because
-// a sort over a projection carrying the markdown would detoast the whole corpus - 5.8 GB of it -
-// on every batch. It projects no moment either, the range having said all a batch needs of them
-// (headOfKind is where a moment is read).
+// treeSource is one kind of row that holds stored texts, as the pass walks it: by keyset over the
+// table's primary key, the one index every such table has (none has one on its time), so a batch
+// reads the index pages and the heap pages of the rows it takes, and no others, wherever the pass
+// stands. The pass walks the kinds in treeSources' order, each from its first key to its last, and
+// keeps the kind and the last key it stored in its cursor row (text_tree_rebuild.kind,
+// after_owner and after_id, migration 20261210035042).
 //
-// A row whose text is empty is left out: an empty text has no tree and no row to fill
-// (pmdoc.DisplayJSON), so counting it would leave every pass with work it can never finish.
-// Components carry no time of their own - an import replaces a project's whole set - so they are
-// ordered by the import that wrote them, and their key is a pair.
-//
-// It orders nothing. wholeBatch and restOfBatch are its two uses: the whole of a time range,
-// which a batch takes as it finds it.
-const storedTexts = `
-	select kind, owner, id from (
-		select created_at, '` + kindComment + `', '', id::text from comments where body <> ''
-		union all
-		select created_at, '` + kindMessage + `', '', id::text from messages where body <> ''
-		union all
-		select created_at, '` + kindBroadcast + `', '', id::text from broadcasts where body <> ''
-		union all
-		select created_at, '` + kindAsk + `', '', id::text from asks
-		union all
-		select created_at, '` + kindVersion + `', '', id::text from artifact_versions
-		 where markdown is not null and markdown <> ''
-		union all
-		select created_at, '` + kindReview + `', '', id::text from artifact_reviews
-		 where reason is not null and reason <> ''
-		union all
-		select created_at, '` + kindResult + `', '', id::text from check_results where observed <> ''
-		union all
-		select snapshot.imported_at, '` + kindComponent + `', component.project_key, component.id
-		  from components component
-		  join architecture_snapshots snapshot on snapshot.id = component.snapshot_id
-		 where component.prose <> ''
-	) stored (created_at, kind, owner, id)
-`
-
-// headOfKind is the moment each of the newest fillBatch stored texts of one kind written before
-// the cursor was written. The moment is all it answers: the keys of the rows a batch takes come
-// from wholeBatch, so a key read here would be a key read twice and eight batches of them sorted
-// for nothing. One statement a kind rather than one over the union above, for two reasons: a
-// kind's newest-first key is its own - the reviews' is docs.ReviewOrder, the order their events
-// committed, because artifact_reviews.created_at is its transaction's start and its id is random
-// (api's TestEveryReviewReadOrdersByReviewOrder holds every read of that table in the module to
-// it) - and each statement then sorts one table's rows rather than an eight-way union's.
-//
-// What the heads decide is only where to cut. The batch itself is wholeBatch, every stored text
-// in the range the cut opens, so a kind whose head is ordered by something other than time
-// leaves nothing behind: a row of it the head did not name is still in that range.
-var headOfKind = map[string]string{
-	kindComment: `select created_at from comments
-		 where body <> '' and created_at < $1 order by created_at desc limit $2`,
-	kindMessage: `select created_at from messages
-		 where body <> '' and created_at < $1 order by created_at desc limit $2`,
-	kindBroadcast: `select created_at from broadcasts
-		 where body <> '' and created_at < $1 order by created_at desc limit $2`,
-	kindAsk: `select created_at from asks
-		 where created_at < $1 order by created_at desc limit $2`,
-	kindVersion: `select created_at from artifact_versions
-		 where markdown is not null and markdown <> '' and created_at < $1
-		 order by created_at desc limit $2`,
-	kindReview: `select created_at from artifact_reviews
-		 where reason is not null and reason <> '' and created_at < $1
-		 order by ` + docs.ReviewOrder + ` limit $2`,
-	kindResult: `select created_at from check_results
-		 where observed <> '' and created_at < $1 order by created_at desc limit $2`,
-	kindComponent: `select snapshot.imported_at
-		  from components component
-		  join architecture_snapshots snapshot on snapshot.id = component.snapshot_id
-		 where component.prose <> '' and snapshot.imported_at < $1
-		 order by snapshot.imported_at desc limit $2`,
+// A row is left out where its text is empty, which has no tree and no row to fill
+// (pmdoc.DisplayJSON), and where it was written at or after the pass's time bound $1
+// (text_tree_rebuild.through): the write that stored such a row stored its tree, and a pass of the
+// release before that moved the bound down stored every row it passed. Components carry no time
+// of their own - an import replaces a project's whole set - so their bound is the import's, and
+// their key is a pair.
+type treeSource struct {
+	kind string
+	// columns are what a batch reads of each row: the owner part of its key ('' for every kind
+	// but a component), the rest of its key, both as text, and then what scan reads its texts
+	// from. Reading the texts in the statement that picks the rows costs no sort over the
+	// markdown: the index gives the order and the limit stops the read.
+	columns, from, filter string
+	// key is the primary key in its index's order, and after the rows past the last key stored:
+	// past $2, or past the pair ($2, $3) where pair is set. Each names its table's columns by the
+	// row's alias, stored, because an order by of a bare name takes the output column of that name
+	// first: `order by id` beside `id::text` in columns would sort by the text, which no index
+	// holds and which a collation can order otherwise than the key.
+	key, after string
+	pair       bool
+	// scan reads one row's key and the texts it holds.
+	scan func(rows pgx.Rows) (owner, id string, texts []string, err error)
+	// firstQuery reads the first $2 rows of the kind, afterQuery the rows past the key, at most
+	// the last parameter's count, and the two counts the rows each would read with no limit.
+	firstQuery, afterQuery, countFirstQuery, countAfterQuery string
 }
 
-// wholeBatch is every stored text from the batch's cut moment up to the cursor. It and the heads
-// together are how a batch is always whole: the heads say where to cut, and this takes every row
-// at or after that moment, the rest of the rows written in the same microsecond as the cut
-// included, so the cursor can move past that moment knowing nothing at it was left behind. A
-// cursor that moved to a moment it had only half covered would strand the other half, and one
-// that stopped short of a moment whose rows fill a whole batch would never move at all.
-const wholeBatch = storedTexts + ` where created_at < $1 and created_at >= $2`
+// treeSources is every kind of row that holds stored texts, in the order the pass walks them.
+var treeSources = withTreeStatements([]treeSource{
+	textSource(kindComment, "comments", "body"),
+	textSource(kindMessage, "messages", "body"),
+	textSource(kindBroadcast, "broadcasts", "body"),
+	{kind: kindAsk, columns: `'', stored.id::text, stored.question, stored.options, stored.answer, stored.resolution`,
+		from: `asks stored`, filter: `stored.created_at < $1`,
+		key: `stored.id`, after: `stored.id > $2::uuid`, scan: scanAsk},
+	textSource(kindVersion, "artifact_versions", "markdown"),
+	textSource(kindReview, "artifact_reviews", "reason"),
+	textSource(kindResult, "check_results", "observed"),
+	{kind: kindComponent, columns: `stored.project_key, stored.id, stored.prose`,
+		from:   `components stored join architecture_snapshots snapshot on snapshot.id = stored.snapshot_id`,
+		filter: `stored.prose <> '' and snapshot.imported_at < $1`,
+		key:    `stored.project_key, stored.id`, after: `(stored.project_key, stored.id) > ($2, $3)`,
+		pair: true, scan: scanText},
+})
 
-// restOfBatch is wholeBatch with no moment to cut at: every stored text left under the cursor,
-// which is what the last batch takes once every kind's head came back shorter than a batch.
-const restOfBatch = storedTexts + ` where created_at < $1`
+// textSource is the source of a kind whose rows each hold one text, in column, keyed by a uuid id,
+// and timed by created_at. A null text is left out with an empty one: null <> ” is no true.
+func textSource(kind, table, column string) treeSource {
+	return treeSource{kind: kind, columns: `'', stored.id::text, stored.` + column, from: table + ` stored`,
+		filter: `stored.` + column + ` <> '' and stored.created_at < $1`,
+		key:    `stored.id`, after: `stored.id > $2::uuid`, scan: scanText}
+}
 
-// rowsLeftQuery counts the rows that hold a stored text under the cursor: the work a pass that
-// begins there has left, which its progress lines count down. It is one more scan of those rows a
-// pass, beside the two each batch makes.
-const rowsLeftQuery = `select count(*) from (` + storedTexts + ` where created_at < $1) left_rows`
+// withTreeStatements sets each source's statements from its parts and answers the sources.
+func withTreeStatements(sources []treeSource) []treeSource {
+	for at := range sources {
+		source := &sources[at]
+		limit := "$3"
+		if source.pair {
+			limit = "$4"
+		}
+		read := `select ` + source.columns + ` from ` + source.from + ` where ` + source.filter
+		source.firstQuery = read + ` order by ` + source.key + ` limit $2`
+		source.afterQuery = read + ` and ` + source.after + ` order by ` + source.key + ` limit ` + limit
+		count := `select count(*) from ` + source.from + ` where ` + source.filter
+		source.countFirstQuery = count
+		source.countAfterQuery = count + ` and ` + source.after
+	}
+	return sources
+}
+
+// treeSourceAt is the place in treeSources of kind; the empty kind, a pass that has stored no
+// batch by key, is the first.
+func treeSourceAt(kind string) (int, error) {
+	if kind == "" {
+		return 0, nil
+	}
+	at := slices.IndexFunc(treeSources, func(source treeSource) bool { return source.kind == kind })
+	if at < 0 {
+		return 0, fmt.Errorf("the display tree fill's cursor names %q, no kind of row this build reads", kind)
+	}
+	return at, nil
+}
 
 // Run fills the display trees of the stored texts that have none at this build's display parser
 // version, and then keeps the table to the two newest versions, once an aligned hour across every
@@ -316,35 +314,31 @@ type filled struct {
 	finished bool
 }
 
-// fillVersion stores the display tree of every stored text that has none at version, newest
-// first, until it runs out of texts, ctx ends, or a rest of pace's ends with an error. Each batch
-// is followed by a rest as long as it ran (pacer), the last one included, so a retention that
-// follows the fill starts a rest after the fill's last batch; the reading of the cursor and the
-// count of the rows left are the first batch's work. It logs once as it begins, with the rows left
-// under the cursor, and then at most once each progressEvery (fillProgressMessage).
+// fillVersion stores the display tree of every stored text that has none at version, kind by kind
+// and key by key (treeSources), until it runs out of texts, ctx ends, or a rest of pace's ends with
+// an error. Each batch is followed by a rest as long as it ran (pacer), the last one included, so a
+// retention that follows the fill starts a rest after the fill's last batch; the reading of the
+// cursor and the count of the rows left are the first batch's work. It logs once as it begins,
+// with the rows left past the cursor, and then at most once each progressEvery
+// (fillProgressMessage).
 //
-// Newest first is the order a reader is most likely to ask in: the comment written an hour ago is
-// read today, and the one written two years ago is read when somebody opens that issue. It is
-// also what makes the cursor one timestamp: text_tree_rebuild.through is the moment the pass has
-// reached, every stored text written at or after it being stored already, so a process that
-// starts again after a restart, a deploy or a shutdown takes the next batch below that moment
-// instead of reading the whole corpus again.
-//
-// A text written while the pass runs is above the cursor and no batch of this pass takes it: the
-// write that stored it stored its tree, and a write by a process of the build before this one -
-// which a rolling deploy runs beside it - is stored by the first read of it, exactly as it was
-// before this pass existed.
+// The cursor is the pass's row of text_tree_rebuild: its time bound, through, and the kind and the
+// last key it stored, so a process that starts again after a restart, a deploy or a shutdown takes
+// the next batch past that key instead of reading the whole corpus again. A text written while the
+// pass runs is at or after the bound and no batch of this pass takes it: the write that stored it
+// stored its tree, and a write by a process of the build before this one - which a rolling deploy
+// runs beside it - is stored by the first read of it, exactly as it was before this pass existed.
 func fillVersion(ctx context.Context, fill *store.Pool, version int, pace pacer) (filled, error) {
 	began := pace.now()
-	through, finished, err := openCursor(ctx, fill, version)
+	at, err := openCursor(ctx, fill, version)
 	if err != nil {
 		return filled{}, err
 	}
-	if finished {
+	if at.done {
 		return filled{finished: true}, nil
 	}
 	progress := fillProgress{pace: pace, version: version, began: began, logged: began, left: -1}
-	if err := fill.QueryRow(ctx, rowsLeftQuery, through).Scan(&progress.left); err != nil {
+	if progress.left, err = rowsLeft(ctx, fill, at); err != nil {
 		if ctx.Err() != nil {
 			return filled{}, nil
 		}
@@ -353,7 +347,8 @@ func fillVersion(ctx context.Context, fill *store.Pool, version int, pace pacer)
 		pace.logger.Warn("dispatch: display tree fill could not count the rows left", "version", version, "error", err)
 		progress.left = -1
 	}
-	pace.logger.Info(fillBeganMessage, append([]any{"version", version, "through", through}, progress.leftAttrs(0, 0)...)...)
+	pace.logger.Info(fillBeganMessage, append([]any{"version", version, "through", at.through, "kind", at.kind},
+		progress.leftAttrs(0, 0)...)...)
 	table := texttrees.New(fill)
 	var done filled
 	started := began
@@ -361,14 +356,14 @@ func fillVersion(ctx context.Context, fill *store.Pool, version int, pace pacer)
 		if ctx.Err() != nil {
 			return done, nil
 		}
-		batch, err := fillOneBatch(ctx, fill, table, version, through)
+		batch, err := fillOneBatch(ctx, fill, table, version, at)
 		done.texts += batch.texts
 		if err != nil {
 			return done, err
 		}
 		done.rows += batch.rows
 		done.batches++
-		done.finished = batch.last
+		done.finished = batch.next.done
 		ended := pace.now()
 		progress.log(ended, done)
 		took := ended.Sub(started)
@@ -379,13 +374,13 @@ func fillVersion(ctx context.Context, fill *store.Pool, version int, pace pacer)
 		if done.finished {
 			return done, nil
 		}
-		through = batch.through
+		at = batch.next
 		started = pace.now()
 	}
 }
 
 // fillProgress is where one fillVersion stands for its lines: when it began and last logged, and
-// the rows that held a stored text under its cursor as it began, -1 where it could not count them.
+// the rows that held a stored text past its cursor as it began, -1 where it could not count them.
 type fillProgress struct {
 	pace          pacer
 	version       int
@@ -422,257 +417,222 @@ func (p *fillProgress) leftAttrs(rows int, rate float64) []any {
 	return []any{"rows_left", left, "left_seconds", float64(left) / rate}
 }
 
-type batched struct {
-	rows    int
-	texts   int
-	through time.Time
-	last    bool
+// cursor is where a pass stands, as its row of text_tree_rebuild holds it: the time bound its rows
+// are read under, the kind it walks ("" before its first batch by key, which is the first kind)
+// and the last key it stored of that kind (owner and id, "" before the kind's first row), and
+// whether it has finished.
+type cursor struct {
+	through   time.Time
+	kind      string
+	owner, id string
+	done      bool
 }
 
-// fillOneBatch takes the newest batch of stored texts written before through, stores the display
-// tree of each, and only then moves the cursor, so a process that stops anywhere inside the batch
-// takes that same batch again rather than leaving a text behind it with no tree. Writing a row
-// twice costs the reading and nothing else: the insert keeps the row already stored.
-func fillOneBatch(ctx context.Context, fill *store.Pool, table texttrees.Table, version int, through time.Time) (batched, error) {
-	texts, rows, cut, last, err := nextBatch(ctx, fill, through)
+type batched struct {
+	rows  int
+	texts int
+	// next is the cursor the batch moved its row to.
+	next cursor
+}
+
+// fillOneBatch takes the next fillBatch rows that hold stored texts past at, stores the display
+// tree of each of their texts, and only then moves the cursor past them, so a process that stops
+// anywhere inside the batch takes that same batch again rather than leaving a text behind it with
+// no tree. Writing a row twice costs the reading and nothing else: the insert keeps the row already
+// stored.
+func fillOneBatch(ctx context.Context, fill *store.Pool, table texttrees.Table, version int, at cursor) (batched, error) {
+	texts, rows, next, err := nextBatch(ctx, fill, at)
 	if err != nil {
-		return batched{through: through}, err
+		return batched{next: at}, err
 	}
 	if err := storeTexts(ctx, table, texts); err != nil {
-		return batched{through: through}, err
+		return batched{next: at}, err
 	}
-	done := batched{rows: rows, texts: len(texts), through: cut, last: last}
-	if last {
-		if _, err := fill.Exec(ctx,
-			`update text_tree_rebuild set done = true where version = $1`, version); err != nil {
-			return done, fmt.Errorf("record the display tree fill of version %d as finished: %w", version, err)
-		}
-		return done, nil
-	}
-	if _, err := fill.Exec(ctx,
-		`update text_tree_rebuild set through = $2 where version = $1`, version, cut); err != nil {
-		return done, fmt.Errorf("move the display tree fill's cursor to %s: %w", cut, err)
+	done := batched{rows: rows, texts: len(texts), next: next}
+	if _, err := fill.Exec(ctx, `
+		update text_tree_rebuild set kind = $2, after_owner = $3, after_id = $4, done = $5 where version = $1
+	`, version, next.kind, next.owner, next.id, next.done); err != nil {
+		return done, fmt.Errorf("move the display tree fill's cursor to %s %q: %w", next.kind, next.id, err)
 	}
 	return done, nil
 }
 
-// openCursor writes the pass's row for version where there is none and answers how far that
-// pass has reached and whether it has finished. A new row starts at the moment it is written,
-// not at the oldest text: every text written from then on has its tree stored by the write that
-// stored it, so the pass has nothing to do above that moment and everything below it.
+// openCursor writes the pass's row for version where there is none and answers where that pass
+// stands. A new row's bound is the moment it is written, not the newest text: every text written
+// from then on has its tree stored by the write that stored it, so the pass has nothing to do at or
+// after that moment and everything before it.
 //
 // It takes no lock on the row. The lease is what keeps two processes out of one pass
 // (duty.Exclusive, fillLease), and a second process reading this row has already lost it.
-func openCursor(ctx context.Context, fill *store.Pool, version int) (through time.Time, done bool, err error) {
+func openCursor(ctx context.Context, fill *store.Pool, version int) (cursor, error) {
 	if _, err := fill.Exec(ctx, `
 		insert into text_tree_rebuild (version, through) values ($1, now()) on conflict do nothing
 	`, version); err != nil {
-		return time.Time{}, false, fmt.Errorf("open the display tree fill of version %d: %w", version, err)
+		return cursor{}, fmt.Errorf("open the display tree fill of version %d: %w", version, err)
 	}
-	if err := fill.QueryRow(ctx,
-		`select through, done from text_tree_rebuild where version = $1`, version,
-	).Scan(&through, &done); err != nil {
-		return time.Time{}, false, fmt.Errorf("read the display tree fill's cursor at version %d: %w", version, err)
+	var at cursor
+	if err := fill.QueryRow(ctx, `
+		select through, coalesce(kind, ''), coalesce(after_owner, ''), coalesce(after_id, ''), done
+		  from text_tree_rebuild where version = $1
+	`, version).Scan(&at.through, &at.kind, &at.owner, &at.id, &at.done); err != nil {
+		return cursor{}, fmt.Errorf("read the display tree fill's cursor at version %d: %w", version, err)
 	}
-	return through, done, nil
+	return at, nil
 }
 
-// nextBatch reads back the texts of the newest whole batch of stored texts written before
-// through, each with the mode it is stored in, the rows that hold them, the moment to move the
-// cursor to, and whether this is the last batch there is.
-func nextBatch(ctx context.Context, fill *store.Pool, through time.Time) (texts []texttrees.ModeText, rows int, cut time.Time, last bool, err error) {
-	head, err := headMoments(ctx, fill, through)
+// rowsLeft counts the rows that hold a stored text past at: the rest of its kind past its key, and
+// every row of the kinds after it, each under the bound. It is one statement a kind, and the one
+// read of a pass whose cost grows with the tables rather than with a batch.
+func rowsLeft(ctx context.Context, fill *store.Pool, at cursor) (int64, error) {
+	first, err := treeSourceAt(at.kind)
 	if err != nil {
-		return nil, 0, time.Time{}, false, err
+		return 0, err
 	}
-	if len(head) < fillBatch {
-		// Every head was shorter than a batch, so between them they hold every stored text left
-		// and there is nothing below them to come back for: the batch is every row under the
-		// cursor, taken with no moment to cut at (restOfBatch).
-		rest, err := readCandidates(ctx, fill, restOfBatch, through)
-		if err != nil {
-			return nil, 0, time.Time{}, false, err
+	var left int64
+	for index := first; index < len(treeSources); index++ {
+		source := treeSources[index]
+		query, args := source.countFirstQuery, []any{at.through}
+		if index == first && at.id != "" {
+			query, args = source.countAfterQuery, source.afterArgs(at)
 		}
-		texts, err = textsOf(ctx, fill, rest)
-		return texts, len(rest), through, true, err
+		var count int64
+		if err := fill.QueryRow(ctx, query, args...).Scan(&count); err != nil {
+			return 0, fmt.Errorf("count the rows left of %q: %w", source.kind, err)
+		}
+		left += count
 	}
-	cut = head[fillBatch-1]
-	whole, err := readCandidates(ctx, fill, wholeBatch, through, cut)
+	return left, nil
+}
+
+// afterArgs are the bound and the key past which at's next rows of the source are read, the
+// arguments of afterQuery but its limit, and of countAfterQuery.
+func (source treeSource) afterArgs(at cursor) []any {
+	if source.pair {
+		return []any{at.through, at.owner, at.id}
+	}
+	return []any{at.through, at.id}
+}
+
+// nextBatch reads the texts of the next fillBatch rows past at, each with the mode it is stored in,
+// the rows that held them and the cursor past them. It reads the cursor's kind past its key, and
+// where that kind runs out before the batch is full, the next kind from its first key, and so on: a
+// statement a kind it reaches, each a read of a key range of the kind's primary key. The cursor
+// past the batch is the last key read, or the start of the next kind where the batch ended with a
+// kind, or done where the batch ran out of kinds.
+func nextBatch(ctx context.Context, fill *store.Pool, at cursor) (texts []texttrees.ModeText, rows int, next cursor, err error) {
+	index, err := treeSourceAt(at.kind)
 	if err != nil {
-		return nil, 0, time.Time{}, false, err
+		return nil, 0, at, err
 	}
-	texts, err = textsOf(ctx, fill, whole)
-	return texts, len(whole), cut, false, err
-}
-
-// headMoments is the moment of every row of every kind's head (headOfKind) under one cursor,
-// newest first across the kinds. It is read for its fillBatch-th moment alone, the one to cut
-// the batch at: a cut taken from the merged heads is a moment the batch below it is about a
-// batch's worth of rows, and it is always below the cursor, which is what moves the pass on.
-//
-// A kind whose head is ordered by something other than time - the reviews' is - can name a row
-// older than that cut and leave a newer one out. Neither matters here: the rows the batch takes
-// are wholeBatch's, every stored text in the range the cut opens.
-func headMoments(ctx context.Context, fill *store.Pool, through time.Time) ([]time.Time, error) {
-	var head []time.Time
-	for _, query := range headOfKind {
-		rows, err := fill.Query(ctx, query, through, fillBatch)
+	next = at
+	next.kind = treeSources[index].kind
+	for rows < fillBatch {
+		source := treeSources[index]
+		limit := fillBatch - rows
+		var read int
+		texts, read, next, err = readSource(ctx, fill, source, next, limit, texts)
 		if err != nil {
-			return nil, fmt.Errorf("list the stored texts to fill: %w", err)
+			return nil, 0, at, err
 		}
-		found, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
-		if err != nil {
-			return nil, fmt.Errorf("list the stored texts to fill: %w", err)
+		rows += read
+		if read == limit {
+			break
 		}
-		head = append(head, found...)
+		// The kind ran out: the next batch, or the rest of this one, starts the next kind.
+		if index++; index == len(treeSources) {
+			next.done = true
+			break
+		}
+		next.kind, next.owner, next.id = treeSources[index].kind, "", ""
 	}
-	slices.SortFunc(head, func(left, right time.Time) int { return right.Compare(left) })
-	return head, nil
+	return texts, rows, next, nil
 }
 
-type candidate struct {
-	kind  string
-	owner string
-	id    string
-}
-
-// readCandidates runs one batch query over every kind at once (wholeBatch, restOfBatch) and
-// drains it, so no cursor of this pool is open while the batch's texts are read back and stored.
-func readCandidates(ctx context.Context, fill *store.Pool, query string, args ...any) ([]candidate, error) {
+// readSource reads at most limit rows of source past at, in key order, appends the texts they hold
+// to texts in the source's mode, and answers the texts, the rows it read and at moved to the last
+// key it read. It drains the rows before it answers, so no cursor of this pool is open while the
+// texts are stored.
+func readSource(ctx context.Context, fill *store.Pool, source treeSource, at cursor, limit int, texts []texttrees.ModeText) ([]texttrees.ModeText, int, cursor, error) {
+	query, args := source.firstQuery, []any{at.through, limit}
+	if at.id != "" {
+		query, args = source.afterQuery, append(source.afterArgs(at), limit)
+	}
 	rows, err := fill.Query(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("list the stored texts to fill: %w", err)
+		return nil, 0, at, fmt.Errorf("read the stored texts of %q: %w", source.kind, err)
 	}
-	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
-		var found candidate
-		return found, row.Scan(&found.kind, &found.owner, &found.id)
-	})
-	if err != nil {
-		return nil, fmt.Errorf("list the stored texts to fill: %w", err)
-	}
-	return found, nil
-}
-
-// textsOf reads back every stored text the candidates name, one query a kind: the batch is chosen
-// by time over every kind at once, and read back by primary key a kind at a time. Each text
-// carries the mode its kind is stored in (texttrees.ModeOfKind).
-func textsOf(ctx context.Context, fill *store.Pool, found []candidate) ([]texttrees.ModeText, error) {
-	ids := map[string][]string{}
-	owners := map[string][]string{}
-	for _, one := range found {
-		ids[one.kind] = append(ids[one.kind], one.id)
-		owners[one.kind] = append(owners[one.kind], one.owner)
-	}
-	texts := make([]texttrees.ModeText, 0, len(found))
-	for kind, keys := range ids {
-		read, err := textsOfKind(ctx, fill, kind, owners[kind], keys)
+	defer rows.Close()
+	mode := texttrees.ModeOfKind(source.kind)
+	read := 0
+	for rows.Next() {
+		owner, id, held, err := source.scan(rows)
 		if err != nil {
-			return nil, err
+			return nil, 0, at, fmt.Errorf("read the stored texts of %q: %w", source.kind, err)
 		}
-		mode := texttrees.ModeOfKind(kind)
-		for _, text := range read {
+		for _, text := range held {
 			texts = append(texts, texttrees.ModeText{Mode: mode, Text: text})
 		}
+		at.owner, at.id = owner, id
+		read++
 	}
-	return texts, nil
+	if err := rows.Err(); err != nil {
+		return nil, 0, at, fmt.Errorf("read the stored texts of %q: %w", source.kind, err)
+	}
+	return texts, read, at, nil
 }
 
-// textsOfKind reads back the stored texts of one kind of row by key. A row a delete took between
-// the batch's listing and this read is simply absent, and so is the text it held.
-func textsOfKind(ctx context.Context, fill *store.Pool, kind string, owners, ids []string) ([]string, error) {
-	switch kind {
-	case kindComment:
-		return textColumn(ctx, fill, kind, `select body from comments where id = any($1::uuid[])`, ids)
-	case kindMessage:
-		return textColumn(ctx, fill, kind, `select body from messages where id = any($1::uuid[])`, ids)
-	case kindBroadcast:
-		return textColumn(ctx, fill, kind, `select body from broadcasts where id = any($1::uuid[])`, ids)
-	case kindVersion:
-		return textColumn(ctx, fill, kind, `select markdown from artifact_versions where id = any($1::uuid[])`, ids)
-	case kindReview:
-		return textColumn(ctx, fill, kind, `select reason from artifact_reviews where id = any($1::uuid[])`, ids)
-	case kindResult:
-		return textColumn(ctx, fill, kind, `select observed from check_results where id = any($1::uuid[])`, ids)
-	case kindComponent:
-		return textColumn(ctx, fill, kind, `
-			select prose from components
-			 where (project_key, id) in (select * from unnest($1::text[], $2::text[]))
-		`, owners, ids)
-	case kindAsk:
-		return askTexts(ctx, fill, ids)
+// scanText reads a row of a kind that holds one text: the owner and id of its key, and the text.
+func scanText(rows pgx.Rows) (owner, id string, texts []string, err error) {
+	var text string
+	if err := rows.Scan(&owner, &id, &text); err != nil {
+		return "", "", nil, err
 	}
-	return nil, fmt.Errorf("read the stored texts of %q: no such kind of row", kind)
+	return owner, id, []string{text}, nil
 }
 
-func textColumn(ctx context.Context, fill *store.Pool, kind, query string, args ...any) ([]string, error) {
-	rows, err := fill.Query(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("read the stored texts of %q: %w", kind, err)
-	}
-	texts, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the stored texts of %q: %w", kind, err)
-	}
-	return texts, nil
-}
-
-// askTexts reads back every stored text an ask holds: its question, the label and description of
-// each of its options, the text of the answer it carries and the reason it was resolved with.
-// The list itself is texttrees.VisitAskTexts, the one walk every path over an ask's texts makes
-// (api's shapedAsk.shape is the read's), so the pass stores the trees that read answers and no
-// others. The three jsonb columns are decoded here rather than read as columns because that is
-// how the row holds them.
+// scanAsk reads an ask's row and every stored text it holds: its question, the label and
+// description of each of its options, the text of the answer it carries and the reason it was
+// resolved with. The list itself is texttrees.VisitAskTexts, the one walk every path over an ask's
+// texts makes (api's shapedAsk.shape is the read's), so the pass stores the trees that read answers
+// and no others. The three jsonb columns are decoded here rather than read as columns because that
+// is how the row holds them.
 //
 // A column this process cannot decode is logged and skipped, and the rest of the ask is stored:
 // the pass must not stop on one row, since a pass that fails on it would take the same batch
-// again on every tick and never reach the texts below it.
-func askTexts(ctx context.Context, fill *store.Pool, ids []string) ([]string, error) {
-	rows, err := fill.Query(ctx, `
-		select id::text, question, options, answer, resolution from asks where id = any($1::uuid[])
-	`, ids)
-	if err != nil {
-		return nil, fmt.Errorf("read the stored texts of %q: %w", kindAsk, err)
+// again on every tick and never reach the texts past it.
+func scanAsk(rows pgx.Rows) (owner, id string, texts []string, err error) {
+	var question string
+	var options, answer, resolution []byte
+	if err := rows.Scan(&owner, &id, &question, &options, &answer, &resolution); err != nil {
+		return "", "", nil, err
 	}
-	defer rows.Close()
-	var texts []string
-	for rows.Next() {
-		var id, question string
-		var options, answer, resolution []byte
-		if err := rows.Scan(&id, &question, &options, &answer, &resolution); err != nil {
-			return nil, fmt.Errorf("read the stored texts of %q: %w", kindAsk, err)
-		}
-		var carried []model.AskOption
-		if _, err := decodeAskPart(options, &carried); err != nil {
-			slog.Warn("dispatch: display tree fill read an ask's options", "ask", id, "error", err)
-			// Skipped whole, as the answer and the resolution are: a half-decoded slice holds
-			// whichever options the decode reached, which is no part of what a reader is shown.
-			carried = nil
-		}
-		var given model.AskAnswer
-		var carriedAnswer *model.AskAnswer
-		if _, err := decodeAskPart(answer, &given); err != nil {
-			slog.Warn("dispatch: display tree fill read an ask's answer", "ask", id, "error", err)
-		} else {
-			carriedAnswer = &given
-		}
-		var resolved model.AskResolution
-		var carriedResolution *model.AskResolution
-		if held, err := decodeAskPart(resolution, &resolved); err != nil {
-			slog.Warn("dispatch: display tree fill read an ask's resolution", "ask", id, "error", err)
-		} else if held {
-			carriedResolution = &resolved
-		}
-		texts = texttrees.AppendAskTexts(texts, texttrees.AskContent{
-			Question:   question,
-			Options:    carried,
-			Answer:     carriedAnswer,
-			Resolution: carriedResolution,
-		})
+	var carried []model.AskOption
+	if _, err := decodeAskPart(options, &carried); err != nil {
+		slog.Warn("dispatch: display tree fill read an ask's options", "ask", id, "error", err)
+		// Skipped whole, as the answer and the resolution are: a half-decoded slice holds
+		// whichever options the decode reached, which is no part of what a reader is shown.
+		carried = nil
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the stored texts of %q: %w", kindAsk, err)
+	var given model.AskAnswer
+	var carriedAnswer *model.AskAnswer
+	if _, err := decodeAskPart(answer, &given); err != nil {
+		slog.Warn("dispatch: display tree fill read an ask's answer", "ask", id, "error", err)
+	} else {
+		carriedAnswer = &given
 	}
-	return texts, nil
+	var resolved model.AskResolution
+	var carriedResolution *model.AskResolution
+	if held, err := decodeAskPart(resolution, &resolved); err != nil {
+		slog.Warn("dispatch: display tree fill read an ask's resolution", "ask", id, "error", err)
+	} else if held {
+		carriedResolution = &resolved
+	}
+	return owner, id, texttrees.AppendAskTexts(nil, texttrees.AskContent{
+		Question:   question,
+		Options:    carried,
+		Answer:     carriedAnswer,
+		Resolution: carriedResolution,
+	}), nil
 }
 
 // decodeAskPart decodes one of an ask's jsonb columns and reports whether the column held one:
