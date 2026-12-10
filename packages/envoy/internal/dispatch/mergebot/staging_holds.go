@@ -17,8 +17,8 @@ type StagingMemberHold struct {
 	Cooldown StagingCooldown
 }
 
-func (h StagingMemberHold) blocks(base string) bool {
-	return h.History.Holds(base) || h.Cooldown.Active
+func (h StagingMemberHold) blocks(base string, cooldowns bool) bool {
+	return h.History.Holds(base) || (cooldowns && h.Cooldown.Active)
 }
 
 // StagingUnits keeps each stacked chain together, in admission order.
@@ -77,18 +77,22 @@ func ReadStagingHolds(ctx context.Context, source StagingHoldReader, repo string
 // EligibleAfterStagingHolds never mutates its input. A held prefix removes its
 // upper layers, but a strict part of a held chain remains different work.
 func EligibleAfterStagingHolds(members []Member, base string, holds []StagingMemberHold) []Member {
+	return eligibleAfterStagingHolds(members, base, holds, true)
+}
+
+func eligibleAfterStagingHolds(members []Member, base string, holds []StagingMemberHold, cooldowns bool) []Member {
 	if len(holds) == 0 {
 		return members
 	}
 	for _, h := range holds {
-		if h.Whole && h.blocks(base) && sameStagingMembers(h.Members, members) {
+		if h.Whole && h.blocks(base, cooldowns) && sameStagingMembers(h.Members, members) {
 			return nil
 		}
 	}
 	var blocked map[int]bool
 	for _, unit := range StagingUnits(members) {
 		for _, h := range holds {
-			if h.Whole || !h.blocks(base) || len(h.Members) > len(unit) || !sameStagingMembers(h.Members, unit[:len(h.Members)]) {
+			if h.Whole || !h.blocks(base, cooldowns) || len(h.Members) > len(unit) || !sameStagingMembers(h.Members, unit[:len(h.Members)]) {
 				continue
 			}
 			if blocked == nil {

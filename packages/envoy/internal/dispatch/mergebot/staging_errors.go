@@ -54,5 +54,5 @@ func (b *Bot) stagingWorkerError(ctx context.Context, s Staging, err error) (boo
 		return false, fmt.Errorf("stale_stack names non-member #%d: %w", stale.Number, err)
 	}
 	n, run := stagingPushPosition(s.Pushes)
-	return b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, StagingLeaves, []StagingLeft{stagingLeft(s, m, LeftStaleStack, run, "")}, nil, b.Modes[s.Repo])
+	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, StagingLeaves, []StagingLeft{stagingLeft(s, m, LeftStaleStack, run, "")}, nil, b.Modes[s.Repo]))
 }
