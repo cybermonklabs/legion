@@ -6,12 +6,15 @@
  * from the shared table, and names the order and the call that replays it.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { mkdirSync, rmSync } from "node:fs"
+import { mkdirSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { messageFor } from "@legion/envoy-client/errors"
 import { resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
+import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import {
   ATTEMPT_FRAME_BODY,
+  ATTEMPT_MESSAGE_ID,
+  ATTEMPT_SESSION_ID,
   cellCover,
   formatOrder,
   formatSelectedOrder,
@@ -20,7 +23,10 @@ import {
   runOrder,
   selectionSummary,
 } from "@legion/pi-shared/test/attempt-orders"
+import { expectedOutcome } from "@legion/pi-shared/test/attempt-table"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { STOP_WITHDREW_SEND } from "../src/user-turn-router"
+import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { CLAUDE_ORDER_VARIANTS, ClaudeOrderDriver } from "./attempt-orders-claude-driver"
 
 // The attempt owner's records are this process's, and `bun test` runs every row in one process.
@@ -227,6 +233,143 @@ describe("Claude Code saved attempt outcomes", () => {
     })
   }
 })
+
+/** The sequence number of the `ordinal`th request of `route` that process `generation` sent for
+ *  the message's first attempt, as an order names it (`accept(0/accept/1)`, `runOrder`). */
+function requestOf(
+  dispatch: ClaudeOrderDriver["dispatch"],
+  generation: number,
+  route: "accept" | "recover" | "reply",
+  ordinal = 1,
+): number {
+  const request = dispatch.posts.filter(
+    (post) =>
+      post.generation === generation && post.route === route && post.attempt === dispatch.attempt,
+  )[ordinal - 1]
+  if (request === undefined) {
+    throw new Error(`no ${generation}/${route}/${ordinal} has arrived at Dispatch`)
+  }
+  return request.sequence
+}
+
+// A Stop withdrew a Send while its accept was open, and the Stop's answer never reached Dispatch.
+// Once that answer's window has ended, the first recovery pass finds the attempt accepted and
+// unsettled and posts the Stop's error reply, which Dispatch stores. The process dies before
+// Dispatch's answer to that reply reaches it: the dead process's request is never answered, so
+// it never saves the record that Dispatch holds the attempt's outcome, and the turn file keeps
+// the attempt reserved. The restarted process starts from exactly the bytes that death left. Its
+// recovery pass reads Dispatch's answer that the attempt is settled, saves that record and posts
+// no second error reply. The outcome is the one the shared table gives the same order without
+// the death: Dispatch stores the Stop's error once, and the person sees the Send failed.
+for (const variant of CLAUDE_ORDER_VARIANTS) {
+  test(`a Stop error reply Dispatch stored after the answer window, whose receipt the process died before saving, is not posted again after the restart (${variant.kind}/${variant.mode})`, async () => {
+    const expected = expectedOutcome(
+      labelledOrder({ host: "claude", ...variant }, [
+        "frame@0.1",
+        "stop@0.1",
+        "accept(0/accept/1)",
+        "answer(0/accept/1)",
+      ]),
+      "claude",
+      variant.kind,
+      variant.mode,
+    )
+    expect(expected).toMatchObject({
+      key: `claude/${variant.kind}/${variant.mode}/stop-error/1`,
+      expect: { sees: "stop-failed", replyPosts: 1, dispatch: { stored: "stop-error" } },
+    })
+    const key = handledAttemptKey(ATTEMPT_MESSAGE_ID, 1)
+    const stateFile = userTurnStateFile(directory, ATTEMPT_SESSION_ID)
+    const driver = await ClaudeOrderDriver.start(variant, directory)
+    const { dispatch } = driver
+    try {
+      // The Send's frame, the person's Stop while its accept is open, then the accept's commit
+      // and answer: the session holds the attempt reserved and withdrawn.
+      await driver.frame()
+      await driver.flush()
+      dispatch.pressStop()
+      await driver.stop()
+      await driver.flush()
+      expect(dispatch.commitAccept(requestOf(dispatch, 0, "accept"))).toBe(true)
+      await driver.flush()
+      expect(dispatch.answerAccept(requestOf(dispatch, 0, "accept"))).toBe(true)
+      await driver.flush()
+      expect(driver.withdrawnAttempts).toEqual([1])
+
+      // The Stop's answer never reaches Dispatch, and its window ends with no reply posted.
+      dispatch.loseStopAnswers()
+      await driver.expireStopAnswerWindow()
+      await driver.flush()
+      expect(dispatch.replyPosts).toBe(0)
+
+      // The first heartbeat after the window posts the owed Stop error, and Dispatch stores it.
+      await driver.recoverPass(1)
+      await driver.flush()
+      expect(dispatch.answerRecover(requestOf(dispatch, 0, "recover"))).toBe(true)
+      await driver.flush()
+      const reply = requestOf(dispatch, 0, "reply")
+      expect(dispatch.commitReply(reply)).toBe(true)
+      await driver.flush()
+      expect(dispatch.observation().stored).toBe("stop-error")
+
+      // The process dies before Dispatch's answer to that reply reaches it: the turn file holds
+      // the attempt reserved, with its withdrawal, and no record that Dispatch holds its outcome.
+      const atDeath = readFileSync(stateFile, "utf8")
+      const saved = await readUserTurnState(stateFile)
+      expect(saved.receipt_states).toEqual([[key, "reserved"]])
+      expect(saved.withdrawn?.map(([withdrawn]) => withdrawn)).toEqual([key])
+      dispatch.restartProcess()
+      await driver.restart()
+      await driver.flush()
+      // Dispatch's answer to the dead process's reply reaches no process, and the restarted one
+      // has written nothing over the bytes the death left.
+      expect(dispatch.answerReply(reply)).toBe(true)
+      await driver.flush()
+      expect(readFileSync(stateFile, "utf8")).toBe(atDeath)
+
+      // The restarted process's first heartbeat reads Dispatch's answer that the attempt is
+      // settled and saves that record; a later heartbeat asks Dispatch nothing more.
+      await driver.recoverPass(1)
+      await driver.flush()
+      expect(dispatch.answerRecover(requestOf(dispatch, 1, "recover"))).toBe(true)
+      await driver.flush()
+      await driver.recoverPass(2)
+      await driver.flush()
+
+      expect(dispatch.posts.map((post) => `${post.generation}/${post.route}`)).toEqual([
+        "0/accept",
+        "0/stop-answer",
+        "0/recover",
+        "0/reply",
+        "1/recover",
+      ])
+      expect(
+        dispatch.posts
+          .filter((post) => post.route === "reply")
+          .map(({ generation, attempt, body }) => ({ generation, attempt, error: body.error })),
+      ).toEqual([{ generation: 0, attempt: 1, error: STOP_WITHDREW_SEND }])
+      expect(dispatch.pending).toBe(0)
+      expect((await readUserTurnState(stateFile)).receipt_states).toEqual([[key, "confirmed"]])
+      expect({
+        dispatch: dispatch.observation(),
+        written: driver.written,
+        cards: driver.cards,
+        replyPosts: dispatch.replyPosts,
+        commandRuns: driver.commandRuns,
+        answers: (await driver.answers()) ?? null,
+      }).toEqual({
+        dispatch: expected.expect.dispatch,
+        written: expected.expect.written,
+        cards: expected.expect.cards,
+        replyPosts: expected.expect.replyPosts,
+        commandRuns: expected.expect.commandRuns,
+        answers: expected.expect.answers,
+      })
+    } finally {
+      await driver.close()
+    }
+  })
+}
 
 for (const variant of CLAUDE_ORDER_VARIANTS) {
   test(`the oracle rejects a forwarded stale Claude ${variant.kind}/${variant.mode} body`, async () => {
