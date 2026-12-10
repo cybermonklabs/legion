@@ -217,8 +217,16 @@ jobs:
       # Run the quoted GCP fixtures' named tests once under each forcing of TMPDIR (a space, a
       # single quote, a question mark), and keep each sample's native events. Its record goes
       # under go-test-events/quoted-path-control/, which the next step uploads.
+      # Temporary control, never merged: three complete runs, each recording under quoted-repeat-<n>/.
       - name: Prove quoted GCP test callers
-        run: scripts/quoted-path-control.sh
+        run: |
+          failed=0
+          for repeat in 1 2 3; do
+            record_root="$RUNNER_TEMP/go-test-events/quoted-repeat-$repeat"
+            mkdir -p "$record_root" || failed=1
+            RUNNER_TEMP="$record_root" scripts/quoted-path-control.sh || failed=1
+          done
+          exit "$failed"
         working-directory: packages/envoy/infra
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
