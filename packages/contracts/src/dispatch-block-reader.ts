@@ -125,8 +125,9 @@ export function readAskBlocks<F extends TypedOpenerFrame>(
   return scan.asks;
 }
 
-/** `lines` without the one byte order mark their first line starts with, as pmdoc's
- *  withoutLeadingMark drops it from a whole text. Lines without it are answered as they came. */
+/** `lines` without the one byte order mark their first line starts with, as pmdoc's parse of a
+ *  whole text drops it (its mode dropLeadingMark, through text.WithoutLeadingMark in
+ *  packages/envoy/internal/dispatch/text/code.go). Lines without it are answered as they came. */
 function withoutLeadingMark(lines: readonly string[]): readonly string[] {
   const first = lines[0];
   return first?.startsWith(BYTE_ORDER_MARK) === true
