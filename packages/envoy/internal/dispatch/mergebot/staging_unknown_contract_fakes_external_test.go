@@ -57,3 +57,16 @@ func (s failGroupRecords) RecordStagingCompletion(context.Context, string, uuid.
 func (s *failCauseOnce) RecordStagingCompletion(context.Context, string, uuid.UUID, int, int64) (bool, error) {
 	return false, errors.ErrUnsupported
 }
+
+func (s *failGroupOnce) LastAuthoritativeStaging(context.Context, string) (mergebot.Staging, bool, error) {
+	return mergebot.Staging{}, false, errors.ErrUnsupported
+}
+func (s *outcomeWriteFailure) LastAuthoritativeStaging(context.Context, string) (mergebot.Staging, bool, error) {
+	return mergebot.Staging{}, false, errors.ErrUnsupported
+}
+func (s failGroupRecords) LastAuthoritativeStaging(context.Context, string) (mergebot.Staging, bool, error) {
+	return mergebot.Staging{}, false, errors.ErrUnsupported
+}
+func (s *failCauseOnce) LastAuthoritativeStaging(context.Context, string) (mergebot.Staging, bool, error) {
+	return mergebot.Staging{}, false, errors.ErrUnsupported
+}

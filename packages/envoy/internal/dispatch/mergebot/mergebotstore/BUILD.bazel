@@ -9,6 +9,7 @@ go_library(
         "queue_entry_start.go",
         "run_causes.go",
         "staging.go",
+        "staging_authority.go",
         "staging_completion.go",
         "staging_day_reads.go",
         "store.go",

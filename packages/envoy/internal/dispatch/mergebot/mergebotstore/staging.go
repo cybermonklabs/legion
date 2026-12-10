@@ -108,7 +108,7 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging) (boo
 	}
 	tag, err := tx.Exec(ctx, `insert into merge_bot_stagings(repo,id,group_id,half_of,base_sha,members,commits)
  select $1,$2,$3,$4,$5,$6,'[]'::jsonb where not exists (
- select 1 from (select base_sha,members from merge_bot_stagings where repo=$1 and ended_at is not null order by ended_at desc,id desc limit 1) e
+ select 1 from (select base_sha,members from merge_bot_stagings where repo=$1 and ended_at is not null and verdict in ('passed','lands','leaves','splits','conflict') order by ended_at desc,id desc limit 1) e
  where e.base_sha=$5 and (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements(e.members) with ordinality x(m,ord))=
  (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements($6::jsonb) with ordinality x(m,ord)))
  on conflict do nothing`, staging.Repo, staging.ID, staging.Group, half, staging.BaseSHA, members)
@@ -255,7 +255,15 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
 }
 func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict mergebot.StagingVerdict, left []mergebot.StagingLeft, halves [][]int) (bool, error) {
 	return s.transition(ctx, repo, id, expectPush, expectRun, func(tx pgx.Tx) (bool, error) {
-		if _, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,halves=$4,ended_at=now() where repo=$1 and id=$2`, repo, id, verdict, halves); err != nil {
+		count := 0
+		if verdict == mergebot.StagingCancelledThrice {
+			var err error
+			count, err = nextStagingHoldCount(ctx, tx, repo, id)
+			if err != nil {
+				return false, err
+			}
+		}
+		if _, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,halves=$4,hold_count=$5,ended_at=now() where repo=$1 and id=$2`, repo, id, verdict, halves, count); err != nil {
 			return false, err
 		}
 		for _, l := range left {

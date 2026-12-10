@@ -74,16 +74,21 @@ func (s *Store) EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID
 		return false, errors.New("unknown staging needs a reason")
 	}
 	return s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
-		var numbers []int
-		var heads []string
-		if err := tx.QueryRow(ctx, `select jsonb_path_query_array(members,'$[*].number'),jsonb_path_query_array(members,'$[*].head') from merge_bot_stagings where repo=$1 and id=$2`, repo, id).Scan(&numbers, &heads); err != nil {
-			return false, err
-		}
-		hold, err := readStagingHold(ctx, tx, repo, numbers, heads, false)
+		count, err := nextStagingHoldCount(ctx, tx, repo, id)
 		if err != nil {
 			return false, err
 		}
-		tag, err := tx.Exec(ctx, `update merge_bot_stagings set verdict='unknown',unknown_reason=$3,hold_count=$4,ended_at=now() where repo=$1 and id=$2`, repo, id, reason, min(3, hold.Count+1))
+		tag, err := tx.Exec(ctx, `update merge_bot_stagings set verdict='unknown',unknown_reason=$3,hold_count=$4,ended_at=now() where repo=$1 and id=$2`, repo, id, reason, count)
 		return tag.RowsAffected() == 1, err
 	})
+}
+
+func nextStagingHoldCount(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID) (int, error) {
+	var numbers []int
+	var heads []string
+	if err := tx.QueryRow(ctx, `select jsonb_path_query_array(members,'$[*].number'),jsonb_path_query_array(members,'$[*].head') from merge_bot_stagings where repo=$1 and id=$2`, repo, id).Scan(&numbers, &heads); err != nil {
+		return 0, err
+	}
+	hold, err := readStagingHold(ctx, tx, repo, numbers, heads, false)
+	return min(3, hold.Count+1), err
 }
