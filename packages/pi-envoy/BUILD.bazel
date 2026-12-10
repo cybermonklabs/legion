@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 
 _PACKAGE = glob(
     ["**"],
@@ -36,11 +36,14 @@ _TEST_DATA = _PACK_DATA + [
 # four of them (card-delivery, live-stop, session-surface, tmux-place) deliver through the job's
 # NATS service (LEGION_TEST_NATS_URL, which --config=ci passes). The Docker row talks to the
 # runner's Docker daemon, so the target runs outside the sandbox, as every target that uses Docker
-# does.
+# does. @legion/envoy-client/test/route-answers, which envoy.test.ts and the stand-ins import,
+# reads packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall
+# assembles from the committed entries, so the copy assembles it first (GEN_API).
 bun_test(
     name = "bun_test",
     timeout = "long",
     srcs = glob(["**/*.test.ts"]),
+    before = GEN_API,
     data = _TEST_DATA,
     env = {"LEGION_E2E": "1"},
     tags = [
@@ -81,10 +84,12 @@ bun_script_test(
 # pi-envoy, the test script on extensions/envoy.test.ts (one test, by name). The `--timeout` after
 # the script's own is the suite's guard: bun takes the
 # last `--timeout` of its command line (.github/workflows/ci-job-envoy-session-stall.yaml's
-# comment on its Bazel step says how it was sized).
+# comment on its Bazel step says how it was sized). envoy.test.ts imports route-answers, so the
+# copy assembles the API document first, as for bun_test (GEN_API).
 bun_test(
     name = "bun_test_stall",
     srcs = ["extensions/envoy.test.ts"],
+    before = GEN_API,
     bun_args = [
         "extensions/envoy.test.ts",
         "-t",

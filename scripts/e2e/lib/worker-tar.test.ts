@@ -155,7 +155,8 @@ function patchRun(seriesText: string, added: string, env: Record<string, string>
   writeFileSync(
     join(bin, "patch"),
     `#!/bin/sh
-first=$(sed -n 1p)
+# Read the first line in the shell to avoid one subprocess per patch.
+IFS= read -r first
 printf '%s|%s\\n' "$*" "$first" >> "$PATCH_LOG"
 [ "$first" != "\${PATCH_FAIL:-}" ]
 `
