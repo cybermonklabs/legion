@@ -846,7 +846,6 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       dispatch_two_builds_go: ${{ needs.changes.outputs.dispatch_two_builds_go }}
-      ref_is_main: ${{ needs.changes.outputs.ref_is_main }}
       previous: ${{ inputs.two-builds-previous }}
 
   # why: .github/ci-notes/ci.md#the-server-change-soak

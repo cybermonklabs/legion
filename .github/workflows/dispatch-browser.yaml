@@ -669,7 +669,6 @@ jobs:
             --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE --test_env=DISPATCH_E2E_PG_CONNECTIONS
             --test_env=DISPATCH_E2E_PG_STALL_DIR --test_env=DISPATCH_E2E_RETENTION_BUILD
             --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
-            --test_env=GITHUB_REPOSITORY
       - name: Browser-test the two-builds rows, dispatch dashboard and a sign-in against two server processes, the target by name
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 10
@@ -682,7 +681,7 @@ jobs:
           bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
           --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_E2E_PG_STALL_DIR
           --test_env=DISPATCH_E2E_RETENTION_BUILD --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
-          --test_env=LC_ALL --test_env=LANG --test_env=GITHUB_REPOSITORY
+          --test_env=LC_ALL --test_env=LANG
           //packages/dispatch:e2e_multiprocess
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-traces
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

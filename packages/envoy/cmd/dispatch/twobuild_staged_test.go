@@ -1,6 +1,6 @@
 //go:build twobuild
 
-// The order of releases for an element a manifest stages: read in one release, created in a later
+// The release order for an element a manifest stages: read in one release, created in a later
 // one (twobuild_harness_test.go holds the previous build this reads).
 
 package main
@@ -25,7 +25,6 @@ import (
 // attribute is taken out rather than read off the previous build, so the control still fails once
 // the previous release reads parent.
 func TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt(t *testing.T) {
-	t.Parallel()
 	build := openPreviousBuild(t)
 	previous := readManifest(t, build.path("pmdoc", "schema", "blocks.json"))
 	current := readManifest(t, filepath.Join("..", "..", "internal", "dispatch", "pmdoc", "schema", "blocks.json"))

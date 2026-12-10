@@ -749,17 +749,22 @@ exports_files(
     ],
 )
 
-# Job dispatch-two-builds (unit dispatch-two-builds/dispatch-two-builds): the previous build and
-# the first-rollout build run concurrently in archive mode, even when their commit is HEAD.
-# build-dispatch-build.sh uses repo-paths.sh for the release image path, then a git archive for
-# the parts the image did not supply. The commits come from PREVIOUS_COMMIT and
-# FIRST_ROLLOUT_COMMIT, and the output directories from DISPATCH_PREVIOUS_BUILD and
-# DISPATCH_FIRST_ROLLOUT_BUILD; a restored complete directory is left unchanged.
-# Both targets are no-sandbox and no-cache, since their input is a commit from git history,
-# not this checkout's files. Their script inputs are also in the job's _steps target, so a change
-# to either runs the whole job. The job runs these targets before the tests that read the builds.
-# dispatch_same_build below is the single --checkout opt-in, for dispatch-two-builds-same.
-# Its HEAD source/input closure is held by //.github/ci/jobs:dispatch-two-builds-same_steps.
+# Job dispatch-two-builds (unit dispatch-two-builds/dispatch-two-builds): its half that builds an
+# earlier release from git history (no-sandbox, and no-cache, since its input is a commit, not a
+# file), the previous build and the first-rollout build; dispatch-two-builds-same runs the first
+# as "Build this tree as the previous build" (PREVIOUS_COMMIT=HEAD). Each runs
+# build-dispatch-build.sh from the checkout, which builds the commit the unit names
+# (--test_env=PREVIOUS_COMMIT, FIRST_ROLLOUT_COMMIT, the commits the job's resolve steps read from
+# the release tags) from a git archive of it, into the directory the unit names
+# (DISPATCH_PREVIOUS_BUILD, DISPATCH_FIRST_ROLLOUT_BUILD), which the job's cache restore may
+# already hold whole. Its one file
+# input is the script, which the job's _steps target holds too, so a change to it runs the whole
+# job: the commits it builds there, the previous release's tag and the first rollout's pin, are
+# older than the checkout, and the build reads their trees out of git history, not the checkout's
+# files. Built at HEAD, it reads this tree's install, contracts, web app, dispatch command and
+# server, which //.github/ci/jobs:dispatch-two-builds-same_steps, the same-build unit's step
+# target, holds instead. The job's unit runs these before the two-build tests that read the
+# directories.
 [
     step_test(
         name = name,
@@ -771,10 +776,7 @@ exports_files(
             "--out",
             "$${%s}" % out,
         ],
-        data = [
-            "build-dispatch-build.sh",
-            "//.github/scripts:repo-paths.sh",
-        ],
+        data = ["build-dispatch-build.sh"],
         tags = [
             "no-cache",
             "no-sandbox",
@@ -786,25 +788,3 @@ exports_files(
         ("dispatch_previous_build", "PREVIOUS_COMMIT", "DISPATCH_PREVIOUS_BUILD"),
     ]
 ]
-
-step_test(
-    name = "dispatch_same_build",
-    timeout = "eternal",
-    command = [
-        "packages/envoy/scripts/build-dispatch-build.sh",
-        "--checkout",
-        "--commit",
-        "HEAD",
-        "--out",
-        "$${DISPATCH_PREVIOUS_BUILD}",
-    ],
-    data = [
-        "build-dispatch-build.sh",
-        "//.github/scripts:repo-paths.sh",
-    ],
-    tags = [
-        "no-cache",
-        "no-sandbox",
-        "requires-network",
-    ],
-)

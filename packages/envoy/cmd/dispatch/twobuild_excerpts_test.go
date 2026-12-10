@@ -962,8 +962,6 @@ func largeListTail(items int) string {
 // row unmarked), the current build's answer diverges from the previous build's on the changed
 // excerpt or the behind state's post-restart read.
 func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()
 	prevBuild := openPreviousBuild(t)
 	currBinary := cmdtest.Build(t, "envoy-dispatch")
@@ -1708,8 +1706,6 @@ func compareBothBuildsOnShared(
 // (breaking invariant I) or if a rollback left residual owed rows or differing excerpts relative
 // to the previous-only twin, either the shared-database reads or the rollback comparison fails.
 func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 3)
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 
@@ -2114,8 +2110,6 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 // the comparison with the twin both fail. Were this build to set the rows null with the gate off,
 // the stamps read before the rollback would be null, and that check fails.
 func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 
