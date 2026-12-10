@@ -39,7 +39,10 @@ import (
 // nothing open. A deleted fork's pull request, whose every read names no head repository, is
 // attributed from every source it will have and leaves nothing open. A read whose GitHub answer
 // came back and whose store of it failed answers from that answer, and a read cancelled while it
-// held a commit's claim lets the claim go, so the next read asks GitHub at once.
+// held a commit's claim lets the claim go, so the next read asks GitHub at once. A linked
+// repository two results' rows spell in two cases is one repository: one read asks GitHub for it
+// once and for the discovery of their commit in it once, as it asks once in each of two
+// repositories for the discovery of a commit they share.
 
 // The commits of the results whose pull requests a row's reads ask GitHub for: two of parityRepo
 // and one of parityLinkedRepo, each the head of no pull request Dispatch stores when it is
@@ -84,7 +87,11 @@ var (
 // a failed discovery in any repository leaves every result and the pass unknown for read_failed
 // and keeps every basis, and with a known merge only the results of the repository whose discovery
 // failed read unknown, the pass following the newest result that counts. The rows named controls
-// hold the answers no failed discovery changes.
+// hold the answers no failed discovery changes. Where every read answers, one read asks GitHub
+// once for a linked repository that two results' rows spell in two cases and once for the pull
+// requests of their commit in it, each result standing where a read of one spelling places it and
+// naming the repository as its row does, and once in each repository for the pull requests of a
+// commit the issue's own repository and a linked one share.
 func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 	// Not parallel: its row of checks CI proves writes a ci_repo under the next release's manifest (useTheNextReleasesManifest, pmdoc.UseManifestForTest), which swaps pmdoc's schema manifest for the whole process; that row runs alone, and the others run beside each other after it.
 	appKey := fixtureAppPEM(t)
@@ -1008,6 +1015,60 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 		}
 	})
 
+	t.Run("control: an own and a linked result at one commit, every read answering: the read asks GitHub once for the commit's pull requests in each repository, in either walk order", func(t *testing.T) {
+		t.Parallel()
+		for _, order := range sharedCommitOrders {
+			t.Run(order.name, func(t *testing.T) {
+				t.Parallel()
+				forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+					rig, _ := sharedCommitRig(t, order.ownFirst)
+					_, asked := rig.read(t, caller, "the read whose discoveries answer")
+					wantAsked(t, asked, pullsKey(parityRepo, sharedCommit), 1)
+					wantAsked(t, asked, pullsKey(parityLinkedRepo, sharedCommit), 1)
+				})
+			})
+		}
+	})
+
+	// againAtLinked is a second k1 pass at linkedUnheadedCommit, recorded after passAtLinked, and
+	// capitalLinkedRepo is parityLinkedRepo spelled in capitals, a name GitHub reads as the same
+	// repository.
+	const (
+		againAtLinked     = "k1's second pass at the commit of the linked repository no head names"
+		capitalLinkedRepo = "Acme/Tools"
+	)
+	t.Run("two results at one commit of a linked repository no basis names, their rows spelling the repository in two cases, every read answering: the read asks GitHub once for the repository and once for the commit's pull requests, as it does where both rows spell it alike, and each result stands at another commit naming the repository as its row does, whichever spelling is walked first", func(t *testing.T) {
+		t.Parallel()
+		for _, spelled := range []struct {
+			name, older, newer string
+		}{
+			{"control: both rows spelled as the link spells the repository", parityLinkedRepo, parityLinkedRepo},
+			{"the older row spelled in capitals, the newer one walked first", capitalLinkedRepo, parityLinkedRepo},
+			{"the newer row, walked first, spelled in capitals", parityLinkedRepo, capitalLinkedRepo},
+		} {
+			t.Run(spelled.name, func(t *testing.T) {
+				t.Parallel()
+				forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+					rig, head := newDiscoveryIssue(t, appKey, false)
+					rig.linksTools(t)
+					rig.recordLinked(t)
+					rig.recordOfLinked(t, againAtLinked, "k1", linkedUnheadedCommit)
+					rig.spellCommitRepo(t, passAtLinked, spelled.older)
+					rig.spellCommitRepo(t, againAtLinked, spelled.newer)
+					read, asked := rig.read(t, caller, "the read of the two results")
+					wantAsked(t, asked, parityLinkedCall(parityRepository), 1)
+					wantAsked(t, asked, pullsKey(parityLinkedRepo, linkedUnheadedCommit), 1)
+					rig.wantStands(t, read, "k1", passAtLinked, model.CommitOtherCommit+" of "+spelled.older)
+					rig.wantStands(t, read, "k1", againAtLinked, model.CommitOtherCommit+" of "+spelled.newer)
+					rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+head)
+					rig.wantStands(t, read, "k3", failAtHead, model.CommitAtBasis+" "+head)
+					wantPass(t, read, "k1", model.PassStandsYes, head+": yes")
+					wantPass(t, read, "k3", model.PassStandsNo, head+": no (fail)")
+				})
+			})
+		}
+	})
+
 	t.Run("the read of a linked repository answers 500, so a default_branch result at a commit of it reads unknown for read_failed naming it, not repository_unreadable, and the read after GitHub recovers places it at another commit of that repository", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
@@ -1262,7 +1323,10 @@ func discoveryAnswered(body string) discoveryAnswer {
 // discoveryGitHub is what a row puts before its stand-in's script (parityGitHub.intercepts): the
 // requests the stand-in served, by the key each is read by (discoveryKey), the answers the row
 // gives in the script's place, by key, and the row's hold, where it sets one, which sees each
-// request first and answers it itself where it returns true.
+// request first and answers it itself where it returns true. It lowercases the repository each
+// request names before it keys, holds, answers or serves the request, since GitHub reads a
+// repository's name in any case: the script names its repositories in lower case, so a request
+// that spells one in capitals is answered as that repository, and counted under its one key.
 type discoveryGitHub struct {
 	mu      sync.Mutex
 	asked   map[string]int
@@ -1281,8 +1345,9 @@ func messagesKey(repo string, number int) string {
 }
 
 // discoveryKey is the key of request r, served under route: a commit's pull requests by repository
-// and commit, as the results read keys its discoveries, a pull request's commit messages by
-// repository and number, and every other request by its route and repository.
+// and commit, as the results read keys its discoveries (commitPullsKey), a pull request's commit
+// messages by repository and number, and every other request by its route and repository, each
+// repository as intercept lowercased it.
 func discoveryKey(r *http.Request, route string) string {
 	repo := standInRepo(r)
 	switch route {
@@ -1296,6 +1361,11 @@ func discoveryKey(r *http.Request, route string) string {
 }
 
 func (g *discoveryGitHub) intercept(w http.ResponseWriter, r *http.Request, route string) bool {
+	for _, name := range []string{"owner", "repo"} {
+		if value := r.PathValue(name); value != "" {
+			r.SetPathValue(name, strings.ToLower(value))
+		}
+	}
 	key := discoveryKey(r, route)
 	g.mu.Lock()
 	g.asked[key]++
@@ -1518,6 +1588,18 @@ func (r *discoveryRig) recordOfLinked(t *testing.T, name, check, commit string) 
 	r.record(t, name, check, "pass", commit)
 	if repo := storedCommitRepo(t, r.stack.rig.database, model.CheckResult{ID: r.ids[name]}); repo == nil || *repo != parityLinkedRepo {
 		t.Fatalf("%s is stored as of %v, want %s", name, repo, parityLinkedRepo)
+	}
+}
+
+// spellCommitRepo stores repo as the commit_repo of the result the row named name. The record
+// route stores one repository under two spellings: a result recorded at a head attributed to the
+// issue keeps that head's repository as its stored row spells it, GitHub's spelling
+// (headRepositoryOther), while one recorded through a link keeps the link's repository, lowercased.
+func (r *discoveryRig) spellCommitRepo(t *testing.T, name, repo string) {
+	t.Helper()
+	if _, err := r.stack.rig.database.Pool.Exec(context.Background(),
+		`update check_results set commit_repo = $2 where id = $1::uuid`, r.ids[name], repo); err != nil {
+		t.Fatalf("store %s as the repository of %s: %v", repo, name, err)
 	}
 }
 
