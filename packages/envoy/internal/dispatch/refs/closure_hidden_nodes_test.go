@@ -116,7 +116,7 @@ func TestTheReferencesReadTestsItsOwnNodesOffTheHiddenNodes(t *testing.T) {
 	}
 
 	control := explaintest.Statement{
-		SQL: `select x.id from comments x where x.issue_key = $1 and ` + VisibleKind("comment", `x.id::text`, "$2"),
+		SQL:  `select x.id from comments x where x.issue_key = $1 and ` + VisibleKind("comment", `x.id::text`, "$2"),
 		Args: []any{"HIDE-1", VisibilityArg(who)},
 	}
 	for _, mode := range explaintest.PlanCacheModes {
