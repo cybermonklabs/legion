@@ -7,7 +7,7 @@
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { settledValue } from "../settled";
-import { expect, type Locator, type Page, type Response, type TestInfo } from "../test";
+import { expect, type Locator, type Page, type Request, type TestInfo } from "../test";
 import { keepDocumentView } from "../unread-caret";
 import type { DrawingFixture } from "./fixtures";
 import { type FormInput, formInputOf, type HtmlOccurrence } from "./trees";
@@ -214,34 +214,39 @@ export function formOf(fixture: DrawingFixture): FormInput {
 }
 
 /** The JSON answers a page read, each with its path, in arrival order (`watchAnswers`). A body
- *  is read after its response arrives, so a reader waits on `settled` first; `dispose` stops the
- *  watch, as a row moves on to its next fixture. */
+ *  is read once its request has finished, so a reader waits on `settled` first; `dispose` stops
+ *  the watch, as a row moves on to its next fixture. */
 export interface WatchedAnswers {
   readonly answers: { readonly path: string; readonly body: unknown }[];
   settled(): Promise<void>;
   dispose(): void;
 }
 
-/** Every JSON answer `page` reads with a GET from a path `wanted` takes, from now on. */
+/** Every JSON answer `page` reads with a GET from a path `wanted` takes, from now on. Each body
+ *  is read on `requestfinished`, once the browser holds all of it: a response whose body never
+ *  finishes (a request the page dropped, or one still open when the row ends) is no answer the
+ *  page drew from, and reading it at `response` would leave `settled` waiting until the page
+ *  closes, which only the row's own teardown, after `settled`, does. */
 export function watchAnswers(page: Page, wanted: (path: string) => boolean): WatchedAnswers {
   const answers: { path: string; body: unknown }[] = [];
   const reading = new Set<Promise<void>>();
-  const listener = (response: Response): void => {
-    const path = new URL(response.url()).pathname;
-    if (!wanted(path) || response.request().method() !== "GET") return;
-    const read = response
-      .json()
+  const listener = (request: Request): void => {
+    const path = new URL(request.url()).pathname;
+    if (!wanted(path) || request.method() !== "GET") return;
+    const read = request
+      .response()
+      .then((response) => response?.json())
       .then((body: unknown) => {
-        answers.push({ body, path });
+        if (body !== undefined) answers.push({ body, path });
       })
       .catch(() => undefined)
       .finally(() => reading.delete(read));
     reading.add(read);
   };
-  page.on("response", listener);
+  page.on("requestfinished", listener);
   return {
     answers,
-    dispose: () => page.off("response", listener),
+    dispose: () => page.off("requestfinished", listener),
     settled: async () => {
       while (reading.size > 0) await Promise.all([...reading]);
     },
