@@ -300,8 +300,10 @@ func OutboxLanes() []OutboxLane {
 // session behind, and a left session's row that finds a stopped claim naming that session as its
 // current one leaves the Dispatch claim to it, works-now), the reconcile of a tree's news of its
 // approved design (design_changes), which reads Dispatch and writes the news record, the read of
-// an issue's checks for its close (close_read) and the read of whether a closed issue's work
-// merged (merge_read), each of which applies what it read as a fact, a supervise
+// an issue's checks for its close (close_read), the read of whether a closed issue's work merged
+// (merge_read), and the two reads of GitHub for an issue's pull requests, of one its issue links
+// in Dispatch (pull_request_link_read) and of the open ones on each branch a task of it holds
+// (pull_request_branch_read), each of which applies what it read as a fact, a supervise
 // row that stops a role (op `suspend`, `issue_close`, `tree_close`, a stopped task's `step_stop`,
 // and a project pause's `pause_stop`, which stops a live role and keeps its session, phase and
 // task, and stops nothing once its pause has ended), the retirement of the task of a phase the

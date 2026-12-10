@@ -101,9 +101,10 @@ const projectReleaseErrorInFull = "project release: an error in full; the result
 // projectReleaseStore is what the project release reads and writes of the daemon's store: whether
 // the project's pause refuses it, its record, the stop set a dry run reads as the release's own
 // transaction reads it, each claim it stops or holds as the store holds it, which is what decides
-// that the claim is stored suspended (awaitSettled), every claim as the store holds it, which is
-// where each claim's line of the result is read from at the end, the activity report of a
-// claim's launch, which is where the background hold of an issue pod is read from (background),
+// that the claim is stored suspended (awaitSettled), every claim of the stop set's issues as the
+// store holds it (IssuesClaims), which is where each claim's line of the result is read from at the
+// end, the activity report of a claim's launch, which is where the background hold of an issue
+// pod is read from (background),
 // and the session names each claim of an issue holds and whether the record holds the issue's pull
 // request merged, which the read of the issue's workspace carries to the shim (unpushedRead); the
 // merged heads the record of an issue names, which its launcher's read leaves out (launcherRead);
