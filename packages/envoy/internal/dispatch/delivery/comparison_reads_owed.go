@@ -679,7 +679,7 @@ func (r *Reconcile) settleOwedRead(ctx context.Context, row owedReadRow, answer 
 	if err != nil {
 		return fmt.Errorf("settle the owed %s of %s: %w", row.key.kind, row.key.repo, err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	var issueKeys, missingKeys []string
 	var revision int64
 	err = tx.QueryRow(ctx, `

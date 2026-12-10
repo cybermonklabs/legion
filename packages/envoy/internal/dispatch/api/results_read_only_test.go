@@ -490,12 +490,6 @@ func (c *parityClock) now() time.Time {
 	return c.at
 }
 
-func (c *parityClock) advance(by time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.at = c.at.Add(by)
-}
-
 // set puts the clock at at, so a step run again on another stack runs at the moment it first ran
 // (parityPair.replayed).
 func (c *parityClock) set(at time.Time) {
@@ -504,8 +498,8 @@ func (c *parityClock) set(at time.Time) {
 	c.at = at
 }
 
-// parityGitHub is the script one stack's stand-in GitHub answers from: whether the App can read
-// parityRepo, the pull requests GitHub names for a commit of it (none until the test sets any), a
+// parityGitHub is the script one stack's stand-in GitHub answers from: the pull requests GitHub
+// names for a commit of parityRepo (none until the test sets any), a
 // compare read's HTTP status and status field, or for a status other than 200 the body GitHub sends
 // with it (200 and diverged until the test sets them), the pull requests of it whose commits GitHub
 // refuses to list for a rate limit (limitsCommitsOf), the check runs it lists at each of its commits
@@ -513,14 +507,13 @@ func (c *parityClock) set(at time.Time) {
 // (linksTo). A row changes it through parityScript, which makes each change on the script of every
 // stack.
 type parityGitHub struct {
-	mu         sync.Mutex
-	unreadable bool
-	pulls      func(sha string) string
-	compare    func(base, head string) (int, string)
-	limited    map[int]bool
-	runs       map[string][]map[string]any
-	details    map[int]string
-	linked     *parityLinked
+	mu      sync.Mutex
+	pulls   func(sha string) string
+	compare func(base, head string) (int, string)
+	limited map[int]bool
+	runs    map[string][]map[string]any
+	details map[int]string
+	linked  *parityLinked
 }
 
 // parityLinked is parityLinkedRepo as the script answers it, as linkedGitHub answers each of its
@@ -583,15 +576,6 @@ func (g *parityGitHub) listsRuns(sha string, runs ...map[string]any) {
 	g.runs[sha] = runs
 }
 
-// loseRepository makes every read of parityRepo, and of parityLinkedRepo where the stand-in holds
-// it, answer 404 from now on, as GitHub answers a repository the App is no longer installed on.
-// The client keeps the token it minted, so the repository's own read is what says so.
-func (g *parityGitHub) loseRepository() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.unreadable = true
-}
-
 // linksTo makes the stand-in hold parityLinkedRepo as linked says, from now on.
 func (g *parityGitHub) linksTo(linked parityLinked) {
 	g.mu.Lock()
@@ -629,10 +613,6 @@ func (s parityScript) limitsCommitsOf(number int) {
 
 func (s parityScript) listsRuns(sha string, runs ...map[string]any) {
 	s.pair.each(func(stack *parityStack) { stack.github.listsRuns(sha, runs...) })
-}
-
-func (s parityScript) loseRepository() {
-	s.pair.each(func(stack *parityStack) { stack.github.loseRepository() })
 }
 
 func (s parityScript) linksTo(linked parityLinked) {
@@ -704,8 +684,7 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) strin
 	// repository but parityRepo and, once the stand-in holds it, parityLinkedRepo.
 	unread := func(w http.ResponseWriter, r *http.Request) bool {
 		script.mu.Lock()
-		readable := !script.unreadable &&
-			(repoOf(r) == parityRepo || (repoOf(r) == parityLinkedRepo && script.linked != nil))
+		readable := repoOf(r) == parityRepo || (repoOf(r) == parityLinkedRepo && script.linked != nil)
 		script.mu.Unlock()
 		if readable {
 			return false
@@ -1158,16 +1137,6 @@ func settleAndQuiesce(t *testing.T, rig *brokerTokenRig, documentClock *clocktes
 	awaitBackgroundWrites(t, rig.served)
 }
 
-// parityGitHubReads is calls without the installation lookup and the token mint: the App client
-// keeps the installation token a read minted for every later read of its process, so a read made
-// after another finds the token already minted.
-func parityGitHubReads(calls map[string]int) map[string]int {
-	reads := maps.Clone(calls)
-	delete(reads, parityInstallation)
-	delete(reads, parityToken)
-	return reads
-}
-
 // parityState holds facts and events a results read must not change. Its only comparison write
 // is the owe, checked separately against the writer's owe in parityPair.read.
 type parityState struct {
@@ -1290,15 +1259,6 @@ func (s *parityStack) summary(read issueResults) string {
 	return strings.Join(checks, " | ")
 }
 
-// parityBases is what check compared with, each basis in short (parityBasisName).
-func parityBases(check model.CheckBlock) []string {
-	bases := make([]string, 0, len(check.ComparedWith))
-	for _, basis := range check.ComparedWith {
-		bases = append(bases, parityBasisName(&basis))
-	}
-	return bases
-}
-
 // parityBasisName is a basis in short: a pull request with its head, a branch, or a commit, and
 // the linked repository it is of where it names one.
 func parityBasisName(basis *model.CheckBasis) string {
@@ -1323,15 +1283,6 @@ func standsAtBasis(t *testing.T, read issueResults, check, resultID, want string
 	stands := standsAt(t, read, check, resultID, "the writer's result of "+check, model.CommitAtBasis, false)
 	if stands.Basis == nil || parityBasisName(stands.Basis) != want {
 		t.Errorf("the writer's result of %s stands at %+v, want %s", check, stands.Basis, want)
-	}
-}
-
-// standsAtBranch asserts that the writer's result stands at the branch basis.
-func standsAtBranch(t *testing.T, read issueResults, check, resultID, branch string) {
-	t.Helper()
-	stands := standsAt(t, read, check, resultID, "the writer's result on "+branch, model.CommitAtBasis, false)
-	if stands.Basis == nil || stands.Basis.Branch != branch {
-		t.Errorf("the writer's result stands at %+v, want the branch %s", stands.Basis, branch)
 	}
 }
 

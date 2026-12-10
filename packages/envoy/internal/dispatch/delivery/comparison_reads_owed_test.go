@@ -998,7 +998,7 @@ func TestTheSettlementLocksTheOwingIssuesBeforeItWritesTheAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the head write: %v", err)
 	}
-	defer holder.Rollback(rig.ctx)
+	defer func() { _ = holder.Rollback(rig.ctx) }()
 	if err := store.LockOwner(rig.ctx, holder, store.IssueOwner(issue)); err != nil {
 		t.Fatalf("hold %s's owner lock: %v", issue, err)
 	}
