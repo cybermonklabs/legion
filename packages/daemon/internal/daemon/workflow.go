@@ -81,6 +81,9 @@ type workflowRuntime struct {
 	// signalDue delivers its newest unapplied firing to runSignalDeadline.
 	signalTimer *admit.DeadlineTimer
 	signalDue   chan record.SignalDeadline
+	// turnEdges is the queue of the turn edges the claims' machines tell (queueTurnEdge), which
+	// applyTurnEdges applies in the order told; attach makes it before it installs the callback.
+	turnEdges chan queuedTurnEdge
 	// Nil for a workflow that authenticates with dispatch_token_file.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
 	putForceStartState   func(context.Context, dispatch.ForceStartResult) error
@@ -2939,7 +2942,8 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outboxWake.Store(w.outbox)
 	w.limits = supervision.supervisor.deps.Limits
 	supervision.supervisor.OnDurableState(w.claimDurableState)
-	supervision.supervisor.OnTurnEdge(w.turnEdge)
+	w.turnEdges = make(chan queuedTurnEdge, turnEdgeQueueBound)
+	supervision.supervisor.OnTurnEdge(w.queueTurnEdge)
 	supervision.applySweepFacts = w.applySweepFacts
 	supervision.openRuns = w.openRuns
 	if w.pauses != nil {
@@ -3502,6 +3506,10 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
+		w.applyTurnEdges(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
 		w.tickEntrySweep(store.ForConcurrentWorker(running))
 		return nil
 	})
@@ -3919,11 +3927,56 @@ func turnEdgeEventID(token claim.Token, start bool, at time.Time) string {
 	return fmt.Sprintf("turn-%s:%s:%d", edge, token, at.UnixNano())
 }
 
+// turnEdgeQueueBound is how many told turn edges wait for applyTurnEdges at most. It is far above
+// what a project produces: a claim tells at most a start and an end per turn, and the loop applies
+// each edge in one transaction, so a claim keeps no more than its turn's two edges queued while the
+// loop keeps pace.
+const turnEdgeQueueBound = 1024
+
+// queuedTurnEdge is one turn edge a claim's machine told, as turnEdge takes it: the claim as the
+// decision published it, whether the edge is the turn's start, and its moment.
+type queuedTurnEdge struct {
+	claim supervise.Claim
+	start bool
+	at    time.Time
+}
+
+// queueTurnEdge is the supervisor's turn-edge callback (attach): it queues the edge for
+// applyTurnEdges without waiting. At the bound it drops the edge and logs it at ERROR; the next
+// edge, pass or deadline reads the claims again, as it does after a failed apply (turnEdge).
+func (w *workflowRuntime) queueTurnEdge(c supervise.Claim, start bool, at time.Time) {
+	select {
+	case w.turnEdges <- queuedTurnEdge{claim: c, start: start, at: at}:
+	default:
+		w.log.Error("a turn edge for the idle signal is dropped: its queue is full; the next edge, pass or deadline reads the claims again",
+			"claim", c.Token, "start", start, "at", at, "bound", turnEdgeQueueBound)
+	}
+}
+
+// applyTurnEdges applies each queued turn edge in the order told (turnEdge) until ctx ends, the
+// daemon's stop. It applies none of the edges still queued then, and logs how many they are.
+func (w *workflowRuntime) applyTurnEdges(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			if queued := len(w.turnEdges); queued > 0 {
+				w.log.Warn("turn edges for the idle signal were still queued at the stop and are not applied; the next edge, pass or deadline reads the claims again",
+					"queued", queued)
+			}
+			return
+		case edge := <-w.turnEdges:
+			w.turnEdge(edge.claim, edge.start, edge.at)
+		}
+	}
+}
+
 // turnEdge applies the start or end of a turn of c at at as an intake.TurnEdge, for the idle
-// signal of admission by signals (supervise.Machine.OnTurnEdge says which edges are told, and
-// when): a claim on no issue, the controller's, holds no slot, so it applies none. It applies
-// under a hold mark of its own, as terminal does; a failed apply is logged, and the next edge,
-// pass or deadline reads the claim again. An edge told again would keep nothing twice.
+// signal of admission by signals: a claim on no issue, the controller's, holds no slot, so it
+// applies none. The supervisor's edges (supervise.Machine.OnTurnEdge says which are told, and
+// when) reach it through the queue applyTurnEdges drains, so the decision that told an edge never
+// waits on the fact's transaction. It applies under a hold mark of its own, as terminal does; a
+// failed apply is logged, and the next edge, pass or deadline reads the claim again. An edge told
+// again would keep nothing twice.
 func (w *workflowRuntime) turnEdge(c supervise.Claim, start bool, at time.Time) {
 	if c.Issue == "" || c.Role == claim.RoleController {
 		return
