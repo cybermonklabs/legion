@@ -207,6 +207,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy:envoy_stack_go_srcs",  # keep
     "//packages/envoy/githubrate:all_files",  # keep
     "//packages/pi-shared:src/workspace-recreated.ts",  # keep
+    "//scripts/e2e/lib:stale-plugin-interruption.fixture.json",  # keep
 ]
 
 go_test(

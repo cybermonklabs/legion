@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // ---- the main run's Oh My Pi and tmux part ---------------------------------------------------------
@@ -148,6 +149,11 @@ func (r *staleBackgroundLive) race() {
 	r.publishMessage(r.claim(rw.token).Session, "Run the race check in the background. "+marker)
 	r.raceHeld.await(&r.liveAgentProof, "the race turn's request after its bash call", time.Minute)
 	r.awaitChildRunning(r.raceChild, time.Minute)
+	original, err := captureChildIdentity(r.raceChild, os.ReadFile)
+	if err != nil {
+		r.fail("pin original child R before its wake: %v", err)
+	}
+	r.rWatch.originalChild = original
 	if _, waiting := r.wakeOf(rw.token, supervise.WakePluginRefresh); !waiting {
 		r.void("R's wake went before the race turn started child R (due %s, now %s)", r.rDueAt.Format(time.RFC3339Nano), time.Now().Format(time.RFC3339Nano))
 	}
@@ -187,15 +193,32 @@ func (r *staleBackgroundLive) raceChildAlive() {
 	from := r.daemon.count()
 	gen := r.before[rw.token].Generation
 	var line *loggedRecord
+	var now staleRow
 	r.await("R's wake's turn", time.Until(r.rDueAt)+staleSweepWithin, func() bool {
 		line = r.daemon.firstAfter(from, holdLine(rw.token, "", "wake"))
-		return line != nil || r.row(rw.token).Generation != gen
+		now = r.row(rw.token)
+		return line != nil || now.Generation != gen
 	})
-	if !r.childRunning(r.raceChild) {
-		r.fail("child R ended at R's wake's turn, before its marker")
+	childAlive := r.childRunning(r.raceChild)
+	if now.Generation == gen {
+		now = r.row(rw.token)
 	}
-	if now := r.row(rw.token); now.Generation != gen {
-		r.fail("R was relaunched at its wake's turn: generation %d, was %d", now.Generation, gen)
+	if now.Generation != gen {
+		// A generation write precedes the runtime's stop. Keep the daemon alive until the
+		// original child is observed ended or marked, or the existing relaunch bound expires.
+		// No fatal read, lifecycle await or cleanup may interrupt this observation.
+		var seen staleChildEnd
+		observed := testwait.Holds(staleRelaunchWithin, 50*time.Millisecond, func() bool {
+			seen = observeChildEnd(r.rWatch.originalChild, r.raceChild.markerFile, os.ReadFile)
+			return seen.ReadError == "" && (seen.ChildEnded || !seen.MarkerAbsent)
+		})
+		r.appendEvidence("child-observations.jsonl", seen)
+		r.writeInterruptionWitness(gen, now.Generation, seen)
+		r.fail("R was relaunched at its wake's turn: generation %d, was %d; original child %d/%d ended=%t markerAbsent=%t observed=%t readError=%q",
+			now.Generation, gen, seen.PID, seen.StartTicks, seen.ChildEnded, seen.MarkerAbsent, observed, seen.ReadError)
+	}
+	if !childAlive {
+		r.fail("child R ended at R's wake's turn, before its marker")
 	}
 	if line == nil || line.Attrs["hold"] != string(supervise.HoldBackground) {
 		r.fail("R's hold line at its wake's turn reads %v; it is to say hold background", line)

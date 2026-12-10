@@ -102,6 +102,31 @@ A relaunch is bound to a child's marker when that first read of the old Oh My Pi
 The host is [`stale-plugin-background-host.ts`](../stale-plugin-background-host.ts), run with `bun --preload lib/stale-plugin-background-host-stub.ts` and the environment H's Oh My Pi was launched with, read from that process's `/proc/<pid>/environ`.
 It loads the old side's unpacked `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` unmodified, and the driver speaks to it in JSON lines, one request on stdin and one answer on stdout matched by `id`: `start`, `child`, `report`, `raw-activity`, `tool`, `turn` and `alive`, and its stdin closed ends it.
 
+### Unexpected generation at the final wake
+
+Before R's wake, the driver pins child R's original PID and start ticks from `/proc/<pid>/stat` while that child runs without its marker.
+It never follows a later PID file to a replacement child.
+The positive `race-child-alive` assertions above stay unchanged.
+If R's generation moves, the driver leaves the daemon running and observes the original child for at most the existing `staleRelaunchWithin` bound, without creating its flag or invoking teardown.
+It explicitly records its final child observation even if the lifecycle watch has already stopped.
+
+| observation | driver outcome | `m-wake` / `m-final` credit |
+| :--- | :--- | :--- |
+| Same generation, original child alive, expected background hold | Existing pass | No failure to credit |
+| Generation moved, original child observed ended, marker absent | Persist the interruption witness before the named failure and teardown | Only with the complete witness and every earlier check passing |
+| Generation moved, child alive through the observation bound | Named failure, no witness | No control |
+| Generation moved, marker exists, even empty | Named failure, no witness | No control |
+| Initial identity missing, empty, malformed or unreadable | Failure naming the read, no inferred end | No control |
+| Stat read returns ENOENT or ESRCH, state is Z, or start ticks differ from the pinned identity; marker read returns ENOENT | Original child ended without its marker | Only with a generation move and the complete witness |
+| Stat read returns EACCES or cannot be parsed (missing parenthesis, short fields or invalid ticks) | Unknown; retry within `staleRelaunchWithin`, never infer death | No control unless a later valid observation establishes interruption |
+| Marker read fails other than ENOENT | Unknown; retry within the same bound, no witness from the error | No control unless a later valid observation establishes interruption |
+| Witness absent, empty, unreadable, malformed or incomplete | Wrapper refuses credit | No control |
+| Another arm's expected first failure | Existing judgment | Unchanged |
+
+The witness is one JSON object in `interrupted-work.jsonl`, beside `checks.txt`, with the fixed fields and reader rules in [`stale-plugin-background-controls.md`](./stale-plugin-background-controls.md#the-interruption-witness).
+Only an observed end of the original child and ENOENT on its marker authorize that row.
+Read failures and a generation move alone never do.
+
 ## The failed-read run
 
 Its fixed side is `HEAD` with [`lib/stale-plugin-fault-activity-read.go.txt`](../lib/stale-plugin-fault-activity-read.go.txt) written beside `internal/daemon/daemon.go`.
@@ -135,4 +160,6 @@ The daemons, their tmux runtime, the panes, the plugins and their clients, the s
 
 `STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps `stale-plugin-background.log`, `bindings.txt`, each build's log and one subdirectory per run, which the run empties first.
 Each run's subdirectory keeps its transcript, `proof.log`, `checks.txt`, `bindings.txt`, `old-daemon.log` and `fixed-daemon.log`, `daemon-lines.jsonl` (each hold, pass, wake and relaunch line), `lifecycle.jsonl` (each 200 ms read, from a child's flag until the replacement it binds is seen), `rows.jsonl` (each row a check read that differs from that claim's last one), `markers/` (each child's pid file, flag and marker), `host-requests.jsonl` and `host.log`, and `dispatch-pane-requests.log`.
+For an unexpected generation at R's final wake, `child-observations.jsonl` keeps the explicit final observation of the pinned child, including read errors.
+`interrupted-work.jsonl` exists only when that observation proves the original child ended without its marker, and is written before the named failure starts teardown.
 Before it ends the panes, the driver adds what a reader of a failure needs: `model-requests.jsonl` (every request each model stand-in took, with its last message's text), `model-rules.jsonl` (each scripted answer and whether a request took it), `sessions/` (every Oh My Pi session file of the run) and `panes/` (each tmux pane's screen).

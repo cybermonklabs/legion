@@ -9,15 +9,19 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -323,6 +327,8 @@ type replacement struct {
 	ahead         uint64
 	moved         chan struct{}
 	mu            sync.Mutex
+	// originalChild is pinned by race while child R runs before its wake, not by the watcher.
+	originalChild staleChildIdentity
 }
 
 // lifecycleRead is one line of lifecycle.jsonl: one read of a claim's row and of the processes a
@@ -557,6 +563,66 @@ func (r *staleBackgroundLive) appendEvidence(name string, value any) {
 	if file, err := os.OpenFile(filepath.Join(r.evidence, name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 		_, _ = file.Write(append(line, '\n'))
 		_ = file.Close()
+	}
+}
+
+// writeInterruptionWitness writes only a confirmed, unmarked end of the pinned original child.
+// appendEvidence is best-effort; the shell reader therefore refuses missing or partial output.
+// Call before fail, whose Fatalf starts teardown.
+func (r *staleBackgroundLive) writeInterruptionWitness(from, to uint64, seen staleChildEnd) {
+	if seen.PID <= 0 || seen.StartTicks == 0 || from == 0 || to <= from || seen.ObservedAt.IsZero() ||
+		!seen.ChildEnded || !seen.MarkerAbsent || seen.ReadError != "" {
+		return
+	}
+	r.appendEvidence("interrupted-work.jsonl", struct {
+		Check string `json:"check"`
+		Child string `json:"child"`
+		staleChildEnd
+		FromGeneration uint64 `json:"fromGeneration"`
+		ToGeneration   uint64 `json:"toGeneration"`
+	}{
+		Check: "race-child-alive", Child: "R", staleChildEnd: seen,
+		FromGeneration: from, ToGeneration: to,
+	})
+}
+
+func TestInterruptionWitnessMatchesShellFixture(t *testing.T) {
+	t.Parallel()
+	r := &staleBackgroundLive{evidence: t.TempDir()}
+	seen := observeChildEnd(staleChildIdentity{PID: 4211, StartTicks: 924000}, "child.marker", func(path string) ([]byte, error) {
+		if path != "/proc/4211/stat" && path != "child.marker" {
+			t.Fatalf("unexpected observation read %q", path)
+		}
+		return nil, os.ErrNotExist
+	})
+	seen.ObservedAt = time.Date(2026, time.December, 10, 12, 0, 0, 0, time.UTC)
+	r.writeInterruptionWitness(7, 8, seen)
+	data, err := os.ReadFile(filepath.Join(r.evidence, "interrupted-work.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(data), "\n") != 1 {
+		t.Fatalf("writer did not emit exactly one JSONL row: %q", data)
+	}
+	fixture, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "scripts", "e2e", "lib", "stale-plugin-interruption.fixture.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decode := func(data []byte) map[string]any {
+		t.Helper()
+		var value map[string]any
+		decoder := json.NewDecoder(strings.NewReader(string(data)))
+		decoder.UseNumber()
+		if err := decoder.Decode(&value); err != nil {
+			t.Fatal(err)
+		}
+		if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+			t.Fatalf("expected one JSON object, got further content: %v", err)
+		}
+		return value
+	}
+	if got, want := decode(data), decode(fixture); !reflect.DeepEqual(got, want) {
+		t.Fatalf("writer and shell fixture disagree:\ngot  %s\nwant %s", data, fixture)
 	}
 }
 

@@ -43,9 +43,10 @@
 # in, which this script reads from TestStalePluginBackgroundLive's r.step calls
 # (packages/daemon/internal/daemon/stale_plugin_background_live_test.go) and keeps no copy of. An
 # arm bites when every check before its own printed pass, in that order, and its own printed fail
-# as the last line. Each arm prints `arm <arm>: bites at <check> in <n>s: <detail>`, or `arm <arm>:
-# no control in <n>s: <why>` or `arm <arm>: void in <n>s: <line>`, and every arm runs whatever the
-# others gave.
+# as the last line. race-child-alive also needs interrupted-work.jsonl beside checks.txt, proving
+# the original child R ended without its marker before teardown, not just a generation move.
+# Each arm prints `arm <arm>: bites at <check> in <n>s: <detail>`, or `arm <arm>: no control in
+# <n>s: <why>` or `arm <arm>: void in <n>s: <line>`, and every arm runs whatever the others gave.
 #
 # Run it from a checkout on a Linux host with what stale-plugin-background.sh needs (its header
 # names each tool), as
@@ -201,9 +202,10 @@ prepare_unfixed() {
 # judge_arm WANT STATUS CHECKS sets outcome (bites, void, refused or none) and why for one arm's
 # run, which exited with STATUS and whose driver wrote CHECKS: it bites when CHECKS holds a pass
 # line for each check the driver runs before WANT, in the driver's order, and then WANT's fail
-# line, as its last.
+# line, as its last. race-child-alive additionally requires the driver's complete interruption
+# witness in the same evidence directory. Other arms keep the check-sequence judgment alone.
 judge_arm() {
-  local want=$1 status=$2 checks=$3 at=0 line name verdict detail
+  local want=$1 status=$2 checks=$3 at=0 line name verdict detail interruption
   outcome=none why=''
   if [ "$status" -eq 0 ]; then
     why="the run passed every check"
@@ -232,6 +234,24 @@ judge_arm() {
         ;;
       fail)
         if [ "$name" = "$want" ] && [ "$at" -eq "$(wc -l <"$checks")" ]; then
+          if [ "$want" = race-child-alive ]; then
+            interruption=${checks%/*}/interrupted-work.jsonl
+            if ! { [ -f "$interruption" ] && jq -e -s '
+              def positive_integer: type == "number" and . > 0 and floor == .;
+              length == 1 and (.[0] |
+                type == "object" and
+                .check == "race-child-alive" and .child == "R" and
+                (.pid | positive_integer) and (.startTicks | positive_integer) and
+                (.fromGeneration | positive_integer) and
+                (.toGeneration | type == "number" and floor == .) and
+                .toGeneration > .fromGeneration and
+                (.observedAt | type == "string" and length > 0) and
+                .childEnded == true and .markerAbsent == true)
+            ' "$interruption" >/dev/null 2>&1; }; then
+              why="$want failed without one valid original-child interruption witness in $interruption"
+              return
+            fi
+          fi
           outcome=bites why=$detail
         elif [ "$name" = "$want" ]; then
           why="$want failed, and the run printed further checks after it"

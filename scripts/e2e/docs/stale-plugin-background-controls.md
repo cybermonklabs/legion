@@ -16,6 +16,8 @@ The main run of `stale-plugin-background.sh` holds that an automatic plugin-cont
 Each arm here takes one part of that away and runs the main run (`--part main`) over the fixed side it gives.
 An arm bites when its run fails at the check named for it below and every check the driver runs before that one passed.
 A run that passes, that fails at another check, whose race is void, or that ends before its first check is no control.
+For `m-wake` and `m-final`, the expected first failure must also have a complete interruption witness: the driver observed the original child R end without its marker before failure and teardown.
+A generation move alone, a child still running, a completed marker or a read error is no control.
 These arms are the live half of `dispatch://BET-2550`'s negative controls, for its live proof and for an old plugin's service while its refresh waits; the other half is `dispatch://BET-2550`'s unit mutants, each the same part taken out of the production code, which the unit tests must then fail.
 
 Before the first arm the script takes the merge base's tree into its own directory once and builds the driver once, with `HEAD`'s stamp, and every arm's run takes both: `--old-commit <merge base> --old-tree <dir>` and `STALE_PLUGIN_BACKGROUND_DRIVER`.
@@ -35,8 +37,8 @@ The arms run in this order.
 | `unfixed` | the merge base's tree with only the contract entries `HEAD` adds (`--fixed-tree`, below): the code from before the fix at `HEAD`'s contract | `boot-hold`: no hold line is written, and the claim that takes the free credit at boot is relaunched at once, its child, where it has one, ended before its marker |
 | `m-sweep` | the lane's decision (`supervise.Machine.refreshPlugin`) reads no replacement hold and holds a stale claim for its turn alone, as before the fix; the re-registration's hold and the wake's recheck are kept | `boot-hold`: no hold line with `trigger=boot` is written, and the claim that takes the free credit is relaunched at once, where no wake's recheck reaches it |
 | `m-register` | a stale re-registration (`staleRegistration` from `reregister`) reads no hold and is refused and relaunched as before the fix; the wake that relaunch parks still reads the hold | `host-register`: the old bundles' re-registration is answered 409, and the host exits with status 1 |
-| `m-wake` | a parked wake's recheck (`staleReplacementOverturned`) overturns a replacement for a current contract or a turn alone, and reads no activity | `race-child-alive`: R's wake, parked while R was settled, relaunches R while child R runs |
-| `m-final` | `staleReplacementOverturned` returns false, so nothing overturns a parked replacement at its wake's turn; the lane's decision and the re-registration's hold are kept | `race-child-alive`, as `m-wake` |
+| `m-wake` | a parked wake's recheck (`staleReplacementOverturned`) overturns a replacement for a current contract or a turn alone, and reads no activity | `race-child-alive`: R's parked wake replaces R, and the original child R is observed ended before its marker and before teardown, with the interruption witness below |
+| `m-final` | `staleReplacementOverturned` returns false, so nothing overturns a parked replacement at its wake's turn; the lane's decision and the re-registration's hold are kept | `race-child-alive`, with the same observed interruption and witness as `m-wake` |
 | `m-resume` | no refresh owed after a hold is raised: the activity route raises no refresh after a settled report (`api.Options.RaiseStaleRefresh`'s call in `api/activity.go` removed), and the lane's decision relaunches nothing for a claim whose machine once held its replacement (`heldOnce`, a `sync.Map` the change adds to `supervise/plugin.go`), so neither the turn-end retry, the sweep nor the boot pass raises it | `paced-take`: D, held at the boot, is never relaunched after D0's marker |
 | `m-controller` | step 1 of the hold rule, the controller's own claim, is removed from `supervise.claimHold`, which `supervise.ReplacementHold` and the machine's read of it both begin with, so the project controller is held as a worker is | `controller-relaunch`: the controller, in its turn at the fixed daemon's boot, is held for that turn and not relaunched at once |
 | `d-activity` | `claims/activity` (`api/activity.go`) refuses a stale claim again, with the claim routes' 409 (`api.server.refuseIfStaleClaim`) | `host-activity`: the host's report, sent while H is idle, is refused 409 |
@@ -81,6 +83,7 @@ The diff is of the daemon alone, so the patch being written is never part of it.
 Each arm's run is given its own evidence directory, which the script empties first, and the driver's `main/checks.txt` there holds one line `check <name>: pass|fail|void <detail>` for each check it ran.
 The script reads the order the driver runs its checks in from `TestStalePluginBackgroundLive`'s `r.step` calls (`internal/daemon/stale_plugin_background_live_test.go`) and keeps no copy of it; the `inputs` check fails where an arm names a check the driver does not run.
 An arm bites when `checks.txt` holds a pass line for each check before the arm's own, in that order, and the arm's own fail line as its last.
+When the expected check is `race-child-alive`, it must also accept `interrupted-work.jsonl` from that same `main/` evidence directory under the contract below.
 It prints `arm <arm>: bites at <check> in <n>s: <detail>`, `arm <arm>: no control in <n>s: <why>`, or `arm <arm>: void in <n>s: <line>` for a race the pacing did not give, and every arm runs whatever the others gave.
 A run the main script refuses (exit 2, before its first check) ends this run at that arm with exit 2, since every later arm would be refused the same way.
 
@@ -88,6 +91,32 @@ Exit 0 is every arm biting.
 Exit 2 is an input refused, here or by the main script, or one or more void arms and none that is no control.
 Exit 1 is every other failure, an arm that is no control among them.
 The last line is `stale plugin background controls e2e: PASS (<arm> bites …) in <n>s (evidence: <dir>)`, or `FAIL at <check> (…)`, printed through [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh).
+
+### The interruption witness
+
+`interrupted-work.jsonl` must contain exactly one JSON object.
+The Go driver writes it only after observing the pinned original child ended and its marker read returned ENOENT, before calling the named failure that starts cleanup.
+It neither ends the child nor creates its flag to get that observation.
+The [driver's decision table](./stale-plugin-background.md#unexpected-generation-at-the-final-wake) distinguishes observed termination from read errors and completion.
+
+| field | required value |
+| :--- | :--- |
+| `check` | string `"race-child-alive"` |
+| `child` | string `"R"` |
+| `pid` | positive integer, original child's PID captured before the wake |
+| `startTicks` | positive integer, original child's birth identity captured before the wake |
+| `fromGeneration` | positive integer, R's original generation |
+| `toGeneration` | integer greater than `fromGeneration` |
+| `observedAt` | non-empty string, time of the end and marker observation |
+| `childEnded` | boolean `true` |
+| `markerAbsent` | boolean `true` |
+
+The shell reader checks every required field and type, not the failure's prose.
+It rejects missing, empty or unreadable files, invalid JSON, multiple records, missing fields, wrong names or types, non-positive identities, a generation that did not advance, a live child and a present marker.
+There is no self-certified teardown field: the driver's observation and write must precede its failure call.
+An error during the bounded observation never authorizes a witness; a later valid end observation may.
+Other arms keep their existing judgment and need no interruption witness.
+The Go writer test compares its actual output with `scripts/e2e/lib/stale-plugin-interruption.fixture.json`, and the Bun shell-verdict test reads the same fixture for its accepted row.
 
 ## The evidence
 
