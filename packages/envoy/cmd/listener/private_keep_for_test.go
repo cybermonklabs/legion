@@ -223,8 +223,8 @@ func TestAKeepTimeAskedForAPrivateProjectsRoleStaysInThePrivateForm(t *testing.T
 	rekept := rig.lastSeq(t)
 	fields["keep_for"] = "3h"
 	second := keptAnswer(t, asDispatch(t, "publish", fields), "Dispatch's send once the walk passed its copy")
-	if second.EventID == first.EventID {
-		t.Fatalf("the send once the walk passed its copy was answered with that copy's event %s, want a new copy", first.EventID)
+	if second.Duplicate {
+		t.Fatalf("the send once the walk passed its copy was answered as a repeat of a held copy (duplicate), want a new copy of its own")
 	}
 	again := requireStoredOn(t, rig, rekept, "the copy kept again", keptCopyOf(second.EventID), timed)
 	if want := fmt.Sprintf("%s:after:%d", bus.KeptMsgID(first.DedupeKey, privateDefault), kept.seq); again.msgID != want {

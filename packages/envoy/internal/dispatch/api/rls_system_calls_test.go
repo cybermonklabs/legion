@@ -82,6 +82,8 @@ var apiOwnWork = map[string]apiWorkSite{
 	"access_answer.go server.accessAnswerQuery System#1": {apiSystemWork, "the access answer's refusal while the system store is absent; it reads no row"},
 	"access_answer.go server.accessAnswerQuery System#2": {apiSystemWork, "the same refusal while the system store's pool is absent"},
 	"access_answer.go server.accessAnswerQuery System#3": {apiSystemWork, "the access answer of a verified service account (DISPATCH_ACCESS_ACCOUNTS), read on the system store for the person it names, not for its caller"},
+	// The handler error log's record (handler_errors.go).
+	"handler_errors.go logHandlerError context.Background#1": {apiSystemWork, "the context of the log record logHandlerError writes for a handler's refusal (slog.Log); no statement runs on it, and it reads no row"},
 	// The block schema route's read (plan rd-merge condition 8, dispatch://INFRA-6168/comment/f3615f5b-160d-4268-a89e-b7e55a75e619).
 	"schema.go server.getBlockSchema System#1":                        {apiSystemWork, "the block schema route's choice of the system store, while the server has one; it reads no row"},
 	"schema.go server.getBlockSchema System#2":                        {apiSystemWork, "the same choice, while the system store has a pool; it reads no row"},

@@ -292,6 +292,7 @@ type hourAnswer struct {
 	Kept           bool   `json:"kept"`
 	KeptReason     string `json:"kept_reason"`
 	KeptUntil      int64  `json:"kept_until"`
+	Duplicate      bool   `json:"duplicate"`
 }
 
 // roleMessage is the body of a publish of message to role's topic from sender, which names no

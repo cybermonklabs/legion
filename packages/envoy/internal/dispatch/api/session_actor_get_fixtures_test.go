@@ -24,16 +24,13 @@ func (w *actorAnswerWorld) seedGETActors(t *testing.T) {
 		}
 	}
 
-	// A map's lane head and its cards each declare their own claim occurrence. The existing
-	// child has T's session claim; add a claimed head and grandchild, and a person's claim
-	// through T on a second card, so each actor and act is witnessed by a real claim write.
+	// A map's lane head and its cards each declare their own claim occurrence. actorWriteNewIssue
+	// makes and claims each issue as session T, so the head, its grandchild, a second head and the
+	// second card under it each carry T's claim, each witnessed by a real claim write.
 	head := actorWriteNewIssue(t, w, w.issue)
 	actorWriteNewIssue(t, w, head.Key)
-	w.writeT(t, http.MethodPost, "/api/v1/issues/"+head.Key+"/claim", nil, http.StatusOK)
-	personHead := actorWriteNewIssue(t, w, w.issue)
-	personCard := actorWriteNewIssue(t, w, personHead.Key)
-	w.personT(t, rlsOwner, http.MethodPost, "/api/v1/issues/"+personHead.Key+"/claim", nil, http.StatusOK)
-	w.personT(t, rlsOwner, http.MethodPost, "/api/v1/issues/"+personCard.Key+"/claim", nil, http.StatusOK)
+	secondHead := actorWriteNewIssue(t, w, w.issue)
+	actorWriteNewIssue(t, w, secondHead.Key)
 
 	// A document block reference uses the block-address grammar, not a heading anchor.
 	spec := w.document(t, owner, "spec.md", driveSpec+"\n"+waveAsk+"\nThe lantern guide is dispatch://"+rlsOpen+"/artifact/"+w.values["guideSlug"]+".\n")

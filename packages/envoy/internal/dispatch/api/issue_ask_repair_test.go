@@ -852,7 +852,7 @@ func TestAnAskRepairRefusalIsLoggedWithoutDocumentText(t *testing.T) {
 		t.Fatalf("repair returned %v, want the full newer-content refusal quoting the stored value", err)
 	}
 	logs := captureLogs(t)
-	since, retry := f.served.repairIssueAsksOnTick(ctx, nil, nil)
+	since, retry := f.served.repairIssueAsksOnTick(store.WithSystemWork(ctx), nil, nil)
 	if since == nil || !slices.Equal(retry, []string{issueKey}) {
 		t.Fatalf("the failed interval returned since=%v retry=%v, want its window and the unreadable issue", since, retry)
 	}
@@ -915,7 +915,7 @@ func TestAnAskRepairDeadlineKeepsItsRefusalAndDeadlineInTheLog(t *testing.T) {
 	deps := f.deps
 	deps.Clock = fake
 	served := &server{deps: deps}
-	since, retry := served.repairIssueAsksOnTick(context.Background(), nil, nil)
+	since, retry := served.repairIssueAsksOnTick(store.WithSystemWork(context.Background()), nil, nil)
 	if since == nil || !slices.Equal(retry, []string{unreadable, next.Key}) {
 		t.Fatalf("the expired pass returned since=%v retry=%v, want the refused and unvisited issues", since, retry)
 	}
