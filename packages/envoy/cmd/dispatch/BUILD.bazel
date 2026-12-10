@@ -565,6 +565,21 @@ filegroup(
     ],
 )
 
+# Files the component's setting inventory parses, excluding tests.
+# keep
+filegroup(
+    name = "files_settings_any_go_but_all_any_test_go",
+    srcs = glob(
+        ["settings_*.go"],
+        exclude = [
+            "**/*_test.go",
+        ],
+    ),
+    visibility = [
+        "//packages/envoy/infra/gcp:__pkg__",
+    ],
+)
+
 # The guide scripts/semantic-line-breaks.guides.test.ts holds to semantic line breaks.
 # keep
 filegroup(
