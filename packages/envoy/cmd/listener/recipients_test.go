@@ -516,12 +516,12 @@ func TestAHundredPublishesSendNoJetStreamAPIRequest(t *testing.T) {
 }
 
 // jetStreamAPIProbe watches the JetStream API requests one connection sends. A second connection
-// to the same server subscribes to the API subjects given, and each request is attributed to its
-// sender by the response inbox it carries, which is one connection's alone
-// (jetStreamInboxPrefix): a NATS message says nothing else about who sent it, so the probe also
-// takes what runs beside the routes on that connection, which a row's rig holds off
-// (newQuietKnownSessionRig). A route that must answer from memory asserts the probe took none of
-// its calls while it ran (callsBeforeControl).
+// to the same server subscribes to the JetStream API (jetStreamAPISubjects) and records each
+// request on one of the subjects given, and each request is attributed to its sender by the
+// response inbox it carries, which is one connection's alone (jetStreamInboxPrefix): a NATS
+// message says nothing else about who sent it, so the probe also takes what runs beside the routes
+// on that connection, which a row's rig holds off (newQuietKnownSessionRig). A route that must
+// answer from memory asserts the probe took none of its calls while it ran (callsBeforeControl).
 type jetStreamAPIProbe struct {
 	mu       sync.Mutex
 	observed []string
@@ -535,27 +535,49 @@ type jetStreamAPIProbe struct {
 // request the route sent after that.
 const jetStreamAPIControlStream = "JETSTREAM_API_PROBE_CONTROL"
 
+// jetStreamAPISubjects is the subject of every JetStream API request, which the probe's one
+// subscription takes (watchJetStreamAPI).
+const jetStreamAPISubjects = "$JS.API.>"
+
 // watchJetStreamAPI starts a probe of the JetStream API calls conn sends on subjects, over a
-// connection of its own to uri, and returns it ready: its subscriptions are flushed, so every call
-// conn sends after this returns is the probe's to see.
+// connection of its own to uri, and returns it ready: its subscription is flushed, so every call
+// conn sends after this returns is the probe's to see. Each of subjects is a subject of the
+// JetStream API, and the probe records a call that one of them matches, as a subscription to it
+// would take the call.
+//
+// The probe takes every call on one subscription, so it records them on one goroutine in the
+// order its connection read them. nats.go gives each subscription that has a handler a goroutine
+// and a queue of its own, so with one subscription for each subject a call read after another
+// could be recorded before it. The subscription's queue has no limit (SetPendingLimits), so
+// nats.go drops no call of it as a slow consumer, and the connection never reconnects
+// (testnats.Connect): if the server drops the connection, no call reaches the probe after that,
+// the control call among them, so a lost call fails the wait in callsBeforeControl.
 func watchJetStreamAPI(t *testing.T, uri string, conn *natsgo.Conn, subjects ...string) *jetStreamAPIProbe {
 	t.Helper()
+	for _, subject := range subjects {
+		if !subjectMatches(jetStreamAPISubjects, subject) {
+			t.Fatalf("watch %s: the probe takes the calls on %s alone", subject, jetStreamAPISubjects)
+		}
+	}
 	probe := &jetStreamAPIProbe{prefix: jetStreamInboxPrefix(t, conn)}
 	watcher := testnats.Connect(t, uri)
 	t.Cleanup(watcher.Close)
-	for _, subject := range subjects {
-		subscription, err := watcher.Subscribe(subject, func(msg *natsgo.Msg) {
-			if !strings.HasPrefix(msg.Reply, probe.prefix) {
-				return
-			}
-			probe.mu.Lock()
-			probe.observed = append(probe.observed, msg.Subject)
-			probe.mu.Unlock()
-		})
-		if err != nil {
-			t.Fatalf("watch %s: %v", subject, err)
+	subscription, err := watcher.Subscribe(jetStreamAPISubjects, func(msg *natsgo.Msg) {
+		if !strings.HasPrefix(msg.Reply, probe.prefix) || !slices.ContainsFunc(subjects, func(subject string) bool { return subjectMatches(subject, msg.Subject) }) {
+			return
 		}
-		t.Cleanup(func() { _ = subscription.Unsubscribe() })
+		probe.mu.Lock()
+		probe.observed = append(probe.observed, msg.Subject)
+		probe.mu.Unlock()
+	})
+	if err != nil {
+		t.Fatalf("watch %s: %v", jetStreamAPISubjects, err)
+	}
+	t.Cleanup(func() { _ = subscription.Unsubscribe() })
+	// The limits are lifted before the flush below, so no call conn sends after this returns
+	// meets one.
+	if err := subscription.SetPendingLimits(-1, -1); err != nil {
+		t.Fatalf("lift the JetStream API probe's pending limits: %v", err)
 	}
 	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the JetStream API probe: %v", err)
@@ -565,8 +587,9 @@ func watchJetStreamAPI(t *testing.T, uri string, conn *natsgo.Conn, subjects ...
 
 // callsBeforeControl sends the probe's control call through js, the watched connection's
 // JetStream context, waits for the probe to see it, and returns every call the probe took before
-// it. The server hands one connection's messages on in the order it took them, so once the control
-// call has arrived every call that connection sent before it has arrived too.
+// it. The server hands one connection's messages on in the order it took them, and the probe
+// records them on one subscription in the order they arrive (watchJetStreamAPI), so once the
+// control call is recorded every call that connection sent before it is recorded before it.
 func (p *jetStreamAPIProbe) callsBeforeControl(t *testing.T, js natsgo.JetStreamContext) []string {
 	t.Helper()
 	if _, err := js.StreamInfo(jetStreamAPIControlStream); !errors.Is(err, natsgo.ErrStreamNotFound) {
