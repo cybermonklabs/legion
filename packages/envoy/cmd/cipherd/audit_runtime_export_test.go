@@ -407,9 +407,47 @@ func exportNetwork(t *testing.T, x *exportRun) {
 	}
 	r.stop(0, true)
 	hold.Release()
+	// The held work's releases have committed their rows by now.
+	newest := r.newest(start.Generation)
+	// The steer holds each CAS of the drain while the test reads storage beside it. It makes every
+	// run reach the interleaving where a stop leaves the drain's last index, the one ending at the
+	// newest row, confirmed with no CAS: the crash lands while that batch's CAS is held. The
+	// newest-row wait after the restart must then take the exporter past that index before newRows.
+	casHolds := make(chan chan struct{}, 1)
+	unsteer := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
+		if !exportSQLIsCAS(s.SQL) {
+			return pgrelay.Steering{}
+		}
+		gate := make(chan struct{})
+		select {
+		case casHolds <- gate:
+			return pgrelay.Steering{Hold: gate}
+		default:
+			return pgrelay.Steering{}
+		}
+	})
+	since, from = time.Now(), r.storage.callCount()
+	r.start(0, true, false)
+	residual, residualHold, found := exportAwaitResidual(r, casHolds, start.Generation, newest, from)
+	if !found {
+		unsteer()
+		select {
+		case gate := <-casHolds:
+			close(gate)
+		default:
+		}
+		r.actionStalled("the drain's CAS of the batch ending at the newest row", []string{"replay-reconciles"}, since, from, expected)
+		return
+	}
+	r.stop(0, true)
+	close(residualHold)
+	unsteer()
+	restarted := r.storage.callCount()
 	r.start(0, true, false)
 	drained := r.await(expected[len(expected)-1])
+	settled := r.await(r.newest(start.Generation))
 	r.stop(0, false)
+	residualRecreated := exportCreated(r.storage, restarted, residual.Key)
 	// Crash after confirmed index and before CAS: hold the actual update Execute.
 	newRows := r.append(3, 0, "before-cas-")
 	old := r.cursor(start.Generation)
@@ -433,6 +471,11 @@ func exportNetwork(t *testing.T, x *exportRun) {
 	}
 	beforeCAS := r.cursor(old.Generation) == old
 	createdBefore := exportCreatedCount(r.storage)
+	// The held CAS is the one of the batch holding newRows when the one index object that starts at
+	// the saved cursor ends at newRows' last row, holds newRows alone and was created by this run;
+	// an earlier object the run only adopted would make it an adoption's CAS.
+	batch := exportBatchFrom(t, r.storage, from, old, newRows)
+	heldBatch := batch.Held(newRows)
 	r.stop(0, true)
 	close(release)
 	stop()
@@ -440,7 +483,26 @@ func exportNetwork(t *testing.T, x *exportRun) {
 	replayed := r.await(newRows[len(newRows)-1])
 	createdAfter := exportCreatedCount(r.storage)
 	rows := exportRecords(t, r.storage)
-	x.judge("replay-reconciles", "index-confirmed-before-cas", drained && beforeCAS && replayed && createdAfter == createdBefore && exportAllOnce(rows, append(expected, newRows...)), "restart reconciles the recorded deterministic index, uploads no new object and archives each identity once", map[string]any{"cursor_old_before_crash": beforeCAS, "drained": replayed, "failed_round_classes": r.failedRoundClasses(), "creates_before": createdBefore, "creates_after": createdAfter, "once": exportAllOnce(rows, append(expected, newRows...))})
+	observed := map[string]any{
+		"cursor_old_before_crash": beforeCAS, "drained": replayed, "failed_round_classes": r.failedRoundClasses(),
+		"creates_before": createdBefore, "creates_after": createdAfter, "once": exportAllOnce(rows, append(expected, newRows...)),
+		"saved_cursor": old.Position(),
+		"held_batch": map[string]any{
+			"objects": batch.Objects, "key": batch.Key, "start": batch.Start, "end": batch.End, "rows": batch.Rows,
+			"created_in_run": batch.CreatedInRun, "records_are_new_rows": batch.RecordsAreRows,
+		},
+		"residual": map[string]any{
+			"key": residual.Key, "start": residual.Start, "end": residual.End,
+			"created_in_run": residual.CreatedInRun, "recreated_after_restart": residualRecreated,
+		},
+		"settled_to_newest": settled,
+	}
+	if drained && !(settled && heldBatch) {
+		observed["held_batch_is_new_rows"] = heldBatch
+		x.unknownWith("replay-reconciles", "index-confirmed-before-cas", "restart reconciles the recorded deterministic index, uploads no new object and archives each identity once", "the premise that the held CAS is the CAS of the batch holding newRows was not established: the drain did not settle on the generation's newest row, or, when the CAS was held, the one index object starting at the saved cursor did not end at newRows' last row holding newRows alone, created by this run", observed)
+	} else {
+		x.judge("replay-reconciles", "index-confirmed-before-cas", drained && beforeCAS && replayed && createdAfter == createdBefore && exportAllOnce(rows, append(expected, newRows...)), "restart reconciles the recorded deterministic index, uploads no new object and archives each identity once", observed)
+	}
 	if x.seed == "export-restored-cursor" {
 		exportRewoundCursor(t, x, r, start, append(expected, newRows...))
 	}

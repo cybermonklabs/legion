@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -124,6 +125,75 @@ func exportFind(rows []exportArchived, c audit.Cursor) (exportArchived, bool) {
 		}
 	}
 	return exportArchived{}, false
+}
+
+// exportIndexObject is an index object as its metadata names it: its key, its start_cursor,
+// end_cursor and rows metadata, and whether a storage call of the run it is read for created it.
+type exportIndexObject struct {
+	Key, Start, End, Rows string
+	CreatedInRun          bool
+}
+
+// exportIndexObjects finds index objects by metadata, never by key: each one, in key order, whose
+// source_generation metadata is g and whose field metadata is value, with CreatedInRun set when a
+// storage call since the sinceCall'th created it.
+func exportIndexObjects(s *exportStorage, sinceCall int, g audit.SourceGeneration, field, value string) []exportIndexObject {
+	keys := s.indexKeys()
+	sort.Strings(keys)
+	var found []exportIndexObject
+	for _, key := range keys {
+		o, held := s.gcs.Inspect(key)
+		if !held || o.Metadata["source_generation"] != g.String() || o.Metadata[field] != value {
+			continue
+		}
+		found = append(found, exportIndexObject{Key: key, Start: o.Metadata["start_cursor"], End: o.Metadata["end_cursor"], Rows: o.Metadata["rows"], CreatedInRun: exportCreated(s, sinceCall, key)})
+	}
+	return found
+}
+
+// exportCreated reports whether a storage call since the sinceCall'th created key.
+func exportCreated(s *exportStorage, sinceCall int, key string) bool {
+	return slices.ContainsFunc(s.callsSince(sinceCall), func(call exportStorageCall) bool { return call.Created && call.Key == key })
+}
+
+// exportHeldBatch is the batch that starts at a saved cursor, bound by its index object's
+// metadata and content, never by its key.
+type exportHeldBatch struct {
+	// Objects is how many index objects of the cursor's generation start at the cursor.
+	Objects int
+	// exportIndexObject is the one such object, when Objects is 1.
+	exportIndexObject
+	// RecordsAreRows reports whether that object's records are the rows asked for, in order.
+	RecordsAreRows bool
+}
+
+// exportBatchFrom reads the batch that starts at start: the index objects whose source_generation
+// and start_cursor metadata are start's, and, when there is one, its metadata, whether a storage
+// call since the sinceCall'th created it, and whether its records are rows, in order, by
+// Cursor.Compare.
+func exportBatchFrom(t *testing.T, s *exportStorage, sinceCall int, start audit.Cursor, rows []audit.Cursor) exportHeldBatch {
+	t.Helper()
+	objects := exportIndexObjects(s, sinceCall, start.Generation, "start_cursor", start.Position())
+	b := exportHeldBatch{Objects: len(objects)}
+	if len(objects) != 1 {
+		return b
+	}
+	b.exportIndexObject = objects[0]
+	var records []audit.Cursor
+	for _, row := range exportRecords(t, s) {
+		if row.Index == b.Key {
+			records = append(records, row.Cursor)
+		}
+	}
+	b.RecordsAreRows = slices.EqualFunc(records, rows, func(a, c audit.Cursor) bool { return a.Compare(c) == 0 })
+	return b
+}
+
+// Held reports whether b is the batch of rows this run created: the one index object that starts
+// at the saved cursor, ending at rows' last row, holding rows and nothing else, and created by the
+// run, not an earlier object the run only adopted.
+func (b exportHeldBatch) Held(rows []audit.Cursor) bool {
+	return b.Objects == 1 && b.End == rows[len(rows)-1].Position() && b.RecordsAreRows && b.CreatedInRun
 }
 func exportCreatedCount(s *exportStorage) int {
 	n := 0
