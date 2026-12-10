@@ -50,6 +50,10 @@
         "scripts/e2e/lib/h2-settings.ts",
         // docs/site/src/content/docs/legion/running-legion.md gives its command.
         "scripts/github-apps/create.ts",
+        // scripts/plugin-start-memory/README.md gives its command.
+        "scripts/plugin-start-memory/plugin-start-memory.ts",
+        // scripts/plugin-start-memory/plugin-start-memory.ts loads it into each omp it starts.
+        "scripts/plugin-start-memory/probe.ts",
         // scripts/semantic-line-breaks.test.ts runs it as a process.
         "scripts/semantic-line-breaks.ts",
         // scripts/sessions/__tests__/message-wait.test.ts runs it as a process.
