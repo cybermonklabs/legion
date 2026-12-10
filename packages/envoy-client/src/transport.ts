@@ -361,9 +361,12 @@ export type EnvoyClientConfig = {
   readonly baseUrl: string;
   readonly fetch: EnvoyFetch;
   readonly timeoutMs?: number;
-  /** Whether a request a network error or a 5xx failed is sent once more, after 250 ms. Default
-   * true; false for a best-effort read that must not hold its caller past one timeout. */
+  /** Whether a request that failed with a network error or a 5xx is sent once more, after a
+   * uniform draw from 125 to 250 ms. Default true; false for a best-effort read that must not
+   * hold its caller past one timeout. */
   readonly retry?: boolean;
+  /** The retry wait's draw from 0 to 1, Math.random unless a test supplies its own. */
+  readonly retryDraw?: () => number;
   /**
    * What every call presents (`EnabledEnvoySettings.credential`): the listener's bearer, as it
    * always was; or an access token the secrets broker traded this machine's identity for, or the
@@ -1244,6 +1247,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   // replaces it, and a listener at the wrong URL can echo that (`holdUrlUserinfo`).
   const baseUrl = holdUrlUserinfo(withoutTrailingSlashes(config.baseUrl));
   const { timeoutMs, attempts, retryDelayMs } = resolveCallTiming(config);
+  const retryDraw = config.retryDraw ?? Math.random;
 
   const credential = config.credential;
   // The tokens this client presented lately, which every excerpt of an answer redacts beside the
@@ -1453,7 +1457,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       }
       lastEnd = end;
       if (attempt + 1 < tries) {
-        await waitForRetry(retryDelayMs);
+        await waitForRetry(Math.round(retryDelayMs / 2 + (retryDraw() * retryDelayMs) / 2));
         continue;
       }
       throw end();

@@ -3029,6 +3029,95 @@ describe("EnvoyClient", () => {
     }
   );
 
+  test("spreads the retries of 1,000 sessions that fail one call together over the retry window", async () => {
+    jest.useFakeTimers();
+    let seed = 0x8474;
+    const retryDraw = () => {
+      seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+      return seed / 0x1_0000_0000;
+    };
+    const sessions = Array.from({ length: 1_000 }, (_, index) => {
+      const attempts: number[] = [];
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        retryDraw,
+        fetch: async () => {
+          attempts.push(Date.now());
+          return new Response(attempts.length === 1 ? "down" : "ok", {
+            status: attempts.length === 1 ? 503 : 200,
+          });
+        },
+      });
+      return {
+        attempts,
+        call: client.unsubscribe({ sessionID: `ses_${index}`, topics: [] }),
+      };
+    });
+    await turn();
+    expect(new Set(sessions.map(({ attempts }) => attempts[0])).size).toBe(1);
+    expect(sessions.every(({ attempts }) => attempts.length === 1)).toBe(true);
+
+    // Promise continuations run between milliseconds, so each retry records its own start,
+    // not the end of one advance over the whole window.
+    for (let elapsed = 0; elapsed < LISTENER_CALL_RETRY_DELAY_MS; elapsed += 1) {
+      jest.advanceTimersByTime(1);
+      await turn();
+    }
+    const milliseconds = new Map<number, number>();
+    for (const { attempts } of sessions) {
+      expect(attempts).toHaveLength(2);
+      const delay = attempts[1]! - attempts[0]!;
+      expect(delay).toBeGreaterThanOrEqual(125);
+      expect(delay).toBeLessThanOrEqual(LISTENER_CALL_RETRY_DELAY_MS);
+      milliseconds.set(delay, (milliseconds.get(delay) ?? 0) + 1);
+    }
+    expect(milliseconds.size).toBeGreaterThanOrEqual(100);
+    expect(Math.max(...milliseconds.values())).toBeLessThanOrEqual(20);
+    await Promise.all(sessions.map(({ call }) => call));
+  });
+
+  test("draws each retry's wait across its window", async () => {
+    jest.useFakeTimers();
+    const draws = [0, 0.5, 1, ...Array.from({ length: 101 }, (_, index) => index / 100)];
+    let draw = 0;
+    const retryDraw = jest.fn(() => draw);
+    const attempts: number[] = [];
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      retryDraw,
+      fetch: async () => {
+        attempts.push(Date.now());
+        return new Response(attempts.length === 1 ? "down" : "ok", {
+          status: attempts.length === 1 ? 503 : 200,
+        });
+      },
+    });
+
+    for (const [index, value] of draws.entries()) {
+      draw = value;
+      attempts.length = 0;
+      const call = client.unsubscribe({ sessionID: "ses_sender", topics: [] });
+      await turn();
+      expect(attempts).toHaveLength(1);
+      for (
+        let elapsed = 0;
+        elapsed < LISTENER_CALL_RETRY_DELAY_MS && attempts.length === 1;
+        elapsed += 1
+      ) {
+        jest.advanceTimersByTime(1);
+        await turn();
+      }
+      const wait = attempts[1] === undefined ? undefined : attempts[1] - attempts[0]!;
+      const expected = [125, 188, 250][index];
+      if (expected !== undefined) expect({ draw, wait }).toEqual({ draw, wait: expected });
+      expect(attempts).toHaveLength(2);
+      expect(wait).toBeGreaterThanOrEqual(125);
+      expect(wait).toBeLessThanOrEqual(LISTENER_CALL_RETRY_DELAY_MS);
+      await call;
+    }
+    expect(retryDraw).toHaveBeenCalledTimes(draws.length);
+  });
+
   // The deadline is AbortSignal.timeout's, which Bun's fake timers hold as they hold every timer
   // (measured on Bun 1.4.4), so the row moves the fake clock and reads that each attempt gave up
   // at the 50 ms its configuration names. Nothing answers the request, so a client left on its own
@@ -3039,6 +3128,7 @@ describe("EnvoyClient", () => {
     const client = createEnvoyClient({
       baseUrl: "http://listener",
       timeoutMs: 50,
+      retryDraw: () => 1,
       fetch: async (_input, init) => {
         const signal = init?.signal;
         if (signal === undefined || signal === null) throw new Error("no deadline was set");

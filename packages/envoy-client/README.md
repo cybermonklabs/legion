@@ -532,8 +532,9 @@ named that session as its source and the listener did not drop it more than an h
 listener of an earlier release sends no `keptUntil`. 404 is nothing kept, thrown as an
 `EnvoyApiError`, and the sender's own fallback must run. A sender that
 keeps a queue of its own passes `keep: false` to get the 404. Network failures, timeouts (5 s an
-attempt, the answer's body included), a 408 and 5xx responses retry once after 250 ms, under the
-same idempotency key; a 4xx whose body does not arrive is still a refusal. A send any attempt of
+attempt, the answer's body included), a 408 and 5xx responses retry once after a uniform random
+wait of 125–250 ms, under the same idempotency key; a 4xx whose body does not arrive is still a
+refusal. A send any attempt of
 which got no answer, an unreadable 2xx, a 5xx or a 408 throws `EnvoySendUnconfirmedError`, even
 when a later attempt was refused: the message may or may not have arrived. The listener writes no
 408, so one is a hop's timeout, and a hop can send one after it forwarded the whole request (an
