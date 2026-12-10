@@ -402,6 +402,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/delivery/**.go'
             - '**/packages/envoy/internal/dispatch/mergewindow/**.go'
             - '**/packages/envoy/internal/dispatch/prclose/**.go'
+            - '**/packages/envoy/internal/contracts/github_authority_event.go'
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/sessionanswers$
@@ -2031,6 +2032,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/delivery/**.go'
             - '**/packages/envoy/internal/dispatch/mergewindow/**.go'
             - '**/packages/envoy/internal/dispatch/prclose/**.go'
+            - '**/packages/envoy/internal/contracts/github_authority_event.go'
             - '**/packages/envoy/internal/dispatch/texttrees/**.go'
             - '**/packages/envoy/internal/dispatch/texttreefill/**.go'
             - '**/packages/envoy/internal/dispatch/specform/**.go'
@@ -2176,6 +2178,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/delivery/**.go'
             - '**/packages/envoy/internal/dispatch/mergewindow/**.go'
             - '**/packages/envoy/internal/dispatch/prclose/**.go'
+            - '**/packages/envoy/internal/contracts/github_authority_event.go'
             - '**/packages/envoy/internal/dispatch/texttrees/**.go'
             - '**/packages/envoy/internal/dispatch/texttreefill/**.go'
             - '**/packages/envoy/internal/dispatch/specform/**.go'
