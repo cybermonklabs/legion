@@ -78,10 +78,10 @@
       "sha256": "f068cee76756c2d52f987a10f332a1f5d4de99204782b302c26ea479f9a0ad00"
     },
     {
-      "path": "audit/audit-advisories.wire",
+      "path": "audit/audit-advisories.wire.gz",
       "mode": "exact",
-      "bytes": 5784634,
-      "sha256": "1996ccf932877e8f7d2ab8091fc9ceea771965ac35521750dc0ea66092fd5315"
+      "bytes": 112457,
+      "sha256": "08fa68bdcfa6cfbb0fa7ac7884308541e3a527f7d455656d2f6352d1461e0ead"
     },
     {
       "path": "audit/busy-varz.json",

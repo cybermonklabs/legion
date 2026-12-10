@@ -2,7 +2,9 @@ package envoyload
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -70,13 +72,20 @@ func TestNoCapturedFileNamesABucketOrAHost(t *testing.T) {
 			}
 		}
 
-		// Skip compressed binary profiles; text/JSON/wire files are scanned as bytes.
-		if strings.HasSuffix(rel, ".gz") {
-			return nil
-		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
+		}
+		if strings.HasSuffix(rel, ".gz") {
+			gr, err := gzip.NewReader(bytes.NewReader(data))
+			if err != nil {
+				return err
+			}
+			data, err = io.ReadAll(gr)
+			_ = gr.Close()
+			if err != nil {
+				return err
+			}
 		}
 		lower := bytes.ToLower(data)
 		for _, rule := range forbidden {

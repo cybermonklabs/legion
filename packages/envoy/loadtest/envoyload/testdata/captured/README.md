@@ -2,7 +2,7 @@
 
 These fixtures were captured by `loadtest/envoyload/spike.sh` in external Kubernetes Jobs on the build farm (`computeClass: build-nosandbox-c4d`, native Linux container runtime with cgroup v2) and scrubbed with `go run ./loadtest envoy-capture scrub` against a private rules file held outside the repository.
 Private deployment names (bucket, cluster, node prefix, label domain, private registry host, issue key, and operator login) are replaced with numbered placeholders (`bucket-1`, `domain-1`, `host-1.example`, `identity-*`) recorded in `scrub-manifest.json`.
-Wire captures (`*.wire`) and compressed profiles (`*.pb.gz`) are kept byte-exact.
+Wire captures (`*.wire`, `*.wire.gz`) and compressed profiles (`*.pb.gz`) are kept byte-exact (`audit/audit-advisories.wire.gz` is a lossless gzip of the 5,784,634-byte `audit-advisories.wire` capture, raw SHA-256 `1996ccf932877e8f7d2ab8091fc9ceea771965ac35521750dc0ea66092fd5315`, so every committed file stays under jj's 1 MiB snapshot limit).
 
 ## Capture runs
 
@@ -46,7 +46,7 @@ Each fixture below is listed in `scrub-manifest.json` with its exact scrubbed SH
 | `nats/raftz.json` | `curl -sS http://127.0.0.1:8222/raftz` |
 | `nats/heap.pb.gz` | `curl -sS http://127.0.0.1:6060/debug/pprof/heap` |
 | `nats/heap-debug1.txt` | `curl -sS "http://127.0.0.1:6060/debug/pprof/heap?debug=1"` |
-| `audit/audit-advisories.wire` | `python3 spike/observe.py 4222 capture-audit '>' 240` (captures `ENVOY`, `NOJS`, error, sourced-stream `JetStream`-kind no-client, and marker advisories) |
+| `audit/audit-advisories.wire.gz` | `python3 spike/observe.py 4222 capture-audit '>' 240` (losslessly gzipped; captures `ENVOY`, `NOJS`, error, sourced-stream `JetStream`-kind no-client, and marker advisories) |
 | `audit/subsz-{ENVOY,SYS,NOJS,AUDIT}-{before,after}.json` | `curl -sS "http://127.0.0.1:8222/subsz?subs=1&test=\$JS.EVENT.ADVISORY.API&acc=<account>"` before and after `capture-audit` subscribes |
 | `audit/sys-varz.txt`, `audit/sys-varz.wire` | `nats --user capture-sys request '$SYS.REQ.SERVER.<id>.VARZ' ''` and raw wire request |
 | `audit/quiet-varz.json` | `curl -sS http://127.0.0.1:8222/varz` before first JetStream request (`api.inflight` absent) |
