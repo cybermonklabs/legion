@@ -2166,7 +2166,7 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 				Tree: key, Project: testProject, Title: key, Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "U"})
 			tester := newLiveClaim(t, h, key, claim.RoleTester)
 			// Each tester's step started, and its start wrote its run under the claim the step runs
-			// on (record.StepRunClaim, record.PlaceAgents): a's under the tester's own claim, and
+			// on (record.StepRunClaim, record.PlaceAgent): a's under the tester's own claim, and
 			// b's, whose step names tester-2, under tester-2's own numbered claim. So the tester's
 			// own claim runs a's step alone (record.Store.RunOfClaim).
 			second, err := claim.AgentToken(testProject, key, "tester-2")

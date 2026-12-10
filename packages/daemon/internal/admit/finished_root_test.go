@@ -252,7 +252,7 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 				// promotion starts owns its own record, which its start writes by the fresh agent's
 				// rule from the issue's row, its task having run no step in the new generation. The
 				// accepting step is the planned key owner's on the default plan the step-run upgrade
-				// backfills, whose record is the issue's own (record.PlaceAgents names no
+				// backfills, whose record is the issue's own (record.PlaceAgent names no
 				// agent for it), so it keeps that row and adds none. The new tree's architect takes
 				// the carried gate as its own baseline, at its approved version 2.
 				told, err := records.TreeTold(context.Background(), tx, child)

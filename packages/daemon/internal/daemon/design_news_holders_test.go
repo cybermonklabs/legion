@@ -22,7 +22,7 @@ import (
 )
 
 // noOpenRuns is a record.Store of an issue with no open runs, so each step's holder is the claim
-// its start will run it on (record.PlaceAgents), the role's own for an issue with no plan rows. It
+// its start will run it on (record.PlaceAgent), the role's own for an issue with no plan rows. It
 // answers that one read alone.
 type noOpenRuns struct{ record.Store }
 

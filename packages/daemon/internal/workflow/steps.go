@@ -548,16 +548,15 @@ func placeClaim(s TaskScope, at phase.Phase) (claim.Token, error) {
 	return stepClaim(s.issue, s.issue.Key, worker)
 }
 
-// agentOf is the agent of place on w by record.RunningStep.RunsAsAgent (record.PlaceAgents'
-// claimAgent, over the plan step stepOf finds for it), under which that agent's record of the
-// design news is kept: baselineTold writes and reads the records under it.
+// agentOf is the agent of place on w by record.RunningStep.RunsAsAgent (the one name
+// record.PlaceAgent gives over the plan step stepOf finds for it), under which that agent's record
+// of the design news is kept: baselineTold writes and reads the records under it.
 func agentOf(w Walk, place record.TaskPlace) claim.Agent {
 	if place.Kind == record.PlaceRetro && ownersRetro(w) {
 		return ""
 	}
 	step, planned := stepOf(w, place)
-	_, claimAgent := record.PlaceAgents(step, planned, record.PlaceRoleAt(w.Steps, place))
-	return claimAgent
+	return record.PlaceAgent(step, planned, record.PlaceRoleAt(w.Steps, place))
 }
 
 // stepOf reads the plan step whose agent will work this place before a run starts.

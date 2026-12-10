@@ -471,7 +471,7 @@ func TestTheWorkerAtAPhaseIsTheRoleOfItsOpenRun(t *testing.T) {
 
 // The claim a start runs a step on is chosen before any run of the step exists, by one rule
 // (StepRunClaim over the plan step StepOfPlace finds at the place): the token of the name of its
-// claim (PlaceAgents), or the role's own token where that name is "". The task's steps are
+// claim (PlaceAgent), or the role's own token where that name is "". The task's steps are
 // `implementer reviewer implementer`, the third step's agent implementer-2: its third step and its
 // retro, which the agent of its last step of the type implementation runs, start on
 // implementer-2's claim, and its first step on the implementer's own. No phases row plays a part,

@@ -1307,14 +1307,16 @@ func (i Issue) Answered() bool { return i.AwaitingPerson() && i.Awaiting.Answere
 // Held says the step's task is held (TaskHeld, the row's pods.RunningRow.Held), which holds that
 // step alone.
 //
-// A step has two names of the agent that works it, which PlaceAgents gives from one plan step, so
-// the two never name two steps. Agent is the plan's name of that agent (PlaceAgent), under which a
-// keyed agent is one agent across the tasks of its key. RunsAsAgent names the pre-run claim:
-// every named step runs on its stored agent's claim, whatever role the step names. Owner and
-// unnamed migrated steps name no agent; StepRunClaim supplies their role claim. A reader that goes from
-// a claim to its step reads neither name but the claim's run (Store.RunOfClaim), since a run names
-// the claim it runs on. Busy-agent readers check both the logical agent and the actual claim —
-// workflow's waitForAgent, agentBusyIn and handOn, and the agent waiters (Store.AgentWaiters).
+// A step has two names of the agent that works it. Before a run both are the one name PlaceAgent
+// gives from its plan step, so the two never name two steps. Agent is the plan's name of that
+// agent, under which a keyed agent is one agent across the tasks of its key. RunsAsAgent names the
+// agent of the claim the step runs on: before a run, every named step runs on its stored agent's
+// claim, whatever role the step names, and the workflow sets it to the agent of the run's stored
+// claim once a run exists. Owner and unnamed migrated steps name no agent; StepRunClaim supplies
+// their role claim. A reader that goes from a claim to its step reads neither name but the claim's
+// run (Store.RunOfClaim), since a run names the claim it runs on. Busy-agent readers check both the
+// logical agent and the actual claim — workflow's waitForAgent, agentBusyIn and handOn, and the
+// agent waiters (Store.AgentWaiters).
 // The design news is kept under RunsAsAgent (DesignTold.Agent), so it follows the claim and its
 // session: the holder of an agent's news (PhaseHolder, NewsClaims.HoldsRecord), the records
 // OwedNews weighs (newsRecords), the opening a gate's move settles (workflow's tellGateMoved and
@@ -1377,8 +1379,8 @@ func RunningOf(stands PhaseCopy, planned bool, rows []pods.RunningRow) []Running
 		if role == "" {
 			return nil
 		}
-		agent, claimAgent := PlaceAgents(PlanStep{}, false, role)
-		return []RunningStep{{Task: plan.DefaultTask, Place: place, Role: role, Phase: at, Agent: agent, RunsAsAgent: claimAgent}}
+		agent := PlaceAgent(PlanStep{}, false, role)
+		return []RunningStep{{Task: plan.DefaultTask, Place: place, Role: role, Phase: at, Agent: agent, RunsAsAgent: agent}}
 	}
 	beforeRetro := HeldForOf(stands.Phase, stands.Hold, HoldForChildren)
 	var steps []RunningStep
@@ -1409,10 +1411,10 @@ var stepPhases = append([]phase.Phase{phase.Step}, phase.Order...)
 
 // stepOfRow is the step one row of the read of an issue's plan rows works (pods.RunningRow): its
 // task and place, the phase and the role of that place and the two names of the agent that works
-// it (PlaceAgents), as RunningStep says. A merge is the merger's own, so the plan step its row
-// carries, the one that runs the task's retro, names no agent of it. It is the one reading of a
-// row: the running steps (RunningOf), the step a stop ended (Postgres.StoppedStep) and the steps
-// that wait for their agent (Postgres.AgentWaiters) each read it.
+// it, each the one name PlaceAgent gives, as RunningStep says. A merge is the merger's own, so the
+// plan step its row carries, the one that runs the task's retro, names no agent of it. It is the
+// one reading of a row: the running steps (RunningOf), the step a stop ended (Postgres.StoppedStep)
+// and the steps that wait for their agent (Postgres.AgentWaiters) each read it.
 func stepOfRow(row pods.RunningRow) RunningStep {
 	step := RunningStep{Task: row.Task, Place: TaskPlace{Kind: row.Kind, Position: row.Position}}
 	switch row.Kind {
@@ -1427,16 +1429,21 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 	if row.Kind == PlaceRetro && row.Role == "" {
 		return step
 	}
-	step.Agent, step.RunsAsAgent = PlaceAgents(PlanStep{Task: row.Task, Position: row.At, Role: row.Role, AgentKey: row.Key, Agent: claim.Agent(row.Agent)},
+	step.Agent = PlaceAgent(PlanStep{Task: row.Task, Position: row.At, Role: row.Role, AgentKey: row.Key, Agent: claim.Agent(row.Agent)},
 		row.Role != "" && row.Kind != PlaceMerge, step.Role)
+	step.RunsAsAgent = step.Agent
 	return step
 }
 
 // PlaceAgent is the plan's name of the agent that works a place of a task, whose role is role
-// (PlaceRole), as RunningStep.Agent names it: where a plan step works the place (planned), that
-// step's agent (PlanStep.AgentName, "" for a step of the key owner, whose agent has no name on the
-// issue); and otherwise — the merge, a retro no step of the type implementation runs, every place
-// of a run with no plan rows — the name of role, as the role's own claim token names it.
+// (PlaceRole), as RunningStep.Agent names it, and the name of the claim a run of that place starts
+// on (StepRunClaim), as RunningStep.RunsAsAgent names it before a run: where a plan step works the
+// place (planned), that step's agent (PlanStep.AgentName, "" for a step of the key owner, whose
+// agent has no name on the issue, and for an unnamed migrated step; StepRunClaim supplies their
+// role claim); and otherwise — the merge, a retro no step of the type implementation runs, every
+// place of a run with no plan rows — the name of role, as the role's own claim token names it.
+// Every named non-owner step runs on its stored agent's claim, across roles and tasks alike. Once
+// a run exists its stored claim, not a later plan's name, identifies its worker.
 func PlaceAgent(step PlanStep, planned bool, role claim.Role) claim.Agent {
 	if planned {
 		return step.AgentName()
@@ -1444,30 +1451,19 @@ func PlaceAgent(step PlanStep, planned bool, role claim.Role) claim.Agent {
 	return claim.Agent(role)
 }
 
-// PlaceAgents returns the plan's agent and the claim name selected before a run starts.
-// Every named non-owner step runs on its stored agent's claim, across roles and tasks alike.
-// Owner and unnamed migrated steps return two empty names; StepRunClaim supplies their role
-// claim. A place without a plan step returns the canonical role name twice.
-// Once a run exists its stored claim, not a later plan's name, identifies its worker.
-func PlaceAgents(step PlanStep, planned bool, role claim.Role) (agent, claimAgent claim.Agent) {
-	agent = PlaceAgent(step, planned, role)
-	return agent, agent
-}
-
-// StepRunClaim selects the claim for a new run: the token of the name PlaceAgents gives the claim
-// of a planned step (its claimAgent), and role's own token where that name is none (the owner's
-// step, and a planned step whose row holds no name: a release before plan_steps.agent leaves the
-// column's default, the empty string, on every row it writes, store migration
-// 20261128145833_plan_step_agent, and that release ran such a step on its role's own claim) and
-// for a place no plan step works. It is the start's rule alone: a reader of a running step's worker
-// reads the claim the step's stored run names. Existing runs keep the claim they stored, including
-// runs admitted by an earlier release.
+// StepRunClaim selects the claim for a new run: the token of the name PlaceAgent gives a planned
+// step, and role's own token where that name is none (the owner's step, and a planned step whose
+// row holds no name: a release before plan_steps.agent leaves the column's default, the empty
+// string, on every row it writes, store migration 20261128145833_plan_step_agent, and that release
+// ran such a step on its role's own claim) and for a place no plan step works. It is the start's
+// rule alone: a reader of a running step's worker reads the claim the step's stored run names.
+// Existing runs keep the claim they stored, including runs admitted by an earlier release.
 func StepRunClaim(project, issue string, role claim.Role, step PlanStep, planned bool) (claim.Token, error) {
 	project, err := claim.ProjectToken(project)
 	if err != nil {
 		return "", err
 	}
-	if _, agent := PlaceAgents(step, planned, role); planned && agent != "" {
+	if agent := PlaceAgent(step, planned, role); planned && agent != "" {
 		return claim.AgentToken(project, issue, agent)
 	}
 	return claim.NewToken(project, issue, role)

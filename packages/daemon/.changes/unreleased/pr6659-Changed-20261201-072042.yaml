@@ -17,7 +17,7 @@ body: |-
   starts on its stored agent's claim across roles and tasks (`record.StepRunClaim`); a step of
   the key `owner` runs on the claim of the issue's own architect and names none. Existing runs
   keep the claim their start recorded. The record of what a step's agent took of the
-  approved design is kept under the name of the claim the step runs on (`record.PlaceAgents`,
+  approved design is kept under the name of the claim the step runs on (`record.PlaceAgent`,
   `record.RunningStep.RunsAsAgent`), so a second agent of a role keeps its worker's design news on
   a record of its own, and none of it on the issue's own. The release before refuses
   `409 PLAN_REFUSED` each later version of a plan that keeps a key but `acceptance:owner`'s, and

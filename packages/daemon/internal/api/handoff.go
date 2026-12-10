@@ -493,7 +493,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	//
 	// Who completed is in the key by its role, and by its claim's agent where that is not the role
 	// (completionWho): two claims of one issue can hold one role (a second agent of the role runs its
-	// step on its own numbered claim, record.PlaceAgents), and the same
+	// step on its own numbered claim, record.PlaceAgent), and the same
 	// report from each is a fact of its own, so the workflow's refusal of the one recorded under the
 	// key (HANDOFF_NOT_THE_STEPS_WORKER) never answers the other's completion as its duplicate. A
 	// role's own claim keeps the key it had.
@@ -630,7 +630,7 @@ func (s *server) completionAlreadyRecorded(w http.ResponseWriter, r *http.Reques
 
 // completionWho is who completed, as a completion's key names it (answerCompletion): the grant's
 // role, and `@<agent>` after it where the grant's claim is an agent of another name than the role,
-// a numbered agent on that role's step (record.PlaceAgents).
+// a numbered agent on that role's step (record.PlaceAgent).
 func completionWho(grant credential.Grant) string {
 	who := string(grant.Role)
 	if _, agent, ok := grant.Claim.Cut(); ok && string(agent) != string(grant.Role) {

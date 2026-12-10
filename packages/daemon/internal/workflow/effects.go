@@ -813,15 +813,17 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 	return true, nil
 }
 
-// stepAgents reserves both the stored claim's name and the plan's logical agent.
+// stepAgents reserves both the claim's name and the plan's logical agent. Before a run both are
+// the one name PlaceAgent gives; waitForAgent sets claim to the agent of the step's run's stored
+// claim where a run exists, so the two can differ.
 type stepAgents struct{ claim, planned claim.Agent }
 
-// stepAgentsAt reads both names through PlaceAgents. No agent reserves an unstored walk,
-// a merge, or a step of the key owner.
+// stepAgentsAt sets both names to the one name record.PlaceAgent gives. No agent reserves an
+// unstored walk, a merge, or a step of the key owner.
 func stepAgentsAt(w Walk) (stepAgents, bool) {
 	step, ok := w.stepAt(w.Place)
-	planned, claimAgent := record.PlaceAgents(step, ok, w.endingRole(w.placePhase()))
-	agents := stepAgents{claim: claimAgent, planned: planned}
+	agent := record.PlaceAgent(step, ok, w.endingRole(w.placePhase()))
+	agents := stepAgents{claim: agent, planned: agent}
 	return agents, ok && agents.claim != ""
 }
 

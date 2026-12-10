@@ -547,10 +547,11 @@ func TestTheRunOfAClaimIsItsOpenRunElseItsLatestAtTheGeneration(t *testing.T) {
 }
 
 // A claim's run is a run that stores that claim (Run.Claim), never a run of a step whose plan step
-// names the claim's agent: a keyed agent of another role runs that step on the step's role's own
-// claim (PlaceAgents). Under LEGION-1's plan `implementer:a tester:a reviewer`, key a's agent is
-// named implementer, and the tester step it is named on runs on the tester's own claim. The
-// implementer's run of step 1 raised entry 1 and ended; the tester's run of step 2 raised the
+// names the claim's agent: a run keeps the claim it stored, as a run the release before started on
+// its step's role's own claim does, though PlaceAgent names another for that step. Under
+// LEGION-1's plan `implementer:a tester:a reviewer`, key a's agent is named implementer, and the
+// tester step it is named on has a run stored on the tester's own claim. The implementer's run of
+// step 1 raised entry 1 and ended; the tester's run of step 2 raised the
 // tester's entry 1 and runs. The implementer's claim reads its own ended run, at entry 1 too, and
 // its completion is of implementing; the tester's claim reads the tester's run. The fault it
 // catches is a read that also takes a run whose plan step names the claim's agent (its control:
