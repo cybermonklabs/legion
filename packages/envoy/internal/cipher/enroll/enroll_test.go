@@ -475,7 +475,10 @@ func TestReplayReportsFreshOnceThenSeen(t *testing.T) {
 // second. A jti that expired after the prune stays until the next one, and once the interval has
 // passed the next Replay prunes it.
 func TestReplayPrunesTheExpiredJTIsOnceAnInterval(t *testing.T) {
-	svc := newService(t)
+	svc, err := New(Service{Store: storetest.Open(t)}, RequestsPendingEnder)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
 	ctx := context.Background()
 	expired := func(jti string) {
 		t.Helper()
@@ -510,12 +513,37 @@ func TestReplayPrunesTheExpiredJTIsOnceAnInterval(t *testing.T) {
 	if !kept("expired-within-the-interval") {
 		t.Fatal("a Replay within jtiPruneEvery of the last prune pruned again; want one prune an interval")
 	}
-	svc.jtiPruneMu.Lock()
+	jtiPruneMu.Lock()
 	svc.jtiPruneAfter = time.Now().Add(-time.Second)
-	svc.jtiPruneMu.Unlock()
+	jtiPruneMu.Unlock()
 	replay()
 	if kept("expired-within-the-interval") {
 		t.Fatal("the first Replay after the interval left the expired jti; want it pruned")
+	}
+}
+
+func TestPruneClockAdmitsOneConcurrentReplayPerInterval(t *testing.T) {
+	svc := &Service{}
+	now := time.Now()
+	const callers = 50
+	due := make(chan bool, callers)
+	for range callers {
+		go func() { due <- svc.jtiPruneDue(now) }()
+	}
+	count := 0
+	for range callers {
+		if <-due {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("concurrent calls admitted %d prunes, want 1", count)
+	}
+	if svc.jtiPruneDue(now.Add(jtiPruneEvery - time.Nanosecond)) {
+		t.Fatal("a call before the interval was admitted")
+	}
+	if !svc.jtiPruneDue(now.Add(jtiPruneEvery)) {
+		t.Fatal("a call at the interval was not admitted")
 	}
 }
 

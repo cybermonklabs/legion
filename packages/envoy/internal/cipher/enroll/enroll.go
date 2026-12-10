@@ -437,7 +437,6 @@ type Service struct {
 
 	// jtiPruneAfter is the next time Replay may prune expired jtis (jtiPruneDue).
 	// Its zero value makes the first Replay eligible; later values retain the monotonic clock.
-	jtiPruneMu    sync.Mutex
 	jtiPruneAfter time.Time
 
 	// testConflictHook, when set, runs once a 23505 insert conflict is detected in createAttempt,
@@ -3222,6 +3221,10 @@ func (s *Service) SessionID(ctx context.Context, id string) (string, error) {
 // entries of proof_jtis again each time.
 const jtiPruneEvery = time.Minute
 
+// jtiPruneMu guards each Service's prune clock without putting a lock in the Service that New
+// takes by value. It is held only while checking and advancing that clock, never during SQL.
+var jtiPruneMu sync.Mutex
+
 // Replay records a jti, answering false when it was already recorded. It runs in the transaction
 // ctx carries (oauthstore.TxFrom), as machine.Service.LoginDevice records a device login's request
 // object in the OAuth provider's transaction, and on the pool when ctx carries none, so a caller
@@ -3254,8 +3257,8 @@ func (s *Service) Replay(ctx context.Context, jti string, expires time.Time) (bo
 // and then the first jtiPruneEvery or more after the last prune. The mutex lets one concurrent
 // Replay move the next prune on and prune.
 func (s *Service) jtiPruneDue(now time.Time) bool {
-	s.jtiPruneMu.Lock()
-	defer s.jtiPruneMu.Unlock()
+	jtiPruneMu.Lock()
+	defer jtiPruneMu.Unlock()
 	if now.Before(s.jtiPruneAfter) {
 		return false
 	}
