@@ -3511,6 +3511,8 @@ for (const point of ["button", "textbox"] as const) {
           writable: true,
         });
         act(() => {
+          // The browser's scroll event for the page at 400 px, which user-event has no form for;
+          // then the focus moves to the control.
           fireEvent.scroll(document);
           cards.control.focus({ preventScroll: true });
         });

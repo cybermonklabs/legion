@@ -190,8 +190,11 @@ export interface ViewportAnchorProps {
   as?: "div" | "section";
   children: ReactNode;
   className?: string;
-  /** When false, commits and asynchronous changes of height are left to shift the view (the
-   *  Conversation while it follows the latest turn). Defaults to always compensating. */
+  /** When false at commit time, the commit is left to shift the view (the Conversation while it
+   *  follows the latest turn). For a host that takes the document over
+   *  (`ownsScrollAnchoring="document"`), false also lets every place kept outside a commit go, so
+   *  no change of height moves the view while that host keeps it itself (`placesOff`). Any other
+   *  host keeps the place its reader names while it is false. Defaults to always compensating. */
   enabled?: () => boolean;
   /** Attribute naming the group a row sits in, e.g. `data-inbox-section`. A row whose value
    *  changed across a commit was relocated - it left its place for another group - rather than
@@ -825,6 +828,17 @@ export class ViewportAnchor extends Component<
     return box !== null && claimedBoxes.has(box);
   }
 
+  /** True where the host has turned this anchor off for the places it keeps outside a commit as
+   *  well as for its commits: a host that takes the document over and answers `enabled` false,
+   *  as the Conversation does while it follows the latest turn and scrolls the view itself. Any
+   *  other host's `enabled` gates the commit's own snapshot alone (`measure`), so a place the
+   *  reader's pointer or focus names is kept while it is false: Details' history answers false
+   *  while the focus rests on another of Details' controls, and the entry under the pointer must
+   *  still keep its place when an entry above it grows. */
+  private placesOff(): boolean {
+    return this.owns === "document" && this.props.enabled?.() === false;
+  }
+
   /** Heard as another keeper claims `box` (`claimBox`): where it is the box the host named, the
    *  place kept there goes, the box gets its own scroll anchoring back (`keepPlace`), and no act
    *  of the reader's has come since the claim began (`actedSinceClaim`). */
@@ -854,7 +868,7 @@ export class ViewportAnchor extends Component<
     const box = this.keptBox();
     if (box === null) return;
     const claim = claimedBoxes.get(box);
-    if (claim === undefined || this.props.enabled?.() === false) return;
+    if (claim === undefined || this.placesOff()) return;
     claimedBoxes.delete(box);
     claim.end();
   }
@@ -912,7 +926,7 @@ export class ViewportAnchor extends Component<
    *  holds the rows in view as content above the view changes height, as the Inbox's columns do. */
   private keepPlace(named: NamedPlace | null): void {
     const place =
-      named === null || this.props.enabled?.() === false || this.boxClaimed()
+      named === null || this.placesOff() || this.boxClaimed()
         ? null
         : this.placeToKeep(named);
     this.held = place;
@@ -1337,7 +1351,7 @@ export class ViewportAnchor extends Component<
   private readonly contentResized = (): void => {
     const held = this.held;
     if (held === null || this.root === null) return;
-    if (this.props.enabled?.() === false || this.boxClaimed()) {
+    if (this.placesOff() || this.boxClaimed()) {
       this.keepPlace(null);
       return;
     }

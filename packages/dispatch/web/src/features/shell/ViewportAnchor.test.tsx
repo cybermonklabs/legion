@@ -3747,11 +3747,14 @@ test("a small scroll up from the true end of a page with a horizontal scrollbar 
     control.focus({ preventScroll: true });
     expect(control.getBoundingClientRect().top).toBe(65);
 
+    // The reader's own scroll: a turn of the wheel up, which user-event has no form for.
     fireEvent.wheel(document, { deltaY: -10 });
     setScrollY(1005);
     list.sizes.resize();
     expect(window.scrollY).toBe(1005);
     expect(control.getBoundingClientRect().top).toBe(75);
+    // The browser's scroll event for that move comes after the observation, and user-event has
+    // no form for it.
     fireEvent.scroll(document);
 
     await list.grow();
