@@ -10,6 +10,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/natsgrant",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
@@ -42,6 +43,8 @@ go_test(
     ],  # keep
     deps = [
         ":natsgrant",
+        "//packages/envoy/cievidence",
+        "//packages/envoy/cievidence/kvask",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",

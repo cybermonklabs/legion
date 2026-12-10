@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func (state *startupState) startDelivery() (waitIntakes func()) {
@@ -112,13 +113,13 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// process, with no lease: two revisions of one head apply one after the other under the
 		// lock of the head's row (delivery.CIRevisions). It pulls on a connection of its own, of
 		// Dispatch's NATS user, whose inbox prefix is under the reply root
-		// (delivery.CIRevisionsInbox), where the publisher's and the intakes' are nats.go's
-		// _INBOX., so no pull's answer reaches a session on a shared host user. It binds the
-		// durable provisioning made and makes none: a durable it cannot bind, absent or refused by
-		// the grant, is logged and bound again a minute later while the server serves on. Its
+		// (natsgrant.DispatchCIRevisionsInbox), where the publisher's and the intakes' are
+		// nats.go's _INBOX., so no pull's answer reaches a session on a shared host user. It binds
+		// the durable provisioning made and makes none: a durable it cannot bind, absent or refused
+		// by the grant, is logged and bound again a minute later while the server serves on. Its
 		// stop waits for its Run, which returns once ctx ends, and then closes its connection.
 		revisionsConn, err := bus.Dial("dispatch-ci-revisions", envoyConfig.Envoy.NatsURLs, env.lookup,
-			append(serverBus(), bus.WithWriteDeadline(delivery.IntakeWriteDeadline), bus.WithInboxPrefix(delivery.CIRevisionsInbox))...)
+			append(serverBus(), bus.WithWriteDeadline(delivery.IntakeWriteDeadline), bus.WithInboxPrefix(natsgrant.DispatchCIRevisionsInbox))...)
 		if err != nil {
 			slog.Error("dispatch: connect the CI revisions reader to NATS", "error", err)
 			cancel()

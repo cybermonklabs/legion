@@ -5512,12 +5512,23 @@ daemon code that writes the bucket brings the daemon's grant.
 `ListenerPermissions(machineID)`, the session consumers' and the task bucket's left out, the info,
 filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
-on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
-publication of every session's agent-stream control subject; subscription to every session's
-agent-stream frames; and publication and subscription on `dispatch.rooms.>` for document-room
-messages and their replies under the same prefix. A `gcp:NatsHub` user with `dispatchMachineId`
-holds it. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
-publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
+on every Legion daemon's state lane); the info, pull and acknowledgements of its durable
+`dispatch-ci-revisions` on intake's CI evidence revisions stream `ENVOY_CI_REVISIONS`
+(`$JS.API.CONSUMER.INFO.ENVOY_CI_REVISIONS.dispatch-ci-revisions`,
+`$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_REVISIONS.dispatch-ci-revisions` and
+`$JS.ACK.ENVOY_CI_REVISIONS.dispatch-ci-revisions.>`, which also carries a revision's `Nak`,
+`NakWithDelay` and `InProgress`); the calls of intake's read request
+(`natsgrant.ReadRequestCalls()`) that the base entries do not name in the same words, the put of a
+request's key `$KV.envoy_ci_state.ci.ask.*.*.*` and that key's direct get
+`$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.ci.ask.*.*.*`; the key-value calls for
+`envoy_webhook_redelivery`; publication of every session's agent-stream control subject;
+subscription to the inbox prefix of its reader of the CI revisions,
+`_INBOX_envoy._dispatch_ci_revisions.>` (`natsgrant.DispatchCIRevisionsInbox`, under the reply
+root `_INBOX_envoy`), and to every session's agent-stream frames; and publication and subscription
+on `dispatch.rooms.>` for document-room messages and their replies under the same prefix. A
+`gcp:NatsHub` user with `dispatchMachineId` holds it. No session shares the user, so it holds none
+of `SessionPermissions`: it is a direct publish to a session's agent-stream frames, or a read of a
+session's relay subject, that is refused.
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, taken
 off, so it still publishes that lane: `envoy-dispatch` publishes every event there. It still
 denies GitHub's lane: Dispatch publishes nothing there, and its redelivery sweep asks GitHub to
@@ -5541,6 +5552,25 @@ client on the server gets, other listeners' durable push deliveries included. Th
 `envoy-dispatch` runs under that grant against nats-server 2.10 and 2.15.1 in
 `core/dispatch_permissions_live_test.go`, which also checks Dispatch's own user is refused a
 publish to a session's frames.
+
+On `ENVOY_CI_REVISIONS` the set holds no consumer create, update or delete, no call on the stream
+itself and no stored-message or direct get of it: provisioning makes `dispatch-ci-revisions` as the
+topology table declares it, the reader in `envoy-dispatch` binds it (`natsgo.Bind`) and makes
+none, and under the stream's interest retention a delete, or a create that replaces the durable,
+drops the revisions still pending on it. The reader pulls on a connection whose inbox prefix is its
+own, never `_INBOX.`, which every listener, host and daemon user subscribes, so a pull's answer,
+which carries private projects' check output, reaches no session on a shared host user;
+nats-server checks a pull's reply subject against no grant, so whatever holds the seed can still
+have the durable's revisions sent to a reply subject of its choosing. The read request's calls are
+the bucket's stream info, which opens Dispatch's handle of `envoy_ci_state`, the put of a request
+(`kvask.Ask`'s create), and the direct get that create makes of a key it found written, to tell a
+request that waits from one intake answered and deleted; a request's key has five tokens
+(`cievidence.AskKey`), so the put reaches no pull request's record, whose key has four. The base
+entries' writes of `envoy_ci_state` reach all three already; the set names them apart so that a
+narrowing of that write keeps them. `natsgrant`'s `TestDispatchsGrantBindsTheCIRevisionsDurable`
+runs the set on a server, binding, pulling and acknowledging the durable and refused each create,
+update and delete of a consumer and both gets on the stream, and
+`TestTheReadRequestCallsAreTheCallsAnAskMakes` runs `kvask.Ask` under the read request's calls alone.
 
 Six grants have no static set, since no hub renders a user for them: the auth service alone
 answers them, to the `BROKER_NATS_SERVICES` entries of kinds `operator`, `probe`, `jsread`,

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // ci_head_checks.go is the reader of the revisions Envoy's webhook intake publishes of each head's
@@ -29,12 +28,6 @@ import (
 // the lock of the head's row (ApplyCIHeadRevision). Each message is decoded by the contract's own
 // revision type and ordered by the contract's own order of observations, so Dispatch keeps no copy
 // of either.
-
-// CIRevisionsInbox is the inbox prefix of the connection the reader pulls on (nats.CustomInboxPrefix,
-// bus.WithInboxPrefix). It is under natsgrant.ReplyRoot, never nats.go's _INBOX., which every
-// listener, host and daemon grant subscribes, so a pull's answer, which carries private projects'
-// check output, reaches no session on a shared host user.
-const CIRevisionsInbox = natsgrant.ReplyRoot + "._dispatch_ci_revisions"
 
 // CIRevisionsDurable is the name of the durable the reader binds, read at each bind: the contract's
 // fixed name (cievidence.DispatchDurable), the one the fixed consumer-name mode selects.
@@ -109,7 +102,8 @@ type ciRevisionHandled struct {
 // CIRevisions is the reader of intake's CI evidence revisions (Run). NewCIRevisions makes one.
 type CIRevisions struct {
 	// conn is the connection the reader binds and pulls on, whose inbox prefix is under
-	// natsgrant.ReplyRoot (CIRevisionsInbox): its caller's, which closes it once Run has returned.
+	// natsgrant.ReplyRoot (natsgrant.DispatchCIRevisionsInbox): its caller's, which closes it once
+	// Run has returned.
 	conn    *natsgo.Conn
 	pool    *store.Pool
 	renames refs.Renames
@@ -132,9 +126,9 @@ type CIRevisions struct {
 }
 
 // NewCIRevisions makes the reader of the revisions on conn, a connection whose inbox prefix is
-// CIRevisionsInbox, writing the copy on pool under renames' canonical repository names. It counts
-// each message that is no revision on registry, where it is not nil. A nil c is clock.Real(), and a
-// nil logger the default logger.
+// natsgrant.DispatchCIRevisionsInbox, writing the copy on pool under renames' canonical repository
+// names. It counts each message that is no revision on registry, where it is not nil. A nil c is
+// clock.Real(), and a nil logger the default logger.
 func NewCIRevisions(conn *natsgo.Conn, pool *store.Pool, renames refs.Renames, registry *metrics.Registry, c clock.Clock, logger *slog.Logger) *CIRevisions {
 	if c == nil {
 		c = clock.Real()

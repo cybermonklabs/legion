@@ -33,7 +33,8 @@ const ciHeadBackfillReason = "the copy holds no revision of the head"
 // (kvask.Ask), over one handle of the bucket. NewCIHeadReads makes one.
 type CIHeadReads struct {
 	// conn is the connection the handle is opened on: the server's revisions reader's, of
-	// Dispatch's NATS user, whose inbox prefix is under the reply root (CIRevisionsInbox).
+	// Dispatch's NATS user, whose inbox prefix is under the reply root
+	// (natsgrant.DispatchCIRevisionsInbox).
 	conn *natsgo.Conn
 	// mu guards kv, the handle of the CI store once an ask has opened it, nil before.
 	mu sync.Mutex
