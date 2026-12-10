@@ -815,6 +815,77 @@ for (const way of ["pressSequentially", "insertText", "composition"] as const) {
   });
 }
 
+// SLOW(>=2s): Opens a real spec and a real comment where the line of two markers has more under
+// it: Kid, a sublist of the inner item Bravo, or Second, an item after Bravo in the outer item's
+// sublist. It pastes ` Zed`, words that start with a blank, into the editor's outer item, in its
+// empty paragraph above Bravo, and puts the same words into the box at the line's start and
+// before the inner marker, typed key by key and pasted. The editor keeps Kid under Bravo and
+// Second beside Bravo under Zed; the box keeps the same items, depths and words, and the focus.
+for (const [before, items] of [
+  [
+    "- Alpha\n- - Bravo\n    - Kid",
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Bravo", "Zed", 2, null],
+      ["Kid", "Bravo", 3, null],
+    ],
+  ],
+  [
+    "- Alpha\n- - Bravo\n  - Second",
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Bravo", "Zed", 2, null],
+      ["Second", "Zed", 2, null],
+    ],
+  ],
+] as const) {
+  test(`comment: words with a blank before them on a line of two markers keep what is under it, as the editor does: ${JSON.stringify(before)}`, async ({
+    context,
+    page,
+  }) => {
+    const words = " Zed";
+    const world = await seedWritingBoxes();
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const issue = await createIssue({
+      project: "CORE",
+      spec: `${before}\n`,
+      title: "A blank before a sublist",
+    });
+    const stored = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+    await openSpec(page, issue.key, "Bravo");
+    const editor = documentEditor(page);
+    await placeCaretIn(editor, "before", "Bravo");
+    await page.keyboard.press("ArrowUp");
+    expect(await selectionInEditor(editor)).toEqual({ anchor: ["", 0], focus: ["", 0] });
+    await page.evaluate((text) => navigator.clipboard.writeText(text), words);
+    const unpasted = gfmItems(await stored());
+    await page.keyboard.press("ControlOrMeta+V");
+    let editorItems = unpasted;
+    await expect
+      .poll(async () => {
+        editorItems = gfmItems(await stored());
+        return editorItems;
+      })
+      .not.toEqual(unpasted);
+    expect(editorItems).toEqual(items);
+
+    const { field } = await openBox(page, world, "comment");
+    await page.evaluate((text) => navigator.clipboard.writeText(text), words);
+    for (const way of ["typed", "pasted"] as const) {
+      for (const at of TWO_MARKERS.places) {
+        await field.fill(before);
+        await caret(field, at);
+        if (way === "typed") await field.pressSequentially(words);
+        else await field.press("ControlOrMeta+V");
+        expect(gfmItems(await field.inputValue()), `${way} at ${at}`).toEqual(editorItems);
+        await expect(field).toBeFocused();
+      }
+    }
+  });
+}
+
 // SLOW(>=2s): Opens a real comment and drags the word of a comment on the page, selected, with the
 // mouse to the start of a line of two markers and to the place before its inner marker. Dropped
 // words are words put in at the caret too, so they go on the outer item's line as typed words do.
