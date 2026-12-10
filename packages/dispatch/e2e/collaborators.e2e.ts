@@ -2,16 +2,29 @@
 import {
   collaboratorRowNameSelector,
   expectCollaboratorsWhileListenerDown,
+  listedSession,
   liveTester,
   newReviewer,
   oldImplementer,
   oldReviewer,
   seedCollaboratorsFixture,
   setListsState,
+  setLiveSessions,
 } from "./agents";
-import { listComments } from "./api";
+import { createComment, listComments } from "./api";
+import { nextFrames } from "./frames";
+import { gotoIssue } from "./issue-page";
+import { DESKTOP, PHONE } from "./issue-page-g";
+import { composerField, composerForm } from "./issue-page-l";
+import { withIssuePage } from "./issue-page-option";
 import { answerTo } from "./keyed-writes";
-import { openRefPicker, pickerRows } from "./ref-picker";
+import {
+  expectPickerSelection,
+  measureMentionLayout,
+  mentionFieldGeometry,
+  selectedPickerGeometry,
+} from "./mention-layout";
+import { highlightedRow, openRefPicker, pickerRows } from "./ref-picker";
 import { expect, type Locator, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -195,6 +208,268 @@ test("the mention picker offers the issue's stopped roles and sends one as a rol
           )?.mentions?.[0]?.target
       )
       .toBe(`role:${tokens.reviewer}`);
+  } finally {
+    await alice.close();
+  }
+});
+
+// Phone width changes both directory wrapping and the composer's available width.
+// SLOW(>=2s): Refreshes real picker rows and checks native textarea layout.
+test("the no-tooltip issue page keeps picker selection visible and fits the draft @phone", async ({
+  browser,
+}) => {
+  const { issueKey } = await seedCollaboratorsFixture();
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize(test.info().project.name === "iphone" ? PHONE : DESKTOP);
+    await test.step("native picker and textarea layout on the no-tooltip issue page", async () => {
+      await gotoIssue(page, `/issues/${issueKey}/conversation`);
+      const layoutForm = composerForm(page);
+      const layoutField = composerField(page);
+      await expect(layoutForm).toHaveCount(1);
+      await expect(layoutField).toHaveCount(1);
+      const seen = Date.now() - 5_000;
+      const sessions = ["alpha", "beta", "gamma", "delta"].map((name, index) => ({
+        ...listedSession(`019b6400-0000-7000-8000-00000000000${index}`, `Picker ${name}`),
+        dir: "/workspaces/picker",
+        last_seen: seen - index,
+        roles: [],
+      }));
+      await setLiveSessions(sessions);
+      const layoutList = await openRefPicker(layoutField, "@p");
+      await expect
+        .poll(async () =>
+          (await pickerRows(layoutList)).filter((row) => row.startsWith("Agents: "))
+        )
+        .toEqual(sessions.map((session) => `Agents: ${session.title}`));
+      await expect(layoutForm.getByRole("textbox", { exact: true, name: "Comment" })).toHaveCount(
+        1
+      );
+      await expect(page.getByRole("listbox")).toHaveCount(1);
+      await expect(layoutList).toHaveAttribute("id", /\S/u);
+      await expect(layoutField).toHaveAttribute(
+        "aria-controls",
+        (await layoutList.getAttribute("id")) ?? ""
+      );
+      const firstId = `ref-picker-agent-${sessions[0]?.session_id}`;
+      const secondId = `ref-picker-agent-${sessions[1]?.session_id}`;
+      await expectPickerSelection(layoutField, layoutList, firstId, 0);
+      // NoTooltips draws the session id and directory on screen, rather than in a title.
+      const first = layoutList.getByRole("option").nth(0);
+      await expect(first).not.toHaveAttribute("title");
+      await expect(first.locator('[aria-hidden="true"][id]')).toHaveText(
+        sessions[0]?.session_id ?? ""
+      );
+      await nextFrames(page);
+      const minimum = await mentionFieldGeometry(layoutField);
+      expect(minimum.height).toBeGreaterThan(0);
+      expect(minimum.height).toBeLessThan(50);
+      expect(minimum.maxHeight).toBe(150);
+
+      const probe = await measureMentionLayout(layoutField);
+      try {
+        // Calibrate the scope with a real selection change before counting unchanged typing.
+        await layoutField.press("ArrowDown");
+        const moved = await probe.read();
+        expect(moved.optionLayouts).toBeGreaterThan(0);
+        await expectPickerSelection(layoutField, layoutList, secondId, 1);
+        await layoutField.press("ArrowUp");
+        await expectPickerSelection(layoutField, layoutList, firstId, 0);
+        await nextFrames(page);
+        await probe.reset();
+        await layoutField.pressSequentially("icker");
+        await nextFrames(page);
+        const typing = await probe.read();
+        await expect(layoutField).toHaveValue("@picker");
+        await expect
+          .poll(() => pickerRows(layoutList))
+          .toEqual(sessions.map((session) => `Agents: ${session.title}`));
+        await expectPickerSelection(layoutField, layoutList, firstId, 0);
+        expect(typing.scrollReads).toBeGreaterThanOrEqual("icker".length);
+        expect.soft(typing.optionLayouts, "unchanged prefix repeats no picker placement").toBe(0);
+        expect.soft(typing.autoWrites, "minimum-height typing needs no destructive reset").toBe(0);
+        expect.soft(typing.heightWrites, "minimum-height typing writes no height").toBe(0);
+        expect.soft(typing.resetReads, "minimum-height typing reads at the held height").toBe(0);
+        expect((await mentionFieldGeometry(layoutField)).height).toBe(minimum.height);
+
+        await layoutField.press("ArrowDown");
+        await expectPickerSelection(layoutField, layoutList, secondId, 1);
+        const before = await selectedPickerGeometry(layoutList);
+        expect(before.scrollTop).toBe(0);
+        expect(before.portHeight).toBeGreaterThan(0);
+        // The list's existing max-h-52 caps its scrollport at 208px.
+        expect(before.portHeight).toBeLessThanOrEqual(208);
+        const directory = `/workspaces/${"variable-height-directory/".repeat(100)}`;
+        await probe.reset();
+        await setLiveSessions(
+          sessions.map((session, index) => (index === 0 ? { ...session, dir: directory } : session))
+        );
+        await expect(first).toContainText(directory);
+        // The preceding row changes height, not identity or order. No test action scrolls it.
+        await expectPickerSelection(layoutField, layoutList, secondId, 1);
+        const after = await selectedPickerGeometry(layoutList);
+        expect(after.prefixHeight - before.prefixHeight).toBeGreaterThan(before.portHeight);
+        expect(after.scrollTop).toBeGreaterThan(before.scrollTop);
+        expect(after.height).toBe(before.height);
+        const refreshed = await probe.read();
+        expect(refreshed.optionLayouts).toBeGreaterThan(0);
+
+        await layoutField.press("Escape");
+        await expect(layoutList).toHaveCount(0);
+        const longDraft = "A draft line that must wrap. ".repeat(250);
+        await probe.reset();
+        await layoutField.fill(longDraft);
+        await nextFrames(page);
+        const growth = await probe.read();
+        const grown = await mentionFieldGeometry(layoutField);
+        await expect(layoutField).toHaveValue(longDraft);
+        expect(grown.inlineHeight).toBe("150px");
+        expect(grown.height).toBe(150);
+        expect(grown.scrollHeight).toBeGreaterThan(grown.clientHeight);
+        expect(growth.autoWrites).toBeGreaterThan(0);
+        expect(growth.resetReads).toBeGreaterThan(0);
+
+        // Deletion restores the natural minimum. A send then exercises the host's empty write.
+        await layoutField.press("ControlOrMeta+A");
+        await layoutField.press("Backspace");
+        await nextFrames(page);
+        await expect(layoutField).toHaveValue("");
+        expect((await mentionFieldGeometry(layoutField)).height).toBe(minimum.height);
+        await probe.reset();
+        await layoutField.pressSequentially("ok");
+        await nextFrames(page);
+        const short = await probe.read();
+        await expect(layoutField).toHaveValue("ok");
+        expect.soft(short.autoWrites, "typing after shrink needs no destructive reset").toBe(0);
+        expect.soft(short.heightWrites, "typing after shrink writes no height").toBe(0);
+        await layoutForm.getByRole("button", { exact: true, name: "Send" }).click();
+        await expect(layoutField).toHaveValue("");
+        await nextFrames(page);
+        expect((await mentionFieldGeometry(layoutField)).height).toBe(minimum.height);
+        await test.info().attach("mention-layout.json", {
+          body: JSON.stringify({
+            after,
+            before,
+            grown,
+            growth,
+            minimum,
+            moved,
+            refreshed,
+            short,
+            typing,
+          }),
+          contentType: "application/json",
+        });
+      } finally {
+        await probe.restore();
+      }
+    });
+  } finally {
+    await alice.close();
+  }
+});
+
+// The desktop Conversation draws a ThreadCard's own inline reply. A phone uses its separate
+// thread composer instead, so this row has no @phone tag.
+// SLOW(>=2s): Seeds a real conversation around an inline reply and measures native placement.
+test("an inline conversation reply keeps the active picker option visible as its field grows", async ({
+  browser,
+}) => {
+  const { issueKey } = await seedCollaboratorsFixture();
+  await createComment(issueKey, { body: "Earlier conversation line.\n\n".repeat(30) });
+  const root = await createComment(issueKey, { body: "The inline picker's thread" });
+  await createComment(issueKey, { body: "Later conversation line.\n\n".repeat(30) });
+  const session = {
+    ...listedSession("019b6400-0000-7000-8000-000000000004", "Picker inline"),
+    dir: "/workspaces/picker",
+    roles: [],
+  };
+  await setLiveSessions([session]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize(DESKTOP);
+    await page.goto(`/issues/${issueKey}/conversation`);
+    const turn = page.locator(`[data-turn="comment:${root.id}"]`);
+    await turn.getByRole("button", { name: "Expand thread" }).click();
+    const form = turn.getByRole("form", { name: "Comment composer" });
+    const field = form.getByRole("textbox", { name: "Reply" });
+    await expect(form).toHaveCount(1);
+    await expect(field).toHaveClass(/\bresize-none\b/u);
+    // Only the session's title and folder hold `pick`: the seeded role tokens, their details,
+    // the people and every row's `dispatch://` address do not, so the parties door lists it alone.
+    const list = await openRefPicker(field, "@pick");
+    const rows = [`Agents: ${session.title}`];
+    await expect.poll(() => pickerRows(list)).toEqual(rows);
+    const id = `ref-picker-agent-${session.session_id}`;
+    await expectPickerSelection(field, list, id, 0);
+    const content = await list.getByRole("option").allTextContents();
+    const minimum = await mentionFieldGeometry(field);
+    const probe = await measureMentionLayout(field);
+    try {
+      await probe.reset();
+      await field.pressSequentially("er");
+      await nextFrames(page);
+      await expect(field).toHaveValue("@picker");
+      await expect.poll(() => pickerRows(list)).toEqual(rows);
+      await expectPickerSelection(field, list, id, 0);
+      expect((await mentionFieldGeometry(field)).height).toBe(minimum.height);
+      expect((await probe.read()).optionLayouts).toBe(0);
+
+      // Native scrolling puts the active row just inside the page's clipping edge. Comments on
+      // both sides of this thread leave room for that scroll in either conversation order.
+      await highlightedRow(list).evaluate((row) => {
+        row.scrollIntoView({ block: "end" });
+        window.scrollBy({
+          behavior: "instant",
+          top: row.getBoundingClientRect().bottom - document.documentElement.clientHeight + 2,
+        });
+      });
+      await nextFrames(page);
+      const before = await selectedPickerGeometry(list);
+      const edge = await page.evaluate(() => document.documentElement.clientHeight);
+      expect(Math.abs(edge - before.bottom - 2)).toBeLessThanOrEqual(1);
+      await expectPickerSelection(field, list, id, 0);
+      await probe.reset();
+
+      // One native input grows the field while keeping the query and all selected row data.
+      // The caret remains above the edge, so revealing the caret cannot reveal the option.
+      const draft = `${"W".repeat(Math.ceil(minimum.width / 10))} @picker`;
+      await field.fill(draft);
+      await nextFrames(page);
+      await expect(field).toHaveValue(draft);
+      const grown = await mentionFieldGeometry(field);
+      const after = await selectedPickerGeometry(list);
+      const growth = await probe.read();
+      await test.info().attach("inline-mention-layout.json", {
+        body: JSON.stringify({ after, before, edge, grown, growth, minimum }),
+        contentType: "application/json",
+      });
+      expect(grown.height).toBeGreaterThan(minimum.height);
+      expect(
+        grown.height - minimum.height,
+        "field growth leaves the caret above the clipping edge"
+      ).toBeLessThan(before.height);
+      await expect.poll(() => pickerRows(list)).toEqual(rows);
+      expect(await list.getByRole("option").allTextContents()).toEqual(content);
+      expect(after.height).toBe(before.height);
+      expect(after.prefixHeight).toBe(before.prefixHeight);
+      await expectPickerSelection(field, list, id, 0);
+      expect(growth.optionLayouts).toBeGreaterThan(0);
+
+      // Closing and reopening mounts another list under the same controlled id. Its placement
+      // must still reach the probe, rather than being lost with the original list element.
+      await field.press("Escape");
+      await expect(list).toHaveCount(0);
+      await probe.reset();
+      await field.fill("@picker");
+      await expectPickerSelection(field, list, id, 0);
+      expect((await probe.read()).optionLayouts).toBeGreaterThan(0);
+    } finally {
+      await probe.restore();
+    }
   } finally {
     await alice.close();
   }
