@@ -14,9 +14,10 @@
  * A cell that stores the document service's `"none"`, its value for a column with no alignment,
  * reads as `"none"` in both editors, and a text edit leaves it stored as it is. A cell that stores
  * no alignment at all, as an editor of an earlier release writes a table it loaded from Markdown,
- * reads as `"none"` in this editor too: a word typed into it stores `"none"` in that cell alone, a
- * `setMarkdown` load over its table stores `"none"` in each of its cells, and the typist's
- * selections keep her Redo (tests/table-alignment-room.ts).
+ * reads as `"none"` in this editor too: a word typed into it stores `"none"` in that cell and, for a
+ * body cell, in its column's header cell alone, a `setMarkdown` load over its table stores
+ * `"none"` in each of its cells, and the typist's selections keep her Redo
+ * (tests/table-alignment-room.ts).
  *
  * An editor built from an earlier release reads a cell that stores no alignment as `"left"`, and
  * its next edit of such a cell's text stores that reading. A table cell that a paste brings in
@@ -273,7 +274,7 @@ for (const [first, second] of [
   });
 }
 
-test(`a table whose shared cells store no alignment, as an editor of an earlier release writes one it loaded from Markdown: a word typed by an editor that read it from Yjs stores "none" in its own cell alone, a setMarkdown load over it stores only "none", and the typist's selections keep her Redo`, async () => {
+test(`a table whose shared cells store no alignment, as an editor of an earlier release writes one it loaded from Markdown: a word typed by an editor that read it from Yjs stores "none" in its own cell and its column's header cell alone, a setMarkdown load over it stores only "none", and the typist's selections keep her Redo`, async () => {
   await typeOverAbsentAlignments();
   await setMarkdownOverAbsentAlignments();
   await keepRedoOverAbsentAlignments();

@@ -705,7 +705,7 @@ test("an HTML grid of two cells pasted with the caret in the last header cell of
   );
 });
 
-test(`a table whose shared cells store no alignment: each word typed by an editor that read it from Yjs stores "none" in its own cell and in no other`, async () => {
+test(`a table whose shared cells store no alignment: each word typed by an editor that read it from Yjs stores "none" in its own cell, and for a body cell in its column's header cell, and in no other`, async () => {
   await typeOverAbsentAlignments();
 });
 

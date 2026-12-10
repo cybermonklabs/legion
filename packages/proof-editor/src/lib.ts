@@ -191,7 +191,11 @@ import {
   sharedUndoBeforeInput,
   sharedUndoKeyDown,
 } from "./shared-undo";
-import { liveTableCellSchemas, withNullAlignmentsAsNone } from "./table-cell-alignment";
+import {
+  liveTableCellSchemas,
+  noneInHeaderCells,
+  withNullAlignmentsAsNone,
+} from "./table-cell-alignment";
 import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
 import { tableMenuPlugin } from "./table-menu";
 import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
@@ -843,6 +847,9 @@ async function theConstruction(
     // After the block-id plugins, whose `table_cell` and `table_header` these replace: a `---`
     // column read from Markdown holds "none" (./table-cell-alignment.ts).
     .use(liveTableCellSchemas)
+    // A header cell over a body cell a change makes or replaces stores "none" too, so an editor of
+    // an earlier release reads the column as this one does (./table-cell-alignment.ts).
+    .use(noneInHeaderCells)
     .use(history)
     .use(listener)
     .use(collab)

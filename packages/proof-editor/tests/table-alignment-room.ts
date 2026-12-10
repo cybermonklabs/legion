@@ -188,18 +188,19 @@ export function expectNothingStored(room: Room): void {
 
 /**
  * Over `TABLE`, whose shared cells store no alignment, Alice, who read the table from Yjs, types a
- * word into a body cell and then into a header cell. The relayed update of each word stores
- * `"none"` in the cell it is typed into, her reading of it, and changes the stored alignment of no
- * other cell.
+ * word into a header cell and then into a body cell. The relayed update of each word stores
+ * `"none"`, her reading, in the cell it is typed into and, for a body cell, in the header cell of
+ * its column (`noneInHeaderCells` in src/table-cell-alignment.ts), and changes the stored alignment
+ * of no other cell.
  */
 export async function typeOverAbsentAlignments(): Promise<void> {
   await withTwoEditors(
     TABLE,
     (room) => {
       expectNothingStored(room);
-      for (const [text, cell] of [
-        ["c", "table 0, row 1, column 0"],
-        ["a", "table 0, row 0, column 0"],
+      for (const [text, cells] of [
+        ["b", ["table 0, row 0, column 1"]],
+        ["c", ["table 0, row 0, column 0", "table 0, row 1, column 0"]],
       ] as const) {
         const before = storedAlignments(room.server);
         const changes = alignmentChanges(room.server);
@@ -208,10 +209,10 @@ export async function typeOverAbsentAlignments(): Promise<void> {
         expect(
           changedAlignments(before, storedAlignments(room.server)),
           `the cells whose stored alignment the word typed after ${text} changed`
-        ).toEqual([{ cell, from: NOT_STORED, to: "none" }]);
-        expect(changes, `the alignment changes the word typed after ${text} sent`).toEqual([
-          'add undefined to "none"',
-        ]);
+        ).toEqual(cells.map((cell) => ({ cell, from: NOT_STORED, to: "none" })));
+        expect(changes, `the alignment changes the word typed after ${text} sent`).toEqual(
+          cells.map(() => 'add undefined to "none"')
+        );
       }
     },
     ROOM

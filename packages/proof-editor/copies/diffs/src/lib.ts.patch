@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,194 @@
+@@ -21,83 +21,198 @@
   * any app-shell singleton.
   */
  
@@ -235,7 +235,11 @@
 +  sharedUndoBeforeInput,
 +  sharedUndoKeyDown,
 +} from "./shared-undo";
-+import { liveTableCellSchemas, withNullAlignmentsAsNone } from "./table-cell-alignment";
++import {
++  liveTableCellSchemas,
++  noneInHeaderCells,
++  withNullAlignmentsAsNone,
++} from "./table-cell-alignment";
 +import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
 +import { tableMenuPlugin } from "./table-menu";
 +import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
@@ -257,7 +261,7 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +216,81 @@ export type {
+@@ -105,22 +220,81 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -343,7 +347,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,15 +307,27 @@ export interface CreateProofEditorOptions {
+@@ -137,15 +311,27 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -374,7 +378,7 @@
    /** Margin mode: report clicks and hover on mark spans and register neither
     *  the mark popover nor the arrow-comment plugin; the host renders threads
     *  itself. */
-@@ -157,18 +339,91 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +343,91 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -469,7 +473,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +432,96 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +436,96 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -570,7 +574,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +537,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +541,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -584,7 +588,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +568,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +572,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -601,7 +605,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,57 +582,280 @@ function installCollabCursorsWhenReady(
+@@ -244,57 +586,283 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -879,6 +883,9 @@
 +    // After the block-id plugins, whose `table_cell` and `table_header` these replace: a `---`
 +    // column read from Markdown holds "none" (./table-cell-alignment.ts).
 +    .use(liveTableCellSchemas)
++    // A header cell over a body cell a change makes or replaces stores "none" too, so an editor of
++    // an earlier release reads the column as this one does (./table-cell-alignment.ts).
++    .use(noneInHeaderCells)
      .use(history)
      .use(listener)
      .use(collab)
@@ -901,7 +908,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,24 +865,55 @@ export async function createProofEditor(
+@@ -304,24 +872,55 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -963,7 +970,7 @@
      .config((ctx) => {
        ctx.update(remarkStringifyOptionsCtx, (prev) => ({
          ...prev,
-@@ -329,24 +921,55 @@ export async function createProofEditor(
+@@ -329,24 +928,55 @@ export async function createProofEditor(
            ...(prev.handlers ?? {}),
            proofMark: proofMarkHandler,
            dispatchMark: dispatchMarkHandler,
@@ -1024,7 +1031,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,53 +977,103 @@ export async function createProofEditor(
+@@ -354,53 +984,103 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1155,7 +1162,7 @@
      },
      markOffsets(): Map<string, number> {
        const offsets = new Map<string, number>();
-@@ -411,34 +1084,102 @@ export async function createProofEditor(
+@@ -411,34 +1091,102 @@ export async function createProofEditor(
        }
        return offsets;
      },
@@ -1269,7 +1276,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1189,158 @@ export async function createProofEditor(
+@@ -448,16 +1196,158 @@ export async function createProofEditor(
        }
        return null;
      },

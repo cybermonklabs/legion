@@ -9,15 +9,20 @@
  * before "none" was the default fills an absent alignment with "left" and writes that back at its
  * next edit of the cell's text. So this editor never stores a cell with no alignment attribute: a
  * `---` column it reads from Markdown holds "none" (`liveTableCellSchemas`), and so does a cell of
- * a document another reader built with a `null` alignment (`withNullAlignmentsAsNone`).
+ * a document another reader built with a `null` alignment (`withNullAlignmentsAsNone`). A shared
+ * table that an earlier editor wrote can still hold cells with no attribute, and where this editor
+ * stores "none" in such a body cell, it stores "none" in that column's header cell too
+ * (`noneInHeaderCells`), so the two editors read the column alike.
  *
  * The preset's own Markdown parser gives a `---` column `null`. The headless engine keeps that
  * parser, so its reading, which Go's parse is held to, is unchanged.
  */
 import { Fragment, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import type { $NodeSchema } from "@milkdown/kit/utils";
+import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
+import { type $NodeSchema, $prose } from "@milkdown/kit/utils";
 import { tableCellSchema, tableHeaderSchema } from "@milkdown/preset-gfm";
 import { withBlockIdSpec } from "./editor/schema/block-ids";
+import { eachChangedTable, isADocumentLoad, tablesOf } from "./table-editing";
 
 /** The alignments the table cell schema reads off a cell: "none" for a cell that aligns nowhere. */
 export type CellAlignment = "left" | "center" | "right" | "none";
@@ -66,3 +71,104 @@ export function withNullAlignmentsAsNone(node: ProseMirrorNode): ProseMirrorNode
   }
   return children === undefined ? node : node.copy(Fragment.from(children));
 }
+
+/** Each header cell copy that `noneInHeaderCells` made, so that it copies a header once. */
+const copiedHeaders = new WeakSet<ProseMirrorNode>();
+
+/** The table of `tables` whose header row holds one of the cells of `header`, by identity. */
+function tableHolding(
+  tables: Set<ProseMirrorNode>,
+  header: ProseMirrorNode
+): ProseMirrorNode | undefined {
+  const cells = new Set<ProseMirrorNode>(header.children);
+  for (const table of tables) {
+    if (table.firstChild?.children.some((cell) => cells.has(cell))) return table;
+  }
+  return undefined;
+}
+
+/** A header cell to copy, and where it stands. */
+interface HeaderCopy {
+  at: number;
+  cell: ProseMirrorNode;
+}
+
+/** Each header cell of `table`, at `pos`, to copy: one that holds "none", that the change left as
+ *  it was and that no copy made, over a column whose body cell the change made or replaced
+ *  against `before`, the same table before the change. */
+function headersToCopy(table: ProseMirrorNode, pos: number, before: ProseMirrorNode): HeaderCopy[] {
+  const header = table.child(0);
+  const columns = new Set<number>();
+  for (let row = 1; row < table.childCount; row++) {
+    const now = table.child(row);
+    const was = before.maybeChild(row);
+    if (now === was) continue;
+    now.forEach((cell, _offset, column) => {
+      if (was?.maybeChild(column) !== cell) columns.add(column);
+    });
+  }
+  if (columns.size === 0) return [];
+  const copies: HeaderCopy[] = [];
+  const kept = new Set<ProseMirrorNode>(before.child(0).children);
+  header.forEach((cell, offset, column) => {
+    if (
+      columns.has(column) &&
+      cell.attrs.alignment === "none" &&
+      kept.has(cell) &&
+      !copiedHeaders.has(cell)
+    ) {
+      // The table's header row starts at `pos + 1`, and that row's content at `pos + 2`.
+      copies.push({ at: pos + 2 + offset, cell });
+    }
+  });
+  return copies;
+}
+
+/**
+ * Has y-prosemirror write "none" into the header cell of each column whose body cell a change
+ * made or replaced, where that header holds "none" and the shared document may store nothing.
+ *
+ * An editor of an earlier release reads a cell that stores no alignment as "left", and this one
+ * reads it as "none". Milkdown's `keepTableAlignPlugin` gives each body cell its header cell's
+ * alignment in each editor, so where a body cell comes to store "none" under a header cell that
+ * stores nothing, the earlier editor writes "left" into the body cell, this one writes "none"
+ * back, and the two never stop. With "none" stored in the header too, the earlier editor reads the
+ * column as "none" and keeps the body cell as it is.
+ *
+ * y-prosemirror writes a node's attributes only where ProseMirror holds another node than the one
+ * it last wrote or read for that element, and then only the attributes that differ
+ * (`updateYFragment`). So the plugin gives such a header cell a copy of itself, which stores
+ * "none" where the header stored nothing and writes nothing where it stored "none" already. Each
+ * copy is made once (`copiedHeaders`), so a header already written is not copied again at the next
+ * keystroke. A load makes every cell anew and writes "none" into each, so it copies nothing.
+ */
+export const noneInHeaderCells = $prose(
+  () =>
+    new Plugin({
+      key: new PluginKey("dispatch-none-in-header-cells"),
+      appendTransaction(transactions, oldState, state) {
+        if (oldState.doc === state.doc || transactions.some(isADocumentLoad)) return undefined;
+        const copies: HeaderCopy[] = [];
+        eachChangedTable(oldState.doc, state.doc, (table, pos) => {
+          if (table.childCount < 2) return true;
+          const header = table.child(0);
+          // `headersToCopy` copies only a header cell that holds "none" and that no copy made.
+          const copiable = (cell: ProseMirrorNode) =>
+            cell.attrs.alignment === "none" && !copiedHeaders.has(cell);
+          if (!header.children.some(copiable)) return true;
+          const before = tableHolding(tablesOf(oldState.doc), header);
+          if (before !== undefined) copies.push(...headersToCopy(table, pos, before));
+          return true;
+        });
+        if (copies.length === 0) return undefined;
+        const tr = state.tr;
+        for (const { at, cell } of copies) tr.setNodeMarkup(at, undefined, cell.attrs);
+        // A copy keeps its size, so each position still names its cell.
+        for (const { at } of copies) {
+          const copy = tr.doc.nodeAt(at);
+          if (copy !== null) copiedHeaders.add(copy);
+        }
+        return tr;
+      },
+    })
+);
