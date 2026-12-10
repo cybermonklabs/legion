@@ -1,7 +1,11 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"sync/atomic"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -96,14 +100,20 @@ func (s labelledSent) Inc(labels ...[2]string) {
 	s.counter.Inc(append([][2]string{s.label}, labels...)...)
 }
 
-// landedSends holds the bucket writes a call sends until the call has landed.
-type landedSends struct{ sends atomic.Int64 }
+// answeredSends holds the bucket writes a call sends, each to be counted once its answer comes:
+// every write before the last, answered before the next one was sent, and the last one unless
+// the call ended with that answer lost.
+type answeredSends struct{ sends atomic.Int64 }
 
-func (s *landedSends) Inc(...[2]string) { s.sends.Add(1) }
+func (s *answeredSends) Inc(...[2]string) { s.sends.Add(1) }
 
-// landed moves series once for each write the call sent.
-func (s *landedSends) landed(series bus.Sent) {
-	for range s.sends.Load() {
+// answered moves series once for each write whose answer came, err being the call's.
+func (s *answeredSends) answered(series bus.Sent, err error) {
+	sends := s.sends.Load()
+	if sends > 0 && (errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded)) {
+		sends--
+	}
+	for range sends {
 		series.Inc()
 	}
 }

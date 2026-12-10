@@ -3868,11 +3868,13 @@ func (d *listenerDeps) registerPass(
 		return registeredSession{}, false, refusal, nil
 	}
 	registered := registeredSession{plan: plan, delivery: outcome}
+	interestSends := &answeredSends{}
 	row, revision, err := d.registry.UpsertPlanned(ctx, store.Interest{
 		SessionID: body.SessionID,
 		MachineID: machineID,
 		Dir:       body.Dir,
-	}, plan, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "interests"))
+	}, plan, interestSends)
+	interestSends.answered(sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "interests"), err)
 	if err != nil {
 		return registered, false, nil, err
 	}
@@ -3907,7 +3909,9 @@ func (d *listenerDeps) registerPass(
 	// (session.SessionRegistry.PutWithin), so a registration never clears a mark no frame has
 	// carried, also one another listener set after this listener's copy last read the entry.
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, session.SessionEntry{})
-	written, err := d.sessions.PutWithin(ctx, body.SessionID, entry, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions"))
+	entrySends := &answeredSends{}
+	written, err := d.sessions.PutWithin(ctx, body.SessionID, entry, entrySends)
+	entrySends.answered(sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions"), err)
 	if err != nil {
 		// The row is stored and nothing tells another reader the session is here, so the
 		// registration travels as this error alone and no caller is handed it. The pass
@@ -4280,12 +4284,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// principal. The admission keeps that state, so its own write below writes nothing even
 		// where the bucket opened since (session.Admission).
 		principal := requestPrincipal(r)
-		clearSends := &landedSends{}
+		clearSends := &answeredSends{}
 		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal, clearSends,
 			func() { d.checkCounters.Registrations.Inc([2]string{"path", "full"}) })
-		if err == nil {
-			clearSends.landed(sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"))
-		}
+		clearSends.answered(sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"), err)
 		if err != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 			logger.Warn("listener refused a registration whose principal it could not record first",
 				slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
@@ -4546,7 +4548,9 @@ func knownRecordWriteBound() time.Duration {
 func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, logger *logging.Logger) bool {
 	ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
 	defer cancel()
-	err := d.known.RecordRegistrationWithin(ctx, admission, record, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"))
+	recordSends := &answeredSends{}
+	err := d.known.RecordRegistrationWithin(ctx, admission, record, recordSends)
+	recordSends.answered(sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"), err)
 	switch {
 	case err == nil:
 	case errors.Is(err, session.ErrKnownSessionsUnavailable):
