@@ -2250,6 +2250,7 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 	watchRelay := func(t *testing.T, rig *noticeIsolationRig, session string) (*natsgo.Conn, *natsgo.Subscription) {
 		t.Helper()
 		watch := testnats.Connect(t, rig.owner.url)
+		t.Cleanup(watch.Close)
 		relayed, err := watch.SubscribeSync(bus.DeliverSubject(session))
 		if err != nil {
 			t.Fatalf("watch the relay subject of %s: %v", session, err)
