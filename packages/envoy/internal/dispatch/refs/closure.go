@@ -262,7 +262,7 @@ var linksOutQuery = sync.OnceValue(func() string {
 			cross join lateral (
 				select r.kind, r.to_kind, r.to_id from block_refs r
 				where r.artifact_id = o.id and ` + blockRefLinked("r") + `
-				  and ` + VisibleKind(BlockNodeKind, `r.from_node`, closureSeen) + `
+				  and ` + unhiddenKind(BlockNodeKind, `r.from_node`, closureSeen) + `
 				offset 0
 			) r
 			where o.visible`}
@@ -270,7 +270,7 @@ var linksOutQuery = sync.OnceValue(func() string {
 		tables, _ := item.tables()
 		own := `own_` + tables.items
 		ownItems = append(ownItems, own+` as (
-			select x.id, `+VisibleKind(string(item), `x.id::text`, closureSeen)+` as visible from `+tables.items+` x where x.issue_key = $1
+			select x.id, `+unhiddenKind(string(item), `x.id::text`, closureSeen)+` as visible from `+tables.items+` x where x.issue_key = $1
 		)`)
 		sources = append(sources, `select '`+string(item)+`', o.id::text from `+own+` o where o.visible`)
 		if item.refsHoldBlockLinks() {
@@ -282,14 +282,14 @@ var linksOutQuery = sync.OnceValue(func() string {
 			cross join lateral (
 				select r.kind, r.to_kind, r.to_id from `+itemBlockLinks(item)+`
 				where r.`+tables.item+` = o.id and `+itemBlockCurrent+`
-				  and `+VisibleKind(item.BlockKind(), `r.from_node`, closureSeen)+`
+				  and `+unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen)+`
 				offset 0
 			) r
 			where o.visible`)
 	}
 	return `
 		with own_documents as (
-			select a.id, a.ref_key, ` + VisibleKind("artifact", `a.ref_key`, closureSeen) + ` as visible
+			select a.id, a.ref_key, ` + unhiddenKind("artifact", `a.ref_key`, closureSeen) + ` as visible
 			from artifacts a where a.issue_key = $1
 		),
 		` + strings.Join(ownItems, `,
@@ -324,8 +324,8 @@ var linksOutQuery = sync.OnceValue(func() string {
 			` + itemBlockHeld + `
 			where (` + documentTarget + ` or r.to_kind not in ('artifact', 'block'))
 			  and (r.to_kind not in ` + itemBlockKinds + ` or item_block.id is not null)
-			  and (r.to_kind <> 'block' or ` + VisibleKind(BlockNodeKind, `block_target.node_id`, closureSeen) +
-		` and ` + VisibleKind(string(ItemAsk), `block_target.ask_id`, closureSeen) + `)
+			  and (r.to_kind <> 'block' or ` + unhiddenKind(BlockNodeKind, `block_target.node_id`, closureSeen) +
+		` and ` + unhiddenKind(string(ItemAsk), `block_target.ask_id`, closureSeen) + `)
 			  and (r.to_kind not in ` + itemBlockKinds + ` or ` + VisibleEnd(itemBlockTargets, `r.to_kind`, `r.to_id`, true, closureSeen) + `)
 		)` + oneRowPerNode(`own`, movedDocument)
 })
@@ -361,22 +361,22 @@ var linksOutQuery = sync.OnceValue(func() string {
 // they may see it by resolveNodes, which binds that node kind's predicate. The statement is
 // rendered at its first use, as linksOutQuery is.
 var linksInQuery = sync.OnceValue(func() string {
-	visibleDocument := VisibleKind("artifact", `o.ref_key`, closureSeen)
+	visibleDocument := unhiddenKind("artifact", `o.ref_key`, closureSeen)
 	targets := []string{
-		`select 'issue', $1::text where ` + VisibleKind("issue", `$1::text`, closureSeen),
+		`select 'issue', $1::text where ` + unhiddenKind("issue", `$1::text`, closureSeen),
 		`select 'artifact', o.ref_key from own_documents o where ` + visibleDocument,
 		`select 'block', d.node_id from own_documents o join document_blocks d on d.artifact_id = o.id
-			where ` + visibleDocument + ` and ` + VisibleKind(BlockNodeKind, `d.node_id`, closureSeen),
+			where ` + visibleDocument + ` and ` + unhiddenKind(BlockNodeKind, `d.node_id`, closureSeen),
 	}
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
-		visibleItem := VisibleKind(string(item), `x.id::text`, closureSeen)
+		visibleItem := unhiddenKind(string(item), `x.id::text`, closureSeen)
 		targets = append(targets,
 			`select '`+string(item)+`', x.id::text from `+tables.items+` x where x.issue_key = $1 and `+visibleItem,
 			`select '`+item.BlockKind()+`', b.node_id
 			from `+tables.items+` x join `+tables.blocks+` b on b.`+tables.item+` = x.id
 			where x.issue_key = $1 and `+itemBlockCurrent+` and `+visibleItem+`
-			  and `+VisibleKind(item.BlockKind(), `b.node_id`, closureSeen))
+			  and `+unhiddenKind(item.BlockKind(), `b.node_id`, closureSeen))
 	}
 	// byTarget reads the links of from, its link table aliased r, that end at a target of each
 	// kind of keys and meet condition, as rows of their source node (columns), their kind and
@@ -401,12 +401,12 @@ var linksInQuery = sync.OnceValue(func() string {
 		byTarget(`'artifact', src.ref_key, r.kind, r.to_kind, r.to_id`,
 			`block_refs r
 				cross join lateral (select a.ref_key from artifacts a where a.id = r.artifact_id limit 1) src`,
-			blockRefLinked("r")+` and `+VisibleKind(BlockNodeKind, `r.from_node`, closureSeen)),
+			blockRefLinked("r")+` and `+unhiddenKind(BlockNodeKind, `r.from_node`, closureSeen)),
 	}
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		links = append(links, byTarget(`'`+string(item)+`', r.`+tables.item+`::text, r.kind, r.to_kind, r.to_id`,
-			itemBlockLinks(item), itemBlockCurrent+` and `+VisibleKind(item.BlockKind(), `r.from_node`, closureSeen)))
+			itemBlockLinks(item), itemBlockCurrent+` and `+unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen)))
 	}
 	return `
 		with own_documents as (
@@ -488,7 +488,9 @@ type linkRow struct {
 // It answers for who: a link whose source, or the block it is read at, who may not see is no
 // link of the read, and a node who may not see is neither listed nor named as a via, so a node
 // reserved for another author never shows in either list or among the members (VisibleKind,
-// VisibleEnd, resolveNodes).
+// VisibleEnd, resolveNodes). The two statements test each node of the issue's own content, and
+// each block a link is read at, off the store's rows of the nodes a predicate may refuse
+// (unhiddenKind), since they test every comment, every block and every document of the issue.
 func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins) (References, error) {
 	tagged := taggedQueryer{q}
 	args := closureArgs(issueKey, who)
