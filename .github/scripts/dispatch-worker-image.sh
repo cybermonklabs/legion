@@ -21,7 +21,7 @@
 #   WAIT_SECONDS       optional: seconds between two reads of the run's jobs, 30 by default (the
 #                      tests set 0).
 #   NEW_RUN_WAIT_SECONDS optional: seconds between two reads of a run it dispatched, or of that
-#                      run's jobs, that GitHub answered 404, 10 by default (the tests set 0).
+#                      run's jobs, that GitHub answered 404, 10 by default (the tests set 7).
 #   GH_RETRY_SECONDS   optional: gh-read.sh's pause before a refused read is made again.
 #
 # It prints one ::error:: line and exits 1 when:
@@ -61,6 +61,8 @@ for input in GH_TOKEN GITHUB_REPOSITORY REF SHA; do
   fi
 done
 WAIT_SECONDS=${WAIT_SECONDS:-30}
+# 7 of 18 dispatches on 2026-12-09 and 2026-12-10 met a 404 0.3-1.6 s after them, each gone at the
+# read 10 s later (e.g. head-worker-image job 148344540794): 4 reads 10 s apart leave 30 s for it.
 NEW_RUN_WAIT_SECONDS=${NEW_RUN_WAIT_SECONDS:-10}
 NEW_RUN_READS=4
 # How many reads a 404 at the first read of the run, and at the first read of its jobs, may take:
@@ -80,8 +82,6 @@ read_run() {
     return "$status"
   fi
   words=$(mktemp)
-  # 7 of 18 dispatches on 2026-12-09 and 10 met a 404 0.3-1.6 s after them, each gone at the read
-  # 10 s later (e.g. head-worker-image job 148344540794): 4 reads 10 s apart leave 30 s for it.
   while :; do
     status=0
     output=$(gh_read "$@" 2> "$words") || status=$?
