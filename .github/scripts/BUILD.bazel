@@ -145,13 +145,18 @@ harness_test(
 # Job test: the go test events check and the bazel-test evidence it reads (the identity line, the
 # duration reading and the refusal of an events file another result wrote), each of its rows over
 # captured job artifacts or a labelled derivative of one (testdata/go-test-events-check/MANIFEST.md),
-# with stand-ins for bazel, go and bazel-select.sh. It reads the step bodies of both actions.
+# with stand-ins for bazel, go and bazel-select.sh. It reads the step bodies of both actions, and
+# dispatch-browser's real shard conditions through the shared expression evaluator.
 harness_test(
     name = "go_test_events_check_test",
     src = "go-test-events-check.test.sh",
     data = glob(["testdata/go-test-events-check/**"]) + [
+        "ci_ok_classes.py",
+        "ci_router_outputs.py",
         "go-test-events-check.sh",
         "test-lib.sh",
+        "workflow_conditions.py",
+        "//:.github/workflows/dispatch-browser.yaml",
         "//.github/actions:all_files",
         "//.github/actions/bazel-test:all_files",
     ],

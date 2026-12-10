@@ -30,6 +30,12 @@
 #                          (named by the log's SHA-256), with the package it was given;
 #   bazel/bazel-select.sh  answers `leg` with the labels of the reached file it is given.
 #
+# P12 reads dispatch-browser.yaml's shard-step conditions. The shared expression reader evaluates
+# them with Actions precedence over every string-equality class of lane and ci-ok-changes: each
+# compared literal and one other value. Only comparisons of those inputs with string literals,
+# joined by &&, || and parentheses, are in scope. Each real lane's selected step then runs alone
+# with the same stand-ins in a fresh job directory; P7 keeps the second-step refusal case.
+#
 #   .github/scripts/go-test-events-check.test.sh [row ...]
 # runs every row, or the named ones, and prints each row's tally, then the total.
 set -euo pipefail
@@ -55,6 +61,7 @@ ROWS=(
   "P8 each shape of a result's duration: the proto3 zero and a zero millis kept, every other shape refused naming the result"
   "P9 a native go test caller: the existing *.jsonl test unchanged"
   "P10 events with the converter's clock, its Time stamps, or another result's duration or file: refused"
+  "P12 dispatch-browser's shard steps: no lane selects both, and each lane's selected step succeeds alone"
 )
 
 fixtures="$script_dir/testdata/go-test-events-check"
@@ -298,11 +305,11 @@ refused() {
   grep -qF -- "::error::go-test-events-check: $1: $2: " <<< "$out" && echo true || echo false
 }
 
-# leg_steps <temp> <job> <unit> <leg> <flags> <startup flags> <BEP or empty> <bazel's exit>: the
-# reached file of the leg naming the cistore target, then bazel-test's three steps for one test
-# leg, each run whatever the one before it did, as their `if: always()` runs them, with the
-# stand-in bazel writing the BEP as its own (D22); the run step's output in out and its status in
-# status, the others' in keep_status and events_status.
+# leg_steps <temp> <job> <unit> <leg> <flags> <startup flags> <BEP or empty> <bazel's exit>
+# [workflow] [changes]: the reached file of the leg naming the cistore target, then bazel-test's
+# three steps for one test leg, each run whatever the one before it did, as their `if: always()`
+# runs them, with the stand-in bazel writing the BEP as its own (D22); the run step's output in
+# out and its status in status, the others' in keep_status and events_status.
 leg_steps() {
   local temp=$1 job=$2 unit=$3 leg=$4 common
   mkdir -p "$temp/bazel-reached/$job"
@@ -312,8 +319,8 @@ leg_steps() {
     STANDIN_CALLS="$temp/bazel-calls" STANDIN_BEP="$7" STANDIN_EXIT="$8" STANDIN_LOG="$log"
     STANDIN_RECORDINGS="$data/test2json" GITHUB_RUN_ID=777 GITHUB_RUN_ATTEMPT=2)
   set +e
-  out=$(cd "$ws" && env "${common[@]}" JOB="$job" WORKFLOW_FILE=.github/workflows/ci-job-dispatch-memory.yaml \
-    CHANGES= UNIT="$unit" LEG="$leg" FLAGS="$5" STARTUP_FLAGS="$6" COMMAND=test GO_CPU_EXEC= LIST_ONLY=false \
+  out=$(cd "$ws" && env "${common[@]}" JOB="$job" WORKFLOW_FILE="${9:-.github/workflows/ci-job-dispatch-memory.yaml}" \
+    CHANGES="${10:-}" UNIT="$unit" LEG="$leg" FLAGS="$5" STARTUP_FLAGS="$6" COMMAND=test GO_CPU_EXEC= LIST_ONLY=false \
     DOWNLOAD=success GITHUB_ACTION_PATH="$stand/action/.github/actions/bazel-test" GITHUB_OUTPUT="$temp/github-output" \
     bash --noprofile --norc -eo pipefail "$bodies/run.sh" 2>&1)
   status=$?
@@ -812,6 +819,117 @@ row_P10() {
   edit_lines "$temp/go-test-events/bazel/invocations.jsonl" true '.runtime_id = ("0" * 64)'
   check_dir "$temp"
   check "the check refuses another runtime identity" "$(refused "$cistore" identity-bep)"
+}
+
+row_P12() {
+  local workflow_file=.github/workflows/dispatch-browser.yaml selection replay lane temp
+  local -a inputs
+  echo "case: the real browser shard steps' selection, with Actions expression precedence"
+  if ! selection=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$repo/$workflow_file" << 'PY'
+import json
+import re
+import sys
+from itertools import product
+from pathlib import Path
+
+import yaml
+
+from ci_router_outputs import Evaluator, STRING, interpolate, runs, text_of
+from workflow_conditions import enclosed, expression_of, operands
+
+document = yaml.safe_load(Path(sys.argv[1]).read_text())
+shard = document["jobs"]["shard"]
+steps = [step for step in shard["steps"]
+         if step.get("uses") == "./.github/actions/bazel-test" and (step.get("with") or {}).get("unit") == "shard"]
+if len(steps) != 2:
+    raise ValueError(f"expected two shard bazel-test steps, found {len(steps)}")
+changes = json.dumps({"result": "success"})
+values = {"lane": {"", "full", "pull-request"}, "ci-ok-changes": {"", changes}}
+
+
+def comparisons(text):
+    """Collect equality classes, refusing shapes for which that partition is not exhaustive."""
+    while enclosed(text):
+        text = text[1:-1].strip()
+    for operator in ("||", "&&"):
+        parts = operands(text, operator)
+        if len(parts) > 1:
+            for part in parts:
+                comparisons(part)
+            return
+    match = re.fullmatch(r"inputs\.(lane|ci-ok-changes)\s*(?:==|!=)\s*(" + STRING + ")", text, re.I)
+    if not match:
+        raise ValueError(f"not an input/string comparison joined by && or ||: {text!r}")
+    values[match[1].lower()].add(match[2][1:-1].replace("''", "'"))
+
+
+for step in steps:
+    comparisons(expression_of(step["if"]).strip())
+for domain in values.values():
+    other = "other"
+    while other.lower() in {value.lower() for value in domain}:
+        other += "-"
+    domain.add(other)
+
+
+def evaluator(lane, changed):
+    return Evaluator({"inputs": {"lane": lane, "ci-ok-changes": changed, "job": "dispatch-browser"},
+                      "matrix": {"shard": shard["strategy"]["matrix"]["shard"][0]}})
+
+
+def selected(lane, changed):
+    return [index for index, step in enumerate(steps)
+            if runs(step, evaluator(lane, changed), f"browser shard step {index + 1}")]
+
+
+overlaps, unguarded = [], []
+for lane, changed in product(sorted(values["lane"]), sorted(values["ci-ok-changes"])):
+    chosen = selected(lane, changed)
+    case = {"lane": lane, "changes": changed, "steps": [index + 1 for index in chosen]}
+    if len(chosen) > 1:
+        overlaps.append(case)
+    if changed == "" and chosen:
+        unguarded.append(case)
+
+names = ("job", "unit", "leg", "flags", "startup-flags", "changes")
+
+
+def action_inputs(step, lane):
+    return {name: text_of(interpolate((step.get("with") or {}).get(name, ""), evaluator(lane, changes)))
+            for name in names}
+
+
+identities = {tuple(inputs[name] for name in ("job", "unit", "leg"))
+              for inputs in (action_inputs(step, "full") for step in steps)}
+replays = [{"lane": lane, "selected": [action_inputs(steps[index], lane) for index in selected(lane, changes)]}
+           for lane in ("full", "pull-request")]
+print(json.dumps({"overlaps": overlaps, "unguarded": unguarded, "identities": len(identities), "replays": replays}))
+PY
+  ); then
+    check "the workflow conditions can be evaluated over all input equality classes" false
+    printf '%s\n' "$selection"
+    return
+  fi
+  check "no value of inputs.lane selects both real shard steps" "$(is "$(jq '.overlaps | length' <<< "$selection")" 0)"
+  jq -r '.overlaps[] | "  overlap: inputs.lane=\(.lane | tojson), inputs.ci-ok-changes=\(.changes | tojson), steps=\(.steps)"' <<< "$selection"
+  check "neither shard step runs without ci-ok-changes" "$(is "$(jq '.unguarded | length' <<< "$selection")" 0)"
+  check "both steps write the same job, unit and matrix leg" "$(is "$(jq .identities <<< "$selection")" 1)"
+
+  # The caller workflow is GitHub's job.workflow_file_path; only the selected step runs, in its
+  # own runner temp. Its reached target and BEP/log remain the labelled stand-in cistore replay.
+  cp "$repo/$workflow_file" "$ws/$workflow_file"
+  while IFS= read -r replay; do
+    lane=$(jq -r .lane <<< "$replay")
+    check "$lane selects exactly one shard step" "$(is "$(jq '.selected | length' <<< "$replay")" 1)"
+    [ "$(jq '.selected | length' <<< "$replay")" -eq 1 ] || continue
+    mapfile -d '' -t inputs < <(jq -j '.selected[0] | (.job, .unit, .leg, .flags, .["startup-flags"], .changes) | ., "\u0000"' <<< "$replay")
+    temp="$work/p12-$lane"
+    mkdir -p "$temp"
+    leg_steps "$temp" "${inputs[0]}" "${inputs[1]}" "${inputs[2]}" "${inputs[3]}" "${inputs[4]}" \
+      "$data/go-test-events-149205900553/bazel/$cistore/bep.json" 0 "$workflow_file" "${inputs[5]}"
+    check "$lane's selected step succeeds, including both evidence steps" "$(is "$status $keep_status $events_status" "0 0 0")"
+    check "$lane runs Bazel once" "$(is "$(wc -l < "$temp/bazel-calls")" 1)"
+  done < <(jq -c '.replays[]' <<< "$selection")
 }
 
 selected=("$@")
