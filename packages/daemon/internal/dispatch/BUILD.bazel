@@ -4,6 +4,7 @@ go_library(
     name = "dispatch",
     srcs = [
         "client.go",
+        "forward_merges.go",
         "keyed.go",
         "keyed_generated.go",
         "types.go",
@@ -29,6 +30,7 @@ go_test(
         "client_step_test.go",
         "client_test.go",
         "credential_tail_test.go",
+        "forward_merges_test.go",
         "hash_gate_test.go",
         "issue_event_test.go",
         "keyed_test.go",

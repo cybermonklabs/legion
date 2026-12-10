@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    Conflict-worker client errors preserve standard cancellation and deadline identity without
+    retaining transport or answer-read errors that may hold the fetch credential. A caller-supplied
+    context cause is replaced by the standard context error, including for forward-merge pairs
+    whose requests were never sent.
+time: 2026-12-10T19:00:21Z
+custom:
+    Issue: pr8215

@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -159,6 +160,7 @@ type testServerOptions struct {
 	// mergeWindowQueueCaps is each of those repositories' queue cap
 	// (DepsInput.MergeWindowQueueCaps); nil gives none a cap.
 	mergeWindowQueueCaps mergewindow.QueueCaps
+	conflictWorker       *conflicts.Client
 	// app and githubAPIBase wire the GitHub App access-check client at a fake
 	// GitHub; both nil/empty leaves the client in its "no app credentials"
 	// state (every check answers ErrNoAppKey).
@@ -585,6 +587,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Events:           broker,
 		Renames:          options.renames,
 		MergeWindowRepos: options.mergeWindowRepos,
+		ConflictWorker:   options.conflictWorker,
 		App:              options.app,
 		GitHubAPIBase:    options.githubAPIBase,
 		TestHooksEnabled: options.testHooks,

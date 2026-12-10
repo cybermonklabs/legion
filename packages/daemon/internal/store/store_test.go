@@ -1189,9 +1189,9 @@ func inThisRelease(version int) bool {
 }
 
 // kindsAboveOutboxKinds is each outbox kind a migration above migrations.OutboxKinds adds by
-// inserting its row into outbox_kinds (20261204085751_cap_prompt). No kind check that a migration
-// at or below migrations.OutboxKinds writes names one of them.
-var kindsAboveOutboxKinds = []record.OutboxKind{record.OutboxKindCapPrompt}
+// inserting its row into outbox_kinds (cap_prompt and forward_merge_read). No kind check that a
+// migration at or below migrations.OutboxKinds writes names one of them.
+var kindsAboveOutboxKinds = []record.OutboxKind{record.OutboxKindCapPrompt, record.OutboxKindForwardMergeRead}
 
 // laneKindsThroughOutboxKinds is every kind the outbox's lanes run but those of
 // kindsAboveOutboxKinds: the kinds a test of a kind check at or below migrations.OutboxKinds asks

@@ -8614,6 +8614,14 @@ Each item below names a path with its method and identity, then its purpose.
   `503 GITHUB_APP_UNCONFIGURED` when Dispatch holds no App key, `502 GITHUB_UNREADABLE` naming the repository and GitHub's error on any other failure.
   The Legion daemon asks it for every repository it serves, for `legion state`.
 
+- `/api/v2/repositories/{owner}/{repo}/forward-merge` (GET; cookie, trusted header, or bearer)
+
+  Ask the merge window's conflict worker (`DISPATCH_MERGE_WINDOW_WORKER_URL`) whether `to` only merges `base` forward onto `from` without conflict resolutions:
+  `200 {read, base, from, to, forward_merge_only, conflict_merges, reason}`.
+  Query parameters `base` (branch name), `from` and `to` (each a 40-character lowercase hex commit SHA) are required; an invalid path is `400 INVALID_REPOSITORY` and an invalid query is `400 INVALID_QUERY`.
+  Dispatch resolves `base` once per call through its own repository contents-read GitHub App token (`githubapp.Client.Branch`), delegates one pair request to the shared conflict worker client without retrying, and omits all tokens from the response.
+  `read: true` returns the resolved `base` commit SHA, `forward_merge_only` and the complete `conflict_merges` list (including `false` verdicts); `read: false` with `reason` reports an unconfigured worker, missing App access, unreadable branch, timeout, per-answer worker error, or an older worker that omitted `conflict_merges`.
+
 - `/api/v1/ci-reconcile/passes` (GET; cookie, trusted header, or bearer)
 
   The CI reconcile passes of the last 24 hours, newest first (CI reconcile, above), one object each:

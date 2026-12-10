@@ -1,0 +1,41 @@
+-- 20261208190641_forward_merge_read.up.sql — the newest forward-merge observation and its answer
+-- live independently of the daemon's merge-forward ask.
+--
+-- pull_requests.forward_read is record.PullRequest.ForwardRead, a nullable jsonb, null where no
+-- head was observed in merging, which is every row the table holds now. A synchronize or
+-- changed-head reopen in merging records a pending observation and queues forward_merge_read.
+-- The outbox reads through Dispatch's conflict worker outside the fact transaction, then records
+-- its one answer without moving the workflow or changing the ask in merge_forward.
+--
+-- It inserts the kind's one row into outbox_kinds, the table 20261203030347_outbox_kinds holds the
+-- outbox's kinds in, and rewrites no list. The release before names each column of pull_requests
+-- it reads and writes (record's pullRequestColumns and PutPullRequest), so it neither reads nor
+-- writes forward_read and its update of a row keeps it. It leaves forward_merge_read rows unrun:
+-- none of its outbox lanes lists the kind (record.LaneKinds), and its sweep starts no lane for a
+-- kind in no lane (record.Store.UnfinishedLanes).
+--
+-- There is no down file. This directory keeps none, so the way back is the transaction that ends
+-- this header, its last paragraph (migrations.WayBack). Run it with every daemon of the database
+-- stopped and before the earlier image is pinned, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1,
+-- in a rollback to a release that does not hold this migration. Which ways back run depends on
+-- the release the rollback goes to: git ls-tree -r --name-only <tag>
+-- packages/daemon/internal/store/migrations, with <tag> that release's tag, lists its migrations,
+-- to compare with the versions the store recorded (select version from schema_version order by
+-- version desc). A rollback runs the way back of each migration that the store recorded and that
+-- release does not hold, newest first. Run this one after the ways back of the migrations above
+-- it that the rollback runs, and before the way back of 20261207052802_status_write_ids and every
+-- migration below it that the rollback runs.
+-- It deletes every queued forward_merge_read row before deleting the kind's row, since the
+-- outbox's foreign key refuses the delete of a kind still queued. It drops forward_read, losing
+-- the observations and answers, and deletes this migration's schema_version row, so a roll
+-- forward adds the column again, null on every row, and inserts the kind again. No ask changes.
+-- Each statement runs again with no error.
+--
+-- begin;
+-- delete from outbox where kind = 'forward_merge_read';
+-- alter table pull_requests drop column if exists forward_read;
+-- delete from outbox_kinds where kind = 'forward_merge_read';
+-- delete from schema_version where version = 20261208190641;
+-- commit;
+alter table pull_requests add column forward_read jsonb;
+insert into outbox_kinds (kind) values ('forward_merge_read') on conflict do nothing;

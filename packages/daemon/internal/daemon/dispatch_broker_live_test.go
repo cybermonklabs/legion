@@ -1854,9 +1854,10 @@ func daemonPlan() dispatch.PlanWrite {
 // one did. DeliveryRank asks the rank of the issue as the one key starting and waiting for a
 // slot, which writes no row; ListChildren and IssueChildren read the issue's children, which it
 // has none of; IssueResults and IssueResultsAt read the checks of its Verification document,
-// which it has none of either, the second compared with rigCommit alone. IssueEvent reads the
-// first event EventsAfter served and a foreign issue's event. ProjectEvent reads a stored
-// project.updated; both rank-cue fixtures were made by the privileged setup.
+// which it has none of either, the second compared with rigCommit alone. ForwardMerges reads a
+// repository with no conflict worker configured, which answers not read with a reason.
+// IssueEvent reads the first event EventsAfter served and a foreign issue's event. ProjectEvent
+// reads a stored project.updated; both rank-cue fixtures were made by the privileged setup.
 func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string, refs *daemonRefs, since time.Time) []rigWrite {
 	r.t.Helper()
 	ctx := context.Background()
@@ -1884,6 +1885,11 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("IssueChildren", true, func() error { _, err := client.IssueChildren(ctx, issueKey); return err })
 	call("WebhookAppInstalled", true, func() error {
 		_, err := client.WebhookAppInstalled(ctx, "example-org/example-repo")
+		return err
+	})
+	call("ForwardMerges", true, func() error {
+		_, err := client.ForwardMerges(ctx, "example-org/example-repo", "main",
+			"1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222")
 		return err
 	})
 	call("SetStatusAt", false, func() error { _, err := client.SetStatusAt(ctx, issue, "in_progress"); return err })

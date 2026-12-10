@@ -618,12 +618,14 @@ var (
 	PriorityWrittenSinceRead = Condition{"priority written since the edit began"}
 )
 
-// The conditions of the GitHub App's installation read and of the secrets broker's relays.
+// The conditions of the GitHub App's repository reads and of the secrets broker's relays.
 var (
 	// RepositoryPathInvalid is a repository path whose owner or name GitHub does not allow.
 	RepositoryPathInvalid = Condition{"repository path invalid"}
 	// GitHubAppKeyMissing is a read of GitHub's App on a Dispatch that holds no App key.
 	GitHubAppKeyMissing = Condition{"github app key missing"}
+	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
+	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
 	// BrokerUnreachable is a credential route's call the secrets broker did not answer.
 	BrokerUnreachable = Condition{"secrets broker unreachable"}
 	// ServiceAccountTokenUnreadable is a credential route's call that stopped at Dispatch's own

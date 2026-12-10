@@ -51,8 +51,9 @@ type bootConfig struct {
 	// the intake records, the merge window reconcile reads and the window's evaluator judges
 	// (mergeWindowRepos); empty turns the window off.
 	MergeWindowRepos []string
-	// MergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL, the conflict worker the window's
-	// evaluator asks (mergeWindowWorkerURL); set whenever MergeWindowRepos names a repository.
+	// MergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL, the conflict worker shared by the
+	// merge window's evaluator and the forward-merge API read (mergeWindowWorkerURL); set whenever
+	// MergeWindowRepos names a repository.
 	MergeWindowWorkerURL string
 	// MergeWindowQueueCaps is DISPATCH_MERGE_WINDOW_QUEUE_CAPS, each repository's configured queue
 	// cap: the most entries its merge queue holds before the window's evaluator frees no more pull
