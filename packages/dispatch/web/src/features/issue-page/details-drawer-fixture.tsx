@@ -38,8 +38,15 @@ function NewPageDrawerPage(): null {
 
 /** The shell as it draws the new issue page's frame (`app.tsx`'s `ShellProviders`): the margin's
  *  providers, with Details as the margin's drawer, closed on the load and holding the new page's
- *  `MarginDrawerPage`; `children`, what the case draws on the page; and the margin itself. */
-export function DetailsDrawerShell({ children }: { children: ReactNode }): ReactNode {
+ *  `MarginDrawerPage`; `children`, what the case draws on the page; and the margin itself.
+ *  A case can draw the margin later, as the shell's lazy `MarginColumn` can. */
+export function DetailsDrawerShell({
+  children,
+  marginDrawn = true,
+}: {
+  children: ReactNode;
+  marginDrawn?: boolean;
+}): ReactNode {
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState<MarginDrawerPage | undefined>(undefined);
   const drawer = useMemo<MarginDrawer>(() => ({ open, page, setOpen, setPage }), [open, page]);
@@ -48,7 +55,7 @@ export function DetailsDrawerShell({ children }: { children: ReactNode }): React
       <MarginSlotProvider drawer={drawer} drawsSlot>
         <NewPageDrawerPage />
         {children}
-        <Margin />
+        {marginDrawn ? <Margin /> : null}
       </MarginSlotProvider>
     </MarginProvider>
   );

@@ -134,6 +134,7 @@ export function IssueTree({
   holdsEscape,
   isClosed,
   landingReport,
+  landingYields = false,
   onEditing,
   point,
   published,
@@ -191,6 +192,11 @@ export function IssueTree({
    *  the address names is in the history in Details, where the outline draws no row for that
    *  turn and `reveal` is the chain to its nearest drawn ancestor (`slots/body.tsx`). */
   landingReport?: string;
+  /** Whether Details takes the focus from this landing: the address names a turn of Details'
+   *  history and Details is shut as the landing starts. The lazily loaded margin can arrive
+   *  later (`MarginColumn.tsx`), so this landing waits for Details' Close without moving the
+   *  focus or page. Read as each landing starts. */
+  landingYields?: boolean;
   /** The document the reader is editing a node of here, so the page draws that document's one
    *  editor rather than leaving the row with nothing to put a caret in, and hands that editor to
    *  the row; `undefined` whenever the reader is editing nothing. */
@@ -907,12 +913,13 @@ export function IssueTree({
   // was put off by a frame at each render. The issue itself is no row: an address lands on it for
   // a turn of a thread the history holds (`agents-only.ts`) whose nearest drawn ancestor is the
   // issue (`slots/body.tsx`), and the row it lands on is then the tree's tab stop, where the tree
-  // says what has no row of its own. What the landing says (`landingReport`) is said at the row
-  // once it holds the focus: the focus moving there lets go of what was said before. The page's
-  // own opening on its first row or its question (below) keeps its own rule.
-  const taken = useRef<{ readonly acts: AbortController; readonly key: string } | undefined>(
-    undefined
-  );
+  // says what has no row of its own; where Details takes the focus (`landingYields`), the landing
+  // moves nothing. What the landing says (`landingReport`) is said at the row once it holds the
+  // focus: the focus moving there lets go of what was said before. The page's own opening on its
+  // first row or its question (below) keeps its own rule.
+  const taken = useRef<
+    { readonly acts: AbortController; readonly key: string; readonly yields: boolean } | undefined
+  >(undefined);
   useEffect(() => () => taken.current?.acts.abort(), []);
   const landingAsked = useRef<
     { readonly row: HTMLElement; readonly signal: AbortSignal } | undefined
@@ -922,7 +929,7 @@ export function IssueTree({
     if (landingKey === undefined || targetId === undefined || !focusReveal) return;
     const held = taken.current?.key === landingKey ? taken.current : undefined;
     const loose = focusIsLoose(body.current);
-    if (held !== undefined && (held.acts.signal.aborted || !loose)) return;
+    if (held !== undefined && (held.acts.signal.aborted || held.yields || !loose)) return;
     const selector =
       targetId === rootId
         ? tabStop === undefined
@@ -939,10 +946,15 @@ export function IssueTree({
       if (acted?.signal.aborted === true) {
         // The landing ends as it starts: the reader has acted since the following, and the page
         // stays as they left it.
-        taken.current = { acts: acted, key: landingKey };
+        taken.current = { acts: acted, key: landingKey, yields: false };
         return;
       }
-      taken.current = { acts: abortOnReaderAct(), key: landingKey };
+      if (landingYields) {
+        // Latched for the rest of this landing: Details opening in a later commit starts none.
+        taken.current = { acts: new AbortController(), key: landingKey, yields: true };
+        return;
+      }
+      taken.current = { acts: abortOnReaderAct(), key: landingKey, yields: false };
     }
     // The landing on this row still waits for its frame.
     const asked = landingAsked.current;
@@ -954,6 +966,7 @@ export function IssueTree({
     focusReveal,
     landingKey,
     landingReport,
+    landingYields,
     reportHere,
     rootId,
     rows,

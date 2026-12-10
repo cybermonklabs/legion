@@ -30,6 +30,7 @@ import { useOutlineEditing } from "../IssuePresetPanels";
 import { IssueTree } from "../IssueTree";
 import { issueAddress, presetPath } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
+import { useMarginDrawer } from "../margin-slot";
 import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
@@ -90,6 +91,9 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
     search,
   });
   const ancestor = fallback?.kind === "agents-only" ? fallback.ancestor : undefined;
+  // Details opens at such a turn wherever it is shut, and takes the focus (`IssueTree`'s
+  // `landingYields`); with Details open already, the landing takes it.
+  const detailsShut = useMarginDrawer()?.open === false;
   const ancestorNamed = useMemo(
     () => (ancestor === undefined ? undefined : namedBy(ancestor)),
     [ancestor]
@@ -169,6 +173,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
             holdsEscape={address.filter !== ""}
             isClosed={isClosed}
             {...(ancestor === undefined ? {} : { landingReport: KEY_REPORTS.agents_thread })}
+            landingYields={ancestor !== undefined && detailsShut}
             onEditing={onEditing}
             point={point}
             published={published}

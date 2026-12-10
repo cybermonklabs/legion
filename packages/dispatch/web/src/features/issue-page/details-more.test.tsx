@@ -104,6 +104,7 @@ import {
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { BodySlot } from "./slots/body";
+import { ContentsSlot } from "./slots/contents";
 import { ProvidersSlot } from "./slots/providers";
 import { focusedRow, renderAtBrowserEntry } from "./slots/stage-fixtures";
 import { messageThreadQuery } from "./threads/thread-lookup";
@@ -2915,12 +2916,19 @@ function DetailsPlaces({ of }: { of: IssueDetails }): ReactNode {
 
 /** The new issue page at the address the router holds, as its root draws the outline and Details
  *  (`IssueOutlinePage.tsx`): under the page's own providers, the body and Details' two places. */
-function AgentsTurnPage({ of }: { of: IssueDetails }): ReactNode {
+function AgentsTurnPage({
+  contents = false,
+  of,
+}: {
+  contents?: boolean;
+  of: IssueDetails;
+}): ReactNode {
   const { pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
   if (route === undefined) throw new Error(`${pathname} names no route`);
   return (
     <ProvidersSlot issue={of} route={route}>
+      {contents ? <ContentsSlot issue={of} route={route} /> : null}
       <BodySlot issue={of} route={route} />
       <DetailsPlaces of={of} />
     </ProvidersSlot>
@@ -2935,9 +2943,9 @@ const reactGlobals = globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boole
 // commit probe queues a microtask after the fallback commits; no scheduler task or animation
 // frame can run before that checkpoint. Both layout-effect updates must finish there, with
 // Details open and Close focused. With passive effects, onTurn/setTurn and openDetails queue
-// later tasks instead, leaving Details shut at the checkpoint. Holding rAF separately lets the
-// real outline landing run afterward and proves it neither publishes a row nor scrolls the page.
-test("an agents' turn's address opens Details with its Close focused in the commit that answers the outline's reads, before the landing's frame can focus a row", async () => {
+// later tasks instead, leaving Details shut at the checkpoint. The frames asked meanwhile are held
+// and run afterwards: no outline row takes the focus, publishes its facts or scrolls the page.
+test("an agents' turn's address opens Details with its Close focused in the commit that answers the outline's reads, and no outline row takes the focus", async () => {
   await warmMarkdownRenderer();
   const restoreViewport = stubViewport(DESKTOP_WIDTH);
   const coverage = Promise.withResolvers<IssueCoverage>();
@@ -2996,7 +3004,7 @@ test("an agents' turn's address opens Details with its Close focused in the comm
 
     frames = framesByHand();
     scrolls.mockClear();
-    // The frames asked for while the answer is drawn, the landing's among them.
+    // The frames asked for while the answer is drawn.
     let asked: readonly number[] = [];
     beforeEffects(() => queueMicrotask(committed.resolve));
     const acting = reactGlobals.IS_REACT_ACT_ENVIRONMENT;
@@ -3005,20 +3013,19 @@ test("an agents' turn's address opens Details with its Close focused in the comm
       coverage.resolve({ requirements: [] } as never);
       await settled("the fallback's commit checkpoint", committed.promise);
       asked = frames.asked();
-      expect(asked.length, "the outline's landing asked for no frame").toBeGreaterThan(0);
       expect(
         details.hasAttribute("hidden"),
-        "Details was still shut when the landing's frame could come"
+        "Details was still shut at the commit that answers the outline's reads"
       ).toBe(false);
       expect(
         document.activeElement,
-        "Details' Close did not hold the focus when the landing's frame could come"
+        "Details' Close did not hold the focus at the commit that answers the outline's reads"
       ).toBe(screen.getByTestId("details-close"));
     } finally {
       reactGlobals.IS_REACT_ACT_ENVIRONMENT = acting;
     }
 
-    // The landing's frame, then the page's own frames again.
+    // The frames held, then the page's own frames again.
     await frames.run(asked);
     frames.restore();
     frames = undefined;
@@ -3051,6 +3058,91 @@ test("an agents' turn's address opens Details with its Close focused in the comm
     Reflect.deleteProperty(document, "elementsFromPoint");
     restoreViewport();
     for (const spy of [getIssueCoverage, getIssueEvents, names, rect, scrolls]) spy.mockRestore();
+  }
+});
+
+// Details can be open in state before the lazily loaded Margin draws its Close. The address's
+// landing in that gap must not focus a row, publish its facts or scroll; Close, drawn later, takes
+// the focus and the history marks the turn.
+test("a history message address selects no outline row and keeps the issue's facts when the Details drawer is drawn after the outline", async () => {
+  await warmMarkdownRenderer();
+  for (const width of [DESKTOP_WIDTH, PHONE_WIDTH]) {
+    const restoreViewport = stubViewport(width);
+    const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
+    const { client, getIssueCoverage, names } = agentsThreadClient();
+    const of = { ...issueDetails(), artifacts: [] };
+    client.setQueryData(issueBriefQuery(KEY).queryKey, briefIssue(of));
+    client.setQueryData(["inbox"], []);
+    client.setQueryData(["user-state"], {});
+    // A focused row would be brought on screen by landOnRow. happy-dom has no layout, so put
+    // that row below the viewport and record any attempt to scroll the window to it.
+    const real = Element.prototype.getBoundingClientRect;
+    const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element
+    ) {
+      return this.matches("[data-node-row]") ? new DOMRect(0, 2000, 600, 40) : real.call(this);
+    });
+    const scrolls = spyOn(window, "scrollBy").mockImplementation(() => {});
+    Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [] });
+    const id = AGENTS_THREAD.message.id;
+    const draw = (marginDrawn: boolean) => (
+      <MemoryRouter initialEntries={[buildIssuePath({ id, key: KEY, kind: "message" })]}>
+        <QueryClientProvider client={client}>
+          <KeymapProvider>
+            <DetailsDrawerShell marginDrawn={marginDrawn}>
+              <AgentsTurnPage contents={width === DESKTOP_WIDTH} of={of} />
+            </DetailsDrawerShell>
+          </KeymapProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const view = render(draw(false));
+    try {
+      // Only Details' history reads this log here. Its request proves the addressed turn
+      // resolved before the delayed drawer can take focus.
+      await waitFor(() => expect(getIssueEvents).toHaveBeenCalled());
+      await nextFrames(2);
+      expect(screen.queryByTestId("desktop-margin-shell")).toBeNull();
+      const outline = screen.getByRole("tree", { name: CONTROL_LABELS.tree });
+      expect(
+        outline.querySelector("[data-node-row]"),
+        "no row could take the landing"
+      ).not.toBeNull();
+      expect(
+        focusedRow(),
+        "the history address focused the outline before Details drew"
+      ).toBeUndefined();
+
+      view.rerender(draw(true));
+      await waitFor(() =>
+        expect(turnMarked(id), "the message address did not mark its history turn").toBe(true)
+      );
+      await nextFrames(2);
+      expect(document.activeElement).toBe(screen.getByTestId("details-close"));
+      expect(focusedRow()).toBeUndefined();
+      expect(
+        screen.getByTestId("last-focused-node"),
+        "the history address selected an outline row"
+      ).toBeEmptyDOMElement();
+      if (width === DESKTOP_WIDTH) {
+        const contents = screen.getByRole("tree", { name: CONTROL_LABELS.contents });
+        expect(within(contents).getAllByRole("treeitem").length).toBeGreaterThan(0);
+        expect(within(contents).queryAllByRole("treeitem", { selected: true })).toHaveLength(0);
+      }
+      const facts = screen.getByTestId("focused-node-facts");
+      expect(facts, "Details shows an outline row's facts instead of the issue's").toHaveAttribute(
+        "data-focused-node",
+        KEY
+      );
+      expect(facts).toHaveTextContent(of.title);
+      expect(facts).toHaveTextContent(issueStatusWord(of.status));
+      expect(scrolls.mock.calls, "the history address scrolled the window").toEqual([]);
+    } finally {
+      view.unmount();
+      Reflect.deleteProperty(document, "elementsFromPoint");
+      restoreViewport();
+      for (const spy of [getIssueCoverage, getIssueEvents, names, rect, scrolls]) spy.mockRestore();
+    }
   }
 });
 

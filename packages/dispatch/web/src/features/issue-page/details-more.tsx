@@ -300,8 +300,8 @@ export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNod
  * The history's log is read only while Details is open or an address opens it, so a load that
  * leaves Details shut costs no request for it. Whether an item's address names a turn of a
  * thread the history holds is the outline's own landing's answer (`AddressedHistoryTurn`).
- * A closed Details opens in that answer's commit task, before the outline's landing frame:
- * Close takes the focus, so `landOnRow` leaves it there and no row supplies the panel's facts.
+ * A closed Details opens in that answer's commit task, and the outline's landing leaves the focus
+ * to it (`IssueTree`'s `landingYields`).
  *
  * Directly above the history, outside the three sections and with no fold control of its own,
  * stands the Legion block (`LegionBlock`), drawn only while Details is open, beside the one part
