@@ -427,7 +427,7 @@ test("a read whose transcript's times keep moving without growth is refused at t
   expect(warnings).toHaveLength(1)
   expect(warnings[0]).toStartWith(`${TRANSCRIPT_READ_FAILED} — `)
   expect(warnings[0]).toBe(
-    `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing and stayed changed past the read's ${transcript.CHANGE_WAIT_MS} ms wait`,
+    `${TRANSCRIPT_READ_FAILED} — the transcript changed during indexing and stayed changed past the read's 1500 ms wait`,
   )
   expect(time.elapsed()).toBeGreaterThanOrEqual(transcript.CHANGE_WAIT_MS)
   expect(time.elapsed()).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)
@@ -659,6 +659,23 @@ test("a body read whose snapshot's times move without growth while it runs answe
   })
   expect(answer).toBe("bodies")
   expect(warnings).toEqual([])
+})
+
+// A body read checks its snapshot before the bodies too. A check that lands inside an append, after
+// its time update and before its size update, waits the append out instead of refusing the read.
+test("a body read that starts while an append is in progress answers once the append completes", async () => {
+  const time = steppedClock()
+  const { path, source, warnings } = await twoRowTranscript(() => undefined, time.clock)
+  const read = await source.read()
+  if (read === undefined) throw new Error("Expected the native transcript")
+  moveTimes(path)
+  // The writer completes its append 30 ms on by the reader's clock (three of its 10 ms pauses),
+  // while the check before the bodies waits.
+  time.afterPauses(3, () => appendFileSync(path, appendedRow))
+  const answer = await read.withMessageBodies(async () => "bodies")
+  expect(answer).toBe("bodies")
+  expect(warnings).toEqual([])
+  expect(time.elapsed()).toBeGreaterThan(0)
 })
 
 // A body read refuses a snapshot whose times stay moved without growth through every re-check,
