@@ -29,6 +29,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -869,9 +870,11 @@ func (c ciCache) BeginRead(read kvwatch.Read) {
 // decode, which evicted the record. A record that moves the copy on and that the copy keeps is a
 // change for the summary loop (markStoredLocked); a removal reports itself (removedLocked). A
 // verify request (verifyKey) or a read request (readKey) is Dispatch's to read, and the copy keeps
-// no entry of it (isRequestKey).
+// no entry of it (isRequestKey). Nor does it of the hold barrier's key (kvrecords.HoldBarrierKey),
+// which a held command puts with its hold id as the plain value: it is no record, no change for
+// the summary loop, and logged as nothing.
 func (c ciCache) Apply(entry kvwatch.Entry, read kvwatch.Read) {
-	if isRequestKey(entry.Key) {
+	if isRequestKey(entry.Key) || entry.Key == kvrecords.HoldBarrierKey {
 		return
 	}
 	s := c.s
