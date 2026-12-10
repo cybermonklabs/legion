@@ -302,6 +302,11 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 	counters := newProductionCheckCounters(met)
 	consumers.deps.checkCounters = counters
 	consumers.deps.consumers.checkCounters = counters
+	// The rows assert which path each registration takes, not how soon, so the routes' bounds -
+	// the known-session write's 1 s among them (knownRecordWriteBound) - are held until the test's
+	// give-up, while Now reads the wall clock: a race build on a loaded runner once stretched a
+	// first registration's known write past 1 s, which is the machine's verdict, not the row's.
+	consumers.deps.clock = heldBoundsToTheGiveUp(t)
 	if cfg.grantNow != nil {
 		consumers.deps.consumers.now = cfg.grantNow
 	}

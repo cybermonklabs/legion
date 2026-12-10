@@ -1001,10 +1001,13 @@ func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *tes
 		t.Fatalf("record %s: %v", pastHorizon, err)
 	}
 	horizonRecord := rig.record(t, pastHorizon)
+	horizonEntry := rig.entry(t, pastHorizon)
 	gone := rig.send(t, pastHorizon, nil)
 	gone.requireAnswer(t, "a send to an entry past the gone horizon with a record", sessionStateStopped, session.Gone)
-	if gone.LastSeen != horizonRecord.LastSeen {
-		t.Fatalf("the past-horizon answer's last_seen = %d, want the record's %d: %s", gone.LastSeen, horizonRecord.LastSeen, gone.raw)
+	// A gone session whose entry the copy still holds is answered its last heartbeat, the entry's,
+	// and not the record's later write (stoppedLastSeen; INFRA-8471's R4).
+	if gone.LastSeen != horizonEntry.UpdatedAt {
+		t.Fatalf("the past-horizon answer's last_seen = %d, want the entry's last heartbeat %d, not the record's %d: %s", gone.LastSeen, horizonEntry.UpdatedAt, horizonRecord.LastSeen, gone.raw)
 	}
 	awaitWake(t, wakes, wakeKindAgent, pastHorizon)
 
