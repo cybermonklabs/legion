@@ -43,8 +43,8 @@ var updateStoredFormats = flag.Bool("update-stored-formats", false,
 var storedFormatsDir = filepath.Join("testdata", "stored-formats")
 
 // storedFormatFixtures are the fixtures, one for each stored format, oldest first: f01 is markdown
-// stored as sent, before pmdoc, f19 the format of legion-envoy-v35.153.0, and f20 the format of the
-// previous release, legion-envoy-v35.155.0.
+// stored as sent, before pmdoc, f19 the format of legion-envoy-v35.153.0, and f20 the format of
+// legion-envoy-v35.155.0.
 var storedFormatFixtures = []string{
 	"f01", "f02", "f03", "f04", "f05", "f06", "f07", "f08",
 	"f09", "f10", "f11", "f12", "f13", "f14", "f15", "f16",
@@ -507,7 +507,7 @@ func storedFormatDifference(recorded, answered []byte) string {
 // No captured row records a schema version, as no row before the record does, so each is
 // admitted by its parse, as at its base.
 //
-// Beside them, the last fixture, the previous release's format, with its version 1 respelled in its
+// Beside them, the last fixture, the newest stored format, with its version 1 respelled in its
 // lists, as a build of another renderer version could store it,
 // stamped with that renderer version, and declaring the schema version after this build's
 // (pmdoc.SchemaVersion()+1) over text this build reads, which the declaration alone refuses: its
