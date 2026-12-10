@@ -1084,9 +1084,10 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     the directory it unpacks into differs, and the restore never brings back what the fill saved.
     Setup-bazel's shared caches use the same absolute path in bare and container jobs.
 
-    Outside the fill workflows, no save of the Bazel disk cache (bazel-disk) is admitted on any
-    event, and a save whose key cannot be read is refused, since it may be one
-    (check_pr_disk_cache_saves)."""
+    Outside the fill workflows, no save of the Bazel disk cache is admitted on any event: a save is
+    one when its key's family is bazel-disk or starts with bazel-disk-, or when its path: names a
+    directory the fills' own Bazel disk saves name; and a save whose key cannot be read is refused,
+    since it may be one (check_pr_disk_cache_saves)."""
     workflows = directory_workflows()
     fills = {path: workflows[path] for path in CACHE_WORKFLOWS if path in workflows}
     if not fills:
@@ -1184,7 +1185,9 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                                                  f"(.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel)"))
     read = restores.keys() | read_by_actions.keys()
     check_action_restores(saves, {family: calls for family, calls in action_calls.items() if family in read}, problems)
-    check_pr_disk_cache_saves(problems)
+    disk_paths = {line for _, _, family, _, given in saves if is_bazel_disk(family)
+                  for line in path_lines(given.get("path", ""))}
+    check_pr_disk_cache_saves(disk_paths, problems)
     for where, caches in fills.items():
         refilled = {family for _, family, key, _ in per_file[where] if key.endswith(COMMIT_SUFFIX)}
         check_fill_restores(where, caches, refilled, problems)
@@ -1209,14 +1212,22 @@ def serves(key: str, restored: dict) -> bool:
     return key in (restored_key, restored_key + COMMIT_SUFFIX)
 
 
-def check_pr_disk_cache_saves(problems: list) -> None:
+def is_bazel_disk(family: str) -> bool:
+    """Whether a save's family (cache_family) is the Bazel disk cache's: bazel-disk, or bazel-disk-
+    followed by more key text before its first expression."""
+    return family == "bazel-disk" or family.startswith("bazel-disk-")
+
+
+def check_pr_disk_cache_saves(disk_paths: set, problems: list) -> None:
     """Outside the fill workflows (CACHE_WORKFLOWS), no step saves the Bazel disk cache.
 
     Every save (SAVE_ACTIONS, so actions/cache's post-job save too) of a composite action or of a
-    job of a workflow outside them is read under the key save_key gives it. A bazel-disk save is
-    refused whatever its condition, on every event, and a save whose key it cannot resolve (a
-    computed key that names no actions/cache/restore of its steps) is refused, since it may be
-    one."""
+    job of a workflow outside them is read under the key save_key gives it. It is refused whatever
+    its condition, on every event, when its key's family is the Bazel disk cache's (is_bazel_disk)
+    or its path: names a directory of `disk_paths`, the directories the fills' own Bazel disk saves
+    name, which a restore must name to hit; a key with no text before its first expression (an
+    empty family) is no Bazel disk key by itself. A save whose key it cannot resolve (a computed
+    key that names no actions/cache/restore of its steps) is refused, since it may be one."""
     fills = ", ".join(Path(path).name for path in CACHE_WORKFLOWS)
     holders = [(path, action.get("runs") or {}) for path, action in local_actions().items()]
     holders += [(path, job or {}) for path, workflow in directory_workflows().items()
@@ -1233,11 +1244,17 @@ def check_pr_disk_cache_saves(problems: list) -> None:
                                             f"read its key, and it may save the Bazel disk cache outside its shared "
                                             f"fill; save under the key text or the key of a restore of the same steps"))
                 continue
-            if cache_family(key) == "bazel-disk":
-                problems.append(error(path, (
-                    f"a save of the Bazel disk cache under `{key}` outside the fill workflows "
-                    f"({fills}), which alone save it, on every event; jobs and composite actions "
-                    f"restore it only")))
+            by_key = is_bazel_disk(cache_family(key))
+            named = [line for line in path_lines((step.get("with") or {}).get("path", ""))
+                     if line in disk_paths]
+            if not by_key and not named:
+                continue
+            by_path = "" if by_key else (f"; it saves {', '.join(named)}, the directory the fill "
+                                         f"workflows' Bazel disk saves name")
+            problems.append(error(path, (
+                f"a save of the Bazel disk cache under `{key}` outside the fill workflows "
+                f"({fills}), which alone save it, on every event; jobs and composite actions "
+                f"restore it only{by_path}")))
 
 
 def check_action_restores(saves: list, calls: dict, problems: list) -> None:
