@@ -1235,11 +1235,12 @@ def check_pr_disk_cache_saves(disk_paths: set, problems: list) -> None:
     path: of `disk_paths`, the fills' own Bazel disk directories, says it saves that cache
     (disk_save_why). Each save is read as written, and each job's call of a local action under the
     inputs it gives, following that action's own calls of other local actions (local_action_steps,
-    rule 19's walk). Two limits: a save whose key and path are both other expressions, such as
+    rule 19's walk). Three limits: a save whose key and path are both other expressions, such as
     formal-models' fuzz-corpus save under `${{ steps.fuzz-cache.outputs.path }}`, is not
-    recognised; and a job's own with: values are read as written, so a value from a workflow_call
-    input or a matrix is not resolved. A save whose key save_key cannot resolve is refused, since
-    it may be one."""
+    recognised; a job's own with: values are read as written, so a value from a workflow_call
+    input or a matrix is not resolved; and a local action the walk cannot read (missing, empty or
+    unreadable) is not followed, where rule 19 names one as an action that may save. A save whose
+    key save_key cannot resolve is refused, since it may be one."""
     fills = ", ".join(Path(path).name for path in CACHE_WORKFLOWS)
 
     def refusal(step: dict, steps: list, values: dict, by: str) -> str | None:
@@ -1271,10 +1272,8 @@ def check_pr_disk_cache_saves(disk_paths: set, problems: list) -> None:
         for step in filter(is_save, steps):
             if (found := refusal(step, steps, {}, "")) is not None:
                 problems.append(error(path, found))
-    # Each job's call of a local action, under the values its inputs take there, each nested
-    # call's with: read under the values of the action that makes it. A call adds a problem only
-    # for a save the read as written above did not refuse, and once however many of its paths
-    # reach that save.
+    # A call adds a problem only for a save the read as written above did not refuse, and once
+    # however many of its paths reach that save.
     written = {path.rsplit("/", 1)[0] for path in local_actions()}
     for path, workflow in directory_workflows().items():
         if path in CACHE_WORKFLOWS:
@@ -1984,18 +1983,24 @@ def results_place(file: str, document: dict, path: tuple) -> str:
     return f"{file}'s {keys(path)}"
 
 
+@cache
+def action_document(action: str):
+    """The parsed action.yml, else action.yaml, of the local action directory `action`, or None
+    where it holds neither; a file the loader refuses raises, and is read again next time."""
+    names = [name for name in ("action.yml", "action.yaml") if (REPO / action / name).is_file()]
+    return load_repository_yaml(REPO / action / names[0]) if names else None
+
+
 def local_action_steps(step: dict, follow, seen: frozenset = frozenset()):
     """Each step that a call of a local action (`uses: ./<dir>`, read from <dir>'s action.yml or
     action.yaml) reaches, at any depth, in the order they stand: (the calls from `step` down, each
     a (directory, document, calling step) triple, the step reached). A reached step is followed
     where follow(step) holds; an action among `seen`, or already on the way down, is not entered.
-    An action that cannot be read ends its chain with document None, and the step is None. The
-    walk of cache_save (rule 19) and of check_pr_disk_cache_saves (rule 14)."""
+    An action that cannot be read ends its chain with document None, and the step is None."""
     action = clean_dir(str(step.get("uses", "")).split("@")[0]) if step.get("uses") else ""
     if not str(step.get("uses", "")).startswith("./") or action in seen:
         return
-    names = [name for name in ("action.yml", "action.yaml") if (REPO / action / name).is_file()]
-    document = load_repository_yaml(REPO / action / names[0]) if names else None
+    document = action_document(action)
     if document is None:
         yield ((action, None, step),), None
         return
@@ -2021,7 +2026,7 @@ def own_cache_save(step: dict) -> tuple:
     return False, None
 
 
-def cache_save(step: dict, seen: frozenset = frozenset()) -> str | None:
+def cache_save(step: dict) -> str | None:
     """How a step saves a cache, or None where it saves none: actions/cache, whose post step
     saves; actions/cache/save; actions/setup-go with any cache input but false, whose post step
     saves the Go caches; and a local action whose steps save one, at any depth. A local action
@@ -2029,7 +2034,7 @@ def cache_save(step: dict, seen: frozenset = frozenset()) -> str | None:
     decided, found = own_cache_save(step)
     if decided:
         return found
-    for chain, inner in local_action_steps(step, lambda inner: not own_cache_save(inner)[0], seen):
+    for chain, inner in local_action_steps(step, lambda inner: not own_cache_save(inner)[0]):
         if inner is None:
             found = f"./{chain[-1][0]}, which this rule cannot read, so it may save one"
         else:
@@ -2716,15 +2721,16 @@ def check(documents: dict | None = None, reported_inputs: set[str] | None = None
     """Every rule of this module over the tree at the working directory, as (the refusals, the
     report lines). The rules that hold the router (ROUTER_RULES: 12, 13, 14, 16 and 17) read
     ci.yaml and every workflow its jobs call, and run where ci.yaml holds ROUTER_JOB; the
-    others (15, 18 and 19) read the workflow directory, and run on every tree. A workflow that
+    others (15, 18 and 19) read the workflow directory, and run on every tree. A workflow file
+    (a direct child of WORKFLOW_DIR, no directory, whose suffix is one of WORKFLOW_SUFFIXES) that
     cannot be read, or holds a key twice, is refused by check-workflow-files.sh's rules 3 and 4,
     and every rule here passes over a tree that holds one: what it would read of that file is
     unknown, and a second refusal of the same fault would say nothing more. When `documents` is
     given ({repo-relative-path: parsed_doc} for every clean workflow in WORKFLOW_DIR), the rules
     reuse those already-parsed mappings instead of re-reading and re-parsing every workflow.
     `reported_inputs` names action files whose read or syntax errors rule 11 already reported.
-    An action loader refusal preserves collected problems and adds its own annotation unless
-    that input's error was already reported."""
+    The refusal of any other file, an action's under WORKFLOW_DIR among them, preserves collected
+    problems and adds its own annotation unless that input's error was already reported."""
     global _PRELOADED_WORKFLOWS
     problems: list = []
     report: list = []
@@ -2742,7 +2748,9 @@ def check(documents: dict | None = None, reported_inputs: set[str] | None = None
         report += check_report_steps(workflows, problems)
         check_ci_results_workflow(problems)
     except RepositoryInputError as refusal:
-        if refusal.path.startswith(f"{WORKFLOW_DIR}/"):
+        refused = Path(refusal.path)
+        if (refused.parent.as_posix() == WORKFLOW_DIR and refused.suffix in WORKFLOW_SUFFIXES
+                and not (REPO / refused).is_dir()):
             return [], report
         if refusal.path not in (reported_inputs or ()):
             problems.append(refusal.annotation())
