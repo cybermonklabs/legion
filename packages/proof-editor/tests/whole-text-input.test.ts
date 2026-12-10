@@ -10,18 +10,21 @@
  * browser would insert, offered here as the `beforeinput` the browser sends first, and one an input
  * method's composition commits, offered as the composition's events and the reads ProseMirror
  * makes of the page between them, or, as Chromium commits a composition it lost, as the plain
- * insert the browser sends in place of its `compositionend`.
+ * insert the browser sends in place of its `compositionend`. Another person's change that comes in
+ * among a composition's reads is applied as y-prosemirror applies it: as one change over the whole
+ * document in one editor (`theirChange`), or relayed between two editors' replicas.
  */
 import { expect, test } from "bun:test";
 import { customInputRulesKey } from "@milkdown/kit/prose";
-import type { Node } from "@milkdown/kit/prose/model";
+import { Fragment, type Mark, type Node, Slice } from "@milkdown/kit/prose/model";
 import { AllSelection, TextSelection } from "@milkdown/kit/prose/state";
-import { canSplit } from "@milkdown/kit/prose/transform";
+import { canSplit, ReplaceStep } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
 import { endOfTask } from "../src/progressive-build";
 import { type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
 import { placeCaret } from "./paste";
+import { withTwoEditors } from "./two-editors";
 
 /** The position before the first occurrence of `quote` in the document's text. */
 function before(doc: Node, quote: string): number {
@@ -626,6 +629,295 @@ test("a composition of Zed\\nMore whose blocks another person deletes meanwhile 
     // Waits for the `setTimeout` compositionend sets, which a repair would run in.
     await endOfTask();
     expect(blocks(view.state.doc)).toEqual([["paragraph", "Charlie"]]);
+  });
+});
+
+/** One read of a composition that puts `words` over `from`-`to` of a text block as one step,
+ *  carrying ProseMirror's `"composition"` meta: in a code block each line break of `words` is a line
+ *  feed of its text, and elsewhere a split of the block. */
+function readOver(view: EditorView, from: number, to: number, words: string): void {
+  const scratch = view.state.tr.delete(from, to);
+  const code = scratch.doc.resolve(from).parent.type.spec.code === true;
+  let at = from;
+  for (const [index, line] of (code ? [words] : words.split("\n")).entries()) {
+    if (index > 0) {
+      scratch.split(at);
+      at += 2;
+    }
+    if (line) scratch.insertText(line, at);
+    at += line.length;
+  }
+  const read = new ReplaceStep(from, to, scratch.doc.slice(from, at));
+  view.dispatch(view.state.tr.step(read).setMeta("composition", 1));
+}
+
+/** Another person's `words` put in at `at`, under `mark` where one is given, as y-prosemirror
+ *  applies their change (`theirChange`). */
+function theirWords(view: EditorView, at: number, words: string, mark?: Mark): void {
+  const tr = view.state.tr.insertText(words, at);
+  if (mark) tr.addMark(at, at + words.length, mark);
+  theirChange(view, tr.doc);
+}
+
+/** The text blocks a composition of `Zed\nMore` goes in after `Alpha `, each holding `Alpha Bravo`,
+ *  and how each stores the line break: a hard break in a paragraph, where words follow it, and a
+ *  line feed of the text in a code block. */
+const COMPOSED_IN = [
+  { block: "paragraph", lineBreak: "⏎", seed: "Alpha Bravo" },
+  { block: "code_block", lineBreak: "\n", seed: "```\nAlpha Bravo\n```" },
+] as const;
+
+/**
+ * Compositions of `Zed\nMore` at `caret` while another person puts `Peer` in among its words, each
+ * read of the composition one step that puts its words over what it read before (`readOver`):
+ * - set once: one read puts the words in, and Peer comes in after Zed;
+ * - grown: a read puts in Zed, Peer comes in between Ze and d, and a read puts d\nMore over the d;
+ * - grown over their words: as grown, but the second read puts Zed\nMore over the whole of ZePeerd,
+ *   so that the editor's own step takes Peer out.
+ * Each step taken back deletes a range that holds Peer, which `ReplaceStep.map` would delete too.
+ */
+const AMONG = [
+  [
+    "set once",
+    (view: EditorView, caret: number) => {
+      readOver(view, caret, caret, "Zed\nMore");
+      theirWords(view, caret + 3, "Peer");
+    },
+  ],
+  [
+    "grown",
+    (view: EditorView, caret: number) => {
+      readOver(view, caret, caret, "Zed");
+      theirWords(view, caret + 2, "Peer");
+      readOver(view, caret + 6, caret + 7, "d\nMore");
+    },
+  ],
+  [
+    "grown over their words",
+    (view: EditorView, caret: number) => {
+      readOver(view, caret, caret, "Zed");
+      theirWords(view, caret + 2, "Peer");
+      readOver(view, caret, caret + 7, "Zed\nMore");
+    },
+  ],
+] as const;
+
+// Peer has no settled place among words the composition had not yet committed, so it stands where
+// the composition stood, before the committed words.
+for (const { block, lineBreak, seed } of COMPOSED_IN) {
+  for (const [name, read] of AMONG) {
+    test(`a composition of Zed\\nMore in a ${block} ${name} while another person puts Peer in among its words keeps each word once, Peer before the composed words, and one undo takes back the composition alone`, async () => {
+      await withMarksEditor(seed, async ({ press, view }) => {
+        const caret = before(view.state.doc, "Bravo");
+        placeCaret(view, caret);
+        compose(view, "compositionstart");
+        read(view, caret);
+        compose(view, "compositionend", "Zed\nMore");
+        // Waits for the repair, which runs in the `setTimeout` compositionend sets.
+        await endOfTask();
+        expect(blocks(view.state.doc)).toEqual([[block, `Alpha PeerZed${lineBreak}MoreBravo`]]);
+        expect(view.state.selection.head, "the caret is after the words").toBe(caret + 12);
+        press("Mod-z");
+        expect(blocks(view.state.doc)).toEqual([[block, "Alpha PeerBravo"]]);
+      });
+    });
+  }
+}
+
+// The composed words take the marks the caret had before the composition, not those of the bold
+// Peer that now stands before them.
+test("a composition of Zed\\nMore while another person puts a plain Two in Zed and a bold Peer in More keeps both, each under its own marks, before the composed words, and one undo takes back the composition alone", async () => {
+  await withMarksEditor(insideAParagraph.seed, async ({ press, view }) => {
+    const caret = insideAParagraph.caret(view.state.doc);
+    placeCaret(view, caret);
+    compose(view, "compositionstart");
+    readOver(view, caret, caret, "Zed\nMore");
+    theirWords(view, caret + 2, "Two");
+    const strong = view.state.schema.marks.strong.create();
+    theirWords(view, before(view.state.doc, "More") + "Mo".length, "Peer", strong);
+    compose(view, "compositionend", "Zed\nMore");
+    // Waits for the repair, which runs in the `setTimeout` compositionend sets.
+    await endOfTask();
+    const { doc } = view.state;
+    expect(blocks(doc)).toEqual([["paragraph", "Alpha TwoPeerZed⏎MoreBravo"]]);
+    const two = before(doc, "Two");
+    expect(marksBetween(doc, two, two + 3)).toEqual(["text:"]);
+    const peer = before(doc, "Peer");
+    expect(marksBetween(doc, peer, peer + 4)).toEqual(["text:strong"]);
+    const zed = before(doc, "Zed");
+    expect(marksBetween(doc, zed, zed + 3).filter((read) => read.includes("strong"))).toEqual([]);
+    press("Mod-z");
+    expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha TwoPeerBravo"]]);
+    const undone = before(view.state.doc, "Peer");
+    expect(marksBetween(view.state.doc, undone, undone + 4)).toEqual(["text:strong"]);
+  });
+});
+
+// Two editors on replicas of one document, whose relay holds each update until `sync()`: the
+// composing editor reads the other's words through y-prosemirror as it applies them.
+for (const { block, lineBreak, seed } of COMPOSED_IN) {
+  test(`a composition of Zed\\nMore in a ${block} leaves where they stand the words another person puts in before it, right after it and after its block's words, puts theirs from among its words before it, and both editors end with one document`, async () => {
+    await withTwoEditors(seed, async ({ alice, bob, sync }) => {
+      const caret = before(alice.state.doc, "Bravo");
+      placeCaret(alice, caret);
+      compose(alice, "compositionstart");
+      readOver(alice, caret, caret, "Zed\nMore");
+      sync();
+      const bobTypes = (at: number, words: string) =>
+        bob.dispatch(bob.state.tr.insertText(words, at));
+      bobTypes(before(bob.state.doc, "Alpha"), "Lead");
+      bobTypes(before(bob.state.doc, "Bravo"), "Last");
+      bobTypes(before(bob.state.doc, "Bravo") + "Bravo".length, "Tail");
+      bobTypes(before(bob.state.doc, "Zed") + "Zed".length, "Peer");
+      sync();
+      compose(alice, "compositionend", "Zed\nMore");
+      // Waits for the repair, which runs in the `setTimeout` compositionend sets.
+      await endOfTask();
+      sync();
+      const one = [[block, `LeadAlpha PeerZed${lineBreak}MoreLastBravoTail`]];
+      expect(blocks(alice.state.doc)).toEqual(one);
+      expect(blocks(bob.state.doc)).toEqual(one);
+    });
+  });
+}
+
+/**
+ * The reads Chromium made of a composition of `Zed\nMore` that grows in a paragraph, as a trace of
+ * the editor recorded them: after the read of the line break, a read puts `M` in place of the whole
+ * block that holds `Bravo`, and each later read puts the words in again after the block the read
+ * before split off. Another person then types `Peer` after the first `Zed`, one character at a time,
+ * under the mark that says they wrote it.
+ */
+test("a composition of Zed\\nMore that grows in a paragraph as Chromium reads it, while another person types Peer after its first Zed, keeps every word once, Peer under its own mark before the composed words, and one undo takes back the composition alone", async () => {
+  await withMarksEditor(insideAParagraph.seed, async ({ press, view }) => {
+    const caret = insideAParagraph.caret(view.state.doc);
+    placeCaret(view, caret);
+    compose(view, "compositionstart");
+    readOver(view, caret, caret, "Z");
+    readOver(view, caret, caret + 1, "Ze");
+    readOver(view, caret, caret + 2, "Zed");
+    readOver(view, caret, caret + 3, "Zed\n");
+    const { schema } = view.state;
+    const m = new Slice(Fragment.from(schema.nodes.paragraph.create(null, schema.text("M"))), 0, 0);
+    const bravo = view.state.doc.resolve(before(view.state.doc, "Bravo")).parent;
+    const whole = new ReplaceStep(caret + 4, caret + 4 + bravo.nodeSize, m);
+    view.dispatch(view.state.tr.step(whole).setMeta("composition", 1));
+    readOver(view, caret + 5, caret + 5, "Zed\nMo");
+    readOver(view, caret + 12, caret + 12, "Zed\nMor");
+    readOver(view, caret + 20, caret + 20, "Zed\nMore");
+    const bob = schema.marks.proofAuthored.create({ by: "human:bob" });
+    const zedEnd = before(view.state.doc, "Zed") + "Zed".length;
+    for (const [index, letter] of [..."Peer"].entries())
+      theirWords(view, zedEnd + index, letter, bob);
+    expect(blocks(view.state.doc), "the reads the trace recorded").toEqual([
+      ["paragraph", "Alpha ZedPeer"],
+      ["paragraph", "Zed"],
+      ["paragraph", "MoZed"],
+      ["paragraph", "MorZed"],
+      ["paragraph", "MoreM"],
+    ]);
+    compose(view, "compositionend", "Zed\nMore");
+    // Waits for the repair, which runs in the `setTimeout` compositionend sets.
+    await endOfTask();
+    const { doc } = view.state;
+    expect(blocks(doc)).toEqual([["paragraph", "Alpha PeerZed⏎MoreBravo"]]);
+    const peer = before(doc, "Peer");
+    expect(marksBetween(doc, peer, peer + 4)).toEqual(["text:proofAuthored"]);
+    expect(view.state.selection.head, "the caret is after the words").toBe(caret + 12);
+    press("Mod-z");
+    expect(blocks(view.state.doc)).toEqual([["paragraph", "Alpha PeerBravo"]]);
+  });
+});
+
+// One change of y-prosemirror can carry two edits of another person's: here Peer after the
+// composed Zed and Outside after Charlie, with the rest of the composed words, Bravo and the block
+// boundaries between them left as they were.
+test("a composition of Zed\\nMore while one change of another person's puts Peer after its Zed and Outside after Charlie keeps both, Outside where it was put, and takes back the composed words between them", async () => {
+  await withMarksEditor(TWO_PARAGRAPHS, async ({ press, view }) => {
+    const caret = before(view.state.doc, "Bravo");
+    placeCaret(view, caret);
+    compose(view, "compositionstart");
+    readOver(view, caret, caret, "Zed\nMore");
+    const charlie = before(view.state.doc, "Charlie") + "Charlie".length;
+    const both = view.state.tr.insertText("Outside", charlie).insertText("Peer", caret + 3);
+    theirChange(view, both.doc);
+    compose(view, "compositionend", "Zed\nMore");
+    // Waits for the repair, which runs in the `setTimeout` compositionend sets.
+    await endOfTask();
+    expect(blocks(view.state.doc)).toEqual([
+      ["paragraph", "Alpha PeerZed⏎MoreBravo"],
+      ["paragraph", "CharlieOutside"],
+    ]);
+    press("Mod-z");
+    expect(blocks(view.state.doc)).toEqual([
+      ["paragraph", "Alpha PeerBravo"],
+      ["paragraph", "CharlieOutside"],
+    ]);
+  });
+});
+
+/** A text of more than 2,500 positions, which goes after `Bravo` in the block of the composition. */
+const FAR = ` ${"x".repeat(3000)}`;
+
+// One change of another person's that puts in two words, either one composed character apart, P
+// after the composed Z and Q after its e, or far apart, Peer after the composed Zed and Tail after
+// the block's long text. Neither the composed e nor any of the text between the two words is
+// theirs, so none of it stays twice.
+for (const { block, lineBreak, seed } of COMPOSED_IN) {
+  test(`a composition of Zed\\nMore in a ${block} while one change of another person's puts P after its Z and Q after its e keeps P and Q before the composed words and the composed e once, and one undo takes back the composition alone`, async () => {
+    await withMarksEditor(seed, async ({ press, view }) => {
+      const caret = before(view.state.doc, "Bravo");
+      placeCaret(view, caret);
+      compose(view, "compositionstart");
+      readOver(view, caret, caret, "Zed\nMore");
+      theirChange(view, view.state.tr.insertText("Q", caret + 2).insertText("P", caret + 1).doc);
+      compose(view, "compositionend", "Zed\nMore");
+      // Waits for the repair, which runs in the `setTimeout` compositionend sets.
+      await endOfTask();
+      expect(blocks(view.state.doc)).toEqual([[block, `Alpha PQZed${lineBreak}MoreBravo`]]);
+      press("Mod-z");
+      expect(blocks(view.state.doc)).toEqual([[block, "Alpha PQBravo"]]);
+    });
+  });
+
+  test(`a composition of Zed\\nMore in a ${block} while one change of another person's puts Peer after its Zed and Tail more than 2,500 positions after it keeps Peer before the composed words, Tail where it was put and the text between them once, and one undo takes back the composition alone`, async () => {
+    const far = seed.replace("Alpha Bravo", `Alpha Bravo${FAR}`);
+    await withMarksEditor(far, async ({ press, view }) => {
+      const caret = before(view.state.doc, "Bravo");
+      placeCaret(view, caret);
+      compose(view, "compositionstart");
+      readOver(view, caret, caret, "Zed\nMore");
+      const end = before(view.state.doc, FAR) + FAR.length;
+      theirChange(view, view.state.tr.insertText("Tail", end).insertText("Peer", caret + 3).doc);
+      compose(view, "compositionend", "Zed\nMore");
+      // Waits for the repair, which runs in the `setTimeout` compositionend sets.
+      await endOfTask();
+      expect(blocks(view.state.doc)).toEqual([
+        [block, `Alpha PeerZed${lineBreak}MoreBravo${FAR}Tail`],
+      ]);
+      press("Mod-z");
+      expect(blocks(view.state.doc)).toEqual([[block, `Alpha PeerBravo${FAR}Tail`]]);
+    });
+  });
+}
+
+// Put over the whole document, the words would delete Peer with it: they go over what the
+// composition replaced, from the first text position to the last.
+test("a composition of Zed\\nMore over the whole document while another person puts Peer after its Zed keeps Peer before the composed words, and one undo takes back the composition alone", async () => {
+  await withMarksEditor("Alpha\n\nBravo", async ({ press, view }) => {
+    view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
+    compose(view, "compositionstart");
+    readOver(view, 1, view.state.doc.content.size - 1, "Zed\nMore");
+    theirWords(view, before(view.state.doc, "Zed") + "Zed".length, "Peer");
+    compose(view, "compositionend", "Zed\nMore");
+    // Waits for the repair, which runs in the `setTimeout` compositionend sets.
+    await endOfTask();
+    expect(blocks(view.state.doc)).toEqual([["paragraph", "PeerZed⏎More"]]);
+    press("Mod-z");
+    expect(blocks(view.state.doc)).toEqual([
+      ["paragraph", "PeerAlpha"],
+      ["paragraph", "Bravo"],
+    ]);
   });
 });
 
