@@ -27,7 +27,7 @@ Each of the three jobs ends with its own ci-ok report for envoy-go-build (.githu
 ## Which steps run in the pool, and in what order
 
 envoy-go-build's tests and its service and helper builds are targets of two Bazel units (`envoy-go-build` and `services`), and each Bazel step runs its unit's reached targets beside each other.
-Three commands are no Bazel target, and the job queues them through the harness pool, so that they run beside each other and beside the Bazel steps: the pack of the release's listener archives, the format check and the pmdoc differential.
+Three commands are steps of no Bazel unit, and the job queues them through the harness pool, so that they run beside each other and beside the Bazel steps: the pack of the release's listener archives, the format check and the pmdoc differential (the first two also have a Bazel target each, [below](#the-bazel-targets-of-four-plain-steps)).
 Each is the body of an exported shell function, `pooled_<entry>`, that `bash -e -c` runs where its script is more than one command (.github/ci-notes/ci.md#the-harness-pool says why).
 The pack and the format check are queued right after the go-envoy cache restore, longest first: the pack builds `./cmd/listener` for each release architecture with the host go, which reads the go-envoy entry, and no pooled command may write a path a restore extracts into.
 The pmdoc differential (`--minutes 3`) is queued right after the plain step that runs `.github/scripts/edited-migrations-base.sh` and writes its `base` output.
@@ -44,5 +44,18 @@ Its generated host-Go flags are the existing exception to the base-tag rule.
 `services` builds the production commands untagged, and `production-vet`, in envoy-go-build-production-vet, runs the untagged Linux vet of the module and its tests.
 The first `openapi --check`, in envoy-go-build, builds `//packages/envoy/cmd/dispatch:dispatch` untagged and checks the two public documents.
 The second, in envoy-go-build-production-vet, builds that same target with `--config=testhooks` and checks the two public documents' entries and the test hooks' entries under `packages/contracts/schemas/dispatch-openapi-test-hooks/`.
+The test unit's `//packages/envoy/cmd/dispatch:openapi_check` target (below) builds `:dispatch` under the unit's `--config=testhooks`, so it checks the same three sets of entries as the second step.
 The graph's workflow inventory in `.github/scripts/ci-bazel-jobs.test.sh` names the production units and the first OpenAPI step, and refuses a stale exemption or one selecting `testhooks`.
 `.github/scripts/ci-bazel-jobs.test.sh#OPENAPI_BAZEL_STEPS` holds each OpenAPI step to its workflow, its job, its name, its directory and its whole script.
+
+## The Bazel targets of four plain steps
+
+Four of the job's plain or pooled steps also have a Bazel target each, which the `envoy-go-build` unit runs beside its tests:
+
+- `//packages/envoy:pack_envoy_binaries` is "Pack envoy binaries": for each architecture that the `envoy` row of `.github/go-release-targets.json` lists, the host go builds `./cmd/listener`, the notices script (`scripts/go-third-party-notices.sh`) writes its `THIRD_PARTY_NOTICES`, and tar packs and lists the archive, which the target keeps among its test outputs.
+- `//packages/envoy:gofmt` is "Check Go formatting": `gofmt -l packages/envoy` from the root, failing when it lists a file. Its scope holds `packages/envoy/infra`, so it also ports the format check of envoy-infra-build (`.github/workflows/ci-job-envoy-infra-go.yaml`).
+- `//packages/envoy/cmd/dispatch:openapi_check` is "Check the OpenAPI document is generated from the route table": the dispatch binary's `openapi --check`, run over the committed entries of the documents. The unit builds it under `--config=testhooks`, so it runs the check of envoy-go-build-production-vet's step, over all three documents. It does not replace this job's untagged step, which checks the two public documents with the production binary.
+- `//packages/envoy/cmd/spec-check:guard_repository` is "Check that no CI file of this repository compares the spec files": `spec-check guard --root` over a copy of `.github/workflows`, `.github/actions`, `.github/scripts` and `scripts`.
+
+The first two run in the checkout with the host tools (`step_test`); the last two run sandboxed in a copy of their runfiles (`//bazel/sh:harness.sh`), so a run whose inputs did not change reuses their result.
+The steps stay until the job's checks run as Bazel targets alone.
