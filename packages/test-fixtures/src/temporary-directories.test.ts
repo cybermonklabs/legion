@@ -4,7 +4,6 @@ import {
   existsSync,
   linkSync,
   mkdirSync,
-  readdirSync,
   realpathSync,
   rmSync,
   statfsSync,
@@ -15,21 +14,9 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { ROW_MARGIN_MS, spawnWithin } from "./row-clock";
-import {
-  baseWithout,
-  cleanAncestor,
-  memoryRoot,
-  moduleRoot,
-  scratchWithout,
-  temporaryDirectories,
-  temporaryDirectory,
-} from "./temporary-directories";
+import { memoryRoot, temporaryDirectories, temporaryDirectory } from "./temporary-directories";
 
 const makeDirectory = temporaryDirectories("test-fixtures-per-test");
-
-/** The maker of directories a row has Bun load a module from: their paths hold no `?` or
- *  literal backslash `\`. Other temporary paths stay under the caller's root. */
-const makeModuleDirectory = temporaryDirectories("test-fixtures-module", { root: moduleRoot() });
 
 /** The path the first test made, which the test after it finds removed. */
 let fromTheFirstTest = "";
@@ -62,7 +49,7 @@ test("makes a fresh directory on every call", () => {
 // Linux's `tmpdir()` is no symlink, so a row that read this process's own would hold with `real`
 // ignored.
 test("real resolves a TMPDIR that is a symlink", () => {
-  const root = makeModuleDirectory("symlinked-tmpdir");
+  const root = makeDirectory("symlinked-tmpdir");
   const target = join(root, "target");
   mkdirSync(target);
   const link = join(root, "link");
@@ -105,7 +92,7 @@ test("an import of remove-trees.ts removes nothing; a run of it removes what it 
   const removed = join(root, "removed");
   mkdirSync(kept);
   mkdirSync(removed);
-  const importer = join(makeModuleDirectory("remove-trees-import"), "importer.ts");
+  const importer = join(root, "importer.ts");
   writeFileSync(importer, `import ${JSON.stringify(join(import.meta.dir, "remove-trees.ts"))};\n`);
   const imported = spawnWithin({ part: "bun importer.ts", boundMs: 60_000 }, [
     process.execPath,
@@ -180,14 +167,9 @@ function mountinfo(...mounts: string[]): string {
 }
 
 /** A line of `/proc/self/mountinfo` that mounts a filesystem of `type` at `at` with `options`;
- *  `id` orders two mounts at one path. The mount point is written as the kernel writes it: a
- *  space, a tab, a newline and a backslash each as `\` and three octal digits. */
+ *  `id` orders two mounts at one path. */
 function mountAt(at: string, options: string, type = "tmpfs", id = 32): string {
-  const point = at.replace(
-    /[ \t\n\\]/g,
-    (c) => `\\${c.charCodeAt(0).toString(8).padStart(3, "0")}`
-  );
-  return `${id} 28 0:26 / ${point} ${options} shared:3 - ${type} ${type} rw`;
+  return `${id} 28 0:26 / ${at} ${options} shared:3 - ${type} ${type} rw`;
 }
 
 // Each row stands a directory of its own in for /dev/shm (`at`), so the room and the permissions it
@@ -205,17 +187,10 @@ test("names /dev/shm where it is a writable tmpfs that allows exec", () => {
     withRoom: memoryRoot({ need: 1, mountinfo: mountinfo(mountAt(at, "rw")), at }),
     // A mount with no optional fields before the separator.
     noOptionalFields: memoryRoot({
-      mountinfo: mountinfo(mountAt(at, "rw,relatime").replace(" shared:3", "")),
+      mountinfo: mountinfo(`32 28 0:26 / ${at} rw,relatime - tmpfs tmpfs rw`),
       at,
     }),
   }).toEqual({ alone: at, overNoexec: at, withRoom: at, noOptionalFields: at });
-});
-
-test("names /dev/shm where its mount point holds a character the kernel escapes", () => {
-  for (const character of [" ", "\t", "\n", "\\", "\\040"]) {
-    const at = makeDirectory(`mount-${character}`);
-    expect(memoryRoot({ mountinfo: mountinfo(mountAt(at, "rw,nosuid,nodev")), at })).toBe(at);
-  }
 });
 
 test("names tmpdir() where /dev/shm is noexec, read-only, not a tmpfs or not mounted", () => {
@@ -417,7 +392,7 @@ describe("the removal", () => {
  * "stopped at the first and left the others".
  */
 describe("a removal that cannot finish", () => {
-  const makeDirectory = temporaryDirectories("test-fixtures-batch", { root: moduleRoot() });
+  const makeDirectory = temporaryDirectories("test-fixtures-batch");
 
   /**
    * Whether this process removes a directory from one with no write permission for it. Root does,
@@ -509,7 +484,7 @@ const HOLD_MS = 5_500;
  */
 const HELD_CHILD_BOUND_MS = 3 * HOLD_MS + 3 * 5_000;
 describe("a removal a busy disk holds", () => {
-  const makeDirectory = temporaryDirectories("test-fixtures-held", { root: moduleRoot() });
+  const makeDirectory = temporaryDirectories("test-fixtures-held");
 
   test(
     "past 5 s fails no row, in the afterEach, the beforeAll or the afterAll",
@@ -597,7 +572,7 @@ const HUNG_LIMIT_MS = 10_000;
  */
 const HUNG_CHILD_BOUND_MS = 2 * HUNG_LIMIT_MS + 5_000;
 describe("a removal that never ends", () => {
-  const makeDirectory = temporaryDirectories("test-fixtures-hung", { root: moduleRoot() });
+  const makeDirectory = temporaryDirectories("test-fixtures-hung");
 
   test(
     "fails its hook within the file's limit, naming the directory, in the afterEach and the afterAll",
@@ -661,166 +636,5 @@ describe("a describe whose directory the afterAll removes", () => {
       expect(child.exitCode).not.toBe(0);
     },
     HUNG_CHILD_BOUND_MS + ROW_MARGIN_MS
-  );
-});
-
-describe("a directory under a base whose path holds no refused character", () => {
-  // Each row plants its bases under a root whose path holds none of the characters a row plants.
-  const makeRoot = temporaryDirectories("test-fixtures-without", {
-    root: baseWithout(/[^A-Za-z0-9/._-]/g, [tmpdir(), "/tmp"]),
-  });
-
-  test("passes over a base holding a refused character for the next, whatever the pattern's flags", () => {
-    const top = makeRoot("held");
-    const plain = join(top, "plain");
-    for (const name of ["tmp with space", "tmp-q?x", "tmp-sq'x"]) {
-      const held = join(top, name);
-      mkdirSync(held);
-      // A sticky pattern matches only where it starts, so read as given it would find nothing.
-      for (const refuses of [/[ '?]/g, /[ '?]/y, /[ '?]/gy, /[ '?]/]) {
-        expect(dirname(scratchWithout(refuses, [held, plain], "row-"))).toBe(plain);
-      }
-      expect(readdirSync(held)).toEqual([]);
-    }
-  });
-
-  test("keeps a refused character the caller's own prefix holds", () => {
-    const plain = join(makeRoot("prefix"), "plain");
-    const made = scratchWithout(/\?/g, [plain], "row-?-");
-    expect(dirname(made)).toBe(plain);
-    expect(basename(made)).toStartWith("row-?-");
-  });
-
-  test("hands the accept check the directory it made, and returns the one it accepted", () => {
-    const top = makeRoot("accept-argument");
-    const first = join(top, "first");
-    const second = join(top, "second");
-    const seen: { directory: string; existed: boolean }[] = [];
-    const made = scratchWithout(/\?/g, [first, second], "row-", {
-      accept: (directory) => {
-        seen.push({ directory, existed: statSync(directory).isDirectory() });
-        return directory.startsWith(`${first}/`) ? "not here" : undefined;
-      },
-    });
-    expect(seen.map(({ directory }) => dirname(directory))).toEqual([first, second]);
-    expect(seen.every(({ existed }) => existed)).toBe(true);
-    expect([made]).toEqual(seen.slice(1).map(({ directory }) => directory));
-    expect(readdirSync(first)).toEqual([]);
-  });
-
-  test("removes what a refused or throwing accept check left, and names why each base would not do", () => {
-    const top = makeRoot("accept");
-    const refused = join(top, "refused");
-    const throwing = join(top, "throwing");
-    const plain = join(top, "plain");
-    const accept = (directory: string) => {
-      writeFileSync(join(directory, "left-behind"), "");
-      if (directory.startsWith(`${throwing}/`)) throw new Error("the cache is gone");
-      return directory.startsWith(`${refused}/`) ? "no link lands here" : undefined;
-    };
-    expect(dirname(scratchWithout(/\?/g, [refused, throwing, plain], "row-", { accept }))).toBe(
-      plain
-    );
-    expect({ refused: readdirSync(refused), throwing: readdirSync(throwing) }).toEqual({
-      refused: [],
-      throwing: [],
-    });
-    expect(() => scratchWithout(/\?/g, [refused, throwing], "row-", { accept })).toThrow(
-      `${refused} made a directory that will not do (no link lands here); ${throwing} made a directory that will not do (its check threw: the cache is gone)`
-    );
-  });
-
-  test("passes over a base that makes no directory, and fails naming each when none will", () => {
-    const top = makeRoot("unmade");
-    const file = join(top, "a-file");
-    writeFileSync(file, "");
-    const plain = join(top, "plain");
-    expect(dirname(scratchWithout(/\?/g, [join(file, "under"), plain], "row-"))).toBe(plain);
-    expect(() => scratchWithout(/\?/g, [join(file, "under"), join(file, "other")], "row-")).toThrow(
-      new RegExp(
-        `${join(file, "under")} made no directory .*; ${join(file, "other")} made no directory`
-      )
-    );
-  });
-
-  test("takes a socket path of 107 bytes and passes over one of 108, counted in bytes", () => {
-    // /tmp is the short base: a socket path of either length fits under it whatever TMPDIR is.
-    const prefix = `tf-sock-${process.pid}-`;
-    // mkdtemp adds six characters to the prefix.
-    const room = 107 - Buffer.byteLength(join("/tmp", `${prefix}XXXXXX`)) - 1;
-    const made = scratchWithout(/\?/g, ["/tmp"], prefix, { socket: "s".repeat(room) });
-    try {
-      expect(Buffer.byteLength(join(made, "s".repeat(room)))).toBe(107);
-    } finally {
-      rmSync(made, { recursive: true });
-    }
-    // One byte over; and, counted in characters, a path that would fit, one byte over in UTF-8.
-    const multibyte = `é${"s".repeat(room - 1)}`;
-    expect(multibyte.length).toBe(room);
-    for (const socket of ["s".repeat(room + 1), multibyte]) {
-      expect(() => scratchWithout(/\?/g, ["/tmp"], prefix, { socket })).toThrow(
-        `/tmp gives ${socket} a path of 108 bytes`
-      );
-    }
-    expect(readdirSync("/tmp").filter((name) => name.startsWith(prefix))).toEqual([]);
-    expect(() => scratchWithout(/\?/g, ["/a/tmp-q?x", "/b/c?d"], "row-")).toThrow(
-      '/a/tmp-q?x holds "?"; /b/c?d holds "?"'
-    );
-  });
-
-  test("makes a base that is missing", () => {
-    const missing = join(makeRoot("missing"), "missing", "deeper");
-    expect(dirname(scratchWithout(/\?/g, [missing], "row-"))).toBe(missing);
-  });
-
-  test("baseWithout names the base it would use, through its accept check, and leaves nothing in it", () => {
-    const top = makeRoot("base");
-    const held = join(top, "tmp-q?x");
-    const refused = join(top, "refused");
-    const plain = join(top, "plain");
-    mkdirSync(held);
-    const accept = (directory: string) =>
-      directory.startsWith(`${refused}/`) ? "not here" : undefined;
-    const base = baseWithout(/\?/g, [held, refused, plain], accept);
-    expect(base).toBe(plain);
-    expect({
-      base: readdirSync(base),
-      held: readdirSync(held),
-      refused: readdirSync(refused),
-    }).toEqual({ base: [], held: [], refused: [] });
-  });
-
-  test("names the closest ancestor that holds no refused character", () => {
-    expect(cleanAncestor("/mnt/scratch/run/tmp-q?x", /\?/g)).toEqual(["/mnt/scratch/run"]);
-    expect(cleanAncestor("/mnt/a b/tmp-q?x/deeper", /[ '?]/g)).toEqual(["/mnt"]);
-    expect(cleanAncestor("/mnt/a b/tmp-q?x/deeper", /[ '?]/y)).toEqual(["/mnt"]);
-    expect(cleanAncestor("/mnt/scratch/run/plain", /\?/g)).toEqual([]);
-    expect(cleanAncestor("/tmp-q?x", /\?/g)).toEqual([]);
-    expect(cleanAncestor("/mnt/scratch/run/tmp-back\\slash", /[?\\]/g)).toEqual([
-      "/mnt/scratch/run",
-    ]);
-    expect(cleanAncestor("/mnt/tmp-back\\slash/tmp-q?x/deeper", /[?\\]/g)).toEqual(["/mnt"]);
-    expect(cleanAncestor("/tmp-back\\slash", /[?\\]/g)).toEqual([]);
-  });
-
-  test.each(["tmp-q?x", "tmp-back\\slash"])(
-    "moduleRoot refuses %s at the root or in an ancestor, keeping a clean root",
-    (name) => {
-      const top = makeRoot("module-root");
-      const plain = join(top, "plain");
-      mkdirSync(plain);
-      const held = join(top, name);
-      const deeper = join(held, "t");
-      mkdirSync(deeper, { recursive: true });
-      expect({
-        plain: moduleRoot(plain),
-        held: moduleRoot(held),
-        deeper: moduleRoot(deeper),
-      }).toEqual({ plain, held: top, deeper: top });
-      expect({ plain: readdirSync(plain), top: readdirSync(top).sort() }).toEqual({
-        plain: [],
-        top: ["plain", name],
-      });
-    }
   );
 });

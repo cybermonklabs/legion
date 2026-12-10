@@ -7,12 +7,10 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
-  rmdirSync,
-  rmSync,
   statfsSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { onHookClock, spawnWithinAsync } from "./row-clock";
 
 /** What {@link temporaryDirectories} takes. */
@@ -100,135 +98,6 @@ function mountPoint(field: string): string {
   return field.replace(/\\([0-7]{3})/g, (_, octal: string) =>
     String.fromCharCode(Number.parseInt(octal, 8))
   );
-}
-
-/** The longest unix socket path Linux takes: its sun_path holds 108 bytes with the terminating
- *  zero (the Go tests' testtmp.MaxSocketPath). */
-const MAX_SOCKET_PATH = 107;
-
-/** What {@link scratchWithout} takes. */
-export type ScratchWithoutOptions = {
-  /** The longest path, relative to the directory, that the test binds a unix socket at. */
-  readonly socket?: string | undefined;
-  /** Why a directory made under a base will not do (a hardlink that cannot reach it), or
-   *  undefined. A directory it refuses or throws on is removed with whatever it left there. */
-  readonly accept?: ((directory: string) => string | undefined) | undefined;
-};
-
-/** `refuses` as a pattern that finds every character it matches anywhere in a path: global and
- *  not sticky, whatever flags the caller gave it, since a sticky one matches only at its start. */
-function everyMatch(refuses: RegExp): RegExp {
-  return refuses.global && !refuses.sticky
-    ? refuses
-    : new RegExp(refuses.source, `${refuses.flags.replace(/[gy]/g, "")}g`);
-}
-
-/**
- * A fresh directory, made now with `prefix`, whose path holds no character `refuses` matches, for
- * a path some tool cannot take a character of, however it is quoted: Bun loads no module from a
- * path that holds a `?`, for one. The directory is made under the first of `bases` that holds
- * none, takes a directory (each but tmpdir() is made when it is missing), when `socket` names the
- * longest path relative to the directory that the test binds a unix socket at, leaves that path
- * within the 107 bytes Linux takes, and passes `accept`. With none, it throws naming what each
- * base answered; it never skips. Only the bases are judged: the prefix is the caller's, and a
- * refused character in it is kept. The caller removes the directory.
- */
-export function scratchWithout(
-  refuses: RegExp,
-  bases: readonly string[],
-  prefix: string,
-  options: ScratchWithoutOptions = {}
-): string {
-  const every = everyMatch(refuses);
-  const answers: string[] = [];
-  for (const base of new Set(bases)) {
-    const held = [...new Set(base.match(every))];
-    if (held.length > 0) {
-      answers.push(`${base} holds ${held.map((char) => JSON.stringify(char)).join(" and ")}`);
-      continue;
-    }
-    let directory: string;
-    try {
-      if (base !== tmpdir()) mkdirSync(base, { recursive: true, mode: 0o700 });
-      directory = mkdtempSync(join(base, prefix));
-    } catch (error) {
-      answers.push(
-        `${base} made no directory (${error instanceof Error ? error.message : String(error)})`
-      );
-      continue;
-    }
-    if (options.socket !== undefined) {
-      const bytes = Buffer.byteLength(join(directory, options.socket));
-      if (bytes > MAX_SOCKET_PATH) {
-        rmSync(directory, { recursive: true, force: true });
-        answers.push(`${base} gives ${options.socket} a path of ${bytes} bytes`);
-        continue;
-      }
-    }
-    let refusal: string | undefined;
-    try {
-      refusal = options.accept?.(directory);
-    } catch (error) {
-      refusal = `its check threw: ${error instanceof Error ? error.message : String(error)}`;
-    }
-    if (refusal !== undefined) {
-      rmSync(directory, { recursive: true, force: true });
-      answers.push(`${base} made a directory that will not do (${refusal})`);
-      continue;
-    }
-    return directory;
-  }
-  const fits =
-    options.socket === undefined
-      ? ""
-      : ` and leaves ${options.socket} within the ${MAX_SOCKET_PATH} bytes a unix socket path holds`;
-  throw new Error(
-    `no base gives a directory whose path holds no character of ${refuses.source}${fits}: ${answers.join("; ")}`
-  );
-}
-
-/** The base {@link scratchWithout} would make its directory under, found by making one there and
- *  removing it at once: the `root` a {@link temporaryDirectories} maker takes. */
-export function baseWithout(
-  refuses: RegExp,
-  bases: readonly string[],
-  accept?: (directory: string) => string | undefined
-): string {
-  const probe = scratchWithout(refuses, bases, "probe-", { accept });
-  rmdirSync(probe);
-  return dirname(probe);
-}
-
-/** The closest directory above `directory`, below the root, whose path holds no character
- *  `refuses` matches, as a list of none or one: none when `directory` holds none itself, or when
- *  only the root would. A base of the same tree, and most often the same filesystem, to try
- *  before one elsewhere. */
-export function cleanAncestor(directory: string, refuses: RegExp): string[] {
-  const every = everyMatch(refuses);
-  if ((directory.match(every) ?? []).length === 0) return [];
-  for (let parent = dirname(directory); parent !== dirname(parent); parent = dirname(parent)) {
-    if ((parent.match(every) ?? []).length === 0) return [parent];
-  }
-  return [];
-}
-
-/** Characters Bun cannot load a module from when they occur literally in its path. */
-const MODULE_PATH_REFUSES = /[?\\]/g;
-
-/**
- * The root of the directories a test has Bun load a module from (an import, a `--preload`, a file
- * `bun` runs): Bun loads no module from a path that holds `?` or a literal backslash `\`. It is
- * `root`, `tmpdir()` unless given, where its path holds neither, else its closest ancestor that
- * holds neither, else /tmp ({@link baseWithout}). A {@link temporaryDirectories} maker takes it
- * as `root`; every other temporary path of the test stays where it was, so its quoting is still
- * tested there.
- */
-export function moduleRoot(root: string = tmpdir()): string {
-  return baseWithout(MODULE_PATH_REFUSES, [
-    root,
-    ...cleanAncestor(root, MODULE_PATH_REFUSES),
-    "/tmp",
-  ]);
 }
 
 /**
