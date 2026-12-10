@@ -183,6 +183,11 @@ func checkStaging(data any, o options) result {
 	if r.Run.Attempt != 1 {
 		out.unread("run %d is not attempt 1", r.Run.ID)
 	}
+	if r.Run.Status != "completed" || r.Run.Conclusion == "" {
+		out.unread("run %d is not completed with a conclusion", r.Run.ID)
+	} else if r.Run.Conclusion != "success" {
+		out.fail("run %d completed with %s, not success", r.Run.ID, r.Run.Conclusion)
+	}
 	if r.Run.Event != "push" {
 		out.fail("run %d event is %q, not push", r.Run.ID, r.Run.Event)
 	}
@@ -206,7 +211,9 @@ func checkStaging(data any, o options) result {
 	for _, j := range r.Jobs {
 		present[j.Name] = true
 	}
+	required := map[string]bool{}
 	for _, name := range []string{"changes", "priority-conflicts", "browser-report", "private-names", "ci-ok"} {
+		required[name] = true
 		if !present[name] {
 			out.fail("missing job %s", name)
 		}
@@ -217,6 +224,7 @@ func checkStaging(data any, o options) result {
 		for _, entry := range jobPlan.entries {
 			entries++
 			name := entryJob(jobPlan.kind, entry)
+			required[name] = true
 			if !present[name] {
 				out.fail("missing job %s", name)
 			}
@@ -225,6 +233,16 @@ func checkStaging(data any, o options) result {
 					placed[jobPlan.kind+"/"+group.Configuration] = true
 				}
 			}
+		}
+	}
+	for _, j := range r.Jobs {
+		if !required[j.Name] {
+			continue
+		}
+		if j.Status != "completed" || j.Conclusion == "" {
+			out.unread("required job %s (%d) is not completed with a conclusion", j.Name, j.ID)
+		} else if j.Conclusion != "success" {
+			out.fail("required job %s (%d) completed with %s, not success", j.Name, j.ID, j.Conclusion)
 		}
 	}
 	if entries == 0 {

@@ -1,0 +1,154 @@
+{
+  "repo": "acme/widgets",
+  "expected_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "run": {
+    "id": 101,
+    "event": "push",
+    "head_branch": "automation/merge-bot/019b0234-1234-7000-8000-000000000001/1",
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "run_attempt": 1,
+    "status": "in_progress",
+    "conclusion": ""
+  },
+  "jobs": [
+    {
+      "id": 1,
+      "name": "changes",
+      "status": "queued",
+      "conclusion": ""
+    },
+    {
+      "id": 2,
+      "name": "priority-conflicts",
+      "status": "queued",
+      "conclusion": ""
+    },
+    {
+      "id": 3,
+      "name": "browser-report",
+      "status": "queued",
+      "conclusion": ""
+    },
+    {
+      "id": 4,
+      "name": "private-names",
+      "status": "queued",
+      "conclusion": ""
+    },
+    {
+      "id": 5,
+      "name": "ci-ok",
+      "status": "queued",
+      "conclusion": ""
+    },
+    {
+      "id": 6,
+      "name": "shard (x86-64-3)",
+      "status": "queued",
+      "conclusion": ""
+    },
+    {
+      "id": 7,
+      "name": "browser (arm64-1)",
+      "status": "queued",
+      "conclusion": ""
+    },
+    {
+      "id": 8,
+      "name": "lint",
+      "status": "queued",
+      "conclusion": ""
+    }
+  ],
+  "plan": {
+    "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "shard": [
+      {
+        "entry": "x86-64-3",
+        "groups": [
+          {
+            "configuration": "x86-64-worker-image",
+            "count": 1
+          }
+        ]
+      }
+    ],
+    "browser": [
+      {
+        "entry": "arm64-1",
+        "groups": [
+          {
+            "configuration": "arm64-browser",
+            "count": 1
+          }
+        ]
+      }
+    ],
+    "lint": [
+      {
+        "entry": "lint",
+        "groups": [
+          {
+            "configuration": "lint-base",
+            "count": 1
+          }
+        ]
+      }
+    ]
+  },
+  "configurations": {
+    "configurations": [
+      {
+        "name": "x86-64-worker-image",
+        "job": "shard",
+        "pattern_sets": [
+          {
+            "patterns": [
+              "//worker:image"
+            ],
+            "full_runs_only": true
+          }
+        ]
+      },
+      {
+        "name": "arm64-browser",
+        "job": "browser",
+        "pattern_sets": [
+          {
+            "patterns": [
+              "//browser:test"
+            ]
+          }
+        ]
+      },
+      {
+        "name": "lint-base",
+        "job": "lint",
+        "pattern_sets": [
+          {
+            "patterns": [
+              "//lint:test"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "job_logs": {
+    "1": "setup-bazel: remote cache bazel-remote",
+    "3": "setup-bazel: remote cache bazel-remote",
+    "6": "setup-bazel: remote cache bazel-remote",
+    "7": "setup-bazel: remote cache bazel-remote",
+    "8": "setup-bazel: remote cache bazel-remote"
+  },
+  "upload": {
+    "run": {
+      "id": 102,
+      "display_title": "cache upload of run 101 attempt 1",
+      "run_attempt": 1,
+      "status": "completed",
+      "conclusion": "success"
+    },
+    "log": "a staging run of automation/merge-bot/*"
+  }
+}
