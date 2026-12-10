@@ -3,7 +3,7 @@
 - `review-clone-refs-job.sh`
 
   a reviewer's own clone that lacks an ancestor of a ref it holds is made again and the next launch starts, and a reviewer's role-init whose setup fails leaves no process, run as one Kubernetes Job under gVisor on the worker image digest the caller names, under the rules of `docs/kubernetes.md`, "Running a workload in the cluster from a role", for the checks `c-reproduce` (a binary built at the head and one built at its merge base) and `c-production` (the image a deployment runs and the image of the release before the merge):
-  the Job builds `packages/daemon/internal/launcher/reviewclonereplay` at `--harness` with the image's `go`, and that one program drives every binary under test, each `--build` a commit whose `./cmd/legion` the Job builds and runs on the worker image, each `--from-image` an image whose own `/opt/legion/bin/legion` runs in a container of that image, as [What it runs](#what-it-runs) says.
+  the Job builds `packages/daemon/internal/launcher/reviewclonereplay` at `--harness` with the image's `go`, and that one program drives every binary under test, each `--build` a commit whose `./cmd/legion` the Job builds and runs on the worker image (a `--build` at `--harness`'s commit is built in the harness's own checkout, so that commit is fetched once), each `--from-image` an image whose own `/opt/legion/bin/legion` runs in a container of that image, as [What it runs](#what-it-runs) says.
   The Job writes its result, one JSON document, and its whole log to `<prefix>/<run>.json` and `<prefix>/<run>.log` under `--out`, with the pod's own credential, and the harness reads both back from there, since the worker deletes the Job's pods seconds after the Job ends;
   it prints one `PASS` or `FAIL` line for each row of [The checks](#the-checks) and exits 0 only when every one holds.
   `--fixed` names a `--build` or `--from-image` expected to hold the fix, by default the `--build` at `--harness`'s commit;
@@ -15,9 +15,13 @@
 ## What it runs
 
 The harness replays with plain git the history after which a shared clone keeps the tracking ref of a branch origin deleted, `refs/remotes/origin/legion/ACME-4.behavior`, at b3, whose parent b2 and grandparent b1 are both shallow roots of the shared clone.
-It makes the reviewer's clone as legion-v26.106.2 made one, before that branch existed: `git clone --no-checkout --filter=blob:none` of the shared clone, with jj colocated.
-It runs that release's refresh fetch in that clone once, with lazy fetching on, under the process limit (`--pids`) and a deadline of a minute, in a process group of its own that the deadline kills whole.
-It records the container's peak of processes while that fetch ran and what it printed, and checks what it left: b2 and b3 held, b1 absent, no `.git/shallow`.
+It makes the reviewer's clone as legion-v26.106.2 made one, before that branch existed, each git of it with the environment of that release's refresh fetch: `git clone --no-checkout --filter=blob:none` of the shared clone; that refresh fetch, once, as the release ran it at a clone's making; the ref of the head under review; a checkout of it; and jj colocated.
+After the branch's deletion it runs that refresh fetch in the clone once more, with lazy fetching on.
+Each of the two fetches runs with a deadline of a minute, in a process group of its own that the deadline kills whole.
+That kill and the Job's memory limit, 8 GiB, bound the burst of processes such a fetch may make.
+`--pids` sets `ulimit -u` in each container, and the harness logs it and reads it back, but under gVisor it does not bound that burst.
+For each fetch the harness records its exit, whether its deadline ended it, how long it ran, the container's peak of processes while it ran and what it printed.
+It checks that the first completed, and what the second left: b2 and b3 held, b1 absent, no `.git/shallow`.
 
 Each binary then runs from its own `cp -a` of that state.
 Each launch is its real `legion launcher role-init` for the reviewer, with the argv `launcher.RoleInitArgv` writes and its first word the binary, cloned into a user, mount, PID and IPC namespace of its own (`launcher.RoleNamespaceAttr`), over the layout `CheckRoleNamespaces` runs over (`launcher.LayOutRole`), on the Job's disk.
@@ -53,9 +57,10 @@ A launch's fields are under `binaries[].launches[]`, the state's under `state`.
 | Expected result | Fields | Rule |
 | --- | --- | --- |
 | The result is this run's. | `run_id` | it is the id the harness gave the Job |
-| The state was built, under the process limit. | `state.error`, `state.pid_limit` | no error; soft and hard both `--pids` |
-| After legion-v26.106.2's refresh fetch the review clone holds b2 and b3, lacks b1 and has no `.git/shallow`; a state that differs fails the run. | `state.planted.b1_held`, `b2_held`, `b3_held`, `shallow_file` | b2 and b3 held, b1 not, no `.git/shallow`; the line also prints `state.v26_fetch`'s exit and process counts |
-| Each binary the run named ran its launches, under the process limit. | `binaries[].error`, `fixed`, `launches`, `pid_limit` | no error, the expectation the run gave, four launches for a binary that holds the fix and two for one that does not, soft and hard both `--pids` |
+| The state was built, and the state step read back the `ulimit -u` the Job set, which it logs; under gVisor that limit does not bound the burst. | `state.error`, `state.pid_limit` | no error; soft and hard both `--pids` |
+| legion-v26.106.2's refresh fetch at the review clone's making completed. | `state.v26_fetch_at_making.exit`, `timed_out` | exit 0, and its deadline did not end it; the line also prints how long it ran and its process counts |
+| After legion-v26.106.2's refresh fetch after the branch's deletion the review clone holds b2 and b3, lacks b1 and has no `.git/shallow`; a state that differs fails the run. | `state.planted.b1_held`, `b2_held`, `b3_held`, `shallow_file` | b2 and b3 held, b1 not, no `.git/shallow`; the line also prints `state.v26_fetch`'s exit, whether its deadline ended it, how long it ran and its process counts |
+| Each binary the run named ran its launches, and its step read back the `ulimit -u` the Job set. | `binaries[].error`, `fixed`, `launches`, `pid_limit` | no error, the expectation the run gave, four launches for a binary that holds the fix and two for one that does not, soft and hard both `--pids` |
 | Every launch: the harness ran it whole, and role-init ended inside its bound of five minutes. | `error`, `timed_out` | no error; not timed out |
 | Throughout: the shared clone's refs and `.git/shallow` hash the same before and after every launch. | `shared_before`, `shared_after` | not empty, and equal |
 | After every launch the count by user namespace and the count of the container agree. | `after.role`, `after.container`, `after.unread` | equal, and no process whose user namespace could not be read |

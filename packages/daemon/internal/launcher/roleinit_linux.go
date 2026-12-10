@@ -20,7 +20,6 @@ import (
 
 	"github.com/sjawhar/envoy/programfile"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
@@ -168,7 +167,7 @@ func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 		request.Log = func(line string) { fmt.Fprintln(os.Stderr, "role-init: the reviewer's own clone: "+line) }
 		tools := map[string]string{}
 		for _, name := range []string{"git", "jj"} {
-			if tools[name] = compiledOnPath(name); tools[name] == "" {
+			if tools[name] = CompiledOnPath(name); tools[name] == "" {
 				return fmt.Errorf("the reviewer's own clone: no compiled %s on PATH (%s)", name, os.Getenv("PATH"))
 			}
 		}
@@ -222,18 +221,6 @@ func coverReviews(root string) error {
 		return fmt.Errorf("cover %s: %w", root, err)
 	}
 	return nil
-}
-
-// compiledOnPath is the first executable named name on PATH that is a compiled program
-// (lookpath.Kind), "" when there is none: the image's own git and jj, behind its wrappers.
-func compiledOnPath(name string) string {
-	found, _ := lookpath.Others(os.Getenv("PATH"), name, "")
-	for _, tool := range found {
-		if _, compiled, err := lookpath.Kind(tool.Path); err == nil && compiled {
-			return tool.Path
-		}
-	}
-	return ""
 }
 
 // prepareRoleNamespace is everything the role's mount namespace holds that the container's does

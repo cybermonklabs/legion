@@ -8,7 +8,6 @@ go_library(
     deps = [
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/launcher",
-        "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/workspace",
         "@org_golang_x_sys//unix",
     ],

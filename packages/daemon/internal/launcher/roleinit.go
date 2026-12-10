@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -666,6 +667,21 @@ func (p *roleProcess) start() error {
 // own. The review clone's harness (reviewclonereplay) starts a legion binary's real role-init with
 // it, so that role-init runs in the namespaces the launcher gives every role.
 func RoleNamespaceAttr() (*syscall.SysProcAttr, error) { return roleNamespaceAttr(false) }
+
+// CompiledOnPath is the first executable named name on PATH that is a compiled program
+// (lookpath.Kind), "" when there is none: the image's own git and jj, behind its wrappers. The
+// reviewer's role-init takes the git and jj of its provision by it (roleWorkspace), and the review
+// clone's harness (reviewclonereplay) takes its own by it, so the harness runs the git and jj
+// role-init runs.
+func CompiledOnPath(name string) string {
+	found, _ := lookpath.Others(os.Getenv("PATH"), name, "")
+	for _, tool := range found {
+		if _, compiled, err := lookpath.Kind(tool.Path); err == nil && compiled {
+			return tool.Path
+		}
+	}
+	return ""
+}
 
 // parseStatus reads the wait status role-init wrote to its status pipe: the shim's own, so the
 // daemon is told the role's exit and not its namespace init's. It is nil when role-init wrote

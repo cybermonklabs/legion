@@ -6,9 +6,11 @@
 # before. The Job builds packages/daemon/internal/launcher/reviewclonereplay at --harness, whose
 # package comment says what it does: it replays, with plain git, the history after which a shared
 # clone keeps the tracking ref of a branch origin deleted at a commit whose history it holds only
-# down to shallow roots, makes the reviewer's clone as legion-v26.106.2 made one, and runs that
-# release's refresh fetch on it once under the process limit (--pids), which leaves the clone
-# holding a ref's tip and its parent without the commit below them. Each binary under test then
+# down to shallow roots, makes the reviewer's clone as legion-v26.106.2 made one, that release's
+# refresh fetch at the clone's making among it, and runs that fetch on it once more after the
+# branch's deletion, which leaves the clone holding a ref's tip and its parent without the commit
+# below them. Each of those fetches may make a burst of processes: its deadline of a minute, which
+# kills its process group, and the Job's memory limit bound it. Each binary under test then
 # runs from its own copy of that state: its real `legion launcher role-init` for the reviewer, as a
 # gVisor issue pod's launcher runs it, twice; and for a binary that holds the fix, a third launch
 # whose provision fails at its first fetch after starting a child in a session of its own, and a
@@ -18,8 +20,10 @@
 #
 # One harness drives every binary: --harness names the commit reviewclonereplay is built at, which
 # is the head at both commits of c-reproduce. Each --build is a commit whose ./cmd/legion the Job
-# builds with the worker image's go and runs in that image. Each --from-image is an image whose own
-# /opt/legion/bin/legion runs in a container of that image, so its own git and jj run the provision.
+# builds with the worker image's go and runs in that image; a --build at --harness's commit is
+# built in the harness's own checkout, so that commit is fetched once. Each --from-image is an
+# image whose own /opt/legion/bin/legion runs in a container of that image, so its own git and jj
+# run the provision.
 #
 # The Job writes its result, one JSON document, and its whole log under --out, with the pod's own
 # credential, and this script reads both back from there: the worker deletes the Job's pods seconds
@@ -38,7 +42,8 @@
 #   --harness <commit>              required: the full commit of this repository reviewclonereplay
 #                                   is built at, fetched from GitHub at depth one.
 #   --build <commit>                repeatable: a full commit whose ./cmd/legion the Job builds and
-#                                   runs, fetched from GitHub at depth one.
+#                                   runs, fetched from GitHub at depth one, or at --harness's
+#                                   commit built in the harness's checkout.
 #   --from-image <ref>@sha256:<hex> repeatable: an image whose own /opt/legion/bin/legion runs, in a
 #                                   container of that image, in place of a --build.
 #   --fixed <commit or image>       repeatable: a --build or --from-image expected to hold the fix.
@@ -54,8 +59,10 @@
 #                                   template's, as the namespace's admission requires.
 #   --annotation <key=value>        repeatable: an annotation on both, the same way.
 #   --pids <n>                      the process limit, `ulimit -u`, each container's shell sets
-#                                   before anything else (default 1200). legion-v26.106.2's fetch
-#                                   and every launch run under it, and under no other.
+#                                   and logs before anything else (default 1200); the harness reads
+#                                   it back and runs under no other. Under gVisor it does not bound
+#                                   the burst of legion-v26.106.2's fetch: that fetch's deadline,
+#                                   which kills its process group, and the Job's memory do.
 #   --out gs://<bucket>/<prefix>    required: where the Job writes <prefix>/<run>.json, its result,
 #                                   and <prefix>/<run>.log, its log, <run> being this run's own id.
 #   --prefix <generateName prefix>  the Job's metadata.generateName, ending in a hyphen (default
@@ -69,8 +76,9 @@
 # dropped and the RuntimeDefault seccomp profile, as an issue pod's; activeDeadlineSeconds 3600 on
 # the Job and its pod; ttlSecondsAfterFinished; backoffLimit 2 with podReplacementPolicy Failed, so
 # a pod lost with its machine is followed by a whole new attempt; no service account token; 8 GiB
-# of memory; and an emptyDir with no medium, on the node's disk, for role-init's layout, the clones
-# and the builds: role-init's overlay over the home is made only on a disk (`CheckRoleNamespaces`).
+# of memory, which with each legion-v26.106.2 fetch's deadline bounds its burst of processes; and
+# an emptyDir with no medium, on the node's disk, for role-init's layout, the clones and the
+# builds: role-init's overlay over the home is made only on a disk (`CheckRoleNamespaces`).
 #
 # The verdict is this script's, read from the result's fields; each check prints one PASS or FAIL
 # line, and the rules are in scripts/e2e/docs/review-clone-refs-job.md. Exit statuses:
@@ -142,7 +150,8 @@ usage: scripts/e2e/review-clone-refs-job.sh --image <ref>@sha256:<64 hex> --harn
   --node-selector  the compute class the pod selects; it must admit runtimeClassName: gvisor.
   --label          a label on the Job and on its pod template; repeatable.
   --annotation     an annotation on the Job and on its pod template; repeatable.
-  --pids           the process limit each container sets first (default 1200).
+  --pids           the ulimit -u each container sets first and logs (default 1200); under gVisor
+                   it does not bound a burst of processes.
   --out            the Cloud Storage prefix the result and the log are written under.
   --prefix         the Job's metadata.generateName, ending in a hyphen.
   --dry-run        render and validate the manifest, print it, create nothing, and exit.
@@ -368,12 +377,20 @@ fetch /work/src/harness "$RCR_HARNESS" || fail "the harness commit $RCR_HARNESS 
 (cd /work/src/harness/packages/daemon && go build -o /work/bin/reviewclonereplay ./internal/launcher/reviewclonereplay) ||
   fail "reviewclonereplay did not build at $RCR_HARNESS"
 echo "built reviewclonereplay at $RCR_HARNESS"
+# A --build at the harness's commit is built in the harness's checkout, so that commit is fetched
+# once; every other --build is fetched into a checkout of its own.
 for build in $RCR_BUILDS; do
   IFS=: read -r name commit expect <<< "$build"
-  fetch "/work/src/$name" "$commit" || fail "$name: the commit $commit could not be fetched from $RCR_REPO_URL"
-  (cd "/work/src/$name/packages/daemon" && go build -ldflags "-X main.revision=$commit" -o "/work/bin/legion-$name" ./cmd/legion) ||
+  src=/work/src/$name
+  if [ "$commit" = "$RCR_HARNESS" ]; then
+    src=/work/src/harness
+    [ "$("$git" -C "$src" rev-parse HEAD)" = "$commit" ] || fail "$name: the harness's checkout does not stand at $commit"
+  else
+    fetch "$src" "$commit" || fail "$name: the commit $commit could not be fetched from $RCR_REPO_URL"
+  fi
+  (cd "$src/packages/daemon" && go build -ldflags "-X main.revision=$commit" -o "/work/bin/legion-$name" ./cmd/legion) ||
     fail "$name: ./cmd/legion did not build at $commit"
-  echo "built $name, expected $expect, at $commit"
+  echo "built $name, expected $expect, at $commit, in $src"
 done
 /work/bin/reviewclonereplay state -work /work -pids "$RCR_PIDS" || echo "prepare: the state step wrote no record"
 for build in $RCR_BUILDS; do
@@ -738,6 +755,9 @@ def check(ok; name; detail):
   + ((detail // "" | tostring | gsub("\\s+$"; "") | gsub("\n"; " ")) as $text | if $text == "" then "" else ": " + $text end);
 def counts($l):
   "the role's processes before \($l.before.role), peak \($l.peak.role), after \($l.after.role); the container's before \($l.before.container), peak \($l.peak.container), after \($l.after.container)";
+# fetched($f): one of legion-v26.106.2's refresh fetches as the state step recorded it.
+def fetched($f):
+  "exit \($f.exit), deadline reached \($f.timed_out), \($f.seconds) s; the container's processes before \($f.processes.before), peak \($f.processes.peak), after \($f.processes.after)";
 def named($list): ($list // []) | map("\(.pid):\(.comm) [\(.cmdline)] in \(.place // "?")") | join(", ");
 . as $r
 | ($r.state // {}) as $s
@@ -810,10 +830,13 @@ def named($list): ($list // []) | map("\(.pid):\(.comm) [\(.cmdline)] in \(.plac
   [ check($r.run_id == $run; "the result is this run's"; "run \($r.run_id), want \($run)"),
     check(($s.error // "missing") == ""; "the state was built"; $s.error),
     check($s.pid_limit.soft == $pids and $s.pid_limit.hard == $pids;
-      "the state step ran under the process limit"; "soft \($s.pid_limit.soft), hard \($s.pid_limit.hard), want \($pids)"),
+      "the state step read back the ulimit -u the Job set, which it logs and which under gVisor does not bound the burst";
+      "soft \($s.pid_limit.soft), hard \($s.pid_limit.hard), want \($pids)"),
+    check($s.v26_fetch_at_making.exit == 0 and $s.v26_fetch_at_making.timed_out == false;
+      "legion-v26.106.2's refresh fetch at the review clone's making completed"; fetched($s.v26_fetch_at_making)),
     check($s.planted.b2_held == true and $s.planted.b3_held == true and $s.planted.b1_held == false and $s.planted.shallow_file == false;
-      "after legion-v26.106.2's refresh fetch the review clone holds b2 and b3, lacks b1 and has no .git/shallow";
-      "b1 \($s.planted.b1_held), b2 \($s.planted.b2_held), b3 \($s.planted.b3_held), .git/shallow \($s.planted.shallow_file); the fetch's exit \($s.v26_fetch.exit), the container's processes before \($s.v26_fetch.processes.before), peak \($s.v26_fetch.processes.peak), after \($s.v26_fetch.processes.after)"),
+      "after legion-v26.106.2's refresh fetch after the branch's deletion the review clone holds b2 and b3, lacks b1 and has no .git/shallow";
+      "b1 \($s.planted.b1_held), b2 \($s.planted.b2_held), b3 \($s.planted.b3_held), .git/shallow \($s.planted.shallow_file); the fetch's \(fetched($s.v26_fetch))"),
     ($expect[] as $e
       | ([($r.binaries // [])[] | select(.name == $e.name)] | first) as $b
       | if $b == null then check(false; "\($e.name) (\($e.source)): it has a record"; "")
@@ -822,7 +845,7 @@ def named($list): ($list // []) | map("\(.pid):\(.comm) [\(.cmdline)] in \(.plac
             "\($b.name) (\($e.source)): its launches ran, \(if $e.fixed then "four, as a binary that holds the fix" else "two, as one that does not" end)";
             $b.error),
           check($b.pid_limit.soft == $pids and $b.pid_limit.hard == $pids;
-            "\($b.name): its launches ran under the process limit"; "soft \($b.pid_limit.soft), hard \($b.pid_limit.hard)"),
+            "\($b.name): its step read back the ulimit -u the Job set"; "soft \($b.pid_limit.soft), hard \($b.pid_limit.hard)"),
           (if $e.fixed then fixed($b)[] else unfixed($b)[] end)
         end)
   ]

@@ -13,16 +13,21 @@
 // the shared clone's .git/shallow lists both; b3, a child of b2, force-pushed over a sibling and
 // fetched with no depth; the issue's branch moved to the next head under review and fetched by
 // name; and the branch deleted at origin while the shared clone keeps its tracking ref at b3. The
-// reviewer's clone is made as legion-v26.106.2 made one, before that branch existed: `git clone
-// --no-checkout --filter=blob:none` of the shared clone, the ref of the head under review, a
-// checkout of it and jj colocated. Then that release's refresh fetch runs in the review clone once,
-// with lazy fetching on: the step the state plants, which on this history fetches what it lacks
-// again from inside its own fetch, process after process, and leaves the clone holding b2 and b3,
-// lacking b1, with no .git/shallow. It runs only under the process limit the Job set (-pids, read
-// back with getrlimit), and within a minute, in a process group of its own that the deadline kills
-// whole; the step records the peak of the container's processes while it ran, what it printed, and
-// what the review clone holds after it. The scenario is then copied whole to <dir>/pristine, and
-// the record written to <dir>/out/state.json.
+// reviewer's clone is made as legion-v26.106.2 made one, before that branch existed, each git of it
+// with the environment of that release's refresh fetch: `git clone --no-checkout
+// --filter=blob:none` of the shared clone; that refresh fetch, run once there as the release ran it
+// at a clone's making; the ref of the head under review; a checkout of it; and jj colocated. After
+// the deletion that refresh fetch runs in the review clone once more, with lazy fetching on: the
+// step the state plants, which on this history fetches what it lacks again from inside its own
+// fetch, process after process, and leaves the clone holding b2 and b3, lacking b1, with no
+// .git/shallow. Each of the two fetches runs within a minute, in a process group of its own that
+// the deadline kills whole: that kill and the Job's memory limit bound the burst. The step records
+// each fetch's exit, whether the deadline ended it, how long it ran, the peak of the container's
+// processes but the harness's own while it ran and what it printed, and what the review clone
+// holds after the second. It also reads back with getrlimit the `ulimit -u` the Job set (-pids)
+// and refuses another, so the record names that limit, which under gVisor does not bound the
+// burst. The scenario is then copied whole to <dir>/pristine, and the record written to
+// <dir>/out/state.json.
 //
 // `reviewclonereplay binary -work <dir> -name <name> -legion <path> -source <text> -pids <n>
 // [-fixed]` runs one legion binary over its own copy of that state (`cp -a` of <dir>/pristine back
@@ -86,7 +91,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
-	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 	"golang.org/x/sys/unix"
 )
@@ -107,7 +111,8 @@ const (
 const v26UploadPack = "git -c uploadpack.allowFilter=true upload-pack"
 
 const (
-	// v26FetchDeadline bounds the planted fetch; its whole process group is killed at it.
+	// v26FetchDeadline bounds each of legion-v26.106.2's refresh fetches; its whole process group
+	// is killed at it, which with the Job's memory limit bounds the burst of processes it may make.
 	v26FetchDeadline = time.Minute
 	// launchDeadline bounds one launch; role-init is killed at it, and its PID namespace with it.
 	launchDeadline = 5 * time.Minute
@@ -257,8 +262,10 @@ func readPidLimit() (pidLimit, error) {
 	return pidLimit{Soft: value(limit.Cur), Hard: value(limit.Max)}, nil
 }
 
-// underLimit refuses a process limit other than pids, soft and hard: legion-v26.106.2's fetch and
-// every launch run under the limit the Job set, and under no other.
+// underLimit refuses a process limit other than pids, soft and hard: the harness runs under the
+// `ulimit -u` the Job set and under no other, so each record names the limit its step ran with.
+// Under gVisor that limit does not bound the burst of legion-v26.106.2's fetch (the package
+// comment).
 func underLimit(limit pidLimit, err error, pids int) error {
 	if err != nil {
 		return fmt.Errorf("read the process limit: %w", err)
@@ -269,34 +276,31 @@ func underLimit(limit pidLimit, err error, pids int) error {
 	return nil
 }
 
-// tools are the image's compiled git and jj: the first program of each name on PATH that is a
-// compiled one, behind the image's wrappers, as role-init takes them (compiledOnPath).
+// tools are the image's compiled git and jj, as role-init takes them (launcher.CompiledOnPath).
 type tools struct{ git, jj string }
 
 func imageTools() (tools, error) {
-	search := os.Getenv("PATH")
-	t := tools{git: compiled(search, "git"), jj: compiled(search, "jj")}
+	t := tools{git: launcher.CompiledOnPath("git"), jj: launcher.CompiledOnPath("jj")}
 	if t.git == "" || t.jj == "" {
-		return tools{}, fmt.Errorf("PATH (%s) holds no compiled git or no compiled jj: git %q, jj %q", search, t.git, t.jj)
+		return tools{}, fmt.Errorf("PATH (%s) holds no compiled git or no compiled jj: git %q, jj %q", os.Getenv("PATH"), t.git, t.jj)
 	}
 	return t, nil
 }
 
-func compiled(search, name string) string {
-	found, _ := lookpath.Others(search, name, "")
-	for _, tool := range found {
-		if _, isCompiled, err := lookpath.Kind(tool.Path); err == nil && isCompiled {
-			return tool.Path
-		}
-	}
-	return ""
-}
+// path is role-init's PATH in a launch that forces no failure, and that of the harness's reads of
+// the review clone after a launch: the directories of the image's compiled git and jj first, then
+// /usr/bin and /bin.
+func (t tools) path() string { return searchPath(filepath.Dir(t.git), filepath.Dir(t.jj)) }
 
-// path is the PATH of every git and jj the harness runs, and role-init's in a launch that forces no
-// failure: the directories of the image's compiled git and jj first, then /usr/bin and /bin.
-func (t tools) path() string {
+// statePath is the PATH of every git and jj the state step runs: the directory of the image's
+// compiled git first, then /usr/bin and /bin, and no directory of jj's, which the step runs by its
+// path.
+func (t tools) statePath() string { return searchPath(filepath.Dir(t.git)) }
+
+// searchPath is a PATH of first, then /usr/bin and /bin, each directory once.
+func searchPath(first ...string) string {
 	var dirs []string
-	for _, dir := range []string{filepath.Dir(t.git), filepath.Dir(t.jj), "/usr/bin", "/bin"} {
+	for _, dir := range append(first, "/usr/bin", "/bin") {
 		if !slices.Contains(dirs, dir) {
 			dirs = append(dirs, dir)
 		}
@@ -304,12 +308,15 @@ func (t tools) path() string {
 	return strings.Join(dirs, string(os.PathListSeparator))
 }
 
-// harnessEnv is the environment of the harness's own git and jj: PATH, a home of the scenario's,
-// no global or system git configuration and so none of the image's, the file transport alone, and
-// an identity of the harness's.
+// harnessEnv is the environment of the harness's own git and jj: PATH; a home of the scenario's,
+// with jj's configuration, state and cache homes under it and JJ_CONFIG naming the empty file
+// there, as a review provision's jj has (workspace's reviewJJEnv); no global or system git
+// configuration and so none of the image's; the file transport alone; and an identity of the
+// harness's.
 func harnessEnv(path, home string) []string {
 	return []string{
 		"PATH=" + path, "HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
+		"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"), "XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=file",
 		"GIT_AUTHOR_NAME=reviewclonereplay", "GIT_AUTHOR_EMAIL=reviewclonereplay@example.invalid",
 		"GIT_COMMITTER_NAME=reviewclonereplay", "GIT_COMMITTER_EMAIL=reviewclonereplay@example.invalid",
@@ -350,11 +357,14 @@ type steps struct {
 	err error
 }
 
-func (s *steps) run(dir string, argv ...string) string {
+func (s *steps) run(dir string, argv ...string) string { return s.runIn(s.env, dir, argv...) }
+
+// runIn is run under env in place of the steps' own.
+func (s *steps) runIn(env []string, dir string, argv ...string) string {
 	if s.err != nil {
 		return ""
 	}
-	out, err := run(s.env, dir, argv...)
+	out, err := run(env, dir, argv...)
 	s.err = err
 	return out
 }
@@ -400,22 +410,25 @@ type commits struct {
 }
 
 // stateRecord is the state step's record. Error is what stopped it, "" where it ran whole.
+// V26FetchAtMaking is legion-v26.106.2's refresh fetch at the review clone's making, and V26Fetch
+// the one after the branch's deletion, the planted step.
 type stateRecord struct {
-	Error         string        `json:"error"`
-	PidLimit      pidLimit      `json:"pid_limit"`
-	Git           string        `json:"git"`
-	GitVersion    string        `json:"git_version"`
-	JJ            string        `json:"jj"`
-	JJVersion     string        `json:"jj_version"`
-	Repository    string        `json:"repository"`
-	Issue         string        `json:"issue"`
-	SharedClone   string        `json:"shared_clone"`
-	ReviewClone   string        `json:"review_clone"`
-	StaleRef      string        `json:"stale_ref"`
-	Commits       commits       `json:"commits"`
-	SharedShallow []string      `json:"shared_shallow"`
-	V26Fetch      *fetchRecord  `json:"v26_fetch"`
-	Planted       *plantedState `json:"planted"`
+	Error            string        `json:"error"`
+	PidLimit         pidLimit      `json:"pid_limit"`
+	Git              string        `json:"git"`
+	GitVersion       string        `json:"git_version"`
+	JJ               string        `json:"jj"`
+	JJVersion        string        `json:"jj_version"`
+	Repository       string        `json:"repository"`
+	Issue            string        `json:"issue"`
+	SharedClone      string        `json:"shared_clone"`
+	ReviewClone      string        `json:"review_clone"`
+	StaleRef         string        `json:"stale_ref"`
+	Commits          commits       `json:"commits"`
+	SharedShallow    []string      `json:"shared_shallow"`
+	V26FetchAtMaking *fetchRecord  `json:"v26_fetch_at_making"`
+	V26Fetch         *fetchRecord  `json:"v26_fetch"`
+	Planted          *plantedState `json:"planted"`
 }
 
 // fetchRecord is legion-v26.106.2's refresh fetch as it ran: its argv, its exit (-1 where it was
@@ -454,7 +467,7 @@ type plantedState struct {
 func stateCommand(args []string) int {
 	flags := flag.NewFlagSet("state", flag.ExitOnError)
 	work := flags.String("work", "", "the Job's work directory, on its disk volume")
-	pids := flags.Int("pids", 0, "the process limit the Job set, which the planted fetch runs under")
+	pids := flags.Int("pids", 0, "the ulimit -u the Job set; the step reads it back and runs under no other")
 	_ = flags.Parse(args)
 	if *work == "" || *pids <= 0 || flags.NArg() > 0 {
 		usage()
@@ -466,13 +479,13 @@ func stateCommand(args []string) int {
 	return writeRecord(filepath.Join(*work, outDir, stateFile), record)
 }
 
-// buildState builds the scenario under work, runs the planted fetch in it and copies it to
-// pristine, as the package comment says.
+// buildState builds the scenario under work, runs legion-v26.106.2's two refresh fetches in it and
+// copies it to pristine, as the package comment says.
 func buildState(work string, pids int) (record stateRecord) {
 	record = stateRecord{Repository: repository, Issue: issue}
 	limit, err := readPidLimit()
 	record.PidLimit = limit
-	logf("state: the process limit is soft %d, hard %d", limit.Soft, limit.Hard)
+	logf("state: the process limit (ulimit -u) is soft %d, hard %d; under gVisor it does not bound a burst of processes", limit.Soft, limit.Hard)
 	if err := underLimit(limit, err, pids); err != nil {
 		record.Error = err.Error()
 		return record
@@ -506,9 +519,9 @@ func buildState(work string, pids int) (record stateRecord) {
 	branch := workspace.Bookmark(issue)
 	stale := branch + ".behavior"
 	record.SharedClone, record.ReviewClone, record.StaleRef = located.Clone, review, "refs/remotes/origin/"+stale
-	env := harnessEnv(t.path(), home)
+	env := harnessEnv(t.statePath(), home)
 	s := &steps{env: env}
-	for _, dir := range []string{origin, home, located.Dir, filepath.Dir(review)} {
+	for _, dir := range []string{origin, home, located.Dir} {
 		s.do("make "+dir, func() error { return os.MkdirAll(dir, 0o755) })
 	}
 	s.do("write the scenario's empty jj configuration", func() error {
@@ -528,12 +541,22 @@ func buildState(work string, pids int) (record stateRecord) {
 	first := commit("base\nfirst\n")
 	s.run(root, g, "clone", "--quiet", "--branch", branch, origin, located.Clone)
 	// The review clone as legion-v26.106.2 made one, before the branch beside the issue's existed:
-	// every commit and tree of the shared clone's history, with no shallow root.
+	// every commit and tree of the shared clone's history, with no shallow root. Each git of it runs
+	// with the environment of that release's refresh fetch, and the fetch runs once right after the
+	// clone, before the ref of the head, the checkout and jj, as the release ran it at a clone's
+	// making. A fetch that does not complete stops nothing here: the record says so, and the Job's
+	// verdict fails on it.
+	v26Env := append(slices.Clone(env), provisionEnv()...)
 	parent := filepath.Dir(review)
-	s.run(parent, g, "clone", "--quiet", "--no-checkout", "--filter=blob:none", "--upload-pack="+v26UploadPack,
+	s.do("make "+parent, func() error { return os.MkdirAll(parent, 0o700) })
+	s.runIn(v26Env, parent, g, "clone", "--quiet", "--no-checkout", "--filter=blob:none", "--upload-pack="+v26UploadPack,
 		"--config", "remote.origin.uploadpack="+v26UploadPack, "file://"+located.Clone, review)
-	s.run(review, g, "update-ref", reviewHeadRef, first)
-	s.run(review, g, "checkout", "--quiet", "--detach", first)
+	if s.err == nil {
+		making := v26Fetch("at the review clone's making", ownPIDs(), v26Env, g, review)
+		record.V26FetchAtMaking = &making
+	}
+	s.runIn(v26Env, review, g, "update-ref", reviewHeadRef, first)
+	s.runIn(v26Env, review, g, "checkout", "--quiet", "--detach", first)
 	s.run(parent, t.jj, "git", "init", "--colocate", review)
 	// The branch beside the issue's at b1, above b0, which the shared clone's depth-one fetch never
 	// takes.
@@ -549,7 +572,7 @@ func buildState(work string, pids int) (record stateRecord) {
 	s.run(located.Clone, g, "fetch", "--quiet", "--depth", "1", "origin", stale)
 	// b3, a child of b2, force-pushed over a sibling of its own, and a fetch with no depth.
 	s.run(origin, g, "checkout", "--quiet", stale)
-	commit("base\nb0\nb1\nb2\nb3, force-pushed over\n")
+	commit("base\nb0\nb1\nb2\nb3a\n")
 	s.run(origin, g, "reset", "--quiet", "--hard", c.B2)
 	c.B3 = commit("base\nb0\nb1\nb2\nb3\n")
 	s.run(origin, g, "checkout", "--quiet", branch)
@@ -572,7 +595,7 @@ func buildState(work string, pids int) (record stateRecord) {
 		record.Error = fmt.Sprintf("the shared clone's %s stands at %s and its .git/shallow lists %q (%v), want b3 %s, and b1 and b2 listed", record.StaleRef, tracked, record.SharedShallow, err, c.B3)
 		return record
 	}
-	fetch := v26Fetch(ownPIDs(), append(slices.Clone(env), provisionEnv()...), g, review)
+	fetch := v26Fetch("after the branch's deletion", ownPIDs(), v26Env, g, review)
 	record.V26Fetch = &fetch
 	planted := readPlantedState(env, g, review, *c, record.StaleRef)
 	record.Planted = &planted
@@ -588,8 +611,8 @@ func buildState(work string, pids int) (record stateRecord) {
 // ran it (fetchForReview), with env, in a process group of its own that v26FetchDeadline kills
 // whole, and counts the container's processes but known before it, every sampleEvery while it
 // runs and a second after it. The group is killed once more after the fetch, whatever ended it, so
-// no process of its own is left to the launches.
-func v26Fetch(known map[int]bool, env []string, git, review string) fetchRecord {
+// no process of its own is left to the steps after it. what says which of the two fetches it is.
+func v26Fetch(what string, known map[int]bool, env []string, git, review string) fetchRecord {
 	record := fetchRecord{Exit: -1, Argv: []string{git, "--git-dir=" + filepath.Join(review, ".git"), "fetch", "--quiet", "--no-tags", "--prune",
 		"--recurse-submodules=no", "--upload-pack=" + v26UploadPack, "origin", "+refs/remotes/origin/*:refs/remotes/origin/*"}}
 	ctx, cancel := context.WithTimeout(context.Background(), v26FetchDeadline)
@@ -620,7 +643,7 @@ func v26Fetch(known map[int]bool, env []string, git, review string) fetchRecord 
 	}
 	text := output.String()
 	record.Output, record.OutputLines = keepEnds(text), strings.Count(text, "\n")
-	logf("state: legion-v26.106.2's refresh fetch: %s", strings.Join(record.Argv, " "))
+	logf("state: legion-v26.106.2's refresh fetch %s: %s", what, strings.Join(record.Argv, " "))
 	logf("state: it ended in %.1f s, exit %d (%v), deadline reached %t; the container's processes: before %d, peak %d, after %d; it printed %d lines:",
 		record.Seconds, record.Exit, err, record.TimedOut, record.Processes.Before, record.Processes.Peak, record.Processes.After, record.OutputLines)
 	fmt.Print(text)
@@ -1024,7 +1047,7 @@ func binaryCommand(args []string) int {
 	name := flags.String("name", "", "the binary's name in the result")
 	legion := flags.String("legion", "", "the legion binary under test")
 	source := flags.String("source", "", "where the binary came from: a commit built here, or an image")
-	pids := flags.Int("pids", 0, "the process limit the Job set, which every launch runs under")
+	pids := flags.Int("pids", 0, "the ulimit -u the Job set; the step reads it back and runs under no other")
 	fixed := flags.Bool("fixed", false, "the binary is expected to hold the fix: run the forced failure and the planted leak too")
 	_ = flags.Parse(args)
 	if *work == "" || !regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`).MatchString(*name) || *legion == "" || *pids <= 0 || flags.NArg() > 0 {

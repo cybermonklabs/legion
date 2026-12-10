@@ -2218,7 +2218,7 @@ const roleDrainStaysBound = 30 * time.Second
 // was killed with no signal before it.
 //
 // The cases differ in what the descendant does once it has removed the file, and each reads how
-// role-init's wait loop ended from the line role-init logs as it leaves the loop (runRoleShim),
+// role-init's wait loop ended from the line role-init logs on leaving the loop (endRoleProcesses),
 // never from a clock of the stage's. One descendant goes on running, so nothing but the SIGKILL
 // ends it: the loop must end at its bound, with role-init's own clock past that bound. The other
 // leaves, and the loop must end with the namespace emptied, which is what tells it from a wait

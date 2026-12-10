@@ -442,7 +442,7 @@ func TestReviewAgentHelper(t *testing.T) {
 // stage that is the init of a PID namespace of its own (roleStageAttr), so every process of the
 // row ends with the stage, a microVM role's setup child among them, which outlives a role-init
 // that does not end it. A copy of this test binary stands first on role-init's PATH as its
-// compiled git (compiledOnPath, setupGitProbe), and hands every call to the git the stage runs,
+// compiled git (CompiledOnPath, setupGitProbe), and hands every call to the git the stage runs,
 // but the setup's first fetch: there it starts a child in a session of its own, beyond every
 // process group the setup's runner ends, which writes its own pid first and then sleeps. In the
 // provision rows the probe then fails that fetch, so the provision fails; in row `shim cannot
