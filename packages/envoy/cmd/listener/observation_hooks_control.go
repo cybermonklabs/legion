@@ -268,6 +268,16 @@ func observeCensus(ctx context.Context, boundary string, census observedCensus) 
 	}
 }
 
+// observeFloor is the floor counting at one of its commit's boundaries, reporting floor: each waits
+// on ctx while a hold catches it, and records a passed event when none does, so a test sees every
+// commit of the floor checkpoint the listener made and published.
+func observeFloor(ctx context.Context, boundary string, floor observedFloor) {
+	describe := func(event *observationEvent) { event.Floor = &floor }
+	if !listenerObservation.wait(ctx, boundary, observationPoint{}, describe) {
+		listenerObservation.record(observationEvent{Kind: observationPassed, Barrier: boundary, Floor: &floor})
+	}
+}
+
 // observeCensusStore names store as the census store whose record GET /test/census reports.
 func observeCensusStore(store *censusstate.Store) {
 	observedCensusStore.Store(store)

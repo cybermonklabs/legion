@@ -31,6 +31,9 @@ const (
 	BarrierCensusBeforeCommit                  = "census-before-commit"
 	BarrierCensusAfterCommit                   = "census-after-commit"
 	BarrierCensusAfterStart                    = "census-after-start"
+	BarrierFloorBeforeCommit                   = "floor-before-commit"
+	BarrierFloorAfterCommitBeforePublish       = "floor-after-commit-before-publish"
+	BarrierFloorAfterPublish                   = "floor-after-publish"
 )
 
 // Barriers is every barrier, in the order cmd/listener lists them.
@@ -47,6 +50,9 @@ var Barriers = []string{
 	BarrierCensusBeforeCommit,
 	BarrierCensusAfterCommit,
 	BarrierCensusAfterStart,
+	BarrierFloorBeforeCommit,
+	BarrierFloorAfterCommitBeforePublish,
+	BarrierFloorAfterPublish,
 }
 
 // The kinds of the control stream's events (Event.Kind).
@@ -67,8 +73,8 @@ const (
 	EventGainStart = "gain-start"
 	// EventPullRequest: a relay's pull published a request, or tried to (Request).
 	EventPullRequest = "pull-request"
-	// EventPassed: a reach of census-before-fetch or census-after-start went on at once, since no
-	// hold caught it (Census).
+	// EventPassed: a reach of census-before-fetch, census-after-start or one of the floor's three
+	// barriers went on at once, since no hold caught it (Census, or Floor).
 	EventPassed = "passed"
 	// EventCensusBatchSettled: the census is done with a batch it fetched (Census, whose End
 	// names the batch's end). It is a report, never a hold.
@@ -155,6 +161,15 @@ type CensusReport struct {
 	End      string `json:"end,omitempty"`
 }
 
+// FloorReport is what the floor counting reports at one of its commit's boundaries: the nonce and
+// revision of the floor checkpoint the commit writes over at floor-before-commit (both empty where
+// the bucket holds none), and of the commit that landed at floor-after-commit-before-publish and
+// floor-after-publish.
+type FloorReport struct {
+	Nonce    string `json:"nonce,omitempty"`
+	Revision uint64 `json:"revision,omitempty"`
+}
+
 // CensusRecord is the census record a listener serves, as the control server reads it from the
 // listener's census store with no request: Served says the store serves a snapshot, Epoch and
 // Bucket name the bucket incarnation it was read from, as the store's watcher counts them and by
@@ -190,6 +205,7 @@ type Event struct {
 	Boundary *Boundary     `json:"boundary,omitempty"`
 	Request  *PullRequest  `json:"request,omitempty"`
 	Census   *CensusReport `json:"census,omitempty"`
+	Floor    *FloorReport  `json:"floor,omitempty"`
 	Owned    *bool         `json:"owned,omitempty"`
 	Reason   string        `json:"reason,omitempty"`
 	Sessions *int          `json:"sessions,omitempty"`

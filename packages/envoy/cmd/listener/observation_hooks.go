@@ -71,6 +71,9 @@ func observeGainStart(int) {}
 // observeCensus passes each boundary of the census at once and records nothing.
 func observeCensus(context.Context, string, observedCensus) {}
 
+// observeFloor passes each boundary of the floor counting's commit at once and records nothing.
+func observeFloor(context.Context, string, observedFloor) {}
+
 // observeCensusStore keeps nothing: this build serves no report of the census record.
 func observeCensusStore(*censusstate.Store) {}
 
