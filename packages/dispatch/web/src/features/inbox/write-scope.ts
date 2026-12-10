@@ -31,7 +31,7 @@ import type {
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import { INBOX_PRIORITY_VALUES, INBOX_URGENCY_VALUES, NO_FILTER_VALUE } from "../refs/routes";
 import { fieldNarrows, type InboxFilters, inFieldFilter } from "./grouping";
-import { type InboxListRow, threadKind, threadType } from "./list-row";
+import { type InboxListRow, threadType } from "./list-row";
 import { selectionKeepsThreads } from "./sections";
 
 /** The three narrowing fields both forms of the body carry beside the Type filter's; the assignee
@@ -40,9 +40,10 @@ import { selectionKeepsThreads } from "./sections";
 type FieldScope = Pick<InboxReadRequest, "priority" | "project" | "urgency">;
 
 /** The list's narrowing as a write carries it: by both kinds, for the routes by kind, or by the
- *  thread types the Type filter shows, for the routes by type. */
+ *  thread types the Type filter shows, for the routes by type. A write by kind always names both
+ *  kinds, as its type says: the Inbox narrows its threads by type alone. */
 export type InboxWriteScope =
-  | (FieldScope & { readonly kind: InboxThreadKind[]; readonly type?: undefined })
+  | (FieldScope & { readonly kind: [...typeof INBOX_THREAD_KINDS]; readonly type?: undefined })
   | (FieldScope & { readonly kind?: undefined; readonly type: InboxThreadType[] });
 
 /** Every field of `InboxWriteScope`: its type names each one, so a field the type gains must be
@@ -166,19 +167,15 @@ export function inboxWriteScope(filters: InboxFilters): InboxWriteScope {
 /**
  * Whether `scope` covers `thread`: the server's own rule (`inboxReadScope`), read here so the
  * page takes off exactly the rows the request takes. A write by type covers a thread of a type it
- * names (`threadType`), one by kind a thread of a kind it names (`threadKind`). An Agent row,
- * which carries no issue, no project, no priority and no urgency, is covered only while each of
- * those filters admits a row that has none. Priority, urgency and project are read through the
+ * names (`threadType`); one by kind names both kinds, so it covers a thread of either. An Agent
+ * row, which carries no issue, no project, no priority and no urgency, is covered only while each
+ * of those filters admits a row that has none. Priority, urgency and project are read through the
  * Filter's own rule (`inFieldFilter`), so a value the list spells one way is written by that same
  * spelling.
  */
 export function inWriteScope(thread: MyReplyRow, scope: InboxWriteScope): boolean {
   const row: InboxListRow = { kind: "thread", thread };
-  if (scope.type !== undefined) {
-    if (!scope.type.includes(threadType(thread))) return false;
-  } else if (!scope.kind.includes(threadKind(thread))) {
-    return false;
-  }
+  if (scope.type !== undefined && !scope.type.includes(threadType(thread))) return false;
   return (
     inFieldFilter(row, "priority", scope.priority ?? undefined, NO_VIEWER) &&
     inFieldFilter(row, "urgency", scope.urgency ?? undefined, NO_VIEWER) &&
