@@ -27,7 +27,7 @@ type Bound struct {
 	// Began is the caller's clock reading when it took the bound and computed End.
 	// Using the same reading preserves the requested span. Zero makes Watch read the clock itself.
 	Began time.Time
-	// Caller is the requesting package's function-name prefix. Empty skips only this package.
+	// Caller is the requesting package's function-name prefix, which every caller sets.
 	Caller string
 }
 
@@ -307,17 +307,15 @@ func watcherKey(t testing.TB) any {
 func clockOf(t time.Time) string { return t.UTC().Format("15:04:05.000Z") }
 
 // callerSite is the source line, as file:line, that asked a package for a bound: the first frame
-// outside this package and outside prefix, or in a _test.go file. A member that takes its bound
-// from another member of its package so names its own caller's line, at whatever depth the bound
-// was taken. An empty prefix skips only this package. It reads the first 32 frames, and is
-// "an unknown line" where none of them is such a frame.
+// outside this package and outside prefix. A member that takes its bound from another member of
+// its package so names its own caller's line, at whatever depth the bound was taken. It reads the
+// first 32 frames, and is "an unknown line" where none of them is such a frame.
 func callerSite(prefix string) string {
 	pcs := make([]uintptr, 32)
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
 	for {
 		frame, more := frames.Next()
-		if strings.HasSuffix(frame.File, "_test.go") ||
-			(!strings.HasPrefix(frame.Function, packagePrefix) && (prefix == "" || !strings.HasPrefix(frame.Function, prefix))) {
+		if !strings.HasPrefix(frame.Function, packagePrefix) && !strings.HasPrefix(frame.Function, prefix) {
 			return filepath.Base(frame.File) + ":" + fmt.Sprint(frame.Line)
 		}
 		if !more {
