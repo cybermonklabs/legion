@@ -292,7 +292,7 @@ At each 10-second scrape, `envoy_session_delivery_open_receipts` lies in the sam
 The record gives the unsure count at each comparison.
 A listener the harness kills ends its relays at the harness's kill event, and no open receipts are compared for them; every orderly `relay_end`, those of `run_end_stop` after the workload cut among them, is compared at its own event time with the taps still running.
 The tap joins each `+ACK`, `+WPI` or `-NAK` on an `s-<session id>` consumer to the delivery the relay's listener pulled, seen on that listener's inbox prefix, keyed by relay, stream and stored sequence.
-A slow-consumer advisory for the tap, or a gap in a consumer's delivery sequences, makes the observation incomplete and fails the comparison.
+A slow tap makes the observation incomplete and fails the comparison: a message a tap's subscription dropped, a reconnect or close of the tap's connection while it records (the server cuts a slow consumer's connection), or a gap in the consumer sequences of a consumer generation whose create the acknowledgement tap saw (`ErrTapIncomplete`).
 The taps, the stream reader and the observers connect to the server the run file names as `observer_server`, which no event kills.
 
 | Row | The receipt's frames before T | Class at T |

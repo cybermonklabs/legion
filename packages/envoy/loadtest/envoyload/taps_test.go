@@ -146,7 +146,11 @@ func TestTheTapsGiveEachRequestAndAcknowledgementToItsProgram(t *testing.T) {
 		}
 	}
 
-	view, err := JoinReplies(obs, replies.Replies())
+	taken, err := replies.Replies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := JoinReplies(obs, taken)
 	if err != nil {
 		t.Fatal(err)
 	}

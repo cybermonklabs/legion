@@ -22,12 +22,16 @@ import (
 // capture-accepted, and the subject each answer to it came on.
 const captureInbox = "_INBOX.capture.capture_accepted"
 
+// capturePrefix is the raw requester's inbox prefix, the one the spike's observer of
+// inbox-copies.wire subscribed under (`_INBOX.capture.>`): the Via of each message it took.
+const capturePrefix = "_INBOX.capture"
+
 // captureLifetimes maps the spike's raw requester, the user capture-accepted, as one generation
 // whose inbox prefix holds its inbox.
 func captureLifetimes(t *testing.T) *ProgramLifetimes {
 	t.Helper()
 	lifetimes, err := NewProgramLifetimes([]ProgramLifetime{
-		{ProgramGeneration: ProgramGeneration{Program: "capture"}, InstanceID: "capture-accepted", NATSUser: "capture-accepted", InboxPrefixes: []string{"_INBOX.capture"}},
+		{ProgramGeneration: ProgramGeneration{Program: "capture"}, InstanceID: "capture-accepted", NATSUser: "capture-accepted", InboxPrefixes: []string{capturePrefix}},
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -124,7 +128,7 @@ func rawReply(t *testing.T, dir, file, subject string) ReplyObservation {
 	if obs.Reply == nil {
 		t.Fatalf("%s holds no answer to %s", source, subject)
 	}
-	reply, err := ReplyFromFrame(source, *obs.Reply)
+	reply, err := ReplyFromFrame(source, capturePrefix, *obs.Reply)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +178,7 @@ func TestAPIRepliesJoinOnlyTheirRecordedRequests(t *testing.T) {
 		var replies []ReplyObservation
 		source := filepath.Join("testdata", "captured", "taps", dir, "inbox-copies.wire")
 		for _, f := range capturedMessages(t, dir, "inbox-copies.wire") {
-			reply, err := ReplyFromFrame(source, f)
+			reply, err := ReplyFromFrame(source, capturePrefix, f)
 			if err != nil {
 				t.Fatal(err)
 			}
