@@ -388,29 +388,10 @@ func TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning(t *testing.T)
 	fixture := seedPrivateNode(t, true)
 	seedExec(t, fixture.database, "make the private block's window cover it alone", `update embeddings set covers = array[$2::text]
 		where kind = 'document_block' and split_part(id, '#', 1) = $1 and $2 = any(covers)`, fixture.specID, privateBlockID)
-	hit := func(who string) model.SearchResult {
-		t.Helper()
-		target := "/api/v1/search/results?kind=document&q=" + url.QueryEscape(privateNodePhrase)
-		response := dispatchRequest(t, fixture.handler, http.MethodGet, target, nil, who)
-		if response.Code != http.StatusOK {
-			t.Fatalf("%s's search answered %d %s", who, response.Code, response.Body.String())
-		}
-		answer := decodeBody[model.SearchResponse](t, response)
-		if answer.Degraded != "" {
-			t.Fatalf("%s's search answered degraded %q", who, answer.Degraded)
-		}
-		for _, result := range answer.Results {
-			if result.ID == fixture.specID {
-				return result
-			}
-		}
-		t.Fatalf("%s's search misses the document %s: %+v", who, fixture.specID, answer.Results)
-		return model.SearchResult{}
-	}
-	reader, author := hit("bob"), hit("alice")
+	reader, author := privateDocumentHit(t, fixture, "bob"), privateDocumentHit(t, fixture, "alice")
 	seedExec(t, fixture.database, "remove the private block's window's vector", `update embeddings set embedding = null
 		where kind = 'document_block' and split_part(id, '#', 1) = $1 and $2 = any(covers)`, fixture.specID, privateBlockID)
-	readerWithout, authorWithout := hit("bob"), hit("alice")
+	readerWithout, authorWithout := privateDocumentHit(t, fixture, "bob"), privateDocumentHit(t, fixture, "alice")
 	if author.Rank <= authorWithout.Rank {
 		t.Fatalf("the author's document ranks %v with the private block's window and %v without it, want higher with it: the window gives no term at all",
 			author.Rank, authorWithout.Rank)
@@ -421,6 +402,65 @@ func TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning(t *testing.T)
 	}
 	if reader.BlockID != nil && *reader.BlockID == privateBlockID {
 		t.Errorf("the second person's hit names the private block")
+	}
+}
+
+// privateDocumentHit is the private-node fixture's document as who's search of documents for the
+// fixture's phrase answers it, a search with its meaning half.
+func privateDocumentHit(t *testing.T, fixture privateNodeFixture, who string) model.SearchResult {
+	t.Helper()
+	target := "/api/v1/search/results?kind=document&q=" + url.QueryEscape(privateNodePhrase)
+	response := dispatchRequest(t, fixture.handler, http.MethodGet, target, nil, who)
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s's search answered %d %s", who, response.Code, response.Body.String())
+	}
+	answer := decodeBody[model.SearchResponse](t, response)
+	if answer.Degraded != "" {
+		t.Fatalf("%s's search answered degraded %q", who, answer.Degraded)
+	}
+	for _, result := range answer.Results {
+		if result.ID == fixture.specID {
+			return result
+		}
+	}
+	t.Fatalf("%s's search misses the document %s: %+v", who, fixture.specID, answer.Results)
+	return model.SearchResult{}
+}
+
+// TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget holds the own-window budget to the windows
+// the reader may see (searchOwnWindowLeg's walk): in the private-node fixture, the public document
+// gets one more window, over its first block alone and near the query, and as many windows over
+// the block its author keeps to herself as the document budget (searchOwnWindowDocumentWindows),
+// so all its windows pass the budget and its visible ones do not. For the second person the
+// document ranks and names its block exactly as it does with those hidden windows removed, so a
+// hidden block's size changes nothing that reader's search answers. For the author, who may see
+// them, the windows pass the budget and the document loses its term, and gets it back without
+// them, so the fixture does reach the budget. The control is the count reading every window, under
+// which the second person's rank falls with the hidden windows there.
+func TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget(t *testing.T) {
+	t.Parallel()
+	fixture := seedPrivateNode(t, true)
+	seedExec(t, fixture.database, "a window over the first block alone, near the query", `
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers, embedding)
+		select kind, $1 || '#visible', 'The first passage.', md5('visible'), md5('visible'), model, array['first'], embedding
+		from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1 and embedding is not null
+		limit 1`, fixture.specID)
+	seedExec(t, fixture.database, "the budget's windows over the private block", `
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
+		select 'document_block', $1 || '#hidden' || n, 'A window of the private block', md5('hidden' || n), md5('hidden' || n),
+		       (select model from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1 limit 1), array[$2::text]
+		from generate_series(1, $3::int) n`, fixture.specID, privateBlockID, searchOwnWindowDocumentWindows)
+	reader, author := privateDocumentHit(t, fixture, "bob"), privateDocumentHit(t, fixture, "alice")
+	seedExec(t, fixture.database, "remove the hidden windows", `delete from embeddings
+		where kind = 'document_block' and split_part(id, '#', 1) = $1 and split_part(id, '#', 2) like 'hidden%'`, fixture.specID)
+	readerWithout, authorWithout := privateDocumentHit(t, fixture, "bob"), privateDocumentHit(t, fixture, "alice")
+	if author.Rank >= authorWithout.Rank {
+		t.Fatalf("the author's document ranks %v with the hidden windows and %v without them, want lower with them: the windows do not reach the budget",
+			author.Rank, authorWithout.Rank)
+	}
+	if reader.Rank != readerWithout.Rank || deref(reader.BlockID) != deref(readerWithout.BlockID) || deref(reader.BlockID) != "first" {
+		t.Errorf("the second person's document ranks %v and names the block %q with the hidden windows, and %v and %q without them, want the same, the first block: windows they may not see spent the budget",
+			reader.Rank, deref(reader.BlockID), readerWithout.Rank, deref(readerWithout.BlockID))
 	}
 }
 

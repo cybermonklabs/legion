@@ -1685,11 +1685,14 @@ func searchOwnWindowLegs(kinds searchKinds, seen int) string {
 
 // searchOwnWindowDocumentWindows and searchOwnWindowCommentWindows are each kind's window budget
 // in one meaning statement of the present (searchOwnWindowLeg). The kind's keyword candidates are
-// taken in keyword-rank order, and a candidate takes its meaning row only if its windows and every
-// earlier candidate's fit, so it is read whole or not at all, and the first that does not fit ends
-// the kind's term: no later candidate is read. The statement reads at most the budget's vectors of
-// the kind, and counts at most one window row more than the budget to decide which candidates fit,
-// since each count stops at the windows left and the walk at the first candidate past them. A
+// taken in keyword-rank order, and a candidate takes its meaning row only if its windows the reader
+// may see and every earlier candidate's fit, so it is read whole or not at all, and the first that
+// does not fit ends the kind's term: no later candidate is read. The statement reads at most the
+// budget's vectors of the kind, and counts at most one visible window more than the budget to
+// decide which candidates fit, since each count stops at the windows left and the walk at the first
+// candidate past them; a window the reader may not see is tested and not counted, so it spends none
+// of the budget, and its vector is never read
+// (TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget). A
 // window read is an out-of-line vector(1536): about five buffers and 12 µs from shared buffers,
 // and about 1.2 ms when none of its pages is cached (measured on the load corpus after a restart
 // that emptied shared buffers). Cold is the normal case where the table is far larger than its
@@ -1708,15 +1711,17 @@ const (
 
 // searchOwnWindowLeg is searchOwnWindowLegs' CTEs, name and the candidates that fit (name_fit),
 // over the keyword rows of kind in ranked_legs. name_fit walks the candidates one at a time in
-// keyword-rank order (their pos, 1 to $7), counting each one's windows of windowKind, the windows
-// whose owner key, as ownerKey writes it from the row (refs.ItemKind.WindowOwnerKey), is the
-// item's, up to the windows the budget has left and one more, and adding them to the windows
-// counted before it (reach); a candidate whose reach passes the budget ends the walk, and it and
-// every later candidate are left out. The walk is a recursive query inside name_fit, so the
-// statement's own opener stays as it is. name then reads, for each candidate that fits, its
-// nearest window at or above the floor of whose every covered block visible, the predicate over a
-// covered block's node (covered.block_id), is true; join joins what that predicate reads beside
-// the candidate. The window kind is a literal, so the planner proves
+// keyword-rank order (their pos, 1 to $7), counting each one's windows of windowKind the reader may
+// see, the windows whose owner key, as ownerKey writes it from the row
+// (refs.ItemKind.WindowOwnerKey), is the item's and whose every covered block visible, the
+// predicate over a covered block's node (covered.block_id), is true of, up to the windows the
+// budget has left and one more, and adding them to the windows counted before it (reach); a
+// candidate whose reach passes the budget ends the walk, and it and every later candidate are left
+// out. The walk is a recursive query inside name_fit, so the statement's own opener stays as it
+// is. name then reads, for each candidate that fits, its nearest window at or above the floor of
+// those the reader may see. join joins what visible reads beside the candidate, in the walk and in
+// name alike.
+// The window kind is a literal, so the planner proves
 // embeddings_window_owner's partial predicate (refs.WindowKinds), and both reads are that index's
 // own key, the kind and split_part(id, '#', 1). The window is the nearest by the arm's own
 // projection, the highest similarity first, then the lowest window id
@@ -1731,11 +1736,19 @@ const (
 // windows by `model = $11` - every embedded row of the model, once for each candidate - rather
 // than by its owner key.
 func searchOwnWindowLeg(name, kind, windowKind, ownerKey, visible, join string, budget int) string {
+	// seen is true of a window of alias the reader may see: every block it covers passes visible.
+	seen := func(alias string) string {
+		return `not exists (
+           select from unnest(` + alias + `.covers) covered(block_id)
+            where (` + visible + `) is not true
+         )`
+	}
 	count := func(limit string) string {
 		return `cross join lateral (
         select count(*) as windows
           from (select from embeddings c
                  where c.kind = '` + windowKind + `' and split_part(c.id, '#', 1) = ` + ownerKey + `
+                   and ` + seen("c") + `
                  limit ` + limit + `) c
       ) n`
 	}
@@ -1744,13 +1757,13 @@ func searchOwnWindowLeg(name, kind, windowKind, ownerKey, visible, join string, 
 	return name + `_fit as (
   with recursive walk(pos, reach) as (
     select l.pos, n.windows
-      from ranked_legs l
+      from ranked_legs l` + join + `
       ` + count(past) + `
      where ` + keyword + ` and l.pos = 1
     union all
     select l.pos, w.reach + n.windows
       from walk w
-      join ranked_legs l on ` + keyword + ` and l.pos = w.pos + 1
+      join ranked_legs l on ` + keyword + ` and l.pos = w.pos + 1` + join + `
       ` + count(past+" - w.reach") + `
      where w.reach <= ` + within + `
   )
@@ -1771,10 +1784,7 @@ func searchOwnWindowLeg(name, kind, windowKind, ownerKey, visible, join string, 
         from embeddings e
        where e.kind = '` + windowKind + `' and split_part(e.id, '#', 1) = ` + ownerKey + `
          and e.model = $11
-         and not exists (
-           select from unnest(e.covers) covered(block_id)
-            where (` + visible + `) is not true
-         )
+         and ` + seen("e") + `
        order by r desc nulls last, window_id
        limit 1
     ) w
