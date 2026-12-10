@@ -26,11 +26,13 @@ go_library(
         "sessions_listener.go",
         "stage.go",
         "storage.go",
+        "workload.go",
     ],
     embedsrcs = [
         "nats/nats.conf.tmpl",
         "job.yaml.tmpl",
         "profiles.yaml",
+        "testdata/introspection-active.json",
     ],
     importpath = "github.com/sjawhar/envoy/loadtest/envoyload",
     visibility = ["//visibility:public"],
@@ -75,8 +77,10 @@ go_test(
         "sessions_test.go",
         "spike_observer_test.go",
         "storage_test.go",
+        "workload_test.go",
     ],
-    data = glob(["testdata/**"]) + glob(["controls/**"]) + glob(["runs/**"]) + [  # keep
+    data = glob(["testdata/**"]) + glob(["controls/**"]) + glob(["runs/**"]) + [
+        # keep
         "README.md",
         "profiles.go",
         "profiles.yaml",
