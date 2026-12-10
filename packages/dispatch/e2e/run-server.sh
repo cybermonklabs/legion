@@ -442,7 +442,10 @@ fi
 # the only sender of what it publishes to each session's subject, so a run that proves those
 # starts a NATS and names it in DISPATCH_E2E_NATS_URLS, which this script hands the server as its
 # NATS_URLS and which turns the publisher on: the `chromium-bus` project's stacks each run a natsd
-# of their own for it (e2e/harness-bus.ts), and a driver of its own may name a `nats-server -js`.
+# of their own for it (e2e/harness-bus.ts), and a driver of its own names a bus that already holds
+# ENVOY_NOTIFICATIONS, since the server exits 1 on a bus that answers without it: natsd with
+# -envoy-stream once it logs `natsd: provisioned ENVOY_NOTIFICATIONS`, or the bus of a shared Envoy
+# listener once that listener's /readyz answers 200.
 # It is a variable of this rig's own rather than NATS_URLS itself because a developer's shell
 # exports NATS_URLS for the Envoy listener, and a server that took it would publish test
 # notifications to the bus that listener delivers to real sessions. Every NATS_* variable a shell

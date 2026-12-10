@@ -106,12 +106,16 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   The probe is released before the bind, so a start a taken port refuses (`testport.AddressInUse`) is tried again on a fresh address and port.
 
 - Four listeners stay where they were, each for its own reason.
-  `internal/testnats/cmd/natsd`, the standalone server of the scripts and the TypeScript stacks, stays on `127.0.0.1`: no Go test runs it.
+  `internal/testnats/cmd/natsd`, used by scripts and TypeScript stacks, binds `127.0.0.1` even in `TestNatsdProvisionsTheEnvoyStream`, which reads the port from its log.
   `internal/smoke`'s NATS container keeps Docker's default binding: envoy-smoke runs that binary alone on its runner, and its one client, the listener container, reaches it over the Docker network.
   `infra/core`'s `nats_monitor_test.go` server keeps the address its start script binds, which is what that test checks.
   `infra/host/heldportwrapper`'s test address accepts no connection, so a stranger changes nothing it checks.
   A test closes every client it opens before its server, and registers the close as soon as the connect succeeds, so a setup that fails closes it too.
   A container start tried again after a taken port refused it builds its container's options anew, a configuration file's reader among them: testcontainers reads a file's reader to its end as it creates the container, before Docker refuses the publish, so a retry handed the first attempt's reader copies an empty file in, and a server started from it enforces none of the users its configuration names.
+
+- A test that needs `ENVOY_NOTIFICATIONS` takes it from `packages/envoy/testnatsstream.Provision`, or from `internal/bus/bustest.ProvisionStream` when it wants the wrapper that fails the test on error.
+  Both use the same provisioning body outside Dispatch's trees and read back the deployed configuration.
+  The fixture does not start the NATS server or leave a client or keeper running.
 
 - A test that needs `packages/envoy`'s notification stream full fills it with `internal/testnats`'s `FillStream`:
   `internal/bus/bustest`'s `FillStream` outside package bus, which passes it the bus's stream and subjects that stream captures, and `testnats.FillStream` itself in package bus, which cannot import `bustest`.

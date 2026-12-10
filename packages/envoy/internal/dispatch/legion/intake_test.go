@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // intakeRig is one test's intake: its database, the NATS client that publishes as the daemon's
@@ -404,7 +406,9 @@ func newIntakeRig(t *testing.T) *intakeRig {
 	logs := &logtest.Buffer{}
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
 	database := storetest.Open(t)
-	publisher, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
+	urls := []string{testnats.URL(t)}
+	bustest.ProvisionStream(t, urls, testnatsstream.Settings{})
+	publisher, err := bus.Connect(urls)
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -500,7 +504,7 @@ func (r *intakeRig) startHandingBackOnNATS() (delays func() []time.Duration) {
 // (Intake.handBackAfter), and wraps the take-over hook set leaves.
 func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 	r.t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(r.t)})
+	client, err := bus.Connect([]string{testnats.URL(r.t)})
 	if err != nil {
 		r.t.Fatalf("connect the intake: %v", err)
 	}

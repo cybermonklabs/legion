@@ -1,0 +1,403 @@
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
+import { dirname, join } from "node:path";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { processRunning } from "@legion/test-fixtures/process-end";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { completeLines } from "@legion/test-fixtures/transcript-lines";
+import { settled, until } from "@legion/test-fixtures/wait";
+
+const driver = join(import.meta.dir, "claude-client.ts");
+const peer = join(import.meta.dir, "fixtures", "mcp-peer.ts");
+const initialize = {
+  method: "initialize",
+  result: {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    serverInfo: { name: "peer", version: "0" },
+  },
+};
+const whoami = {
+  method: "tools/call",
+  name: "envoy_whoami",
+  result: { content: [{ type: "text", text: '{"session_id":"fixture-session"}' }] },
+};
+const starting = { code: -32603, message: "Envoy channel server is still starting: registering" };
+
+const running: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const close of running.splice(0)) await close();
+});
+const scratch = temporaryDirectories("claude-client");
+
+function start(
+  replies: readonly unknown[],
+  options: { readonly startupStage?: "transport-initialized"; readonly inbox?: boolean } = {}
+) {
+  const directory = scratch();
+  const state = join(directory, "state");
+  mkdirSync(state);
+  const inbox = join(directory, "inbox");
+  writeFileSync(join(state, "replies.json"), JSON.stringify(replies));
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      driver,
+      "--server",
+      peer,
+      "--session",
+      "fixture-session",
+      "--state-dir",
+      state,
+      "--config-dir",
+      directory,
+      "--heartbeat-ms",
+      "3600000",
+      ...(options.startupStage === undefined ? [] : ["--startup-stage", options.startupStage]),
+      ...(options.inbox === true ? ["--inbox", inbox] : []),
+    ],
+    {
+      cwd: import.meta.dir,
+      env: {
+        ...bunCacheOff,
+        PATH: `${dirname(process.execPath)}:${process.env.PATH ?? ""}`,
+        HOME: directory,
+        TMPDIR: directory,
+      },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  const answers: Record<string, unknown>[] = [];
+  let outputEnded = false;
+  let stderr = "";
+  const output = (async () => {
+    let buffered = "";
+    for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
+      buffered += chunk;
+      for (let newline = buffered.indexOf("\n"); newline !== -1; newline = buffered.indexOf("\n")) {
+        answers.push(JSON.parse(buffered.slice(0, newline)) as Record<string, unknown>);
+        buffered = buffered.slice(newline + 1);
+      }
+    }
+    outputEnded = true;
+  })();
+  const errors = (async () => {
+    for await (const chunk of child.stderr.pipeThrough(new TextDecoderStream())) stderr += chunk;
+  })();
+  running.push(async () => {
+    if (child.exitCode === null) {
+      child.kill("SIGKILL");
+    }
+    try {
+      const pid = Number(readFileSync(join(state, "peer.pid"), "utf8"));
+      if (Number.isSafeInteger(pid) && pid > 0) process.kill(pid, "SIGKILL");
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code !== "ENOENT" && code !== "ESRCH") throw error;
+    }
+    await settled(
+      "the driver and its output to close",
+      Promise.all([child.exited, output, errors])
+    );
+  });
+  return {
+    child,
+    answers,
+    state,
+    inbox,
+    stderr: () => stderr,
+    requests: () => {
+      try {
+        return completeLines(readFileSync(join(state, "requests.jsonl"), "utf8")).map(
+          (line) => JSON.parse(line) as Record<string, unknown>
+        );
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+        throw error;
+      }
+    },
+    next: () =>
+      until("the driver's next answer", () => {
+        const answer = answers.shift();
+        if (answer !== undefined) return answer;
+        if (outputEnded) throw new Error(`the driver closed stdout: ${stderr}`);
+        return undefined;
+      }),
+    send: async (command: Record<string, unknown>) => {
+      child.stdin.write(`${JSON.stringify(command)}\n`);
+      await child.stdin.flush();
+    },
+    end: async () => {
+      child.stdin.end();
+      return settled("the driver to exit", child.exited);
+    },
+  };
+}
+
+test("ready waits for identity after the explicit channel-starting refusal", async () => {
+  const client = start([
+    initialize,
+    { ...whoami, result: undefined, error: starting },
+    { ...whoami, gate: "release-ready" },
+  ]);
+  await until("the retried readiness probe to reach its response barrier", () => {
+    if (client.answers.some((answer) => answer.ready === true)) {
+      throw new Error("the driver reported ready before the successful readiness response");
+    }
+    return client.requests().length === 3;
+  });
+  expect(client.answers).toEqual([]);
+  writeFileSync(join(client.state, "release-ready"), "go\n");
+  expect(await client.next()).toEqual({
+    ready: true,
+    pid: client.child.pid,
+    serverPid: Number(readFileSync(join(client.state, "peer.pid"), "utf8")),
+    session: "fixture-session",
+  });
+  expect(client.requests().map((request) => request.method)).toEqual([
+    "initialize",
+    "tools/call",
+    "tools/call",
+  ]);
+  expect(await client.end()).toBe(0);
+});
+
+for (const row of [
+  {
+    name: "initialize JSON-RPC error",
+    replies: [{ method: "initialize", error: starting }],
+    id: 1,
+  },
+  {
+    name: "unrelated readiness JSON-RPC error mentioning still starting",
+    replies: [
+      initialize,
+      {
+        ...whoami,
+        result: undefined,
+        error: { code: -32601, message: "unsupported tool: still starting" },
+      },
+    ],
+    id: 2,
+  },
+  {
+    name: "readiness MCP isError with the channel-starting text",
+    replies: [
+      initialize,
+      { ...whoami, result: { isError: true, content: [{ type: "text", text: starting.message }] } },
+    ],
+    id: 2,
+  },
+  {
+    name: "readiness response with neither result nor error",
+    replies: [initialize, { ...whoami, result: undefined }],
+    id: 2,
+  },
+  {
+    name: "transport-only initialize response with neither result nor error",
+    replies: [{ ...initialize, result: undefined }],
+    id: 1,
+    startupStage: "transport-initialized" as const,
+  },
+]) {
+  test(`${row.name} fails startup without a retry or ready:true`, async () => {
+    const client = start(
+      row.replies,
+      row.startupStage === undefined ? {} : { startupStage: row.startupStage }
+    );
+    const response = await client.next();
+    const reply = row.replies.at(-1);
+    expect(response).toMatchObject({
+      ready: false,
+      ok: false,
+      result: {
+        jsonrpc: "2.0",
+        id: row.id,
+        ...(reply !== undefined && "error" in reply
+          ? { error: reply.error }
+          : reply?.result && { result: reply.result }),
+      },
+    });
+    await until("the startup refusal details to reach stderr", () =>
+      client.stderr().includes(JSON.stringify(response))
+    );
+    expect(await settled("the refused startup to exit", client.child.exited)).toBe(1);
+    expect(client.requests()).toHaveLength(row.id);
+    expect(client.answers.some((answer) => answer.ready === true)).toBe(false);
+    expect(response.transportInitialized).toBeUndefined();
+    expect(client.answers.some((answer) => answer.transportInitialized === true)).toBe(false);
+  });
+}
+
+test("startup refusal reports stderr before bounded teardown kills a peer that ignores TERM", async () => {
+  const client = start([{ method: "initialize", error: starting, ignoreTerm: true }]);
+  const response = await client.next();
+  expect(response).toMatchObject({ ready: false, ok: false });
+  await until("the startup refusal details to reach stderr", () =>
+    client.stderr().includes(JSON.stringify(response))
+  );
+  await until("the peer to receive and ignore TERM", () =>
+    existsSync(join(client.state, "peer.term"))
+  );
+  const pid = Number(readFileSync(join(client.state, "peer.pid"), "utf8"));
+  expect(processRunning(pid)).toBe(true);
+  expect(await settled("the driver to finish its bounded shutdown", client.child.exited)).toBe(1);
+  expect(processRunning(pid)).toBe(false);
+  expect(client.requests()).toHaveLength(1);
+  expect(client.answers.some((answer) => answer.ready === true)).toBe(false);
+});
+
+test("transport initialization waits for the handshake but permits seedless commands and inbox delivery", async () => {
+  const client = start(
+    [
+      { ...initialize, gate: "release-initialize" },
+      { ...whoami, result: undefined, error: starting },
+    ],
+    { startupStage: "transport-initialized", inbox: true }
+  );
+  await until("initialize to reach its response barrier", () => {
+    if (client.answers.length !== 0) {
+      throw new Error("the driver signaled startup before the MCP handshake succeeded");
+    }
+    return client.requests().length === 1;
+  });
+  expect(client.answers).toEqual([]);
+  writeFileSync(join(client.state, "release-initialize"), "go\n");
+  expect(await client.next()).toEqual({
+    transportInitialized: true,
+    pid: client.child.pid,
+    serverPid: Number(readFileSync(join(client.state, "peer.pid"), "utf8")),
+    session: "fixture-session",
+  });
+  await client.send({ id: "identity", op: "tool", name: "envoy_whoami" });
+  expect(await client.next()).toMatchObject({
+    id: "identity",
+    ok: false,
+    result: { jsonrpc: "2.0", id: 2, error: starting },
+  });
+  await client.send({ id: "clear", op: "clear", session: "fixture-next" });
+  const handoff = join(client.state, "sessions", String(client.child.pid), "session-id");
+  expect(await client.next()).toEqual({ id: "clear", ok: true, handoff });
+  expect(readFileSync(handoff, "utf8")).toBe("fixture-next\n");
+  await client.send({ id: "before", op: "deliveries" });
+  expect(await client.next()).toEqual({ id: "before", ok: true, deliveries: [] });
+
+  const accepted = Promise.withResolvers<Record<string, unknown>>();
+  const connection = createConnection(client.inbox);
+  let buffered = "";
+  connection.on("error", accepted.reject);
+  connection.on("data", (chunk) => {
+    buffered += chunk.toString("utf8");
+    const newline = buffered.indexOf("\n");
+    if (newline !== -1) {
+      accepted.resolve(JSON.parse(buffered.slice(0, newline)) as Record<string, unknown>);
+    }
+  });
+  try {
+    connection.write(`${JSON.stringify({ id: "delivery", content: "fixture delivery" })}\n`);
+    expect(await settled("the transport-only driver's inbox answer", accepted.promise)).toEqual({
+      id: "delivery",
+      ok: true,
+    });
+  } finally {
+    connection.destroy();
+  }
+  await client.send({ id: "after", op: "deliveries" });
+  expect(await client.next()).toEqual({
+    id: "after",
+    ok: true,
+    deliveries: ["fixture delivery"],
+  });
+  expect(client.requests().map((request) => request.method)).toEqual(["initialize", "tools/call"]);
+  expect(client.answers.some((answer) => answer.ready === true)).toBe(false);
+  expect(await client.end()).toBe(0);
+});
+
+test("transport-only startup still rejects a failed MCP handshake", async () => {
+  const client = start([{ method: "initialize", error: starting }], {
+    startupStage: "transport-initialized",
+  });
+  const response = await client.next();
+  expect(response).toMatchObject({
+    ready: false,
+    ok: false,
+    result: { jsonrpc: "2.0", id: 1, error: starting },
+  });
+  await until("the handshake refusal details to reach stderr", () =>
+    client.stderr().includes(JSON.stringify(response))
+  );
+  expect(await settled("the failed handshake to exit", client.child.exited)).toBe(1);
+  expect(client.requests()).toHaveLength(1);
+  expect(response.transportInitialized).toBeUndefined();
+  expect(
+    client.answers.some((answer) => answer.ready === true || answer.transportInitialized === true)
+  ).toBe(false);
+});
+
+for (const row of [
+  {
+    name: "JSON-RPC error",
+    error: { code: -32602, message: "invalid role", data: { role: "fixture" } },
+  },
+  { name: "channel-starting JSON-RPC error from a role write", error: starting },
+  {
+    name: "MCP isError",
+    result: {
+      isError: true,
+      content: [{ type: "text", text: "role claim refused" }],
+      detail: { status: 409 },
+    },
+  },
+  { name: "response with neither result nor error", result: undefined },
+]) {
+  test(`${row.name} produces ok:false with the complete response and no tool retry`, async () => {
+    const client = start([
+      initialize,
+      whoami,
+      { ...row, method: "tools/call", name: "envoy_role_set" },
+    ]);
+    expect(await client.next()).toMatchObject({ ready: true });
+    await client.send({
+      id: "claim",
+      op: "tool",
+      name: "envoy_role_set",
+      args: { role: "fixture" },
+    });
+    const response = await client.next();
+    const envelope = {
+      jsonrpc: "2.0",
+      id: 3,
+      ...("error" in row ? { error: row.error } : row.result && { result: row.result }),
+    };
+    expect(response).toMatchObject({ id: "claim", ok: false, result: envelope });
+    expect(response.error).toContain(JSON.stringify(envelope));
+    await client.send({ id: "barrier", op: "deliveries" });
+    expect(await client.next()).toEqual({ id: "barrier", ok: true, deliveries: [] });
+    expect(client.requests()).toHaveLength(3);
+    expect(await client.end()).toBe(0);
+  });
+}
+
+test("successful tool commands retain the JSON-RPC envelope used by smoke callers", async () => {
+  const result = { content: [{ type: "text", text: '{"role":"fixture"}' }], isError: false };
+  const client = start([
+    initialize,
+    whoami,
+    { method: "tools/call", name: "envoy_role_set", result },
+  ]);
+  expect(await client.next()).toMatchObject({ ready: true });
+  await client.send({ id: "claim", op: "tool", name: "envoy_role_set", args: { role: "fixture" } });
+  expect(await client.next()).toEqual({
+    id: "claim",
+    ok: true,
+    result: { jsonrpc: "2.0", id: 3, result },
+  });
+  expect(client.requests().at(-1)?.params).toEqual({
+    name: "envoy_role_set",
+    arguments: { role: "fixture" },
+  });
+  expect(await client.end()).toBe(0);
+});

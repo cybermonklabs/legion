@@ -1007,6 +1007,7 @@ go_test(
         "//packages/envoy/testexec",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsimages",
+        "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "//packages/envoy/tlstimeout",

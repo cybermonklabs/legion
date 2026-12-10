@@ -196,8 +196,9 @@ filegroup(
 
 # The Claude Code channel server (bin/envoy-channel.ts) and the modules it runs on: its sources
 # reach across the package (src/ imports hooks/ and codex/package.json), so the package's files
-# but its tests and build outputs, and the workspace packages they import. Its reader is
-# //packages/pi-envoy:smoke_role_takeover, which spawns it as a `claude` process's channel.
+# but its tests and build outputs, and the workspace packages they import.
+# //packages/pi-envoy:smoke_role_takeover spawns it as a `claude` process's channel.
+# //packages/pi-envoy:bun_test reads it during the retention regression's real smoke preflight.
 filegroup(
     name = "channel_server",
     srcs = _PACKAGE + [

@@ -78,6 +78,8 @@
 #                 `not admitted`, and each Codex probe row FAILs, its plugin's settings presenting
 #                 no credential; the Oh My Pi probe row, which trades with the broker variables
 #                 alone, passes. The run then exits 1.
+#                 In plugins mode, Claude waits only for MCP transport initialization, never ready:true,
+#                 so the control still reaches its receive and switch rows without an admitted identity.
 #   withhold-ack  (default mode) the Claude Code stand-in takes each delivery into its inbox and
 #                 never answers it, so the channel server never sends `done` and the listener never
 #                 acks: the first Claude Code receive FAILs `not acked` (the host shows it, its
@@ -602,6 +604,15 @@ claude_tmp=$(mktemp -d /tmp/ncs-claude.XXXXXX)
 client_fifo claude
 claude_flags=()
 ! withholds claude || claude_flags=(--withhold-inbox-answers true)
+# Seedless cannot obtain an admitted identity. Its distinct signal leaves the negative rows runnable.
+claude_startup=client_ready
+if [ "$control" = seedless ]; then
+  claude_flags+=(--startup-stage transport-initialized)
+  claude_transport_initialized() {
+    grep -q '"transportInitialized":true' "${client_out[claude]}" 2>/dev/null
+  }
+  claude_startup=claude_transport_initialized
+fi
 (close_held_fifos && cd -- "$root/packages/claude-envoy" &&
   exec env -i PATH="$PATH" HOME="$work/bun-home" TMPDIR="$scratch" \
     bun "$drivers/claude-client.ts" --server "$channel_server" --session "$claude_session" \
@@ -610,7 +621,7 @@ claude_flags=()
     "${claude_flags[@]}") \
   <"$work/claude.stdin" >"${client_out[claude]}" 2>"$work/logs/claude.err" &
 scenario_pids+=($!)
-wait_for 120 client_ready claude ||
+wait_for 120 "$claude_startup" claude ||
   refuse "the Claude Code client did not start: $(tail -n 10 "$work/logs/claude.err") $(tail -n 10 "$work/logs/claude-channel.err" 2>/dev/null)"
 else
   # Real Oh My Pi in RPC mode, this checkout's packed pi-envoy its one extension, told

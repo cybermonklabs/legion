@@ -314,6 +314,30 @@ cleanup() {
   for pid in "${service_pids[@]:-}"; do stop_pid "$pid"; done
   if ((passed == 1)); then
     rm -rf "$work"
+  elif [[ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]]; then
+    local destination file relative retained=1
+    destination="$(mktemp -d "${TEST_UNDECLARED_OUTPUTS_DIR}/role-takeover.XXXXXX")"
+    if [[ -n "$destination" ]]; then
+      # Only regular diagnostics survive Bazel's removal of TMPDIR: no FIFOs, binaries or homes.
+      while IFS= read -r -d '' file; do
+        relative="${file#"$work"/}"
+        if ! mkdir -p "${destination}/$(dirname -- "$relative")" ||
+          ! cp -- "$file" "${destination}/${relative}"; then
+          printf 'smoke-role-takeover: could not retain %s\n' "$file" >&2
+          retained=0
+        fi
+      done < <(
+        find "$work" -maxdepth 1 -type f -name '*.out' -print0
+        find "${work}/logs" "${work}/proxies" -type f -print0
+      )
+      if ((retained == 1)); then
+        printf 'smoke-role-takeover: diagnostics copied to %s\n' "$destination"
+      else
+        printf 'smoke-role-takeover: some diagnostics could not be copied to %s\n' "$destination" >&2
+      fi
+    else
+      printf 'smoke-role-takeover: could not retain diagnostics outside %s\n' "$work" >&2
+    fi
   else
     printf 'smoke-role-takeover: kept %s (each client'"'"'s stdout, the listener and natsd logs, and every proxy'"'"'s request log)\n' "$work"
   fi
