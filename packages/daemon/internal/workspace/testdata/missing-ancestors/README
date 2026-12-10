@@ -1,0 +1,32 @@
+These files hold git's own output on a review clone that lacks an ancestor of a ref it holds.
+TestMissingAncestorsReadsGitsMissingLines, in reviewmissing_test.go, answers missingAncestors' reads of git with them.
+
+They were captured on 2026-12-10 with /usr/bin/git 2.47.3, with GIT_NO_LAZY_FETCH=1 set, on a state planted in a scratch repository.
+The state is an origin; a shared clone of it, made shallow by depth-one fetches of a branch at b1 and then at b2, b1's child; a review clone made from the shared clone with --filter=blob:none; and the pack of `b3 ^b1` from the shared clone, b3 being b2's child, indexed into the review clone under its tracking ref refs/remotes/origin/legion/X-1.behavior.
+So the review clone holds b2, e52e76fcc79e0ce57721c71e986a3ac808081d85, and b3, and lacks b1, fc299b74f5a8c9d9d5cd58c005d7315e00d71014.
+Each file holds what one command printed, and the exit status the shell printed after it is given here.
+
+The first capture ran these three commands on the review clone, the directory `review`:
+
+$ git -C review rev-list --missing=print --all ; echo exit=$?
+$ for r in $(git -C review for-each-ref --format='%(refname)'); do printf '%s: ' "$r"; git -C review rev-list --missing=print "$r" | grep '^?' | tr '\n' ' '; echo; done
+$ git -C review rev-list --count --all ; echo exit=$?
+
+1-rev-list-missing-all.stdout is what the first printed, before exit=0.
+1-refs-walks.stdout is what the second printed: a line for each ref that for-each-ref listed, holding the ref, a colon, and the `?` lines of that ref's own walk, the only lines of it that grep kept.
+1-rev-list-count-all.stderr is what the third printed on its standard error, before exit=128.
+
+The second capture, on the same state, first wrote refs/heads/zz as a loose ref file holding a commit that only origin holds, made with `git -C origin commit-tree`, so that ref's own commit is missing.
+It then ran the same three commands.
+2-rev-list-missing-all.stdout is what the first printed, before exit=0.
+2-refs-walks.stdout is what the second printed.
+2-rev-list-count-all.stderr is what the third printed on its standard error, before exit=128.
+
+The third capture wrote refs/heads/zz as an empty file instead, a broken ref, and ran the same commands.
+Its record gives their output in prose, and these files write out the lines it names, in the order it names them.
+3-rev-list-missing-all.stdout is what `git -C review rev-list --missing=print --all` printed, before exit=0: the first capture's four commit lines, `?0000000000000000000000000000000000000000` for the broken ref, and the first capture's `?` line.
+3-for-each-ref.stderr is what `git -C review for-each-ref --format='%(refname)'` printed on its standard error, and it did not list refs/heads/zz.
+3-rev-list-count-all.stderr is what `git -C review rev-list --count --all` printed on its standard error, before exit=128.
+The record gives no ref listing or walk of the third capture, so the test takes the first capture's for it: the two states differ only by the broken ref, which for-each-ref skips.
+
+The record these lines were copied from drops the space that printf and tr leave at the end of each line of the loop over the refs, and so do the refs-walks files.
