@@ -31,9 +31,6 @@ Each `web/src/` path in this section is under `packages/dispatch`.
   That commit can then update the page outside `act`.
   Unmounting in a `finally` covers only a timer still set when the body ends.
   It does not cover a timer that fires during a later step of the row.
-  The rows "a send takes the Discard prompt with it and Escape raises none until the server answers" and "an Escape in Send's task cannot offer Discard" of that file paste over a seeded mention this way.
-  Each reads the seed's pill drawn before the paste and gone after the settle.
-  Each gives its held send's refusal inside `await act(…)`.
 
 - A draft pill can queue a batched `getKnownSessions` request before the dialog unmounts.
   Keep the per-test API stub installed until `afterEach`, as `web/src/features/inbox/ComposeDialog.test.tsx` does.

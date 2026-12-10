@@ -6365,20 +6365,26 @@ test("the list draws its rows only once the reads that place a row in its group 
   }
 });
 
-// A first read of the agent list that fails leaves no row to group, so the reads that group the
-// rows hold nothing back: the page says the list could not load as that read fails, though the
-// session count read is still out, and does not wait out the page's 2 s bound on its hold.
-test("a first agent-list failure is shown while its grouping count read is held", async () => {
+/**
+ * Runs `body` on the page mounted on the held clock with its session count read held, once the
+ * roster's first frame - of `listedAgents`, or of what the listener answered (`listen`) - and what
+ * it sets off have come in. It checks first that since the mount the clock has moved only for
+ * zero-delay rounds of 1 ms each - the one that ends `waitFor`, and `tick`'s - so the hold's 2 s
+ * timer has not fired, and that the count read is still out. `body` takes the page and the fake
+ * clock's time when the page asked the count read: the commit that mounted the page, which starts
+ * its hold too.
+ */
+async function whileCountReadHeld(
+  options: { commits?: Commits<null>; listedAgents?: Agent[]; listen?: ListenerAnswer },
+  body: (page: ReturnType<typeof renderAgents>, askedAt: number) => Promise<void>
+): Promise<void> {
+  const { commits, listedAgents, listen } = options;
   // On the held clock, so the page's 2 s bound on the hold cannot end it while the row reads the
   // page.
   jest.useFakeTimers();
   const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
-  const page = renderAgents({ sessions: held.promise });
-  // The roster's first frame says the listener did not answer, so the first read of the list
-  // fails, with the cause that read gives.
-  page.listen(new Error("Envoy listener unreachable"));
-  // The fake clock's time when the page asked the count read: the commit that mounted the page,
-  // which starts its hold too.
+  const page = renderAgents({ commits, listedAgents, sessions: held.promise });
+  if (listen !== undefined) page.listen(listen);
   let askedAt: number | undefined;
   page.getSessionAskCounts.mockImplementation(() => {
     askedAt ??= Date.now();
@@ -6391,103 +6397,52 @@ test("a first agent-list failure is shown while its grouping count read is held"
     await onRealTurns(() => serveListViews().agents.frames() > 0, "the roster's first frame");
     // What the frame sets off, to a zero-delay timer, has run.
     await tick(0);
-    // Since the mount the clock has moved only for zero-delay rounds of 1 ms each: the one that
-    // ends `waitFor`, and `tick`'s. So the hold's 2 s timer has not fired, and the count read is
-    // still out.
     expect(Date.now() - (askedAt ?? Number.NaN)).toBeLessThanOrEqual(2);
     expect(page.queryClient.getQueryState(sessionAskCountsQuery().queryKey)?.fetchStatus).toBe(
       "fetching"
     );
-    expect(screen.getByText("Could not load agents: Envoy listener unreachable")).toBeTruthy();
-    expect(screen.queryByRole("status", { name: "Loading agents" })).toBeNull();
+    await body(page, askedAt ?? Number.NaN);
   } finally {
     realClock();
     page.view.unmount();
     page.restore();
   }
+}
+
+// A first read of the agent list that fails leaves no row to group, so the reads that group the
+// rows hold nothing back: the page says the list could not load as that read fails, though the
+// session count read is still out, and does not wait out the page's 2 s bound on its hold.
+test("a first agent-list failure is shown while its grouping count read is held", async () => {
+  // The roster's first frame says the listener did not answer, so the first read of the list
+  // fails, with the cause that read gives.
+  await whileCountReadHeld({ listen: new Error("Envoy listener unreachable") }, async () => {
+    expect(screen.getByText("Could not load agents: Envoy listener unreachable")).toBeTruthy();
+    expect(screen.queryByRole("status", { name: "Loading agents" })).toBeNull();
+  });
 });
 
 // An agent list that answers with no agents leaves no row to group either, so the reads that group
 // the rows hold nothing back: the page says nobody is connected as that answer comes, though the
 // session count read is still out, and does not wait out the page's 2 s bound on its hold.
 test("an agent list that answers with no agents says so while its grouping count read is held", async () => {
-  // On the held clock, so the page's 2 s bound on the hold cannot end it while the row reads the
-  // page.
-  jest.useFakeTimers();
-  const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
   // The roster's first frame lists no session, so the first read of the list answers with none.
-  const page = renderAgents({ listedAgents: [], sessions: held.promise });
-  // The fake clock's time when the page asked the count read: the commit that mounted the page,
-  // which starts its hold too.
-  let askedAt: number | undefined;
-  page.getSessionAskCounts.mockImplementation(() => {
-    askedAt ??= Date.now();
-    return held.promise;
-  });
-
-  try {
-    await waitFor(() => expect(askedAt).toBeDefined());
-    // The roster's first frame comes with the mount, and this wait for it moves no clock.
-    await onRealTurns(() => serveListViews().agents.frames() > 0, "the roster's first frame");
-    // What the frame sets off, to a zero-delay timer, has run.
-    await tick(0);
-    // Since the mount the clock has moved only for zero-delay rounds of 1 ms each: the one that
-    // ends `waitFor`, and `tick`'s. So the hold's 2 s timer has not fired, and the count read is
-    // still out.
-    expect(Date.now() - (askedAt ?? Number.NaN)).toBeLessThanOrEqual(2);
-    expect(page.queryClient.getQueryState(sessionAskCountsQuery().queryKey)?.fetchStatus).toBe(
-      "fetching"
-    );
+  await whileCountReadHeld({ listedAgents: [] }, async () => {
     const empty = screen.getByRole("region", { name: "Agents empty state" });
     expect(within(empty).getByText("No agents are connected.")).toBeTruthy();
     expect(screen.queryByRole("status", { name: "Loading agents" })).toBeNull();
-  } finally {
-    realClock();
-    page.view.unmount();
-    page.restore();
-  }
+  });
 });
 
 // A first read of the agent list that finds the listener refilling brings no row to group as well:
 // the page says the list is refilling as that read fails, though the session count read is still
 // out, and does not wait out the page's 2 s bound on its hold.
 test("a first agent-list read that finds the listener refilling says so while its grouping count read is held", async () => {
-  // On the held clock, so the page's 2 s bound on the hold cannot end it while the row reads the
-  // page.
-  jest.useFakeTimers();
-  const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
-  const page = renderAgents({ sessions: held.promise });
   // The roster's first frame says the listener is refilling its list, so the first read of the
   // list fails with that reason and brings no row.
-  page.listen(refillingError());
-  // The fake clock's time when the page asked the count read: the commit that mounted the page,
-  // which starts its hold too.
-  let askedAt: number | undefined;
-  page.getSessionAskCounts.mockImplementation(() => {
-    askedAt ??= Date.now();
-    return held.promise;
-  });
-
-  try {
-    await waitFor(() => expect(askedAt).toBeDefined());
-    // The roster's first frame comes with the mount, and this wait for it moves no clock.
-    await onRealTurns(() => serveListViews().agents.frames() > 0, "the roster's first frame");
-    // What the frame sets off, to a zero-delay timer, has run.
-    await tick(0);
-    // Since the mount the clock has moved only for zero-delay rounds of 1 ms each: the one that
-    // ends `waitFor`, and `tick`'s. So the hold's 2 s timer has not fired, and the count read is
-    // still out.
-    expect(Date.now() - (askedAt ?? Number.NaN)).toBeLessThanOrEqual(2);
-    expect(page.queryClient.getQueryState(sessionAskCountsQuery().queryKey)?.fetchStatus).toBe(
-      "fetching"
-    );
+  await whileCountReadHeld({ listen: refillingError() }, async () => {
     expect(screen.getByTestId("agent-list-refilling").textContent).toBe(AGENT_LIST_REFILLING);
     expect(screen.queryByRole("status", { name: "Loading agents" })).toBeNull();
-  } finally {
-    realClock();
-    page.view.unmount();
-    page.restore();
-  }
+  });
 });
 
 // An answer with no agents ends the hold for the rest of the mount, so an agent that joins the
@@ -6496,32 +6451,14 @@ test("a first agent-list read that finds the listener refilling says so while it
 // The loading state in the page's place as the agent joined would unmount the header and every
 // part of the page the reader had in hand.
 test("an agent that arrives after an empty answer while the grouping count read is held keeps the page drawn", async () => {
-  // On the held clock, so the page's 2 s bound on the hold cannot end it while the row reads the
-  // page.
-  jest.useFakeTimers();
   // What each commit of the app drew: the page's loading state, or not.
   const commits = recordCommits<null>(() =>
     document.querySelector('[role="status"][aria-label="Loading agents"]') === null
       ? "no loading state"
       : "Loading agents"
   );
-  const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
   // The roster's first frame lists no session, so the first read of the list answers with none.
-  const page = renderAgents({ commits, listedAgents: [], sessions: held.promise });
-  // The fake clock's time when the page asked the count read: the commit that mounted the page,
-  // which starts its hold too.
-  let askedAt: number | undefined;
-  page.getSessionAskCounts.mockImplementation(() => {
-    askedAt ??= Date.now();
-    return held.promise;
-  });
-
-  try {
-    await waitFor(() => expect(askedAt).toBeDefined());
-    // The roster's first frame comes with the mount, and this wait for it moves no clock.
-    await onRealTurns(() => serveListViews().agents.frames() > 0, "the roster's first frame");
-    // What the frame sets off, to a zero-delay timer, has run.
-    await tick(0);
+  await whileCountReadHeld({ commits, listedAgents: [] }, async (page, askedAt) => {
     const region = screen.getByRole("region", { name: "Agents" });
     const heading = within(region).getByRole("heading", { level: 1, name: "Agents" });
     expect(within(region).getByText("No agents are connected.")).toBeTruthy();
@@ -6534,18 +6471,14 @@ test("an agent that arrives after an empty answer while the grouping count read 
     page.listen([agents[0]]);
     await deliverAgents();
     await waitFor(() => expect(card(region, "Planner")).toBeDefined());
-    expect(Date.now() - (askedAt ?? Number.NaN)).toBeLessThan(GROUPING_HOLD_MS);
+    expect(Date.now() - askedAt).toBeLessThan(GROUPING_HOLD_MS);
     expect(page.queryClient.getQueryState(sessionAskCountsQuery().queryKey)?.fetchStatus).toBe(
       "fetching"
     );
     expect(screen.getByRole("region", { name: "Agents" })).toBe(region);
     expect(screen.getByRole("heading", { level: 1, name: "Agents" })).toBe(heading);
     expect([...new Set(sinceEmpty().map(({ drawn }) => drawn))]).toEqual(["no loading state"]);
-  } finally {
-    realClock();
-    page.view.unmount();
-    page.restore();
-  }
+  });
 });
 
 // A return to the page finds the session counts an earlier visit read still in the cache. An
@@ -6617,6 +6550,86 @@ test("a session count read whose kept answer is fresh is not asked on mount, and
     expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
     expect(screen.getByTestId("agents-group-count-needs-you").textContent).toBe("(1)");
     expect(page.getSessionAskCounts).not.toHaveBeenCalled();
+  } finally {
+    realClock();
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// A return within the reads' `staleTime` finds the session counts and the agent state an earlier
+// visit read still fresh in the cache, so the mount reads neither again, and the roster's first
+// frame is still out. An event that can move a count (`ASK_COUNTS`) reads the counts again in
+// that window. The rows wait for that read as for a first one: drawn from the kept answer as the
+// frame came in, the Planner would be drawn in Active, and the answer would move it to Needs you
+// under the reader's press. So no row is drawn until the answer is in, and each is first drawn in
+// the group that answer gives it.
+test("a count read an event asks for before the roster's first frame holds the rows until it answers", async () => {
+  // On the held clock, so the page's 2 s bound on the hold cannot end it while the row reads it.
+  jest.useFakeTimers();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  for (const { queryKey } of [sessionAskCountsQuery(), userAgentStateQuery()]) {
+    queryClient.setQueryDefaults(queryKey, { staleTime: APP_QUERY_DEFAULTS.staleTime });
+  }
+  // The earlier visit's answers: no ask waited on the reader, so the Planner was in Active.
+  queryClient.setQueryData(sessionAskCountsQuery().queryKey, []);
+  queryClient.setQueryData(userAgentStateQuery().queryKey, {});
+  // Dispatch answers nothing of the roster's view until the row lets it.
+  serveListViews().agents.hold();
+  // The rows each commit of the app drew, each with the group it was drawn in.
+  const commits = recordCommits<null>(() => {
+    const drawn: string[] = [];
+    for (const row of document.querySelectorAll<HTMLElement>("[data-agent-row]")) {
+      drawn.push(`${row.dataset.agentRow} in ${row.dataset.agentSection}`);
+    }
+    return drawn.join(", ");
+  });
+  const sinceMount = commits.markAt(document, "mount");
+  document.dispatchEvent(new Event("mount"));
+  const held = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
+  const page = renderAgents({ commits, queryClient, sessions: held.promise });
+
+  try {
+    expect(await screen.findByRole("status", { name: "Loading agents" })).toBeTruthy();
+    await onRealTurns(
+      () => serveListViews().agents.subscribes().length > 0,
+      "the roster's subscribe"
+    );
+    expect(page.getSessionAskCounts).not.toHaveBeenCalled();
+    expect(page.getMyAgentState).not.toHaveBeenCalled();
+
+    // The event reads the counts again, and that read's answer is held.
+    await act(async () => {
+      void page.queryClient.invalidateQueries({
+        exact: true,
+        queryKey: sessionAskCountsQuery().queryKey,
+      });
+    });
+    await tick(0);
+    expect(page.getSessionAskCounts).toHaveBeenCalledTimes(1);
+
+    // The roster's first frame comes in, with the count read still out: no row is drawn.
+    await serveListViews().agents.release();
+    // What the frame sets off, to a zero-delay timer, has run.
+    await tick(0);
+    expect(serveListViews().agents.frames()).toBeGreaterThan(0);
+    expect(page.queryClient.getQueryState(sessionAskCountsQuery().queryKey)?.fetchStatus).toBe(
+      "fetching"
+    );
+    expect(screen.getByRole("status", { name: "Loading agents" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
+
+    await act(async () => held.resolve({ sessions: [PLANNER_COUNTS] }));
+    await tick(0);
+    const region = screen.getByRole("region", { name: "Agents" });
+    expect(card(region, "Planner")).toHaveAttribute("data-agent-section", "needs-you");
+    expect(screen.getByTestId("agents-group-count-needs-you").textContent).toBe("(1)");
+    // No commit since the mount drew a row before the answer, or a row in a group other than the
+    // one the answer gives it.
+    expect([...new Set(sinceMount().map(({ drawn }) => drawn))]).toEqual([
+      "",
+      "planner-session in needs-you, reviewer-session in idle",
+    ]);
   } finally {
     realClock();
     page.view.unmount();
