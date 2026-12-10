@@ -550,6 +550,68 @@ func TestASweepOpensTheRoundOverALaunchsSilentKeepOfAStoppedPodWhileALaunchWaits
 	}
 }
 
+// The tester's launch waits for P's update round, and the round's read of every head of P's disk
+// finds the commit no bookmark names, so its keep writes the controller's decline of P with the
+// update-stalled notice (recordPodKept). A turn of the architect, which runs in P, then starts after
+// that decline's last read, so the sweep opens the round over P again, and the turn ends. The
+// tester's next try reads the decline as ended too (launchDeclineView), reads every head, finds the
+// same commit and records its silent keep (recordPauseStopKept), which leaves the controller's row:
+// the controller was told of that pod and that work. The round's read then keeps P over the same
+// commit, and the controller is told nothing more, one notice in all.
+//
+// Where a silent keep over another role's row of the same work writes the row again as the
+// architect's, the round's keep tells the controller a second time.
+func TestALaunchsSilentKeepOfTheWorkTheControllerWasToldOfTellsTheControllerNothingMore(t *testing.T) {
+	t.Parallel()
+	const tester, architect = claim.RoleTester, claim.RoleArchitect
+	floor := floorDrift(t)
+	rig, disk := newStoppedPodRig(t, podUpdateRigOptions{}, floor,
+		suspendedRole(claim.RoleImplementer, supervise.SuspendedByReleased), readyWorker(tester), readyWorker(architect))
+	rig.stoppedInPod(claim.RoleImplementer, podUpdatePod)
+	disk.holdUnbookmarked(podUpdatePod, stoppedPodCommit)
+	rig.refuseUntilReplaced(tester)
+	rig.diesRefused(tester)
+
+	rig.answeredRoundEnds(architect, podUpdateRound)
+	rig.wantStoppedPodKept("found work", "launcher, every head")
+	if notices := rig.notices(); len(notices) != 1 {
+		t.Fatalf("the controller was told %d times after the round's keep, want once: %+v", len(notices), notices)
+	}
+
+	rig.clock.advance(time.Minute)
+	rig.envoyTurn(architect)
+	rig.awaitSwept(architect, "the round over P to open again while the architect's turn runs", func(c supervise.Claim) bool {
+		return c.UpdateRound == podUpdateRound
+	})
+	rig.handle(architect, supervise.StreamTurnEnd{Claim: rig.tokens[architect]})
+
+	rig.clock.advance(podRoundRetry)
+	answer, err := rig.s.pauseStopCovers(rig.ctx, rig.tokens[tester], podUpdateIssue, podUpdatePod)
+	if err != nil {
+		t.Fatalf("the daemon's reading of the stops at the tester's next try: %v", err)
+	}
+	if answer.Outcome != runtime.PauseStopReadEveryHead {
+		t.Fatalf("the daemon answered the tester's next try %+v, want a read of every head of P's disk: the architect's turn has ended the decline", answer)
+	}
+	// The work the round's read of every head found: the fake's unscripted read, with the commit
+	// no bookmark names counted (podDisk.counted).
+	rig.s.recordPauseStopKept(rig.ctx, runtime.KeptPod{Claim: rig.tokens[tester], Issue: podUpdateIssue, PodUID: podUpdatePod,
+		At: rig.clock.Now(), Work: runtime.WorkspaceWork{Commits: []string{stoppedPodCommit}, Count: 1}})
+
+	rig.awaitAsked(architect, podUpdateRound)
+	rig.signal(architect, "a1b2c3d")
+	rig.awaitSwept(architect, "the round to read every head of P's disk again and keep P", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	if made := rig.podDeletions(); len(made) != 0 {
+		t.Fatalf("the runtime deleted the pod by %q, want P kept again: the commit is still there", made)
+	}
+	if kept := loggedMessages(t, rig.logs.String(), stoppedPodKeptLine); len(kept) != 2 {
+		t.Fatalf("the keep of P was logged %d times, want once for each round", len(kept))
+	}
+	if notices := rig.notices(); len(notices) != 1 {
+		t.Fatalf("the controller was told %d times, want once: the second round's keep found the pod and the work it was told of: %+v", len(notices), notices)
+	}
+}
+
 // A launch's own act over P, in which an ended pause stopped the implementer, asks the daemon at
 // its reading of the stops (pauseStopCovers), which has a launcher read every head of P's disk
 // first. A keep the launch hands the daemon of another pod, Q, is no decline of P: P is read again.
@@ -617,12 +679,12 @@ func TestALaunchsKeepOfAPodAPauseStoppedARoleInStandsUntilSomethingCanChangeItsR
 }
 
 // A turn of the tester that started before the launch's read of every head of P, and runs on after
-// it, can change P's disk after that read, so the launch's keep records the decline's moment a
-// microsecond before that turn's start (keptMoment). While the turn still runs, the launch's next
-// tries keep P now, with no read, so the launch reads no head of P's disk and logs no second keep
-// at Warn (internal/runtime/sandbox's pauseStopRead): a read made then would find only what the
-// turn has left so far. Once the turn has ended, its start, after the decline's moment, ends the
-// decline, and the next try reads every head of P's disk again.
+// it, can change P's disk after that read, so the launch's keep records the decline's moment before
+// that turn's start (keptMoment). While the turn still runs, the launch's next tries keep P now,
+// with no read, so the launch reads no head of P's disk and logs no second keep at Warn
+// (internal/runtime/sandbox's pauseStopRead): a read made then would find only what the turn has
+// left so far. Once the turn has ended, its start, after the decline's moment, ends the decline,
+// and the next try reads every head of P's disk again.
 //
 // Where the launch reads the decline as the sweep does, the first try while the turn runs reads
 // every head again.
@@ -652,8 +714,8 @@ func TestALaunchsKeepOfAStoppedPodStandsWhileATurnThatRanAtItsReadRuns(t *testin
 	if err := rig.pool.QueryRow(rig.ctx, "select declined_at from idle_release_declines where issue = $1", podUpdateIssue).Scan(&declinedAt); err != nil {
 		t.Fatalf("read the decline row of %s: %v", podUpdateIssue, err)
 	}
-	if want := turnStart.Add(-time.Microsecond); !declinedAt.Equal(want) {
-		t.Fatalf("the decline row's moment is %s, want %s, a microsecond before the start of the tester's turn that ran at the read", declinedAt, want)
+	if !declinedAt.Before(turnStart) {
+		t.Fatalf("the decline row's moment is %s, want it before %s, the start of the tester's turn that ran at the read", declinedAt, turnStart)
 	}
 
 	for try := range 2 {
@@ -672,6 +734,54 @@ func TestALaunchsKeepOfAStoppedPodStandsWhileATurnThatRanAtItsReadRuns(t *testin
 	rig.clock.advance(podRoundRetry)
 	if answer := ask("after the tester's turn ended"); answer.Outcome != runtime.PauseStopReadEveryHead {
 		t.Fatalf("the daemon answered the try after the tester's turn ended %+v, want a read of every head of P's disk", answer)
+	}
+}
+
+// A turn of the tester that started before the launch's read of every head of P's disk and ended
+// before the daemon recorded the launch's keep ran during the read, and can have pushed what the
+// read found, or made more: the keep records the decline's moment before that turn's start
+// (keptMoment), so the turn's start ends the decline, and the launch's next try reads every head
+// of P's disk again.
+//
+// Where the moment moves only before a turn still running at the record, it is the read's own,
+// after the turn's start, and the next try keeps P now, with no read.
+func TestALaunchsKeepOfAStoppedPodEndsForATurnThatRanAtItsReadAndEndedBeforeTheRecord(t *testing.T) {
+	t.Parallel()
+	const tester = claim.RoleTester
+	rig := newPodUpdateRig(t, suspendedRole(claim.RoleImplementer, supervise.SuspendedByReleased), readyWorker(tester))
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	rig.stoppedInPod(claim.RoleImplementer, podUpdatePod)
+	launching := rig.tokens[claim.RoleImplementer]
+
+	rig.clock.advance(time.Minute)
+	rig.envoyTurn(tester)
+	turnStart := rig.claimOf(tester).LastTurnStart
+	rig.clock.advance(time.Minute)
+	readAt := rig.clock.Now()
+	rig.clock.advance(time.Minute)
+	rig.handle(tester, supervise.StreamTurnEnd{Claim: rig.tokens[tester]})
+	if c := rig.claimOf(tester); c.State == supervise.StateWorking || !c.LastTurnEnd.After(readAt) {
+		t.Fatalf("the tester is %s with its last turn ended at %s, want it out of the turn, which ended after the read began at %s",
+			c.State, c.LastTurnEnd, readAt)
+	}
+	rig.s.recordPauseStopKept(rig.ctx, runtime.KeptPod{Claim: launching, Issue: podUpdateIssue, PodUID: podUpdatePod, At: readAt,
+		Work: runtime.WorkspaceWork{Head: "e3b0c442", Commits: []string{stoppedPodCommit}, Count: 1}})
+	var declinedAt time.Time
+	if err := rig.pool.QueryRow(rig.ctx, "select declined_at from idle_release_declines where issue = $1", podUpdateIssue).Scan(&declinedAt); err != nil {
+		t.Fatalf("read the decline row of %s: %v", podUpdateIssue, err)
+	}
+	if !declinedAt.Before(turnStart) {
+		t.Errorf("the decline row's moment is %s, want it before %s, the start of the tester's turn that ran at the read and ended before the record",
+			declinedAt, turnStart)
+	}
+
+	rig.clock.advance(podRoundRetry)
+	answer, err := rig.s.pauseStopCovers(rig.ctx, launching, podUpdateIssue, podUpdatePod)
+	if err != nil {
+		t.Fatalf("the daemon's reading of the stops at the launch's next try: %v", err)
+	}
+	if answer.Outcome != runtime.PauseStopReadEveryHead {
+		t.Fatalf("the daemon answered the launch's next try %+v, want a read of every head of P's disk: the tester's turn that ran at the read has ended", answer)
 	}
 }
 

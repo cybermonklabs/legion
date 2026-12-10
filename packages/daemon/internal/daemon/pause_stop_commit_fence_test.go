@@ -61,7 +61,7 @@ func TestAPauseStopCommittedBetweenTheTeardownsViewsAndItsCommitCancelsTheReleas
 			landed := false
 			if c.stop {
 				watch.before = func() {
-					if views := rig.runner.stopViewsOf(rig.issue.Key); views.deciding != "" || views.owed.Covers(stoppedReleasePod) {
+					if views := rig.runner.stopViewsOf(rig.issue.Key); views.deciding.token != "" || views.owed.Covers(stoppedReleasePod) {
 						t.Errorf("the claims' views just before the commit = %+v, want no machine deciding and no stop owed: the stop lands in the store alone", views)
 					}
 					rig.stopRowIn(t, c.pod)

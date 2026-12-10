@@ -762,7 +762,13 @@ var leftPodTurnedQuery = `select exists (select 1 from claims where project = $1
 // otherwise start. The message starts a turn in the role's session, the turn ends the decline (it
 // can change the workspace), the next read finds the same work, and a second message would start
 // the next turn. The role is part of the key because the row names the role that was told: a role
-// that takes over, the next phase's worker, is told of the work once, as its own.
+// that takes over, the next phase's worker, is told of the work once, as its own. A silent Kept
+// decline (Kept, with no message) tells nobody, so where the row names its pod and its reason it
+// is such a read whatever role the row names, and it keeps that role and told_pod: a launch's
+// silent keep that finds the work the controller's row names leaves that row the controller's,
+// and the next round's keep of that work tells the controller nothing. The reason is in that key
+// because the controller was told of the row's reason (below): over a row of a failed read the
+// silent keep writes the row again, so the next round's keep tells the controller of the work.
 //
 // A decline whose read failed (pods.DeclineWorkspaceUnread) says nothing of the work, so it keeps
 // what the last read that could read found, and the role that read told: on a row that stands it
@@ -788,7 +794,7 @@ var leftPodTurnedQuery = `select exists (select 1 from claims where project = $1
 // a launch waits on (internal/daemon's recordPodKept), and its message is the controller's
 // update-stalled notice. Whether the controller was told is read apart from whether the architect
 // was: such a decline tells unless told_pod names its pod and the row's role is the controller and
-// its reason is this decline's. So a silent keep or the architect's notice of the same pod keeps no
+// its reason is this decline's. So a row a silent keep or the architect's notice wrote keeps no
 // controller notice back, a read whose result changes (a failed read, then one that finds work)
 // tells again, and a read that finds what the controller was last told tells nothing. Nor does the
 // controller's notice keep the architect's back: a Kept decline of any other role reads a row whose
@@ -811,12 +817,14 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 		}
 	}
 	unread := decline.Reason == pods.DeclineWorkspaceUnread
-	// same is a read that could read and found the work the row names, through the role it names.
+	// same is a read that could read and found the work the row names, through the role it names, or,
+	// for a silent Kept decline of the row's pod and reason, through any role.
 	var same bool
 	if !unread {
-		err := tx.QueryRow(ctx, `select head = $3 and commits = $4 and changed = $5 and role = $6
+		err := tx.QueryRow(ctx, `select head = $3 and commits = $4 and changed = $5 and (role = $6 or $7 and pod_uid = $8 and reason = $9)
 			from idle_release_declines where project = $1 and issue = $2 for update`,
-			project, issue, decline.Head, decline.Commits, decline.Changed, string(decline.Role)).Scan(&same)
+			project, issue, decline.Head, decline.Commits, decline.Changed, string(decline.Role),
+			decline.Kept && decline.Message == nil, decline.PodUID, decline.Reason).Scan(&same)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, fmt.Errorf("read the decline of %s's release: %w", issue, err)
 		}

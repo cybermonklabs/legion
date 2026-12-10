@@ -157,17 +157,19 @@ func (s *supervision) podDeclineStands(ctx context.Context, view pods.IdleView, 
 // (internal/runtime/sandbox's pauseStopRead). It is the issue's decline of the pod, silent as a
 // round's keep over the same read records it (silentKeptDecline, store.Store.DeclinePodReplacement):
 // the pod, the work the read found or that it failed, and the moment, which is the read's start
-// moved before the start of every turn that the claims, as their machines publish them at the
-// record (machinesGroup), show running with a start no later than it (keptMoment), since such a
-// turn can change the workspace after the read. No role is told: the work may be a stopped role's,
-// and the daemon starts no role to push it. The launch's next reading of the stops reads that
-// decline (podDeclineStands, pauseStopCovers) and keeps the pod with no read while it stands, as a
-// launch reads it (launchDeclineView), so a launch that waits for the pod's update round reads the
-// disk again only once the decline no longer stands. The decline tells the controller nothing, so
-// while a launch waits for the pod's round the sweep opens that round over a drift that breaks the
-// pod all the same (reconcileIssuePodUpdate), and the round's keep tells the controller
-// (recordPodKept). A record that fails is logged, and the launch keeps the pod all the same; its
-// next try reads the disk again.
+// moved before the start of every turn that ran during the read, as the claims show it as their
+// machines publish them at the record (machinesGroup): one still running, or one that ended after
+// the read's start, whose start was no later than it (keptMoment), since such a turn can change the
+// workspace after the read. No role is told: the work may be a stopped role's, and the daemon
+// starts no role to push it. The launch's next reading of the stops reads that decline
+// (podDeclineStands, pauseStopCovers) and keeps the pod with no read while it stands, as a launch
+// reads it (launchDeclineView), so a launch that waits for the pod's update round reads the disk
+// again only once the decline no longer stands. A decline it writes tells the controller nothing,
+// so while a launch waits for the pod's round the sweep opens that round over a drift that breaks
+// the pod all the same (reconcileIssuePodUpdate), and the round's keep tells the controller
+// (recordPodKept); over the controller's row of the same pod and the same work it moves only that
+// row's moment, and the row still holds the sweep back (store's recordDecline). A record that
+// fails is logged, and the launch keeps the pod all the same; its next try reads the disk again.
 func (s *supervision) recordPauseStopKept(ctx context.Context, kept runtime.KeptPod) {
 	at := keptMoment(kept.At, s.machinesGroup(kept.Issue))
 	if _, err := s.supervisor.store.DeclinePodReplacement(ctx, s.plan.project, kept.Issue, silentKeptDecline(kept.PodUID, at, kept.Work, kept.Err)); err != nil && ctx.Err() == nil {
@@ -190,12 +192,12 @@ func declineView(issue, pod string, group []supervise.Claim) pods.IdleView {
 // launchDeclineView is declineView as a launch reads the issue's decline of a pod a stop of a
 // project's pause covers (pauseStopCovers): a claim in a turn now (supervise.StateWorking) ends no
 // decline by that turn, which the view shows as no turn. A launch's keep puts the decline's moment
-// before the start of every turn that ran at its read (keptMoment), since such a turn can change
-// the workspace after the read; read as the sweep reads it, that turn's start would end the
-// decline at once, and every minute's try would read every head of the disk again, and warn
-// again, for as long as the turn runs. Once the turn has ended, its start, after the decline's
-// moment, ends the decline, and the next try reads every head again: a read made then sees all
-// that the turn did.
+// before the start of every turn that ran during its read, one still running at the record or one
+// that ended before it (keptMoment), since such a turn can change the workspace after the read;
+// read as the sweep reads it, the start of a turn still running would end the decline at once, and
+// every minute's try would read every head of the disk again, and warn again, for as long as the
+// turn runs. Once the turn has ended, its start, after the decline's moment, ends the decline, and
+// the next try reads every head again: a read made then sees all that the turn did.
 func launchDeclineView(issue, pod string, group []supervise.Claim) pods.IdleView {
 	view := declineView(issue, pod, group)
 	for i, c := range view.Claims {
@@ -214,11 +216,11 @@ func launchDeclineView(issue, pod string, group []supervise.Claim) pods.IdleView
 // as for its own decline (pods.IdleDecline).
 //
 // The moment is read.at, taken before the claims the keep was decided on were read (group), moved
-// before the start of every turn that ran at the read: a turn group shows running, and a turn the
-// claims read again once the read is made show running with a start no later than read.at. Such a
-// turn may have changed the workspace after the read, and the idle release's read owes it once it
-// has ended (pods.IdleDecline.TurnedSince). A turn that started after read.at owes that read
-// anyway (the Legion reviewer's point 1).
+// before the start of every turn that ran during the read, as group or the claims read again once
+// the read is made show it: one running, or one that ended after read.at, whose start was no later
+// than read.at (keptMoment). Such a turn may have changed the workspace after the read, and the idle
+// release's read owes it once it has ended (pods.IdleDecline.TurnedSince). A turn that started
+// after read.at owes that read anyway (the Legion reviewer's point 1).
 //
 // A read of every head, the read of an unused post-pause disk or of a pod in which a
 // project's pause stopped a role (roundClock.needsAllHeads), records a silent keep: no
@@ -306,15 +308,17 @@ func waitingLaunchKept(issue, pod string, waiting []supervise.Claim, work runtim
 		pod, issue, strings.Join(namesOf(waiting), ", "), found, remedy)
 }
 
-// keptMoment is the moment a round's keep records (recordPodKept): the read's own, readAt, or,
-// where a claim of the issue was in a turn at the read, a microsecond before the start of the
-// earliest such turn. A turn that runs past the bound runs on in the kept pod and can change the
-// workspace after the read, so it is a turn after the record, and the idle release's read that may
-// end the record is made once it has ended (pods.IdleDecline.TurnedSince).
+// keptMoment is the moment a keep records (recordPodKept, recordPauseStopKept): the read's own,
+// readAt, or, where a claim of the issue had a turn that ran during the read, a microsecond before
+// the start of the earliest such turn. Such a turn started no later than readAt, and the claim
+// still runs it (supervise.StateWorking) or ended it after readAt; either can have changed the
+// workspace after the read, so it is a turn after the record. The idle release's read that may end
+// the record is made once it has ended (pods.IdleDecline.TurnedSince), and so is a launch's
+// (launchDeclineView).
 func keptMoment(readAt time.Time, group []supervise.Claim) time.Time {
 	at := readAt
 	for _, c := range group {
-		if c.State == supervise.StateWorking && !c.LastTurnStart.IsZero() && !c.LastTurnStart.After(at) {
+		if !c.LastTurnStart.IsZero() && !c.LastTurnStart.After(at) && (c.State == supervise.StateWorking || c.LastTurnEnd.After(readAt)) {
 			at = c.LastTurnStart.Add(-time.Microsecond)
 		}
 	}

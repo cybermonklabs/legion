@@ -158,12 +158,12 @@ func (s *supervision) podRepositoryDrifted(ctx context.Context, issue string) bo
 }
 
 // stopViews is one issue's part of a reading of the supervised machines (claimStops.of): the pods
-// their owed pause stops cover, and the token and role of the first claim whose machine is in a
-// decision. That decision can be a pause's stop not yet published as owed or recorded.
+// their owed pause stops cover, and the first claim whose machine is in a decision (deciding, the
+// zero decidingClaim where none is). That decision can be a pause's stop not yet published as owed
+// or recorded.
 type stopViews struct {
-	owed         pods.PauseStopPods
-	deciding     claim.Token
-	decidingRole claim.Role
+	owed     pods.PauseStopPods
+	deciding decidingClaim
 }
 
 // issueStopViews is one reading of the machines for issue alone (claimStopViews), and no reading
@@ -184,7 +184,7 @@ type owedClaimStops struct {
 }
 
 // decidingClaim is the first claim of an issue whose machine was in a decision at a reading of the
-// machines (claimStops.deciding, podPause.machines).
+// machines (claimStops.deciding, stopViews.deciding, podPause.deciding, roundClock.deciding).
 type decidingClaim struct {
 	token claim.Token
 	role  claim.Role
@@ -204,8 +204,7 @@ type claimStops struct {
 // of is issue's part of the reading: the zero stopViews where its machines owe no stop and none is
 // in a decision.
 func (r claimStops) of(issue string) stopViews {
-	deciding := r.deciding[issue]
-	return stopViews{owed: r.covers[issue], deciding: deciding.token, decidingRole: deciding.role}
+	return stopViews{owed: r.covers[issue], deciding: r.deciding[issue]}
 }
 
 // claimStopViews reads every supervised machine whose published claim names issue, including

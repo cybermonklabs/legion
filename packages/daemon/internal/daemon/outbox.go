@@ -5236,8 +5236,8 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 				pod = livePod(r.supervisor.deps.Runtime, row.Issue)
 			}
 			views := r.stopViewsOf(row.Issue)
-			if views.deciding != "" {
-				return false, wait.Errorf("%s: issue %s, pod %q, the machine of claim %s", teardownDecidingWait, row.Issue, pod, views.deciding)
+			if views.deciding.token != "" {
+				return false, wait.Errorf("%s: issue %s, pod %q, the machine of claim %s", teardownDecidingWait, row.Issue, pod, views.deciding.token)
 			}
 			fence = store.PauseStopFence{Pod: pod, AllHeadsClean: scope == shimwire.ReadScopeAllHeads, Owed: views.owed}
 		}
