@@ -318,6 +318,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "delete-message": SESSION_COMMAND,
   "delete-priority": SESSION_COMMAND,
   "delete-session-group": SESSION_COMMAND,
+  "delivery-rank": SESSION_COMMAND,
   deploy: SESSION_COMMAND,
   deploys: SESSION_COMMAND,
   "dismiss-inbox": SESSION_COMMAND,

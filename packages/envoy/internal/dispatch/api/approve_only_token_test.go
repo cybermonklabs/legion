@@ -2,9 +2,9 @@
 // broker's proxy: the broker mints a token of the one scope approve for a person's approve grant,
 // binds it to its own pod's key and spends it for the session, never releasing it. Dispatch serves
 // that token, an approve-only one, as its person with the scopes person and approve on the routes
-// its approve list names, and refuses it on every other route before the route runs. Every test
-// here runs Dispatch's real registered server (newBrokerTokenRigOn), its real verifier and its real
-// route table.
+// its approve list names and on caller-introspection routes, and refuses it on every other route
+// before the route runs. Every test here runs Dispatch's real registered server
+// (newBrokerTokenRigOn), its real verifier and its real route table.
 package api
 
 import (
@@ -224,20 +224,24 @@ func TestTheApproveListIsTheApproveRowsLessTheTokenMintsAndTheAnswer(t *testing.
 }
 
 // TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHandler walks every row of
-// the registered table, its test hooks in: each row the approve list does not name, and GET
-// /ws/live, answers the approve-only token 403 APPROVE_ONLY_TOKEN, and each row it names whole
-// answers anything but that refusal. A row it names by state answers by the state sent, which
-// TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute walks. A walk that walked nothing fails.
+// the registered table, its test hooks in: each caller-introspection route answers 200; each other
+// row the approve list does not name, and GET /ws/live, answers 403 APPROVE_ONLY_TOKEN; and each row
+// the list names whole answers anything but that refusal. TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute
+// walks rows the list names by state. A walk that walked nothing fails.
 func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
 	rig := newApproveOnlyRig(t, testServerOptions{testHooks: true})
-	walked, listed := 0, 0
+	walked, listed, introspection := 0, 0, 0
 	walking := readOnlyWalkToken{name: "the approve-only token", token: rig.approveOnly}
 	for _, route := range rig.served.routes() {
 		name := route.Method + " " + route.Pattern
 		response := rig.serve(walking.probe(t, rig.caller, route))
 		refused := refusedAsApproveOnly(response)
 		switch {
+		case route.CallerIntrospection:
+			if response.Code != http.StatusOK {
+				t.Errorf("%s is caller introspection and answered the approve-only token %d %s; want 200", name, response.Code, response.Body.String())
+			}
 		case route.ApproveStates != nil:
 			// The state sent decides: the probe sends one arm of the row's union.
 		case route.ApproveOnly && refused:
@@ -247,6 +251,8 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 		}
 		if route.ApproveOnly {
 			listed++
+		} else if route.CallerIntrospection {
+			introspection++
 		}
 		walked++
 	}
@@ -257,7 +263,8 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 	if walked == 0 || listed == 0 {
 		t.Fatalf("walked %d rows, %d of them on the approve list; want both above zero", walked, listed)
 	}
-	t.Logf("walked %d rows of the table (test hooks in) and GET %s: %d on the approve list, %d refused", walked, liveSocketPattern, listed, walked-listed+1)
+	t.Logf("walked %d rows of the table (test hooks in) and GET %s: %d on the approve list, %d for caller introspection, %d refused",
+		walked, liveSocketPattern, listed, introspection, walked-listed-introspection+1)
 }
 
 // TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute walks every /api/v2 row the approve list

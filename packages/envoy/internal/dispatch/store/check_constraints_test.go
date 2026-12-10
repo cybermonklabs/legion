@@ -284,6 +284,7 @@ var checkKinds = map[string]checkClass{
 	"priority_members.priority_members_check":                                         rowInvariant,
 	"priority_members_fields_fill.priority_members_fields_fill_singleton_check":       singleton,
 	"priority_members_fill.priority_members_fill_singleton_check":                     singleton,
+	"priority_members_order_fill.priority_members_order_fill_singleton_check":         singleton,
 	"project_access.project_access_principal_check":                                   canonicalText,
 	"project_controllers.project_controllers_publication_revision_check":              numericInvariant,
 	"project_controllers.project_controllers_session_check":                           canonicalText,

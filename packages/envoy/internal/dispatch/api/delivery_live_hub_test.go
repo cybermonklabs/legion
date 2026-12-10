@@ -58,7 +58,7 @@ type hubRig struct {
 	// closes it, as clocktest.Fake's changed is.
 	noted chan struct{}
 	// stop cancels and waits for the hub and relay started by hubOnStore.
-	// hubOnStore registers it with t.Cleanup.
+	// hubOnStore registers it with testcleanup.Add.
 	// It is nil for liveSocketRig.hubOnClock, whose registered server owns cleanup.
 	stop func()
 }

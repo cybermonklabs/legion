@@ -550,9 +550,8 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/dispatch/refs/rebuild.go#refs.OwedQueue.settleOwedStatement: delete from queue.table": {},
 	// The daemon's kept decisions and approvals, parked_decisions and readmitted_approvals, in a
 	// database of its own.
-	"packages/daemon/internal/record/store.go#record.*Postgres.MoveKeptClaims: update table":      {},
-	"packages/daemon/internal/store/kept_decisions.go#store.tellKeptDecisions: delete from table": {},
-	"packages/daemon/internal/store/kept_decisions.go#store.releaseKeptDecisions: update table":   {},
+	"packages/daemon/internal/record/store.go#record.*Postgres.MoveKeptClaims: update table":    {},
+	"packages/daemon/internal/store/kept_decisions.go#store.releaseKeptDecisions: update table": {},
 	// The repository rename pass (store.RewriteRenamedRepositories): it writes a renamed repository's
 	// name or URL into the issues, projects, check, delivery, pull request head, branch commit,
 	// architecture source, CI reconcile and CI-results read tables, and deletes the rows the new
@@ -561,9 +560,9 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.urlWrite: update table":          {},
 	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.collisionsOn: delete from table": {},
 	// The advance of a boot fill's cursor and done flag (CursorFill.batch) over its own progress
-	// row: priority_members_fill, priority_members_fields_fill or issue_resolved_fill, none of them
-	// projected, for the fills cursorFillTables declares alone (requireEveryCursorFillDeclared,
-	// which requireEveryWriteIsOnTheStorePath calls).
+	// row: priority_members_fill, priority_members_fields_fill, priority_members_order_fill or
+	// issue_resolved_fill, none of them projected, for the fills cursorFillTables declares alone
+	// (requireEveryCursorFillDeclared, which requireEveryWriteIsOnTheStorePath calls).
 	"packages/envoy/internal/dispatch/store/cursor_fill.go#store.*CursorFill.batch: update f.table": {},
 	// A migration runner's version table, which its caller names: schema_migrations for
 	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate records
@@ -576,6 +575,11 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.RunIdentityChecks: update table":                   {},
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.CheckVersionsOfAnEarlierRunner: update table":      {},
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.CheckVersionsOfAnEarlierRunner: insert into table": {},
+	// A consumer-name family's selection records and sentinel (consumernames/pgstore's put, the
+	// store of Dispatch's and the daemons' families): intake_consumers
+	// (consumernames.IntakeConsumersTable), which is not projected.
+	"packages/envoy/consumernames/pgstore/pgstore.go#pgstore.*Store.put: insert into table": {},
+	"packages/envoy/consumernames/pgstore/pgstore.go#pgstore.*Store.put: update table":      {},
 	// The writer hold's tables in cipher's own database (natshold.Store, created by
 	// internal/cipher/store/migrations/0044_nats_hold.up.sql), each named by its schema at runtime
 	// (Store.table): nats_hold and its log, the hold records and their deletes, and the cutover

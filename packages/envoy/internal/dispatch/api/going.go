@@ -78,14 +78,28 @@ const goingTerminalWrites = 3
 var errGoingRunGone = fmt.Errorf("the record holds no such run: %w", pgx.ErrNoRows)
 
 // goingRequest is one answer run as the record holds it: the question a reader asked, and the
-// window the run has to answer it in.
+// window the run has to answer it in. The POST's answer carries the tree of the question's words
+// beside them for a caller that sent `Dispatch-Trees: 1` (goingRequest.shape); no read of the
+// record fills it.
 type goingRequest struct {
-	ID        string      `json:"id"`
-	Author    model.Actor `json:"author"`
-	Project   string      `json:"project"`
-	Words     string      `json:"words"`
-	CreatedAt time.Time   `json:"created_at"`
-	EndsAt    time.Time   `json:"ends_at"`
+	ID        string            `json:"id"`
+	Author    model.Actor       `json:"author"`
+	Project   string            `json:"project"`
+	Words     string            `json:"words"`
+	WordsTree model.DisplayTree `json:"words_tree,omitempty"`
+	CreatedAt time.Time         `json:"created_at"`
+	EndsAt    time.Time         `json:"ends_at"`
+}
+
+// texts walks the question's words beside their tree field (textVisit): the one list the POST's
+// answer registers and its write stores.
+func (request *goingRequest) texts(visit textVisit) {
+	visitTreeText(visit, &request.WordsTree, request.Words)
+}
+
+// shape registers the question's words (texts) with reader.
+func (request *goingRequest) shape(reader *displayTreeReader) {
+	request.texts(reader.text)
 }
 
 // goingEvent is one stored frame of a run's stream: the frame, and the sequence it holds, which

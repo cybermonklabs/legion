@@ -16,37 +16,34 @@ import (
 )
 
 // guarded are the directories, from the module root, whose Go files register every cleanup through
-// Add: the API's tests, the document service's tests and the helpers they share. A cleanup
+// Add: the Dispatch API's tests, the document service's tests and the helpers they share. A cleanup
 // registered there with t.Cleanup is held by testing until the package's last parallel test ends,
-// with all it captured, and in internal/dispatch/docs that took the race binary past the 8 GB
-// envoy-go-race-docs allows it (docs/testing.md, "A test in internal/dispatch/api,
-// internal/dispatch/docs or the daemon's internal/intake runs beside the others"). Each directory
-// is read with every directory below it.
+// with all it captured. Each directory is read with every directory below it.
 var guarded = []string{
 	"internal/dispatch/api",
 	"internal/dispatch/docs",
 	"internal/dispatch/store/storetest",
 }
 
-// The tests of the guarded directories and their helpers use no Cleanup method: they register a
-// cleanup with Add, and a control's cleanup, which must keep what it captured, with Keep. The
-// check reads their Go files as the parser does, test files and the helpers' other files alike,
-// and fails on every selector named Cleanup - a call, or a method value such as
+// The API and document tests and their helpers use no Cleanup method: they register a cleanup with
+// Add. The check reads their Go files as the parser does, test files and the helpers' other files
+// alike, and fails on every selector named Cleanup - a call, or a method value such as
 // `register := t.Cleanup` that a later call registers through - whatever it is taken from (a
 // *testing.T, a *testing.B, a testing.TB, a field holding one, or a type wrapping one). A comment
 // that says t.Cleanup in English is prose rather than an offence, and a type that defines a Cleanup
 // method of its own is no offence either.
-func TestTheGuardedTestsRegisterEveryCleanupThroughAdd(t *testing.T) {
+func TestTheAPIAndDocumentTestsRegisterEveryCleanupThroughAdd(t *testing.T) {
 	t.Parallel()
 	var offences []string
 	for _, dir := range guarded {
 		offences = append(offences, cleanupCalls(t, "../..", dir)...)
 	}
 	if len(offences) > 0 {
-		t.Fatalf("cleanups registered outside testcleanup.Add (%d):\n\t%s\n"+
+		t.Fatalf("cleanups registered outside testcleanup.Add under %s (%d):\n\t%s\n"+
 			"register them with testcleanup.Add(t, f), which drops its reference to f once f has run; testing keeps "+
-			"a finished parallel test's cleanups, and all they captured, until the package's last parallel test ends",
-			len(offences), strings.Join(offences, "\n\t"))
+			"a finished parallel test's cleanups, and all they captured (an API test's server, a docs test's document "+
+			"service), until the package's last parallel test ends",
+			strings.Join(guarded, ", "), len(offences), strings.Join(offences, "\n\t"))
 	}
 }
 

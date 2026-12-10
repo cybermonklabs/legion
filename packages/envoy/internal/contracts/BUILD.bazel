@@ -32,6 +32,7 @@ go_library(
         "dispatch_tool_dispatch_delete_message_generated.go",
         "dispatch_tool_dispatch_delete_priority_generated.go",
         "dispatch_tool_dispatch_delete_session_group_generated.go",
+        "dispatch_tool_dispatch_delivery_rank_generated.go",
         "dispatch_tool_dispatch_deploy_generated.go",
         "dispatch_tool_dispatch_deploys_generated.go",
         "dispatch_tool_dispatch_dismiss_inbox_generated.go",

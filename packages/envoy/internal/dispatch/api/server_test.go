@@ -493,7 +493,11 @@ func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *stor
 // delivery hub and open sockets a socket test reads.
 func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
-	return buildTestServer(t, options, func(step func()) { testcleanup.Add(t, step) })
+	return buildTestServer(t, options, cleanupsOf(t))
+}
+
+func cleanupsOf(t testing.TB) func(func()) {
+	return func(f func()) { testcleanup.Add(t, f) }
 }
 
 // newStoppableTestServer is newRegisteredTestServer for a server that has to stop before its test
@@ -528,7 +532,7 @@ func newStoppableTestServer(t testing.TB, options testServerOptions) (handler ht
 
 // buildTestServer builds the server newRegisteredTestServer and newStoppableTestServer answer,
 // handing each step that has to run once the server is done to atEnd, in the order they register:
-// testcleanup.Add for newRegisteredTestServer, which runs them last first.
+// testcleanup.Add on t for newRegisteredTestServer, whose cleanups run last first.
 func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
 	if options.documentClock != nil && options.settle != 0 {
@@ -2949,7 +2953,7 @@ var quietServers = struct {
 // registerQuietServer records served, and documents, the document service it serves, as running
 // on database until t ends (registerQuietServerUntil).
 func registerQuietServer(t testing.TB, database *store.Store, served *server, documents *docs.Service) {
-	registerQuietServerUntil(func(step func()) { testcleanup.Add(t, step) }, database, served, documents)
+	registerQuietServerUntil(cleanupsOf(t), database, served, documents)
 }
 
 // registerQuietServerUntil records served, and documents, the document service it serves, as

@@ -173,6 +173,25 @@ test(
   rowLimit("short", "short", "short", "short", "short")
 );
 
+// After a letter that takes no value, Playwright's parser reads a rest that begins with a dash
+// again as a word of its own (`-<rest>`, e2e/playwright-argv.ts): `-x-output` is `-x --output`,
+// and `-x-` ends the options as `--` does, so an `--output` after it is no option.
+test(
+  "an --output or a -- that a cluster of short options ends in is read as Playwright reads it",
+  async () => {
+    const twoWords = await visualRun(1, ["-x-output", "./e2e/elsewhere"]);
+    expect(twoWords.code).toBe(1);
+    expect(twoWords.stderr).toContain(shotsUnder("packages/dispatch/e2e/elsewhere"));
+    const attached = await visualRun(1, ["-x-output=e2e/x"]);
+    expect(attached.code).toBe(1);
+    expect(attached.stderr).toContain(shotsUnder("packages/dispatch/e2e/x"));
+    const separated = await visualRun(1, ["-x-", "--output=e2e/elsewhere"]);
+    expect(separated.code).toBe(1);
+    expect(separated.stderr).toContain(shotsUnder("packages/dispatch/e2e/test-results"));
+  },
+  rowLimit("short", "short", "short")
+);
+
 // Playwright refuses an argument it cannot read before it runs a row, and exits 1 as a failed row
 // does: `-uG`, whose `G` is no `--update-snapshots` mode, and an option it does not know are two
 // such lists. The script cannot tell that run from one whose rows failed, so no line it prints

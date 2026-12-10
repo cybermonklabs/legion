@@ -57,7 +57,7 @@ import (
 // coalesce(edited_at, created_at) of its post's row at the cut (cutMainRowThen), and the head
 // with searchAsOfWrittenSince.
 func cutMainMeaningQuery(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope) string {
-	return searchQOpener(12) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, 0) +
+	return searchQOpener(12, false) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, 0) +
 		cutMainMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, "", searchMeaningSeenParam, 0)
 }
 

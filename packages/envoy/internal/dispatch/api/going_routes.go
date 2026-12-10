@@ -314,7 +314,14 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	// flight whichever detached run starts first (going_quick.go).
 	turn := s.quick.take(goingQuickPerson(actor))
 	s.detached.goDetached(func() { s.startGoingRun(answering, origin, request, start, turn) })
-	WriteJSON(w, http.StatusCreated, request)
+	// The answer is a copy the run does not read, so shaping it races nothing. It reads the words
+	// where they stand, as a write's own answer does, before the write stores their tree behind its
+	// commit, so for a caller that asked for the tree the store finds that reading in the process's
+	// cache (priorityAnswer).
+	answer := request
+	shapeBuilt(wantsDisplayTrees(r), answer.shape)
+	s.storeDisplayTrees(r.Context(), request.ID, walkedTexts(answer.texts)...)
+	WriteJSON(w, http.StatusCreated, answer)
 }
 
 // goingContextFrom is the chip the POST carried, each field trimmed, and nil where it carried

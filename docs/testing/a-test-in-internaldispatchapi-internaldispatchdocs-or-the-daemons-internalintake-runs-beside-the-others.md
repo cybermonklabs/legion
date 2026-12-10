@@ -17,12 +17,10 @@ A test beside seven others shares the runner's four cores with them, so a test t
 Prove it by the order of events instead, with the test binary's deadline as the only bound (`testwait.Receive`): hold each call at the stand-in until all of them have arrived, or hold the thing the request must not wait on until after its response (`comment_delivery_sender_test.go`, `TestMentionLookupsOfOneCommentRunAtOnce`).
 A product bound the test does not mean to race takes a value past any run through a field of the server that only a test sets, as `server.duplicateBound` does; a package variable would change it for the parallel tests beside it (`duplicates_test.go`, `nearCopyVerdictOptions`).
 
-A test in `internal/dispatch/api` or `internal/dispatch/docs`, and a helper it calls (`storetest`, `lockstep`, `docstest`), registers its cleanups with `testcleanup.Add(t, f)`, not `t.Cleanup(f)`.
-testing keeps a finished parallel test, and every closure its cleanups captured, until the package's last parallel test ends, so a test server, a document service, a room of a 400 KB document or a peer that a cleanup shuts down stays live for the rest of the run;
+A test in `internal/dispatch/api` or `internal/dispatch/docs`, and a helper it calls (`apitest`, `storetest`, `lockstep`, `docstest`), registers its cleanups with `testcleanup.Add(t, f)`, not `t.Cleanup(f)`.
+testing keeps a finished parallel test, and every closure its cleanups captured, until the package's last parallel test ends, so an API test's server with its route tables, route index and delivery attributor, or a document service, a room of a 400 KB document or a peer that a cleanup shuts down, stays live for the rest of the run;
 `testcleanup.Add` lets go of it once the cleanup has run.
 Under the race detector every live byte costs about three (the heap and the detector's shadow of it), and envoy-go-race-docs fails its step when the binary passes 8 GB (`.github/workflows/ci-job-envoy-go-race-docs.yaml`).
-A control whose cleanup must keep what it captured, to show what `t.Cleanup` would keep, registers that cleanup with `testcleanup.Keep(t, f)`, as `TestATestServerIsFreedAtItsTestsEnd` (`internal/dispatch/api/server_test.go`) does.
-The guard `TestTheGuardedTestsRegisterEveryCleanupThroughAdd` (`internal/testcleanup/guard_test.go`) reads every Go file under `internal/dispatch/api`, `internal/dispatch/docs` and `internal/dispatch/store/storetest` and fails on each selector named `Cleanup` it finds there.
 
 A docs test stays serial, and says so on its first line with what it measured, when run alone it adds far more memory than the others:
 a few hundred megabytes or more of live heap after a collection, about three times that under the race detector.

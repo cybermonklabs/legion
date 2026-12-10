@@ -69,12 +69,12 @@ export interface WriteRoute {
  * Each write route a hand-written `dispatch` command sends, with the commands that send it, which
  * the refusal of a gated session names, and the first of which `dispatch proxy`'s 405 for that
  * write names (dispatch-proxy.ts, `methodRefusal`): commands that session may run. A route that
- * writes nothing (`markdown/round-trip`, `markdown/file-round-trip`, `related`, `results/dry-run`)
- * names the command that sends it, since the gate refuses it all the same. No command whose spec
- * binds its routes is named: the gate refuses each of its writes as it refuses this command's
- * (`routeCommand`), so a route only such a command sends has no row, and the refusal says that no
- * command the session may run makes it (`NO_ROW`). A write method of `DispatchClient` that no
- * hand-written command calls has no row either, `callRoute` among them, and neither has
+ * writes nothing (`markdown/round-trip`, `markdown/file-round-trip`, `related`, `delivery-rank`,
+ * `results/dry-run`) names the command that sends it, since the gate refuses it all the same. No
+ * command whose spec binds its routes is named: the gate refuses each of its writes as it refuses
+ * this command's (`routeCommand`), so a route only such a command sends has no row, and the refusal
+ * says that no command the session may run makes it (`NO_ROW`). A write method of `DispatchClient`
+ * that no hand-written command calls has no row either, `callRoute` among them, and neither has
  * `sendRoute`, which sends the route its caller names: `dispatch-api-routes.test.ts` names each
  * in its `NO_COMMAND`, and holds the table to every other write `DispatchClient` sends.
  */
@@ -166,6 +166,7 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
     commands: ["project-update"],
   },
   { method: "POST", pattern: "/api/v1/projects/{key}/related", commands: ["related"] },
+  { method: "POST", pattern: "/api/v1/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
   {
     method: "POST",
     pattern: "/api/v1/projects/{key}/architecture-sources/sync",

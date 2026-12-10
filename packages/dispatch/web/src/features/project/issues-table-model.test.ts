@@ -17,9 +17,11 @@ import {
   queuedInOrder,
   readSelection,
   readUrl,
+  SERVER_ORDER,
   selectIssues,
   startNextWrites,
   UNCLAIMED_FACET,
+  viewAnsweredByRead,
   writeUrl,
 } from "./issues-table-model";
 
@@ -418,4 +420,50 @@ test("a sort or a page step leaves a longer ?q= a link carried whole", () => {
   const prefixed = new URLSearchParams(`w.q=${long}`);
   expect(readUrl(prefixed, "w").search).toBe(long);
   expect(writeUrl(prefixed, { ...readUrl(prefixed, "w"), page: 1 }, "w").get("w.q")).toBe(long);
+});
+
+// A table read in pages opens in the server's own order, which its link leaves out as it leaves
+// out Queue on every other table, and a sort the reader picks travels as on every table.
+test("a table read in pages opens in the server's order, and its link names only another sort", () => {
+  expect(readUrl(new URLSearchParams(), "w", SERVER_ORDER).sorting).toEqual([]);
+  expect(readUrl(new URLSearchParams(), "w").sorting).toEqual(defaultView.sorting);
+  const opened = readUrl(new URLSearchParams(), "w", SERVER_ORDER);
+  expect(writeUrl(new URLSearchParams(), opened, "w", SERVER_ORDER).get("w.sort")).toBeNull();
+  const sorted = { ...opened, sorting: [{ id: "key", desc: true }] };
+  const link = writeUrl(new URLSearchParams(), sorted, "w", SERVER_ORDER);
+  expect(link.get("w.sort")).toBe("-key");
+  expect(readUrl(link, "w", SERVER_ORDER).sorting).toEqual([{ id: "key", desc: true }]);
+  // Queue, every other table's default, is a sort of its own on this one.
+  const queued = { ...opened, sorting: defaultView.sorting };
+  expect(writeUrl(new URLSearchParams(), queued, "w", SERVER_ORDER).get("w.sort")).toBe("queue");
+});
+
+// The rule a table read in pages draws its first page by: only a view that shows exactly what its
+// read answers, in the server's order, on a page that starts within the rows in, draws before the
+// whole read is in.
+test("only a view its read answers in the server's order draws before the whole read is in", () => {
+  const opened = { ...defaultView, sorting: [] };
+  // The first page of 200 rows is in.
+  const rowsIn = 200;
+  expect(viewAnsweredByRead(opened, false, rowsIn)).toBe(true);
+  // The read of every issue applies no status filter, so only a view with none is its own.
+  expect(viewAnsweredByRead({ ...opened, filters: [] }, true, rowsIn)).toBe(true);
+  expect(viewAnsweredByRead(opened, true, rowsIn)).toBe(false);
+  expect(viewAnsweredByRead({ ...opened, filters: [] }, false, rowsIn)).toBe(false);
+  // The fourth page of 50 rows is the last one the 200 rows in fill; the fifth starts past them.
+  expect(viewAnsweredByRead({ ...opened, page: 3 }, false, rowsIn)).toBe(true);
+  // Every sort, grouping, search, other filter, picked set of issues or page past the rows in
+  // waits.
+  const waits = [
+    { ...opened, sorting: [{ id: "key", desc: true }] },
+    { ...opened, sorting: defaultView.sorting },
+    { ...opened, grouping: ["epic"] },
+    { ...opened, search: "rank" },
+    { ...opened, filters: [...opened.filters, { id: "assignee", value: ["ada"] }] },
+    { ...opened, filters: [{ id: "status", value: ["todo"] }] },
+    { ...opened, selection: { keys: new Set(["CORE-1"]), label: "Picked" } },
+    { ...opened, page: 4 },
+    { ...opened, page: 9 },
+  ];
+  for (const view of waits) expect(viewAnsweredByRead(view, false, rowsIn)).toBe(false);
 });

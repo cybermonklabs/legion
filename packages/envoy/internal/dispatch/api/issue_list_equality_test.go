@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -241,28 +242,54 @@ var main8d354c25PinnedListing string
 //go:embed testdata/listing-main-8d354c25-pinned-paged.sql
 var main8d354c25PinnedPagedListing string
 
-// mainListingText is main's text at 8d354c25 of sent, one of the listing statements (the four
-// /api/v1 texts, walked, stored or resolved), the oracle the listing's comparisons hold its
-// answers to (compareWithMergeBase).
-func mainListingText(t *testing.T, sent string) string {
+// mainListing is main's text at 8d354c25 of sent, one of the listing statements (the four /api/v1
+// texts, walked, stored or resolved, or a page of one priority's issues read from an offset), with
+// the arguments that text takes for the request sent answers: the oracle the listing's comparisons
+// hold its answers to (compareWithMergeBase). A listing text takes sent's own arguments; a page of
+// one priority's issues answers what the paged text answers for the same request
+// (priorityPageQuery), which takes the listing's arguments of it (priorityPageListingArguments).
+// A page read from a cursor has no offset main's text could start from, and stops the test.
+func mainListing(t *testing.T, sent speedStatement) speedStatement {
 	t.Helper()
 	for _, shapes := range []listingShapes{listingTextsV1.walk, listingTextsV1.stored, listingTextsV1.resolved} {
-		switch sent {
+		switch sent.sql {
 		case shapes.unpaged:
-			return main8d354c25Listing
+			return speedStatement{sql: main8d354c25Listing, arguments: sent.arguments}
 		case shapes.paged:
-			return main8d354c25PagedListing
+			return speedStatement{sql: main8d354c25PagedListing, arguments: sent.arguments}
 		case shapes.pinned:
-			return main8d354c25PinnedListing
+			return speedStatement{sql: main8d354c25PinnedListing, arguments: sent.arguments}
 		case shapes.pinnedPaged:
-			return main8d354c25PinnedPagedListing
+			return speedStatement{sql: main8d354c25PinnedPagedListing, arguments: sent.arguments}
 		}
 	}
-	t.Fatalf("the listing sent a statement that is none of its twelve /api/v1 texts")
-	return ""
+	for _, shapes := range []priorityPageShapes{priorityPageTexts.stored, priorityPageTexts.resolved} {
+		if sent.sql == shapes.atOffset {
+			return speedStatement{sql: main8d354c25PagedListing, arguments: priorityPageListingArguments(t, sent.arguments)}
+		}
+	}
+	t.Fatalf("the listing sent a statement that is none of its twelve /api/v1 texts and no page of one priority's issues read from an offset")
+	return speedStatement{}
 }
 
-// withProjectColumn is text, main's text of a listing statement (mainListingText), reading the
+// priorityPageListingArguments are the arguments the listing's paged text takes for the request a
+// page of one priority's issues read from an offset answers, given that page's own: the priority,
+// whether it lists open issues alone, the limit and the offset (priorityPageStatement). They are
+// what listIssues writes for a request that names one `advances` id and no other filter: every
+// filter empty, the id the one `advances` value, and the page last.
+func priorityPageListingArguments(t *testing.T, page []any) []any {
+	t.Helper()
+	priority, named := page[0].(string)
+	open, opened := page[1].(bool)
+	if len(page) != 4 || !named || !opened {
+		t.Fatalf("a page of one priority's issues read from an offset sent arguments %v, want the priority, open, the limit and the offset", page)
+	}
+	var none *time.Time
+	return []any{"", []string{}, "", none, []string{}, open, []int16{}, false, none, none,
+		[]string{priority}, false, false, false, false, "", "", page[2], page[3]}
+}
+
+// withProjectColumn is text, main's text of a listing statement (mainListing), reading the
 // issue's project after i.key. The command bar reads each listed issue's project
 // (issueSummaryColumns' i.project_key, model.IssueSummary's Project), so the oracle reads that one
 // column too, after i.key as the listing does, and its answer has the listing's shape; nothing
@@ -281,13 +308,14 @@ func withProjectColumn(t *testing.T, text string) string {
 // dearer. On the corpus of production's counts (seedListCorpus), with component attachments of
 // every kind (attachListCorpusComponents), each request below is made of the server, its answer is
 // held to main's text's answer byte for byte (compareWithMergeBase), and the statement it sent and
-// main's text of the same statement (mainListingText) are each read with the arguments it sent,
+// main's text of the same request (mainListing) are each read with the arguments each takes,
 // under the plan made for them and under the generic plan (countSpeedStatement): today's may read
 // no more shared buffers than main's, so the byte-order component terms are counted against main's
 // collated terms over the attachments. Each count is the fewest of six reads of one plan, so it
 // repeats exactly while the plan does, and the bound is main's count itself with no allowance. The
 // shapes are the dashboard's pages (every issue, the open ones, one project's), the unpaged list of
-// open issues, and the three a priority's page sends.
+// open issues, and the three a priority's page sends, the page of 50 by its own statement
+// (priorityPageQuery) against main's paged text of the same request.
 func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 	t.Parallel()
 	corpus := seedListCorpus(t)
@@ -312,14 +340,15 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 		{"a priority's page of 50", "/api/v1/issues?advances=" + largest + "&limit=50"},
 	} {
 		_, listing := compareWithMergeBase(t, handler, trace, custom, genericPlan, shape.target)
-		mainText := withProjectColumn(t, mainListingText(t, listing.sql))
+		main := mainListing(t, listing)
+		main.sql = withProjectColumn(t, main.sql)
 		for _, generic := range []bool{false, true} {
 			plan := "the plan made for its arguments"
 			if generic {
 				plan = "the generic plan"
 			}
 			today := countSpeedStatement(t, connection.Conn(), shape.name+" under "+plan, listing.sql, listing.arguments, generic)
-			then := countSpeedStatement(t, connection.Conn(), shape.name+" in main's text under "+plan, mainText, listing.arguments, generic)
+			then := countSpeedStatement(t, connection.Conn(), shape.name+" in main's text under "+plan, main.sql, main.arguments, generic)
 			t.Logf("%s (%s) under %s answers main's bytes and reads %.0f shared buffers against %.0f in main's text, %.2fx, at most 1.00x",
 				shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
 			if today.buffers > then.buffers {
