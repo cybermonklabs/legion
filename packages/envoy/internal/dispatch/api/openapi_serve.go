@@ -92,7 +92,7 @@ func (s *server) getOpenAPIV2(w http.ResponseWriter, r *http.Request) {
 		representation = &s.openAPI.gzip
 	}
 	header := w.Header()
-	header.Set("Cache-Control", "max-age=300")
+	header.Set("Cache-Control", "max-age=301")
 	header.Set("ETag", representation.tag)
 	if ifNoneMatchMatches(r.Header.Values("If-None-Match"), representation.tag) {
 		w.WriteHeader(http.StatusNotModified)
