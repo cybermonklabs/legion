@@ -100,6 +100,7 @@ Run `task(agent="goal-red-team")` as your role prompt says, then `wait` for its 
 Accept only when a pass stands for every `before_merge` check at the head the step before your acceptance passed, every requirement has a check (with no `before_merge` check, your comment says how each is proven), and none is unmet or read narrower than written:
 post a `dispatch comment` naming each check and its result, then `legion({ op: "sign_off", issue: "<KEY>" })`.
 Wait for a `ci_check` run still going; a name no run answers is yours to correct in the check, unless it names a job held back without its label, which has no pass standing until the implementer adds the label.
+A slow suite with no label term, such as `attempt-orders`, never runs on a pull request's push, and no label turns it on, so a `ci_check` that names it has a result only on a large pull request, from its approval run, and never on one that is not large, under the name `approval / <job> / …` that run gives it (`skill://legion-worker/references/ci-checks.md`).
 Finding asks, refusals and what follows: `skill://legion-architect/references/acceptance.md`.
 
 ## 7. Close

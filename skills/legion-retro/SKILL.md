@@ -40,6 +40,7 @@ send the command and its output to the architect's topic on your `Legion address
 
    - A check carrying `ci_check` is CI's: its derived result is the pass it needs (`skill://legion-worker/references/ci-checks.md`).
      A `ci_check` check has no pass standing at that head when its derived result is a fail, its run concluded `skipped`, `neutral` or `cancelled`, or it names a job held back without its label, whose run is `absent` or `skipped` until the label is on.
+     A slow suite with no label term, such as `attempt-orders`, never runs on a pull request's push, and no label turns it on, so a `ci_check` that names it has a result only on a large pull request, from its approval run, and never on one that is not large, under the name `approval / <job> / …` that run gives it (`skill://legion-worker/references/ci-checks.md`).
      A run that has not concluded, or one GitHub could not be read for, is neither a pass nor a fail yet: never wait for, watch or poll it, as your role prompt says of CI.
      Name each run that has not concluded, with the time you read it, in step 5's `Runs still going` line, and go on; when CI settles, the daemon tells the architect and the worker of the phase the issue then stands in.
      Send any other name that no run answers (`absent`) to the architect as a finding, since the check's words are wrong, and the same for a check whose `run` is a whole test suite.

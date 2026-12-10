@@ -52,6 +52,11 @@ When the run gives no result, the line reads `CI run <name> has no result (<case
   If adding a label does not start a run, use a trigger that the repository documents for the current head.
   A `ci_check` reads the named run at each head, so the label of a job that a `ci_check` of the issue names stays on while the check names it.
 
+- A slow suite with no label term, such as `attempt-orders`, never runs on a pull request's push, and no label turns it on.
+  A `ci_check` reads only the runs at the pull request's head, and the merge group and the schedule run that job on other commits.
+  So a `ci_check` that names it has a result only on a large pull request, from its approval run, and never on a pull request that is not large.
+  That run's `ci.yaml` runs under the caller job `approval`, so its check runs read `approval / attempt-orders / …`, and Dispatch matches a `ci_check` name exactly: such a `ci_check` gives that name.
+
 ## A name that no run answers
 
 When the head's checks have settled and no run of the name answers:

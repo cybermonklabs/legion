@@ -8212,7 +8212,6 @@ A `stopped` answer may name the attempt of each withdrawal in `withdrawn_attempt
 With it each new withdrawal marks exactly the named attempt, where that attempt is to that session and existed when Stop was pressed, and skips any other, so a session that withdrew a restored older attempt leaves the message's newer attempt unmarked; one answer may name two attempts of one message, and a repeated pair of message and attempt counts once.
 A `null` entry marks the newest attempt of its message to that session that existed when Stop was pressed, as an answer without the field does, and every other entry still marks the attempt it names; an attempt that a `null` entry and a named entry both reach counts once.
 Without it, as a plugin built before the field answers, each new withdrawal marks the newest attempt to that session that existed when Stop was pressed, and a repeated message counts once; a Dispatch built before the field reads it as an extension and applies that rule.
-A Dispatch whose parser takes whole numbers alone reads an answer holding `null` as unreadable and records no withdrawal for that Stop, so a Dispatch that reads `null` deploys before any plugin sends it.
 Each new withdrawal appends one quiet `message.withdrawn` receipt.
 A retry made after the press stays unmarked, for an answer in time and for a late one.
 The press time is the database's clock, which Dispatch reads beside the Stop request: the Stop does not wait for that read.

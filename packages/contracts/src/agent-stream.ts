@@ -423,10 +423,8 @@ export type AgentStreamInterrupt = {
  * Dispatch withdraws the message's newest attempt to the session at the press while every other
  * entry keeps its attempt. An answer without it, as a plugin built before it sends, has
  * Dispatch withdraw each message's newest attempt to the session at the press; a Dispatch built
- * before it reads it as an extension and does the same. A Dispatch whose parser takes whole
- * numbers alone reads an answer holding `null` as unreadable and records no withdrawal for its
- * Stop, so a Dispatch that reads `null` deploys before any plugin sends it. The field is forbidden
- * on the other two outcomes, as `withdrawn` is.
+ * before it reads it as an extension and does the same. The field is forbidden on the other two
+ * outcomes, as `withdrawn` is.
  */
 export type AgentStreamInterruptAnswer = { readonly v: typeof AGENT_STREAM_PROTOCOL } & (
   | {

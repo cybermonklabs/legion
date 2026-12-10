@@ -120,9 +120,7 @@ type InterruptAnswer struct {
 // the most message_deliveries.attempt (an integer column) holds, or null for a withdrawal whose
 // attempt the session does not know; any other value makes the answer unreadable. A Dispatch
 // built before the field reads it as an extension and withdraws each message's newest attempt, so
-// a plugin that sends it still works against that server. A Dispatch whose parser takes whole
-// numbers alone reads an answer holding null as unreadable and records no withdrawal for its
-// Stop, so a Dispatch that reads null deploys before any plugin sends it.
+// a plugin that sends it still works against that server.
 func ParseInterruptAnswer(frame Frame) (InterruptAnswer, bool) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(frame, &fields); err != nil {

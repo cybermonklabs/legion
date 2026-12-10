@@ -2774,5 +2774,5 @@ A stored reply, host failure or withdrawal stays authoritative over receipt reco
 It names the replying session's attempt of that message: the one it accepted that no Stop withdrew, else its latest that no Stop withdrew, else its latest, never an attempt to another session.
 So a later attempt a Stop withdrew, or a retry's card to the same session, does not take a reply to the attempt the session runs as its turn.
 If the read supplies no such attempt, the command names attempt 1, with `follow_up`: where attempt 1 is withdrawn or another session's, Dispatch answers that reply on the replying session's later attempt by the same rule.
-A reply whose named attempt a Stop withdrew posts nothing, and the command reports that result.
+A reply whose named attempt a Stop withdrew posts nothing, except a reply the attempt-1 rule above moves, and the command reports that result.
 
