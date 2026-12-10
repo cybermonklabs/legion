@@ -189,7 +189,8 @@ func TestEveryStreamSubjectIsALiteralPrefixAndWildcard(t *testing.T) {
 func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri})
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

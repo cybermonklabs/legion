@@ -25,7 +25,8 @@ import (
 func connectWithHandler(t *testing.T, opts ...bus.ConnectOption) (client *bus.Client, release func(), finished <-chan struct{}) {
 	t.Helper()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, opts...)...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, opts...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -177,7 +178,8 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 	t.Cleanup(publisher.Close)
 	holderSubject := contracts.LegacyAgentSubject("drain-holder")
 
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -284,7 +286,8 @@ func TestDrainClosesAtItsDeadlineWhileADeliverySubscriptionDrains(t *testing.T) 
 	_, uri := startNATS(t)
 	start := time.Now()
 	fake := bus.MovedAtTheGiveUp(t, clocktest.New(start))
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(fake))...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithClock(fake))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -330,7 +333,8 @@ func TestDrainClosesAtItsDeadlineWhileADeliverySubscriptionDrains(t *testing.T) 
 func TestDrainWhileReconnectingClosesAtOnce(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -376,7 +380,8 @@ func TestDrainWhileReconnectingClosesAtOnce(t *testing.T) {
 func TestADrainWhileReconnectingRunsItsHooksOnAnEndedContext(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -428,8 +433,9 @@ func TestADrainWhileReconnectingRunsItsHooksOnAnEndedContext(t *testing.T) {
 func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 	proxy := startRelayProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.Answered(t, bus.WithReconnectWait(shortReconnectWait), bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
+	client, err := bus.Connect([]string{proxy.url()}, bus.Answered(t, bus.WithReconnectWait(shortReconnectWait), bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -493,7 +499,9 @@ func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 // slowed.
 func TestDrainKeepsAConnectionThatReconnectedBeforeIt(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.Answered(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
+	uri := testnats.URL(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

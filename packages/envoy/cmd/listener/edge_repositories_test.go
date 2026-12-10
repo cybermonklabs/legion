@@ -23,7 +23,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -1484,7 +1483,8 @@ func TestARelaySocketLogsARunOfAnswerUnknownNaksOnceAndItsEnd(t *testing.T) {
 	t.Parallel()
 	const ended = "listener: the relay socket decides its session's GitHub frames by a fresh repository answer again"
 	_, uri := testnats.Start(t)
-	client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	testnats.Provisioned(t, uri, preCutStore()...)
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -1657,14 +1657,12 @@ func TestAnEdgePruneLogsARunOfFailedListsOnceAndItsEnd(t *testing.T) {
 	t.Parallel()
 	const failed, again = "edge listener could not list the interests a repository may have left", "edge listener lists the interests again"
 	_, uri := testnats.Start(t)
-	client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	testnats.Provisioned(t, uri, preCutStore()...)
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	// The test's own server: its store creates the copied buckets it finds missing, as a
-	// fixture's does, since no listener creates one.
-	bustest.Fixture(client.Conn)
 	registry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open the interest store: %v", err)

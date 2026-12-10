@@ -53,7 +53,8 @@ func newestMsgID(t *testing.T, subject string) string {
 func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	owner, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}

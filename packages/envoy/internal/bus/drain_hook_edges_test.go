@@ -29,12 +29,13 @@ func (discardingCache) Apply(kvwatch.Entry, kvwatch.Read) {}
 func (discardingCache) BeginRead(kvwatch.Read)            {}
 func (discardingCache) CompleteRead(kvwatch.Read)         {}
 
-// watchedBucket opens a bucket on client's connection and returns a watcher on it that has
-// finished its first scan, writing its lines through logger, with the server's own view of the
-// bucket's consumers through admin.
+// watchedBucket creates a bucket of the test's own on client's connection, opens it as a start does
+// and returns a watcher on it that has finished its first scan, writing its lines through logger,
+// with the server's own view of the bucket's consumers through admin.
 func watchedBucket(t *testing.T, client *bus.Client, uri, bucket string, logger *slog.Logger) (*kvwatch.Watcher, func() []string) {
 	t.Helper()
-	kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: bucket})
+	testnats.CreateKeyValueOn(t, client.Conn, &natsgo.KeyValueConfig{Bucket: bucket})
+	kv, err := bus.OpenKeyValueAtStart(t.Context(), client.Conn, client.JS(), bucket)
 	if err != nil {
 		t.Fatalf("create bucket: %v", err)
 	}
@@ -129,10 +130,11 @@ func TestADrainHookLosingTheConnectionWarns(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			_, uri := testnats.Start(t)
+			testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 			proxy := startRelayProxy(t, uri)
 			logs := captureBusLogs()
 			clock := clocktest.New(time.Now())
-			client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.Answered(t, bus.WithReplicas(1), bus.WithName(t.Name()), bus.WithLogger(logs.logger), bus.WithClock(clock))...)
+			client, err := bus.Connect([]string{proxy.url()}, bus.Answered(t, bus.WithName(t.Name()), bus.WithLogger(logs.logger), bus.WithClock(clock))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -177,7 +179,8 @@ func TestASlowDeliveryLeavesTheDrainHooksTheirShare(t *testing.T) {
 	_, uri := testnats.Start(t)
 	start := time.Now()
 	clock := clocktest.New(start)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1), bus.WithClock(clock))...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithClock(clock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -234,7 +237,8 @@ func TestADeliveryKeepsTenSecondsOfTheListenersDrain(t *testing.T) {
 	_, uri := testnats.Start(t)
 	start := time.Now()
 	clock := clocktest.New(start)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1), bus.WithClock(clock))...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithClock(clock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -300,7 +304,8 @@ func TestAStuckDeliveryStillEndsTheKVWatchers(t *testing.T) {
 	logs := captureBusLogs()
 	start := time.Now()
 	clock := clocktest.New(start)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1), bus.WithName(t.Name()), bus.WithLogger(logs.logger), bus.WithClock(clock))...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithName(t.Name()), bus.WithLogger(logs.logger), bus.WithClock(clock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -359,14 +364,16 @@ func TestADrainHookWaitingOnAReadOfItsStreamHoldsBackNoOtherHook(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	logs := captureBusLogs()
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1), bus.WithName(t.Name()), bus.WithLogger(logs.logger), bus.WithClock(clocktest.New(time.Now())))...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithName(t.Name()), bus.WithLogger(logs.logger), bus.WithClock(clocktest.New(time.Now())))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
 
 	const heldName, heldBucket, heldProbeEvery = "held-read", "drain_hook_held_read", 2 * kvwatch.ScanIdleTimeout
-	kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: heldBucket})
+	testnats.CreateKeyValueOn(t, client.Conn, &natsgo.KeyValueConfig{Bucket: heldBucket})
+	kv, err := bus.OpenKeyValueAtStart(t.Context(), client.Conn, client.JS(), heldBucket)
 	if err != nil {
 		t.Fatalf("create bucket: %v", err)
 	}

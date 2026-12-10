@@ -34,8 +34,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/bus"
-
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -890,8 +888,9 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	}, model.Actor{Kind: "user", ID: dispatchTestLogin}); err != nil {
 		t.Fatalf("seed the delivery settings: %v", err)
 	}
+	// multiprocessNATS provisions the server, so the publisher connects to the stores it holds.
 	_, natsURL := multiprocessNATS(t)
-	publisher, err := bustest.ConnectOwningStream([]string{natsURL})
+	publisher, err := bus.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -1045,8 +1044,9 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	_, natsURL := multiprocessNATS(t)
-	// The publisher owns the stream, as the server's does, so the intakes bind their durables.
-	publisher, err := bustest.ConnectOwningStream([]string{natsURL})
+	// The server is provisioned (multiprocessNATS), and the publisher connects as the server's does,
+	// so the intakes bind their durables.
+	publisher, err := bus.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}

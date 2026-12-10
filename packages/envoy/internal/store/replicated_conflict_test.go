@@ -22,20 +22,15 @@ import (
 // client's that keeps the wall clock, its bucket reads, requests and start waiting to the test's
 // give-up (bustest.AnsweredOnTheWallClock): a start on a cluster reads again a read a member left
 // unanswered while its group changed, at a read limit that must pass by itself. Both buckets are
-// made at three copies by the fixture, and member 0 is made the leader of each, before Open
-// starts the watchers, so no first read of a watcher is sent across a move of a leader.
+// made at three copies by the test (testnats.Cluster.CreateKeyValue), and member 0 is made the
+// leader of each, before Open starts the watchers, so no first read of a watcher is sent across a
+// move of a leader.
 func openReplicatedRegistry(t *testing.T, options ...OpenOption) (*testnats.Cluster, *Registry) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
 	conn := bustest.Client(t, cluster.Servers[0].URL(), bustest.AnsweredOnTheWallClock(t)...).Connection()
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
 	for _, bucket := range []string{bus.InterestBucket, bus.RoleClaimBucket} {
-		if _, err := bustest.EnsureKeyValue(testwait.Context(t), conn, js, &natsgo.KeyValueConfig{Bucket: bucket, Replicas: 3, Storage: natsgo.FileStorage}); err != nil {
-			t.Fatalf("create the %s bucket at three copies: %v", bucket, err)
-		}
+		cluster.CreateKeyValue(t, conn, &natsgo.KeyValueConfig{Bucket: bucket, Replicas: 3, Storage: natsgo.FileStorage})
 		cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
 	}
 	reg, err := openOnScanClock(t, t.Context(), conn, options...)
@@ -231,9 +226,10 @@ func TestTheRoleReaperKeepsAClaimItCannotReadWhoseDeleteLosesToAReplicatingWrite
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	roleKV, err := bustest.EnsureKeyValue(testwait.Context(t), conn, js, &natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: 3, Storage: natsgo.FileStorage})
+	cluster.CreateKeyValue(t, conn, &natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: 3, Storage: natsgo.FileStorage})
+	roleKV, err := bus.OpenKeyValueAtStart(testwait.Context(t), conn, js, bus.RoleClaimBucket)
 	if err != nil {
-		t.Fatalf("create the %s bucket at three copies: %v", bus.RoleClaimBucket, err)
+		t.Fatalf("open the %s bucket at three copies: %v", bus.RoleClaimBucket, err)
 	}
 	cluster.MoveStreamLeader(t, "KV_"+bus.RoleClaimBucket, 0)
 	fake := clocktest.New(registryClockStart)

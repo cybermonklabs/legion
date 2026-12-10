@@ -15,7 +15,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -608,10 +607,10 @@ func TestSpentProofsRefuseAProofTheBucketAlreadyHolds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
+	// The provisioning made the bucket (setupPublishTestClient), and each handle opens it as a start
+	// does.
 	open := func() spentProofs {
-		kv, err := bustest.EnsureKeyValue(t.Context(), client.Conn, js, &natsgo.KeyValueConfig{
-			Bucket: bus.DPoPProofBucket, TTL: ciphertoken.SpentProofRetention, Storage: natsgo.FileStorage, Replicas: 1,
-		})
+		kv, err := bus.OpenKeyValueAtStart(t.Context(), client.Conn, js, bus.DPoPProofBucket)
 		if err != nil {
 			t.Fatalf("open %s: %v", bus.DPoPProofBucket, err)
 		}

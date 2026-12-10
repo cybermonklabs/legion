@@ -23,7 +23,6 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -232,14 +231,14 @@ func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 	}
 }
 
-// A user holding ListenerPermissions alone opens the listener state bucket, which the topology
-// makes (provisionAsOperator) with one value per key and an age above the 10 minutes it asks for,
-// so it sends neither a create nor a raise, which its grant does not hold; it finds the bucket on a
-// second open, and takes, renews and releases its machine's lease key there: each write read back
-// by key, a direct get on the key's subject, at the revision it wrote. It also opens the last-seen
-// bucket and writes and reads back a session's last-seen record there. A write to another machine's
-// lease key is refused, on each image of testnats.Images. Every allowed operation comes first, so
-// the refused publish after them is the only violation the server logs.
+// A user holding ListenerPermissions alone opens the listener state bucket as a start opens it
+// (bus.OpenKeyValueAtStart): the topology makes it (provisionAsOperator) with one value per key and
+// an age above the 10 minutes a listener asks for, and the open sends neither a create nor a raise,
+// which the grant does not hold. It takes, renews and releases its machine's lease key there: each
+// write read back by key, a direct get on the key's subject, at the revision it wrote. It also opens
+// the last-seen bucket and writes and reads back a session's last-seen record there. A write to
+// another machine's lease key is refused, on each image of testnats.Images. Every allowed operation
+// comes first, so the refused publish after them is the only violation the server logs.
 func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T) {
 	t.Parallel()
 	for _, image := range testnats.Images {
@@ -249,13 +248,8 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 			conn, errs := connect(t, uri, seed)
 			js, err := conn.JetStream()
 			require.NoError(t, err)
-			config := &natsgo.KeyValueConfig{
-				Bucket: bus.ListenerStateBucket, History: 1, TTL: 10 * time.Minute, Storage: natsgo.FileStorage,
-			}
-			_, err = bustest.EnsureKeyValue(t.Context(), conn, js, config)
+			kv, err := bus.OpenKeyValueAtStart(t.Context(), conn, js, bus.ListenerStateBucket)
 			require.NoError(t, err, "open the %s bucket the topology made", bus.ListenerStateBucket)
-			kv, err := bustest.EnsureKeyValue(t.Context(), conn, js, config)
-			require.NoError(t, err, "open the existing %s bucket", bus.ListenerStateBucket)
 
 			lease := "lease." + bus.ListenerDurable(liveMachineID)
 			readBack := func(revision uint64, what string) {
@@ -273,9 +267,7 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 			released, err := kv.Update(lease, []byte(`{"holder":"box-a","boot":"0123456789abcdef","released":true}`), renewed)
 			require.NoError(t, err, "release the lease")
 			readBack(released, "releasing it")
-			lastSeen, err := bustest.EnsureKeyValue(t.Context(), conn, js, &natsgo.KeyValueConfig{
-				Bucket: bus.LastSeenBucket, History: 1, TTL: 4 * time.Hour, Storage: natsgo.FileStorage,
-			})
+			lastSeen, err := bus.OpenKeyValueAtStart(t.Context(), conn, js, bus.LastSeenBucket)
 			require.NoError(t, err, "open the %s bucket the topology made", bus.LastSeenBucket)
 			recorded, err := lastSeen.Put(bus.LastSeenPrefix+liveSession, []byte(`{"at":1}`))
 			require.NoError(t, err, "record a session's last-seen time")
@@ -760,7 +752,8 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 		t.Run(image.Name, func(t *testing.T) {
 			t.Parallel()
 			seed, server, uri := startSplitServer(t, image.Ref)
-			// The listener's user, as its bus clients read it from their environment.
+			// The listener's user, as its bus clients read it from their environment. The server is
+			// provisioned already (startSplitServer), so the owner connects to the stream it holds.
 			environment := bus.WithEnvironment(func(name string) (string, bool) {
 				switch name {
 				case "NATS_NKEY_SEED":
@@ -770,7 +763,7 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 				}
 				return os.LookupEnv(name)
 			})
-			owner, err := bustest.ConnectOwningStream([]string{uri}, environment)
+			owner, err := bus.Connect([]string{uri}, environment)
 			require.NoError(t, err)
 			t.Cleanup(owner.Close)
 			consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil, environment)

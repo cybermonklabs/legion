@@ -16,7 +16,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -24,38 +23,51 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// setupNATS connects t to the package's shared NATS server, in the JetStream account testnats.URL
-// hands t, where no earlier test made a session bucket. Its connection is a fixture's
-// (bustest.Fixture), so a store opened through it creates the bucket it finds missing.
-func setupNATS(t *testing.T) *bus.Client {
+// setupNATS provisions the package's shared NATS server, in the JetStream account testnats.URL
+// hands t, where no earlier test made a store (testnats.Provisioned, each byte limit under
+// testnats.FixtureMaxBytesCap, then provision's own options), and connects a bus client there,
+// closed when the test ends.
+func setupNATS(t *testing.T, provision ...testnats.ProvisionOption) *bus.Client {
 	t.Helper()
-	client, err := bustest.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	uri := testnats.URL(t)
+	testnats.Provisioned(t, uri, append([]testnats.ProvisionOption{testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap)}, provision...)...)
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}
-	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	return client
 }
 
 // openTestRegistry is OpenSessionRegistry on conn with options, on a session bucket whose maximum
 // age is first set to the TTL the options name (WithSessionTTL, BucketMaxAge when none does), as
-// the provisioning step with a session age of that TTL would have made it
-// (bustest.SetKeyValueMaxAge). No program changes the bucket's age, and the registry expires its
-// rows by the age the bucket carries, so a test whose rows expire at an age of their own sets it
-// here. A bucket the server does not hold is left to the open, which reports it.
+// the provisioning step with a session age of that TTL would have made it: the test's own update
+// of the bucket's stream (testnats.UpdateStream), with the duplicate window no longer than the age,
+// as a bucket made with that age carries it. No program changes the bucket's age, and the registry
+// expires its rows by the age the bucket carries, so a test whose rows expire at an age of their own
+// sets it here. A bucket the server does not hold is left to the open, which reports it.
 func openTestRegistry(t testing.TB, ctx context.Context, conn *natsgo.Conn, options ...SessionRegistryOption) (*SessionRegistry, error) {
 	t.Helper()
 	opts := sessionRegistryOpts{ttl: BucketMaxAge}
 	for _, o := range options {
 		o(&opts)
 	}
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		return nil, err
 	}
-	if _, err := bustest.SetKeyValueMaxAge(ctx, conn, js, bus.SessionBucket, opts.ttl); err != nil && !errors.Is(err, natsgo.ErrStreamNotFound) {
+	info, err := js.StreamInfo("KV_" + bus.SessionBucket)
+	switch {
+	case errors.Is(err, natsgo.ErrStreamNotFound):
+	case err != nil:
 		return nil, err
+	case info.Config.MaxAge != opts.ttl:
+		aged := info.Config
+		aged.MaxAge = opts.ttl
+		if opts.ttl > 0 {
+			aged.Duplicates = min(aged.Duplicates, opts.ttl)
+		}
+		testnats.UpdateStream(t, js, aged)
 	}
 	return OpenSessionRegistry(ctx, conn, options...)
 }

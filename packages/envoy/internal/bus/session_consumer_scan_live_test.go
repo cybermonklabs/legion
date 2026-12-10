@@ -107,7 +107,11 @@ func TestTheListenerRefusesAServerThatSkipsAFilter(t *testing.T) {
 func TestASessionConsumerOnAServerThatSkipsAFilterLosesItsOldFormMessage(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.StartImageConfig(t, testnats.LegacyImage, "jetstream {}\n", liveServerArgs, true)
-	owner, err := ConnectOwningStream([]string{uri}, WithEnvironment(liveServerEnvironment))
+	// A hub of nats-server 2.10 predates the per-message TTL the session consumers' selection
+	// bucket takes, and holds the store as it stood before that bucket, which the provisioning
+	// leaves out (testnats.WithoutSessionConsumersBucket).
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithoutSessionConsumersBucket())
+	owner, err := Connect([]string{uri}, WithEnvironment(liveServerEnvironment))
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -170,12 +174,13 @@ func releasedAndRegisteredAgain(t *testing.T, owner *Client, consumers *SessionC
 // liveQuietWindow is how long a case waits to see that a pull hands over nothing.
 const liveQuietWindow = 500 * time.Millisecond
 
-// liveSessionConsumers starts image, owns the stream on it and connects SessionConsumers beside
-// the owner, both closed when the test ends.
+// liveSessionConsumers starts image, provisions it (testnats.Provisioned) and connects the
+// stream's owner and SessionConsumers beside it, both closed when the test ends.
 func liveSessionConsumers(t *testing.T, image string) (*Client, *SessionConsumers) {
 	t.Helper()
 	_, uri := testnats.StartImageConfig(t, image, "jetstream {}\n", liveServerArgs, true)
-	owner, err := ConnectOwningStream([]string{uri}, WithEnvironment(liveServerEnvironment))
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	owner, err := Connect([]string{uri}, WithEnvironment(liveServerEnvironment))
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}

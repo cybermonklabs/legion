@@ -59,7 +59,6 @@ go_test(
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

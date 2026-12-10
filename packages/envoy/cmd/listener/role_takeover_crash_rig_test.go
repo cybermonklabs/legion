@@ -20,7 +20,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -123,23 +122,26 @@ func newCrashRig(t *testing.T, options ...crashRigOption) *crashRig {
 	return newCrashRigOn(t, testnats.URL(t), options...)
 }
 
-// newCrashRigOn is newCrashRig over the server url names, as the NATS user it carries.
+// newCrashRigOn is newCrashRig over the server url names, as the NATS user it carries, which it
+// provisions first (preCutStore).
 func newCrashRigOn(t *testing.T, url string, options ...crashRigOption) *crashRig {
 	t.Helper()
+	testnats.Provisioned(t, url, preCutStore()...)
 	return newCrashRigAs(t, url, url, options...)
 }
 
-// newCrashRigAs is newCrashRig over one server as two of its users: the listener's connections as
-// the user listenerURL carries, and the row's own - its sessions' stand-ins, its session's
-// connection and its view of the session consumers - as the user sessionsURL carries, so a row can
-// hold the listener to a grant its sessions and its reads do not share.
+// newCrashRigAs is newCrashRig over one server, provisioned already, as two of its users: the
+// listener's connections as the user listenerURL carries, and the row's own - its sessions'
+// stand-ins, its session's connection and its view of the session consumers - as the user
+// sessionsURL carries, so a row can hold the listener to a grant its sessions and its reads do not
+// share.
 func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...crashRigOption) *crashRig {
 	t.Helper()
 	var settings crashRigSettings
 	for _, option := range options {
 		option(&settings)
 	}
-	client, err := bustest.ConnectOwningStream([]string{listenerURL}, heldClient(t, bus.WithReplicas(1))...)
+	client, err := bus.Connect([]string{listenerURL}, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}

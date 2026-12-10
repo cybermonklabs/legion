@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -76,16 +75,17 @@ func TestReconnectRouteBudgetsFitTheClientAttempt(t *testing.T) {
 	}
 }
 
-// newPromptSessionConsumerRig opens both listener connections with prompt reconnect.
-// It waits for the registries' first scans through the shared test deadline.
+// newPromptSessionConsumerRig provisions the server streamURL reaches (preCutStore) and opens both
+// listener connections with prompt reconnect. It waits for the registries' first scans through
+// the shared test deadline.
 func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *sessionConsumerRig {
 	t.Helper()
-	client, err := bustest.ConnectOwningStream([]string{streamURL}, bus.WithReplicas(1), bus.WithPromptReconnect())
+	testnats.Provisioned(t, streamURL, preCutStore()...)
+	client, err := bus.Connect([]string{streamURL}, bus.WithPromptReconnect())
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	bustest.Fixture(client.Conn)
 	ctx := testwait.Context(t)
 	registry, err := store.Open(ctx, client.Conn)
 	if err != nil {

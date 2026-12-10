@@ -124,9 +124,10 @@ func (js *heldReplyJetStream) StreamInfo(stream string, opts ...nats.JSOpt) (*na
 // and a read of that wait the server never answers costs it its read limit and not the caller's
 // whole ten second wait: the leader is there all along, so the start answers once the lost read's
 // limit, firstReadLimit, has passed on the client's clock, and not before, with one more read after
-// it and no further move of that clock. The bucket is created, and its first leader elected, on a
-// connection of its own, whose start's limits read the wall clock (setUpJetStream): that start's
-// reads are the cluster's, which a member can leave unanswered while it elects.
+// it and no further move of that clock. The bucket is created (testnats.CreateKeyValueOn), and its
+// first leader elected (OpenKeyValueAtStart), on a connection of its own, whose start's limits read
+// the wall clock (setUpJetStream): that start's reads are the cluster's, which a member can leave
+// unanswered while it elects.
 func TestAStartWhoseReadOfTheLeaderIsLostAnswersWithinTheReadLimit(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
@@ -134,8 +135,9 @@ func TestAStartWhoseReadOfTheLeaderIsLostAnswersWithinTheReadLimit(t *testing.T)
 	cluster := testnats.StartCluster(t, 3)
 	config := &nats.KeyValueConfig{Bucket: "envoy_held_read_test", Storage: nats.FileStorage, Replicas: 3}
 	setUp, setUpJS := setUpJetStream(t, cluster.Servers[0].URL())
-	if _, err := EnsureKeyValue(t.Context(), setUp, setUpJS, config); err != nil {
-		t.Fatalf("create the three-copy bucket: %v", err)
+	testnats.CreateKeyValueOn(t, setUp, config)
+	if _, err := OpenKeyValueAtStart(t.Context(), setUp, setUpJS, config.Bucket); err != nil {
+		t.Fatalf("open the three-copy bucket: %v", err)
 	}
 	conn, js := clockedJetStream(t, cluster.Servers[0].URL(), fake)
 	held := &heldReplyJetStream{JetStreamContext: js, held: make(chan struct{}, 1), released: t.Context().Done()}
@@ -216,9 +218,7 @@ func TestAServerThatAnswersEveryReadLateIsStillWaitedFor(t *testing.T) {
 	fake := clocktest.New(start)
 	conn, js := clockedJetStream(t, testnats.URL(t), fake)
 	config := &nats.KeyValueConfig{Bucket: "envoy_slow_reads_test", Storage: nats.MemoryStorage}
-	if _, err := EnsureKeyValue(t.Context(), conn, js, config); err != nil {
-		t.Fatalf("create the bucket: %v", err)
-	}
+	testnats.CreateKeyValueOn(t, conn, config)
 	t.Cleanup(func() { _ = js.DeleteKeyValue(config.Bucket) })
 	slow := &slowReadsJetStream{JetStreamContext: js, clock: fake, began: make(chan time.Time, 8), done: t.Context().Done()}
 	if readDelay <= firstReadLimit || readDelay >= RequestTimeout {

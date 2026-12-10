@@ -25,7 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openListener marks conn as a fixture's (bustest.Fixture), so the open creates the CI bucket.
+// openListener provisions the server conn reaches unless a provisioning ran there already
+// (bustest.Fixture), so the store's open finds the CI bucket.
 // It opens the listener's store with its own options (one copy, an hour's TTL, the test's IO
 // timeout clock) and then the caller's, so an explicit WithClock replaces the default for tests
 // that move time, and waits for its cache watcher, which a writer does not have.
@@ -64,7 +65,8 @@ func writerJS(t *testing.T, conn *natsgo.Conn) natsgo.JetStreamContext {
 func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
-	client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("bus connect: %v", err)
 	}
@@ -152,12 +154,13 @@ func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 	}
 }
 
-// A writer binds an existing bucket and creates none: where the listener has never run, OpenWriter
-// fails with what bus.OpenKeyValue gives and leaves the bucket unmade, so the listener's Open stays
-// the one owner of its TTL and its copies.
+// A writer binds an existing bucket and creates none: on a server that holds no CI bucket,
+// OpenWriter fails with what bus.OpenKeyValue gives and leaves the bucket unmade, so the
+// provisioning step stays the one maker of the bucket, its age and its copies. The server is
+// provisioned by no one, and the client connects to it as it stands.
 func TestOpenWriterFailsAndCreatesNothingWithoutTheBucket(t *testing.T) {
 	_, uri := testnats.Start(t)
-	client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("bus connect: %v", err)
 	}
@@ -200,7 +203,8 @@ func TestOpenWriterFailsAndCreatesNothingWithoutTheBucket(t *testing.T) {
 func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
-	client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("bus connect: %v", err)
 	}
@@ -309,13 +313,14 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 func TestAWriterReportsWhetherTheObservationChangedTheRecord(t *testing.T) {
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
-	client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("bus connect: %v", err)
 	}
 	defer client.Close()
-	// The listener's store makes the bucket a writer only binds; no cache of this test's own is
-	// read, since the writer answers from what it wrote.
+	// The provisioning made the bucket a writer only binds; no cache of this test's own is read,
+	// since the writer answers from what it wrote.
 	openListener(t, client.Conn)
 	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
@@ -377,13 +382,14 @@ func TestAWriterReportsWhetherTheObservationChangedTheRecord(t *testing.T) {
 func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
-	client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("bus connect: %v", err)
 	}
 	defer client.Close()
-	// The listener's store makes the bucket a writer only binds; the record itself is read out of
-	// that bucket below, since a writer keeps no cache to read it from.
+	// The provisioning made the bucket a writer only binds; the record itself is read out of that
+	// bucket below, since a writer keeps no cache to read it from.
 	openListener(t, client.Conn)
 	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {

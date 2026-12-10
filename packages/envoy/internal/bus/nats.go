@@ -44,8 +44,6 @@ func (o clientOption) apply(opts *connectOpts) { o(opts) }
 
 type connectOpts struct {
 	name                        string
-	replicas                    int
-	streamMaxBytes              int64
 	pullClock                   clock.Clock
 	copiedBucketNoGrantBackoff  time.Duration
 	publishAcknowledgementClock AcknowledgementClock
@@ -130,7 +128,7 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 
 // parseConnectOptions applies options over the defaults every connect starts from.
 func parseConnectOptions[O ConnectOption](options []O) connectOpts {
-	opts := connectOpts{name: "envoy", replicas: 1, publishAcknowledgementClock: wallClock{}, environment: os.LookupEnv, streamSubjectsRefresh: streamSubjectsRefresh, startClock: clock.Real()}
+	opts := connectOpts{name: "envoy", publishAcknowledgementClock: wallClock{}, environment: os.LookupEnv, streamSubjectsRefresh: streamSubjectsRefresh, startClock: clock.Real()}
 	for _, o := range options {
 		o.apply(&opts)
 	}
@@ -234,14 +232,6 @@ func WithWindowClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.windowClock = c })
 }
 
-// WithReplicas names the copies a test fixture provisions its server's stores at before the
-// client connects (FixtureProvisioning; default 1). A client makes and changes no stream or
-// bucket: the provisioning step does (internal/topology's Apply), at the copies the hub's own
-// cluster takes. No program passes it; it stays for the tests whose fixture still reads it.
-func WithReplicas(n int) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.replicas = n })
-}
-
 // WithStreamSubjectsRefresh replaces streamSubjectsRefresh for one client, so a test can see the
 // client read the deployed subjects again without waiting a minute, or hold that read off for the
 // whole of a window in which it counts what the client's connection sends. It is exported for the
@@ -259,25 +249,6 @@ func WithStreamSubjectsRefresh(every time.Duration) ConnectOption {
 // caller outside a test may.
 func WithAfterPublishTransport(after func(topic string, jetStream bool)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.afterPublishTransport = after })
-}
-
-// WithStreamMaxBytes names the notification stream's byte limit a test fixture provisions its
-// server with before the client connects (FixtureProvisioning; 0, the default, keeps the row's
-// own), for a test that fills the stream. A client makes and changes no stream. No program passes
-// it; it stays for the tests whose fixture still reads it.
-func WithStreamMaxBytes(n int64) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.streamMaxBytes = n })
-}
-
-// FixtureProvisioning is what options name for a test fixture that provisions its server before
-// its client connects (bustest.ConnectOwningStream, and package bus's own test fixture of that
-// name): the copies (WithReplicas, 1 unless an option names more), the notification stream's byte
-// limit (WithStreamMaxBytes, 0 for its row's own) and the environment the connect reads its
-// credential from (WithEnvironment, os.LookupEnv unless an option names another). No program reads
-// it.
-func FixtureProvisioning(options ...ConnectOption) (replicas int, streamMaxBytes int64, environment func(string) (string, bool)) {
-	opts := parseConnectOptions(options)
-	return opts.replicas, opts.streamMaxBytes, opts.environment
 }
 
 // WithEnvironment names where a connect reads ENVOY_ALLOW_REMOTE_NATS (AllowRemoteEnvVar),
@@ -3285,8 +3256,8 @@ func FullStoreName(err error) (string, bool) {
 }
 
 // ErrStreamFull is the ErrStoreFull wrapped by the error of a JetStream publish the stream did not
-// store because it holds its byte limit (WithStreamMaxBytes, or the provisioning step's row) or its
-// message limit: a full stream refuses new messages rather than drop stored ones (topology.Stream's row, DiscardNew). The
+// store because it holds its byte limit or its message limit, each its provisioning step's row's:
+// a full stream refuses new messages rather than drop stored ones (topology.Stream's row, DiscardNew). The
 // same publish is taken once age has made room or an operator raised the limit, so a caller
 // retries it as any other failure, and the webhook listener answers it 503, which GitHub
 // redelivers. The error still matches nats-server's *nats.APIError.

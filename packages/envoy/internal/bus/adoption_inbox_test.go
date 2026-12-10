@@ -26,7 +26,8 @@ func TestAPushCandidateIsAdoptedOnlyUnderItsConnectionsOwnInboxPrefix(t *testing
 	t.Parallel()
 	const edge, otherEdge = "_INBOX_envoy_edge_m", "_INBOX_envoy_edge_n"
 	_, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	owner, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}

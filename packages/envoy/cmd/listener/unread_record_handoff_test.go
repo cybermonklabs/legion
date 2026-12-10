@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -49,7 +48,8 @@ func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string
 	t.Helper()
 	server, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
-	client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	testnats.Provisioned(t, uri, preCutStore()...)
+	client, err := bus.Connect([]string{uri}, answeredRequests(t), startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}

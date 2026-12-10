@@ -2,14 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -38,7 +37,7 @@ func TestSessionConsumerFiltersOnATopicOnlyTheDeployedStreamCaptures(t *testing.
 	}
 	url := testnats.URL(t)
 	deployNewerBuildsStream(t, url, newer)
-	client, err := bustest.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -117,14 +116,14 @@ func TestFanoutLeavesATopicOnlyTheDeployedStreamCapturesToTheSessionsConsumer(t 
 	}
 }
 
-// connectToNewerBuildsStream starts a server, creates on it the stream a newer build carrying
-// extra leaves (deployNewerBuildsStream), and connects this build's listener client to it, which
-// owns the stream and leaves it as it is.
+// connectToNewerBuildsStream starts a server, leaves on it the stream a newer build carrying extra
+// leaves (deployNewerBuildsStream), and connects this build's listener client to it, which leaves
+// the stream as it is.
 func connectToNewerBuildsStream(t *testing.T, extra ...string) *bus.Client {
 	t.Helper()
 	url := testnats.URL(t)
 	deployNewerBuildsStream(t, url, extra...)
-	client, err := bustest.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -132,27 +131,36 @@ func connectToNewerBuildsStream(t *testing.T, extra ...string) *bus.Client {
 	return client
 }
 
-// deployNewerBuildsStream creates the notifications stream on the server url names as a newer
-// build leaves it: every subject this build carries and extra, under a generation above any this
-// build stamps, so a start of this build that owns the stream leaves it as it is. It carries the
-// stream's identity, which a consumer registration answers with.
+// deployNewerBuildsStream leaves the notifications stream on the server url names as a newer
+// build's provisioning leaves it: every subject this build carries and extra
+// (deployStreamSubjects).
 func deployNewerBuildsStream(t *testing.T, url string, extra ...string) {
 	t.Helper()
+	deployStreamSubjects(t, url, append(bus.StreamCarriedSubjects(), extra...))
+}
+
+// deployStreamSubjects provisions the server url names (preCutStore), and then updates the
+// notifications stream to subjects as another build's provisioning leaves it, under a generation
+// above any this build stamps (testnats.UpdateStream). The provisioning comes first, so it puts
+// back none of those subjects. The stream keeps the identity the provisioning gave it, which a
+// consumer registration answers with.
+func deployStreamSubjects(t *testing.T, url string, subjects []string) {
+	t.Helper()
+	testnats.Provisioned(t, url, preCutStore()...)
 	conn := testnats.Connect(t, url)
 	defer conn.Close()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
-		t.Fatalf("open JetStream to create the newer build's stream: %v", err)
+		t.Fatalf("open JetStream to update the stream: %v", err)
 	}
-	if _, err := js.AddStream(&natsgo.StreamConfig{
-		Name:      bus.Stream,
-		Subjects:  append(bus.StreamCarriedSubjects(), extra...),
-		Retention: natsgo.LimitsPolicy,
-		Discard:   natsgo.DiscardNew,
-		Storage:   natsgo.FileStorage,
-		// The generation key is spelled out, as every build reads it: bus keeps its own unexported.
-		Metadata: map[string]string{bus.StreamIDMetadataKey: id.New(), "dispatch.stream-generation": "1000000"},
-	}); err != nil {
-		t.Fatalf("the newer build creates %s: %v", bus.Stream, err)
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the provisioned %s: %v", bus.Stream, err)
 	}
+	deployed := info.Config
+	deployed.Subjects = subjects
+	deployed.Metadata = maps.Clone(deployed.Metadata)
+	// The generation key is spelled out, as every build reads it: bus keeps its own unexported.
+	deployed.Metadata["dispatch.stream-generation"] = "1000000"
+	testnats.UpdateStream(t, js, deployed)
 }

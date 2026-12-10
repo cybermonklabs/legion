@@ -18,7 +18,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
@@ -63,7 +62,8 @@ type delivererRig struct {
 func newDelivererRig(t *testing.T) *delivererRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bustest.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{url}, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -737,13 +737,12 @@ type relayBench struct {
 func newRelayBench(b *testing.B) *relayBench {
 	b.Helper()
 	url := testnats.URL(b)
-	client, err := bustest.ConnectOwningStream([]string{url}, heldClient(b, bus.WithReplicas(1))...)
+	testnats.Provisioned(b, url, preCutStore()...)
+	client, err := bus.Connect([]string{url}, heldClient(b)...)
 	if err != nil {
 		b.Fatalf("connect the listener: %v", err)
 	}
 	b.Cleanup(client.Close)
-	// The stores below create the buckets they find missing, on a fixture's connection.
-	bustest.Fixture(client.Conn)
 	quiet := slog.New(slog.DiscardHandler)
 	registry, err := store.Open(b.Context(), client.Conn, store.WithLogger(quiet), store.WithRequestWait(untilGiveUp(b)))
 	if err != nil {

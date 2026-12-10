@@ -28,7 +28,7 @@ func openSubject(bucket string) string { return "$JS.API.STREAM.INFO.KV_" + buck
 
 // createSubject is the request a create of a bucket sends: the STREAM.CREATE of the bucket's
 // stream, which nats.go's js.CreateKeyValue sends (nats.go@v1.55.0 kv.go:525, jsm.go:923), as a
-// test that makes its own bucket does (EnsureKeyValue's test path).
+// test that makes its own bucket does (testnats.CreateKeyValueOn).
 func createSubject(bucket string) string { return "$JS.API.STREAM.CREATE.KV_" + bucket }
 
 // accountInfoSubject is the request a create of a bucket sends before its STREAM.CREATE: the

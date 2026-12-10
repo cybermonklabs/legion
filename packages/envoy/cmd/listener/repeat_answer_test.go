@@ -131,7 +131,8 @@ func TestARepeatWhoseStoredCopyCannotBeReadAnswers503(t *testing.T) {
 	denied := listenerGrant("$JS.API.STREAM.MSG.GET." + bus.Stream)
 	server, uri := testnats.StartConfig(t, denied, []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
-	client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	testnats.Provisioned(t, uri, preCutStore()...)
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}

@@ -73,7 +73,6 @@ go_test(
     deps = [
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",

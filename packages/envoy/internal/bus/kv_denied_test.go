@@ -230,9 +230,7 @@ func TestAKeyReadWriteAndWatchTheGrantRefusesNameTheRefusal(t *testing.T) {
 		t.Fatalf("connect the client that creates the bucket: %v", err)
 	}
 	t.Cleanup(creator.Close)
-	if _, err := EnsureKeyValue(t.Context(), creator.Conn, fakeWaitJetStreamOn(t, creator.Conn, creatorClock), config); err != nil {
-		t.Fatalf("create the bucket: %v", err)
-	}
+	testnats.CreateKeyValueOn(t, creator.Conn, config)
 	for _, row := range []struct {
 		name    string
 		refused string
@@ -347,7 +345,8 @@ func TestARefusalOfASubjectAReadDoesNotSendAnswersItNothing(t *testing.T) {
 	bare := jsAPI("DIRECT.GET", stream)
 	conn, js := grantedClient(t, clocktest.New(time.Now()), accountInfoSubject(), openSubject(bucket), createSubject(bucket),
 		"$KV."+bucket+".>", bare+".>", jsAPI("STREAM.MSG.GET", stream))
-	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	kv, err := OpenKeyValueAtStart(t.Context(), conn, js, bucket)
 	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}

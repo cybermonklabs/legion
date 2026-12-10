@@ -15,7 +15,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -174,7 +173,7 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	var clock stateClock
 	delivery := func(url string) *sessionDelivery {
 		t.Helper()
-		client, err := bustest.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
+		client, err := bus.Connect([]string{url}, heldClient(t)...)
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
@@ -190,6 +189,8 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	}
 	ctx := testwait.Context(t)
 
+	// The dispatch user's client is the first, as its provisioning is.
+	testnats.Provisioned(t, dispatchURL, preCutStore()...)
 	dispatch := delivery(dispatchURL)
 	for range 3 {
 		if dispatch.holdsConsumerGrant(ctx) {

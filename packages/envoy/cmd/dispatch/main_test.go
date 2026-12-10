@@ -35,8 +35,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/bus"
-
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -1349,6 +1347,7 @@ func jsonObjectKeys(t *testing.T, raw json.RawMessage) []string {
 func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
+	testnats.Provisioned(t, url, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 	database := storetest.Open(t)
 	type process struct {
 		outbox  *outbox.Outbox
@@ -1357,7 +1356,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 	}
 	start := func(database *store.Store, stoodBy func()) *process {
 		t.Helper()
-		client, err := bustest.ConnectOwningStream([]string{url})
+		client, err := bus.Connect([]string{url})
 		if err != nil {
 			t.Fatalf("connect NATS: %v", err)
 		}

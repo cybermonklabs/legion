@@ -33,7 +33,8 @@ const streamReadBehindALostOne = time.Second
 func lostStreamRead(t *testing.T) (*SessionConsumers, *testnats.UnansweredRelay) {
 	t.Helper()
 	_, uri := testnats.StartOnMemoryFilesystem(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	owner, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -130,7 +131,9 @@ func TestABurstOfCreatesBehindALostStreamReadSharesOneRead(t *testing.T) {
 // a stream with no identity, as the identity, the second read fails this test.
 func TestClientStreamIDAnswersErrNoStreamIDForAStreamWithNoIdentity(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	uri := testnats.URL(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

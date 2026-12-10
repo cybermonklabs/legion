@@ -9,6 +9,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // connectedClearedWithin is how long Connected may go on reading up after the link was cut while
@@ -28,8 +29,9 @@ func TestConnectedReadsDownAtACutWhileTheReconnectHooksRun(t *testing.T) {
 	// Not parallel: Connected must read down within connectedClearedWithin (1 s) of the cut, a
 	// wall-clock bound.
 	_, uri := startNATS(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 	proxy := startRelayProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.WithName(t.Name()))
+	client, err := bus.Connect([]string{proxy.url()}, bus.WithName(t.Name()))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

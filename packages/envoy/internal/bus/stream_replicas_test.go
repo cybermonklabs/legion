@@ -30,7 +30,7 @@ func startClusterJetStream(t *testing.T) (*testnats.Cluster, nats.JetStreamConte
 	return cluster, cluster.JetStream(t)
 }
 
-// clusterConn is a connection to cluster, closed when the test ends: EnsureKeyValue and
+// clusterConn is a connection to cluster, closed when the test ends: OpenKeyValueAtStart and
 // OpenKeyValue take the connection their bucket's jetstream handle is opened on (KeyValue), which
 // a JetStream context alone cannot name.
 func clusterConn(t *testing.T, cluster *testnats.Cluster) *nats.Conn {
@@ -40,10 +40,14 @@ func clusterConn(t *testing.T, cluster *testnats.Cluster) *nats.Conn {
 	return conn
 }
 
-// startOnCluster runs a start of a deployed program on cluster: ConnectOwningStream with options.
-func startOnCluster(t *testing.T, cluster *testnats.Cluster, options ...ConnectOption) *Client {
+// startOnCluster runs a start of a deployed program on cluster, a cluster of three servers: the
+// provisioning step's fixture applies the table at three copies, each byte limit under
+// testStreamMaxBytes, with provision's changes after it (testnats.Provisioned), and the program
+// connects with options (Connect), closed when the test ends.
+func startOnCluster(t *testing.T, cluster *testnats.Cluster, provision []testnats.ProvisionOption, options ...ConnectOption) *Client {
 	t.Helper()
-	client, err := ConnectOwningStream(cluster.URLs(), options...)
+	testnats.Provisioned(t, cluster.URL(), append([]testnats.ProvisionOption{testnats.WithReplicas(3), testnats.WithMaxBytesCap(testStreamMaxBytes)}, provision...)...)
+	client, err := Connect(cluster.URLs(), options...)
 	if err != nil {
 		t.Fatalf("start with %d options: %v", len(options), err)
 	}

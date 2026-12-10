@@ -50,7 +50,7 @@ func TestTheMonitorLeavesTheKnownSessionBucketToAStoreThatCannotReadIt(t *testin
 	t.Setenv("NATS_NKEY_SEED", seed)
 	start := time.Now()
 	fake := clocktest.New(start)
-	storeClient, err := bustest.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), bus.WithName("known-store"),
+	storeClient, err := bus.Connect([]string{grant.URL}, bus.WithName("known-store"),
 		bus.WithReconnectErrClock(fake.Now))
 	if err != nil {
 		t.Fatalf("connect the store's user: %v", err)
@@ -67,7 +67,7 @@ func TestTheMonitorLeavesTheKnownSessionBucketToAStoreThatCannotReadIt(t *testin
 	}
 	// The monitor's reads go on a connection of their own, so the server's log tells them from the
 	// store's own attempts by the connection's id.
-	monitorClient, err := bustest.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), bus.WithName("monitor"))
+	monitorClient, err := bus.Connect([]string{grant.URL}, bus.WithName("monitor"))
 	if err != nil {
 		t.Fatalf("connect the monitor's user: %v", err)
 	}

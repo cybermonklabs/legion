@@ -6667,13 +6667,10 @@ A plugin release builds the sets from Envoy's names at its own commit, so a list
 later commit that publishes or subscribes to a subject those names lacked needs a hub rendered by
 a later release.
 
-The listener's set covers a stream it creates, or one a listener of the same names created. A
-stream an older listener created with the role lanes on it is migrated by the listener's start-up
-(`packages/envoy/internal/bus/stream.go`, `migrateRoleLanesOffStream`), which lists the stream's
-consumers, reads and updates every one, and purges the role lanes. The set grants none of those
-calls, so on such a stream, as on a hub given a backup of one, the server refuses the migration.
-Dispatch's start-up attempts the same migration (`bus.ConnectOwningStream`, which `envoy-dispatch`
-calls too), and its grant adds none of those calls, so the server refuses it the same way.
+The listener's set covers the stream the provisioning step makes.
+No listener or Dispatch start changes a stream or migrates role lanes from an older stream.
+The provisioning step (`envoy-infra topology apply`) can add missing, non-overlapping subjects to the notification stream.
+It removes no existing subject and purges no stored message (`internal/streamset`, `notificationRaise`).
 
 ## Changing the module
 

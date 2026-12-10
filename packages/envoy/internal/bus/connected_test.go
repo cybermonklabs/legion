@@ -7,6 +7,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // connectedAnswerWithin is how long Connected may take while nats.go holds its connection's lock.
@@ -23,8 +24,9 @@ func TestConnectedAnswersWhileAReconnectDialHangs(t *testing.T) {
 	// Not parallel: each Connected read must answer within connectedAnswerWithin (100 ms), a
 	// wall-clock bound.
 	_, uri := startNATS(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 	proxy := startRelayProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.WithName(t.Name()))
+	client, err := bus.Connect([]string{proxy.url()}, bus.WithName(t.Name()))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

@@ -16,7 +16,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -194,18 +193,19 @@ func TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			options := []bus.ConnectOption{bus.WithReplicas(1)}
+			// The test's own account, provisioned first (testnats.Provisioned), so the registry
+			// finds the session bucket the provisioning made, since no listener creates one.
+			uri := testnats.URL(t)
+			testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+			var options []bus.ConnectOption
 			if edgeReads {
 				options = append(options, bus.WithStreamMessageReads())
 			}
-			client, err := bustest.ConnectOwningStream([]string{testnats.URL(t)}, options...)
+			client, err := bus.Connect([]string{uri}, options...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
 			t.Cleanup(client.Close)
-			// The test's own server: its registry creates the session bucket it finds missing, as
-			// a fixture's does (setupNATS), since no listener creates one.
-			bustest.Fixture(client.Conn)
 			r := openBindingRegistry(t, client)
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()

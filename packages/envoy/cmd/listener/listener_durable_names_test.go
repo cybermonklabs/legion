@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -20,9 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// durableRig is a lone server with the stream, a listener client in the given naming mode with
-// options (an edge listener's, edgeGrant.connectOptions), the selection bucket with its sentinel
-// saying the cutover is done, and a plain connection.
+// durableRig is a lone server provisioned with the stream (preCutStore), a listener client in the
+// given naming mode with options (an edge listener's, edgeGrant.connectOptions), the selection
+// bucket with its sentinel saying the cutover is done, and a plain connection.
 type durableRig struct {
 	uri     string
 	client  *bus.Client
@@ -33,7 +32,8 @@ type durableRig struct {
 func newDurableRig(t *testing.T, mode consumernames.Mode, options ...bus.ConnectOption) *durableRig {
 	t.Helper()
 	_, uri := testnats.Start(t)
-	client, err := bustest.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithConsumerNames(mode)}, options...)...)
+	testnats.Provisioned(t, uri, preCutStore()...)
+	client, err := bus.Connect([]string{uri}, append([]bus.ConnectOption{bus.WithConsumerNames(mode)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener's client: %v", err)
 	}

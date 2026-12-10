@@ -433,7 +433,8 @@ func requestWaitBucket(t *testing.T) (*clocktest.Fake, time.Duration, bus.KeyVal
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := bustest.EnsureKeyValue(t.Context(), conn, js, &natsgo.KeyValueConfig{Bucket: testBucketName})
+	testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{Bucket: testBucketName})
+	kv, err := bus.OpenKeyValueAtStart(t.Context(), conn, js, testBucketName)
 	if err != nil {
 		t.Fatalf("bucket: %v", err)
 	}

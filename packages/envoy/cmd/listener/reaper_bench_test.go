@@ -36,11 +36,11 @@ func BenchmarkReap(b *testing.B) {
 // benchmarkReap seeds n live sessions and stopped rows past the grace allowance but within their
 // retention. It checks the copy has all rows before timing the pass and requires an empty sweep.
 func benchmarkReap(b *testing.B, n, stopped int) {
-	client, err := bustest.ConnectOwningStream([]string{testnats.URL(b)}, bus.WithReplicas(1))
+	testnats.Provisioned(b, testnats.URL(b), preCutStore()...)
+	client, err := bus.Connect([]string{testnats.URL(b)})
 	if err != nil {
 		b.Fatalf("connect bus: %v", err)
 	}
-	bustest.Fixture(client.Conn)
 	b.Cleanup(func() { bustest.Close(b, client) })
 	quiet := slog.New(slog.DiscardHandler)
 	registry, err := store.Open(b.Context(), client.Conn, store.WithLogger(quiet))

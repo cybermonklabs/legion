@@ -32,7 +32,8 @@ func TestAClientWithStreamMessageReadsReadsAndCreatesWithNoDirectGet(t *testing.
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	testnats.CreateKeyValueOn(t, client.Conn, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	kv, err := OpenKeyValueAtStart(t.Context(), client.Conn, js, bucket)
 	if err != nil {
 		t.Fatalf("create bucket %s: %v", bucket, err)
 	}

@@ -18,7 +18,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -50,7 +49,8 @@ func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 		role      = "bind-window-role"
 	)
 	uri := testnats.URL(t)
-	client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	testnats.Provisioned(t, uri, preCutStore()...)
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -184,7 +184,8 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 		role      = "two-tasks-role"
 		messages  = 64
 	)
-	client, err := bustest.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	testnats.Provisioned(t, testnats.URL(t), preCutStore()...)
+	client, err := bus.Connect([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -447,7 +448,8 @@ func logRecords(logs, name string, match func(map[string]any) bool) int {
 // keep every listener from starting.
 func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 	t.Parallel()
-	client, err := bustest.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	testnats.Provisioned(t, testnats.URL(t), preCutStore()...)
+	client, err := bus.Connect([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -697,12 +699,13 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	const machineID = "logger-split"
 	const instance = "logger-split-pod"
 	server, uri := testnats.Start(t)
-	client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	testnats.Provisioned(t, uri, preCutStore()...)
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), bustest.Fixture(client.Conn))
+	registry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}

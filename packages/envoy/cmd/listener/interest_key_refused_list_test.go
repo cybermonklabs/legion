@@ -14,7 +14,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -56,11 +55,11 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 		topic      = "notifications.role.reviewer"
 	)
 	readableLegacy, unreadableLegacy := testnats.LegacyKeys(bus.SessionBucket, "q")
-	client, err := bustest.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	testnats.Provisioned(t, testnats.URL(t), preCutStore()...)
+	client, err := bus.Connect([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
-	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	ctx := testwait.Context(t)
 	logs := &lockedBuffer{}

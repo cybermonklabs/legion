@@ -30,7 +30,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/config"
@@ -781,19 +780,16 @@ type edgeStartServer struct {
 }
 
 // startEdgeStartServer starts an edgeStartServer whose authorization is authorization(public,
-// fallback). The stream's creator is named, so the server's record of the start's tries
-// (listenerTries) leaves its connection out, and closed before the server stops.
+// fallback), and provisions it as its no_auth_user (preCutStore), through a connection closed
+// before any of the start's tries, so the server's record of those tries (listenerTries) holds
+// none of its.
 func startEdgeStartServer(t *testing.T, authorization func(public, fallback string) string) edgeStartServer {
 	t.Helper()
 	var rig edgeStartServer
 	rig.seed, rig.public = testnats.User(t)
 	_, rig.fallback = testnats.User(t)
 	rig.server, rig.uri = testnats.StartConfig(t, authorization(rig.public, rig.fallback), []string{"-js"}, true)
-	owner, err := bustest.ConnectOwningStream([]string{rig.uri}, bus.WithName("stream-owner"))
-	if err != nil {
-		t.Fatalf("create the %s stream as the server's no_auth_user: %v", bus.Stream, err)
-	}
-	t.Cleanup(owner.Close)
+	testnats.Provisioned(t, rig.uri, preCutStore()...)
 	return rig
 }
 

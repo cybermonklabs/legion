@@ -10,8 +10,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // sessionBucketAges holds, for each test that names a session bucket age (withSessionBucketAge),
@@ -31,17 +31,30 @@ func withSessionBucketAge(t testing.TB, age time.Duration) session.SessionRegist
 }
 
 // openSessionRegistry is session.OpenSessionRegistry on conn with options, on a session bucket
-// first set to the age t named (withSessionBucketAge), when it named one. A bucket the server does
-// not hold is left to the open, which reports it.
+// first set to the age t named (withSessionBucketAge), when it named one: the test's own update of
+// the bucket's stream (testnats.UpdateStream), with the duplicate window no longer than the age, as
+// a bucket made with that age carries it. A bucket the server does not hold is left to the open,
+// which reports it.
 func openSessionRegistry(t testing.TB, ctx context.Context, conn *natsgo.Conn, options ...session.SessionRegistryOption) (*session.SessionRegistry, error) {
 	t.Helper()
-	if age, named := sessionBucketAges.Load(t); named {
-		js, err := conn.JetStream()
+	if named, ok := sessionBucketAges.Load(t); ok {
+		age := named.(time.Duration)
+		js, err := conn.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			return nil, err
 		}
-		if _, err := bustest.SetKeyValueMaxAge(ctx, conn, js, bus.SessionBucket, age.(time.Duration)); err != nil && !errors.Is(err, natsgo.ErrStreamNotFound) {
+		info, err := js.StreamInfo("KV_" + bus.SessionBucket)
+		switch {
+		case errors.Is(err, natsgo.ErrStreamNotFound):
+		case err != nil:
 			return nil, err
+		case info.Config.MaxAge != age:
+			aged := info.Config
+			aged.MaxAge = age
+			if age > 0 {
+				aged.Duplicates = min(aged.Duplicates, age)
+			}
+			testnats.UpdateStream(t, js, aged)
 		}
 	}
 	return session.OpenSessionRegistry(ctx, conn, options...)

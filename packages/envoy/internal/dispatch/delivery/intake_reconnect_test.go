@@ -965,19 +965,17 @@ func countingGitHub(t *testing.T) (*atomic.Int64, *githubapp.Client) {
 	return fetches, fake.newTestClient()
 }
 
-// reconnectTestClient connects one NATS client at uri, under options, and closes it with the test
-// through the shared wait (bustest.Close), whose give-up names a stream keeper that never ends: at
-// the package's shared server for intakeTestClient, which no row can cut a link to, and at a server
-// or a link of a row's own for a row of this file. A row whose client comes back from a cut gives
-// it bus.WithPromptReconnect, so it redials at once rather than a ReconnectWait after the cut.
+// reconnectTestClient provisions the server uri reaches (bustest.ProvisionedWith, each byte limit
+// under testnats.FixtureMaxBytesCap), connects one NATS client there under options, and closes it
+// with the test through the shared wait (bustest.Close), whose give-up names a stream keeper that
+// never ends: at the package's shared server for intakeTestClient, which no row can cut a link to,
+// and at a server or a link of a row's own for a row of this file. A second client of the same
+// server finds the table applied already, and the provisioning changes nothing there. A row whose
+// client comes back from a cut gives it bus.WithPromptReconnect, so it redials at once rather than
+// a ReconnectWait after the cut.
 func reconnectTestClient(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	natsClient, err := bustest.ConnectOwningStream([]string{uri}, options...)
-	if err != nil {
-		t.Fatalf("connect NATS at %s: %v", uri, err)
-	}
-	t.Cleanup(func() { bustest.Close(t, natsClient) })
-	return natsClient
+	return bustest.ProvisionedWith(t, uri, []testnats.ProvisionOption{testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap)}, options...)
 }
 
 // loggedMessage reports whether any captured record's msg is message.

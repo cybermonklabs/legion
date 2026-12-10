@@ -13,8 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// leaderReadBucket opens bucket on a connection of its own and answers the server's URL with it,
-// so a row can open a second connection to the same server and read the wire.
+// leaderReadBucket creates bucket of the test's own on a connection of its own, opens it as a start
+// does and answers the server's URL with it, so a row can open a second connection to the same
+// server and read the wire.
 func leaderReadBucket(t *testing.T, bucket string) (string, KeyValue) {
 	t.Helper()
 	uri := testnats.URL(t)
@@ -27,7 +28,8 @@ func leaderReadBucket(t *testing.T, bucket string) (string, KeyValue) {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	testnats.CreateKeyValueOn(t, client.Conn, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	kv, err := OpenKeyValueAtStart(t.Context(), client.Conn, js, bucket)
 	if err != nil {
 		t.Fatalf("create bucket %s: %v", bucket, err)
 	}

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -198,17 +197,17 @@ func runSeed(args []string) error {
 		if kind == "sessions" && *ttl > 0 {
 			config.TTL = *ttl
 		}
-		if *create {
-			// A rig command, run by hand until it ends: it runs under no context of its own.
-			_, err = bustest.EnsureKeyValue(context.Background(), conn, js, config)
-			if err == nil && kind == "sessions" && *ttl > 0 {
-				// A fixture provisions the bucket with the listener's 5 minutes first, and an
-				// existing bucket keeps its age, so -ttl sets it on the bucket there is: no
-				// listener runs yet on this fixture's server.
-				err = setFixtureMaxAge(js, config.Bucket, *ttl)
-			}
-		} else {
-			_, err = js.KeyValue(config.Bucket)
+		_, err = js.KeyValue(config.Bucket)
+		if *create && errors.Is(err, nats.ErrBucketNotFound) {
+			// The fixture's provisioning made the bucket, unless a run deleted it since: one the
+			// server lacks is made with config, as `envoy-infra buckets` makes it.
+			_, err = js.CreateKeyValue(config)
+		}
+		if err == nil && kind == "sessions" && *ttl > 0 {
+			// A fixture provisions the bucket with the listener's 5 minutes first, and an
+			// existing bucket keeps its age, so -ttl (which needs -create) sets it on the bucket
+			// there is: no listener runs yet on this fixture's server.
+			err = setFixtureMaxAge(js, config.Bucket, *ttl)
 		}
 		if err != nil {
 			return fmt.Errorf("open %s: %w", config.Bucket, err)

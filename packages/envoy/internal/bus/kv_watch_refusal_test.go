@@ -103,7 +103,8 @@ func startHeldWatchWith(t *testing.T, deny string, watch func(context.Context, K
 	}
 	t.Cleanup(client.Close)
 	ctx := testwait.Context(t)
-	kv, err := EnsureKeyValue(ctx, client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: watchRefusalBucket, Storage: nats.MemoryStorage})
+	testnats.CreateKeyValueOn(t, client.Conn, &nats.KeyValueConfig{Bucket: watchRefusalBucket, Storage: nats.MemoryStorage})
+	kv, err := OpenKeyValueAtStart(ctx, client.Conn, client.JS(), watchRefusalBucket)
 	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}

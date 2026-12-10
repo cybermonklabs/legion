@@ -22,7 +22,7 @@ import (
 // alphabet (`ses:bad`) nats.go refuses itself. The handle a bucket opens with refuses each as the
 // ErrRefused it is, naming the key or its size, before sending anything, on every call that builds a
 // subject from its key, and the key outside the alphabet on a get by revision too, which builds none,
-// whether the open created the bucket or found it.
+// whether a start opened the handle (OpenKeyValueAtStart) or a rebuild did (OpenKeyValue).
 func TestAKeyValueHandleRefusesAKeyNATSWouldRefuse(t *testing.T) {
 	t.Parallel()
 	client, err := Connect([]string{testnats.URL(t)})
@@ -34,14 +34,11 @@ func TestAKeyValueHandleRefusesAKeyNATSWouldRefuse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	created, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: "kv_key_check", Storage: nats.MemoryStorage})
-	if err != nil {
-		t.Fatalf("create bucket: %v", err)
-	}
+	testnats.CreateKeyValueOn(t, client.Conn, &nats.KeyValueConfig{Bucket: "kv_key_check", Storage: nats.MemoryStorage})
 	t.Cleanup(func() { _ = js.DeleteKeyValue("kv_key_check") })
-	found, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: "kv_key_check", Storage: nats.MemoryStorage})
+	atStart, err := OpenKeyValueAtStart(t.Context(), client.Conn, js, "kv_key_check")
 	if err != nil {
-		t.Fatalf("find bucket: %v", err)
+		t.Fatalf("open bucket at the start: %v", err)
 	}
 	opened, err := OpenKeyValue(context.Background(), client.Conn, js, "kv_key_check")
 	if err != nil {
@@ -50,7 +47,7 @@ func TestAKeyValueHandleRefusesAKeyNATSWouldRefuse(t *testing.T) {
 	for i, open := range []struct {
 		name string
 		kv   KeyValue
-	}{{"created", created}, {"found", found}, {"opened", opened}} {
+	}{{"opened at the start", atStart}, {"opened", opened}} {
 		t.Run(open.name, func(t *testing.T) { requireKeysChecked(t, client, open.kv, string(rune('a'+i))) })
 	}
 }
@@ -293,7 +290,8 @@ func TestRefusesWriteAnswersTheSameRefusalAPutOfTheKeyAnswers(t *testing.T) {
 		t.Fatalf("jetstream: %v", err)
 	}
 	const bucket = "kv_refuses_write"
-	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	testnats.CreateKeyValueOn(t, client.Conn, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	kv, err := OpenKeyValueAtStart(t.Context(), client.Conn, js, bucket)
 	if err != nil {
 		t.Fatalf("create bucket: %v", err)
 	}

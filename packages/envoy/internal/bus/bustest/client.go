@@ -15,7 +15,7 @@ import (
 // HeldClient is a client (Client) of the server at uri whose calls the test needs answered, on
 // Held's options and then options: its own timers run on a clock nothing moves before the test's
 // give-up, and its requests and its start wait to that give-up. It is the client a test opens a
-// bus handle on (EnsureKeyValue, bus.WrapKeyValue, bus.OpenKeyValue), a registry or a
+// bus handle on (bus.OpenKeyValueAtStart, bus.WrapKeyValue, bus.OpenKeyValue), a registry or a
 // watcher's Rewatch: each deadline the bus arms itself for a bucket call on a connection
 // (bus.RequestTimeout) runs on the clock of the client that owns that connection, and on the wall
 // clock for one no client owns, which a raw testnats.Connect connection is.

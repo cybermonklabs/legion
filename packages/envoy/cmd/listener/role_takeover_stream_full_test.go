@@ -19,7 +19,7 @@ import (
 
 // A claim that takes a role from another session writes a takeover record first, so a claim that
 // lands always has its record (R2). A record the stream did not store - here because the stream
-// holds its byte limit (bus.WithStreamMaxBytes, bustest.FillStream), so the row reads the refusal
+// holds its byte limit (testnats.WithRowMaxBytes, bustest.FillStream), so the row reads the refusal
 // the server gives the record's own write and not one a seam made - ends the claim with nothing
 // written: the claim route answers 503 with Retry-After: 1 and no code, the previous holder keeps
 // the role, and the claimant's interest record keeps no topic of it. Every try while the stream is
@@ -31,8 +31,10 @@ import (
 // rig. A record write that failed another way (a seam) is the same 503.
 func TestATakeoverClaimWhoseRecordDidNotStoreWritesNoClaim(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t, bus.WithStreamMaxBytes(16<<10))
-	rig := newSessionConsumerRigOn(t, client, testnats.URL(t))
+	url := testnats.URL(t)
+	testnats.Provisioned(t, url, preCutStore(testnats.WithRowMaxBytes(bus.Stream, 16<<10))...)
+	client := connectPublishTestClient(t, url)
+	rig := newSessionConsumerRigOn(t, client, url)
 	const previous, claimant = "ses_full_stream_previous", "ses_full_stream_claimant"
 	rig.subscribe(t, consumerRegistration(previous, "epoch-1"))
 	rig.subscribe(t, consumerRegistration(claimant, "epoch-1"))

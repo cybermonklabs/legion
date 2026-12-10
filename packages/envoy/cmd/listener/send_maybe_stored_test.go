@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -35,14 +34,14 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 	t.Parallel()
 	open := func(t *testing.T, url string) (*listenerDeps, *listenerRelay, *clocktest.Fake) {
 		t.Helper()
+		testnats.Provisioned(t, url, preCutStore()...)
 		relay := startListenerRelay(t, url)
 		fake := clocktest.New(time.Unix(0, 0))
-		client, err := bustest.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(fake))
+		client, err := bus.Connect([]string{relay.relayed}, bus.WithPublishAcknowledgementClock(fake))
 		if err != nil {
 			t.Fatalf("connect the listener through the relay: %v", err)
 		}
 		t.Cleanup(client.Close)
-		bustest.Fixture(client.Conn)
 		return budgetRouteDeps(t, client, fake), relay, fake
 	}
 	t.Run("the publish went out and was never acknowledged: 503 maybe_stored, ErrStoreUnconfirmed", func(t *testing.T) {

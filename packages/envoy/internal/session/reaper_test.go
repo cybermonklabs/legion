@@ -14,9 +14,10 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // counterValue reads name's unlabelled sample from met's own scrape, the only way a counter's
@@ -405,10 +406,11 @@ func TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap(t *tes
 // running registry within one pass and with no restart: every row's deadline moves with it, and a
 // record then stands long enough for the gone horizon to be reached. Without that, a deployment
 // that raises the age has to restart every listener before any of them stops reading a stalled
-// session as dead.
+// session as dead. The bucket is made at a minute's age, and the provisioning step then runs again
+// with a session age of 90 minutes, which raises it (testnats.Provision).
 func TestAPassAdoptsAMaximumAgeAnotherProcessSet(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := setupNATS(t, testnats.WithInputs(topology.Inputs{SessionMaxAge: time.Minute}))
 	now := &clock{}
 	r, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(time.Minute), WithSessionClock(now.Now))
 	if err != nil {
@@ -420,13 +422,7 @@ func TestAPassAdoptsAMaximumAgeAnotherProcessSet(t *testing.T) {
 		t.Fatalf("the registry opened on a %s maximum age, want the minute the bucket was created with", got)
 	}
 
-	js, err := client.Conn.JetStream()
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	if _, err := bustest.SetKeyValueMaxAge(t.Context(), client.Conn, js, bus.SessionBucket, 90*time.Minute); err != nil {
-		t.Fatalf("another process raising the bucket's maximum age: %v", err)
-	}
+	testnats.ProvisionedConn(t, client.Conn, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithInputs(topology.Inputs{SessionMaxAge: 90 * time.Minute}))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -438,17 +434,14 @@ func TestAPassAdoptsAMaximumAgeAnotherProcessSet(t *testing.T) {
 
 // A registry's open changes no bucket age: it expires its rows by the age the bucket carries, the
 // provisioning step's, whatever TTL its options name (WithSessionTTL), and the bucket keeps that
-// age. The bucket is set to 90 minutes first, as the provisioning step with that session age makes
-// it, and the registry is opened with a TTL of a minute.
+// age. The bucket is made at 90 minutes first, by the provisioning step with that session age, and
+// the registry is opened with a TTL of a minute.
 func TestOpeningChangesNoBucketAge(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := setupNATS(t, testnats.WithInputs(topology.Inputs{SessionMaxAge: 90 * time.Minute}))
 	js, err := client.Conn.JetStream()
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
-	}
-	if _, err := bustest.SetKeyValueMaxAge(t.Context(), client.Conn, js, bus.SessionBucket, 90*time.Minute); err != nil {
-		t.Fatalf("the provisioning step setting the bucket's maximum age: %v", err)
 	}
 	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionTTL(time.Minute))
 	if err != nil {

@@ -38,7 +38,8 @@ const pastTheEnd = 1 << 20
 func sessionConsumersLogging(t *testing.T) (*Client, *SessionConsumers, *capturedLogs) {
 	t.Helper()
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	owner, err := Connect([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}

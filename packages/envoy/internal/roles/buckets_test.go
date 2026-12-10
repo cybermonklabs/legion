@@ -10,16 +10,16 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // bucketsRig is a NATS server with a bus client Buckets reads through, and the registries a
-// listener writes claims and sessions through, on a fixture's connection (bustest.Connect) that
-// creates their buckets.
+// listener writes claims and sessions through, on a connection of the test's own to the server the
+// provisioning step's fixture provisioned.
 func bucketsRig(t *testing.T) (*roles.Buckets, *store.Registry, *session.SessionRegistry, nats.JetStreamContext) {
 	t.Helper()
 	holders, registry, sessions, conn := bucketsRigConn(t)
@@ -31,31 +31,25 @@ func bucketsRig(t *testing.T) (*roles.Buckets, *store.Registry, *session.Session
 }
 
 // bucketsRigConn is bucketsRig with the test's own connection to the server, which the
-// registries write through.
+// registries write through. The provisioning makes the session bucket at the rig's session age of
+// 2 minutes (topology.Inputs.SessionMaxAge): no program changes the bucket's age, and the registry
+// expires its rows by the age the bucket carries.
 func bucketsRigConn(t *testing.T) (*roles.Buckets, *store.Registry, *session.SessionRegistry, *nats.Conn) {
 	t.Helper()
 	_, url := testnats.Start(t)
+	testnats.Provisioned(t, url, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithInputs(topology.Inputs{SessionMaxAge: 2 * time.Minute}))
 	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	conn := bustest.Connect(t, url)
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
 	registry, err := store.Open(t.Context(), conn)
 	if err != nil {
 		t.Fatalf("open the role registry: %v", err)
 	}
 	t.Cleanup(registry.StopWatch)
-	// No program changes the session bucket's age, and the registry expires its rows by the age the
-	// bucket carries, so the rig sets its TTL there, as the provisioning step with that session age
-	// would have made the bucket.
-	js, err := conn.JetStream()
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	if _, err := bustest.SetKeyValueMaxAge(t.Context(), conn, js, bus.SessionBucket, 2*time.Minute); err != nil {
-		t.Fatalf("set the session bucket's age: %v", err)
-	}
 	sessions, err := session.OpenSessionRegistry(t.Context(), conn, session.WithSessionTTL(2*time.Minute))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)

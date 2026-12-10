@@ -173,19 +173,15 @@ func benchmarkStoreRewatch(b *testing.B, keys int) {
 	_, uri := testnats.Start(b)
 	conn := bustest.Connect(b, uri)
 	b.Cleanup(conn.Close)
-	// The legacy JetStream context EnsureKeyValue takes waits on the test binary's deadline
-	// (testnats.MaxWait), not on nats.go's default, and the ensure itself on the call context.
+	// The legacy JetStream context the open takes waits on the test binary's deadline
+	// (testnats.MaxWait), not on nats.go's default, and the open itself on the call context.
 	js, err := conn.JetStream(testnats.MaxWait(b))
 	if err != nil {
 		b.Fatalf("jetstream: %v", err)
 	}
-	// The bucket as Open makes it, so Open finds it already filled.
-	kv, err := bustest.EnsureKeyValue(testnats.Context(b), conn, js, &natsgo.KeyValueConfig{
-		Bucket:   bus.CIStateBucket,
-		Replicas: 1,
-		Storage:  natsgo.FileStorage,
-		TTL:      time.Hour,
-	})
+	// The bucket the fixture's provisioning made, opened as a start opens it, so Open finds it
+	// already filled.
+	kv, err := bus.OpenKeyValueAtStart(testnats.Context(b), conn, js, bus.CIStateBucket)
 	if err != nil {
 		b.Fatalf("CI bucket: %v", err)
 	}

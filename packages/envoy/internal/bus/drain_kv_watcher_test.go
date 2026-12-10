@@ -46,12 +46,14 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 			logs := captureBusLogs()
 
 			name := t.Name()
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger))
+			testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+			client, err := bus.Connect([]string{uri}, bus.WithName(name), bus.WithLogger(logs.logger))
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
 			t.Cleanup(client.Close)
-			kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: "drain_kv_watcher"})
+			testnats.CreateKeyValueOn(t, client.Conn, &natsgo.KeyValueConfig{Bucket: "drain_kv_watcher"})
+			kv, err := bus.OpenKeyValueAtStart(t.Context(), client.Conn, client.JS(), "drain_kv_watcher")
 			if err != nil {
 				t.Fatalf("create bucket: %v", err)
 			}
@@ -112,7 +114,8 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 func TestDrainRunsItsHooksWhileTheConnectionCarriesRequests(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -173,7 +176,8 @@ func TestWarnOrErrorRecordsTakesAClientThatHasLoggedNothing(t *testing.T) {
 	_, uri := testnats.Start(t)
 	logs := captureBusLogs()
 
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithName(t.Name()), bus.WithLogger(logs.logger))
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.WithName(t.Name()), bus.WithLogger(logs.logger))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

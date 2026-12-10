@@ -56,7 +56,8 @@ func (pastTheRunAcknowledgements) WithTimeout(parent context.Context, _ time.Dur
 func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(pastTheRunAcknowledgements{}))
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.WithPublishAcknowledgementClock(pastTheRunAcknowledgements{}))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -187,7 +188,8 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 	t.Run("a publish interrupted by reconnect is sent again after its first copy is stored", func(t *testing.T) {
 		topic := contracts.LegacyAgentSubject("ses_unacknowledged_reconnect")
 		proxy := testnats.StartProxy(t, uri)
-		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(pastTheRunAcknowledgements{}))
+		// The server is provisioned already: a second client connects to what it holds.
+		reconnecting, err := bus.Connect([]string{proxy.URL()}, bus.WithPublishAcknowledgementClock(pastTheRunAcknowledgements{}))
 		if err != nil {
 			t.Fatalf("connect through the reply gate: %v", err)
 		}
@@ -238,7 +240,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 	t.Run("a cursor write stored before a reconnect cut its answer is no ErrCursorMoved", func(t *testing.T) {
 		subject := bus.KeptRoleCursorSubject("unacknowledged-cursor-reconnect")
 		proxy := testnats.StartProxy(t, uri)
-		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(pastTheRunAcknowledgements{}))
+		reconnecting, err := bus.Connect([]string{proxy.URL()}, bus.WithPublishAcknowledgementClock(pastTheRunAcknowledgements{}))
 		if err != nil {
 			t.Fatalf("connect through the reply gate: %v", err)
 		}
@@ -300,7 +302,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		subject := bus.TakeoverSubject(role, previous, id.New())
 		record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: time.Now().UnixMilli()}
 		proxy := testnats.StartProxy(t, uri)
-		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(pastTheRunAcknowledgements{}))
+		reconnecting, err := bus.Connect([]string{proxy.URL()}, bus.WithPublishAcknowledgementClock(pastTheRunAcknowledgements{}))
 		if err != nil {
 			t.Fatalf("connect through the reply gate: %v", err)
 		}
@@ -349,7 +351,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		subject := bus.HandoverSubject(role, previous, successor)
 		record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: time.Now().UnixMilli()}
 		proxy := testnats.StartProxy(t, uri)
-		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(pastTheRunAcknowledgements{}))
+		reconnecting, err := bus.Connect([]string{proxy.URL()}, bus.WithPublishAcknowledgementClock(pastTheRunAcknowledgements{}))
 		if err != nil {
 			t.Fatalf("connect through the reply gate: %v", err)
 		}

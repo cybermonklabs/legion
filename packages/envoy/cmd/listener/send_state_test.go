@@ -50,13 +50,14 @@ type knownSessionRig struct {
 	clock *listenerClock
 }
 
-// newKnownSessionRig is the rig on the test's account of the shared server, with options on the
-// listener's client, whose JetStream requests wait to the shared give-up (answeredRequests) unless
-// options set a wait of their own.
+// newKnownSessionRig is the rig on the test's account of the shared server, which it provisions
+// (preCutStore), with options on the listener's client, whose JetStream requests wait to the shared
+// give-up (answeredRequests) unless options set a wait of their own.
 func newKnownSessionRig(t *testing.T, options ...bus.ConnectOption) *knownSessionRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bustest.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t)}, options...)...)
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{url}, append([]bus.ConnectOption{answeredRequests(t)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -128,7 +129,8 @@ func newQuietKnownSessionRig(t *testing.T, options ...bus.ConnectOption) *knownS
 func newQuietKnownSessionRigWith(t *testing.T, options, deliveryOptions []bus.ConnectOption) *knownSessionRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bustest.ConnectOwningStream([]string{url}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1),
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{url}, heldClient(t, append([]bus.ConnectOption{
 		bus.WithStreamSubjectsRefresh(backgroundReadsHeld)}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
@@ -480,7 +482,8 @@ func TestASendAnswersConnectedWhenTheListenerMayNotProbe(t *testing.T) {
 	// the record's write and the holder reads stay margins in this row. The listener client's own timers and its bound on an acknowledgement are
 	// held to the give-up (heldToTheGiveUp), so no bucket call or publish the row needs answered ends
 	// at a bound of the bus's on the machine's clock.
-	client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+	testnats.Provisioned(t, uri, preCutStore()...)
+	client, err := bus.Connect([]string{uri}, answeredRequests(t), startGuardAtGiveUp(t),
 		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)

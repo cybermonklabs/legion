@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -31,9 +30,12 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 	if _, err := consumernames.CreateSessionBucket(ctx, admin, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
+	// The server's admin, its no_auth_user, provisions the rest of the table once, as a
+	// deployment's provisioning step does before any listener starts.
+	testnats.Provisioned(t, uri, preCutStore()...)
 	register := func(t *testing.T, sessionID string) (*deliveryRefusal, sessionDeliveryOutcome) {
 		t.Helper()
-		client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithConsumerNames(consumernames.ModeFresh))
+		client, err := bus.Connect([]string{uri}, bus.WithConsumerNames(consumernames.ModeFresh))
 		if err != nil {
 			t.Fatalf("connect the listener's client: %v", err)
 		}

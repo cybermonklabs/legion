@@ -27,7 +27,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -119,7 +118,7 @@ func startEdgeLiveHub(t *testing.T, grants map[string]natsgrant.Permissions, dis
 		}
 	}
 	dispatchSeed := hub.seeds[dispatch]
-	client, err := bustest.ConnectOwningStream([]string{hub.uri}, bus.WithName(dispatch), bus.WithEnvironment(testnats.SeedOnly(dispatchSeed)))
+	client, err := bus.Connect([]string{hub.uri}, bus.WithName(dispatch), bus.WithEnvironment(testnats.SeedOnly(dispatchSeed)))
 	if err != nil {
 		t.Fatalf("Dispatch's user connects to the stream the topology made: %v", err)
 	}

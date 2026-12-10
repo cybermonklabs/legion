@@ -33,14 +33,20 @@ const roleTopic = "notifications.role.reviewer"
 
 // grantedNATS starts a NATS server whose one nkey user may publish only to allow, and returns the
 // deployed Dispatch server's bus client connected as that user, a plain connection of the same
-// user that tests subscribe through, as the listener's lanes would, and the server's grant. Both
-// read the user's seed through a lookup of their own (testnats.SeedOnly) rather than the process's
-// environment, so a test that calls this runs beside tests that connect as other users.
+// user that tests subscribe through, as the listener's lanes would, and the server's grant. The
+// user provisions the server first under a grant of everything (testnats.ProvisionedConn), as the
+// provisioning step's operator does, and its grant is then narrowed to allow. Both read the user's
+// seed through a lookup of their own (testnats.SeedOnly) rather than the process's environment, so
+// a test that calls this runs beside tests that connect as other users.
 func grantedNATS(t *testing.T, allow ...string) (*bus.Client, *natsgo.Conn, *testnats.NkeyGrant) {
 	t.Helper()
 	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, allow...)
-	client, err := bustest.ConnectOwningStream([]string{grant.URL}, bus.WithEnvironment(testnats.SeedOnly(seed)))
+	grant := testnats.StartNkeyGranted(t, public, ">")
+	provisioning := testnats.Connect(t, grant.URL, testnats.SeedOption(t, seed))
+	testnats.ProvisionedConn(t, provisioning, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	provisioning.Close()
+	grant.Grant(t, allow...)
+	client, err := bus.Connect([]string{grant.URL}, bus.WithEnvironment(testnats.SeedOnly(seed)))
 	if err != nil {
 		t.Fatalf("connect as the granted user: %v", err)
 	}

@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -33,8 +32,9 @@ import (
 func TestATakeoverRecordWriteTheBusDidNotAnswerIsAnsweredAsTheBusUnanswered(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
+	testnats.Provisioned(t, url, preCutStore()...)
 	relay := startSubjectStallRelay(t, url)
-	client, err := bustest.ConnectOwningStream([]string{relay.relayed}, answeredClient(t, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))...)
+	client, err := bus.Connect([]string{relay.relayed}, answeredClient(t, bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))...)
 	if err != nil {
 		t.Fatalf("connect the listener through the relay: %v", err)
 	}

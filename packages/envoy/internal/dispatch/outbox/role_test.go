@@ -103,7 +103,8 @@ func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *role
 	if acknowledgement != nil {
 		clientOptions = append(clientOptions, bus.WithPublishAcknowledgementClock(acknowledgement))
 	}
-	client, err := bustest.ConnectOwningStream([]string{url}, clientOptions...)
+	testnats.Provisioned(t, url, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{url}, clientOptions...)
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -881,7 +882,10 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 	config := fmt.Sprintf("jetstream {}\nauthorization {\n  users = [ { nkey: %q, permissions: { publish: { allow: [\">\"], deny: [%q] } } } ]\n}\n",
 		public, contracts.LegacyAgentSubject(holderOf(denied)))
 	_, url := testnats.StartConfig(t, config, []string{"-js"}, false)
-	client, err := bustest.ConnectOwningStream([]string{url}, bus.WithEnvironment(testnats.SeedOnly(seed)))
+	provisioning := testnats.Connect(t, url, testnats.SeedOption(t, seed))
+	testnats.ProvisionedConn(t, provisioning, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	provisioning.Close()
+	client, err := bus.Connect([]string{url}, bus.WithEnvironment(testnats.SeedOnly(seed)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -891,9 +895,6 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 		t.Fatalf("connect the test's connection: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	// The test's own server: seedRoleHolders' registries create the role and session buckets they
-	// find missing, as newRoleRigOn's do, since no listener creates a copied bucket.
-	bustest.Fixture(conn)
 	rig := &roleRig{url: url, conn: conn, client: client, database: storetest.Open(t), broker: events.NewBroker()}
 	rig.silent(t, contracts.RoleTopicPrefix+">")
 	seedIssue(t, rig.database, "T-1", new("role:lane-00"))
@@ -1073,7 +1074,8 @@ func TestAForwardAFullStreamRefusesIsCountedAsFull(t *testing.T) {
 	t.Parallel()
 	const limit = 16 << 10
 	_, url := testnats.Start(t)
-	client, err := bustest.ConnectOwningStream([]string{url}, bus.WithStreamMaxBytes(limit))
+	testnats.Provisioned(t, url, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithRowMaxBytes(bus.Stream, limit))
+	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}

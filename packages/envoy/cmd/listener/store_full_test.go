@@ -234,11 +234,10 @@ func TestAStreamTheProvisioningStepMadeRefusesWhenFullAndTheListenerAnswersFull(
 	const limit = 16 << 10
 	uri := testnats.URL(t)
 	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(8<<20), testnats.WithRowMaxBytes(bus.Stream, limit))
-	client, err := bus.Connect([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
+	client, err := bus.Connect([]string{uri}, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("connect the listener's bus to the provisioned server: %v", err)
 	}
-	bustest.Fixture(client.Conn)
 	t.Cleanup(func() { bustest.Close(t, client) })
 	if info, err := client.JS().StreamInfo(bus.Stream); err != nil || info.Config.MaxBytes != limit {
 		t.Fatalf("the provisioned stream %s = %+v, %v; want the row's byte limit %d", bus.Stream, info, err, limit)
@@ -463,8 +462,11 @@ func TestEveryRouteThatWritesAStoreAnswersAFullStoreAsFull(t *testing.T) {
 	refuseWatcherWrites(t, watcherOf(knownRig.deps.known))
 	knownRoutes := withStoreFullRefusals(refusals, knownRig.mux)
 
-	// The message routes and the webhooks: a stream filled to its byte limit.
-	streamClient := setupPublishTestClient(t, bus.WithStreamMaxBytes(16<<10))
+	// The message routes and the webhooks: a stream filled to its byte limit. The provisioning
+	// sets that limit on the account the rigs above provisioned, and no later client of the row
+	// provisions again (connectPublishTestClient), so none raises it back over the fill.
+	testnats.Provisioned(t, testnats.URL(t), preCutStore(testnats.WithRowMaxBytes(bus.Stream, 16<<10))...)
+	streamClient := connectPublishTestClient(t, testnats.URL(t))
 	const target = "ses_full_store_target"
 	messageDeps := budgetRouteDeps(t, streamClient, clocktest.New(time.Unix(0, 0)), target)
 	bustest.FillStream(t, streamClient)
@@ -499,7 +501,7 @@ func TestEveryRouteThatWritesAStoreAnswersAFullStoreAsFull(t *testing.T) {
 		fullCIRecorder{err: fullBucketError(t, bus.CIStateBucket)}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), webhookStoreFullAnswer(refusals)))
 
 	// The Legion agent registry over its full bucket.
-	agents := newLegionListener(t, setupPublishTestClient(t))
+	agents := newLegionListener(t, connectPublishTestClient(t, testnats.URL(t)))
 	refuseLegionWrites(t, agents.deps.legionAgents.store())
 	legionRoutes := withStoreFullRefusals(refusals, agents.mux)
 	serveLegion := func(method, target, body string) func(t *testing.T) *httptest.ResponseRecorder {

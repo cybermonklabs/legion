@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -306,13 +305,14 @@ func TestTheSuccessorsRouteNamesNoneWhileTheKnownSessionBucketIsNotOpen(t *testi
 // has swallowed the request, by the request's own end, which stands in for the route's budget.
 func TestTheSuccessorsRouteAnswersAnUnansweredReadWith503(t *testing.T) {
 	t.Parallel()
+	testnats.Provisioned(t, testnats.URL(t), preCutStore()...)
 	relay := startListenerRelay(t, testnats.URL(t))
 	// The client's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), as its
 	// bound on an acknowledgement and the routes are, so the known-session store's open and reads and
 	// the control's read end when the server answers them, and the silent read below ends at the
 	// request's end alone. The relay holds what follows the request and cuts nothing, so the client
 	// never reconnects.
-	client, err := bustest.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+	client, err := bus.Connect([]string{relay.relayed}, answeredRequests(t), startGuardAtGiveUp(t),
 		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)

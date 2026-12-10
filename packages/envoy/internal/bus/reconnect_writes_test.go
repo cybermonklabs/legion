@@ -38,12 +38,14 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 	)
 	bufferRefusal := natsgo.ErrReconnectBufExceeded.Error()
 	srv, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: "reconnect-writes"})
+	testnats.CreateKeyValueOn(t, client.Conn, &natsgo.KeyValueConfig{Bucket: "reconnect-writes"})
+	kv, err := bus.OpenKeyValueAtStart(t.Context(), client.Conn, client.JS(), "reconnect-writes")
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}

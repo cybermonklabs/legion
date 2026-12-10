@@ -553,9 +553,10 @@ func newThroughputRig(t *testing.T, rtt time.Duration) *throughputRig {
 	t.Helper()
 	_, url := testnats.Start(t)
 	chunks := proxyChunkClock{Fake: clocktest.New(time.Time{}), armed: make(chan struct{}, 1)}
+	testnats.Provisioned(t, url, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 	proxied := testnats.StartProxy(t, url, testnats.ProxyLatency(rtt), testnats.ProxyClock(chunks)).URL()
 	runProxyClock(t, chunks)
-	client, err := bustest.ConnectOwningStream([]string{proxied})
+	client, err := bus.Connect([]string{proxied})
 	if err != nil {
 		t.Fatalf("connect the outbox's client through the latency proxy: %v", err)
 	}
@@ -589,11 +590,11 @@ func seedRoleHolders(t *testing.T, conn *natsgo.Conn, holders map[string]string)
 	}
 	ctx := testwait.Context(t)
 	stamp := fixtureTime.UnixMilli()
-	claims, err := bustest.EnsureKeyValue(ctx, conn, js, &natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
+	claims, err := bus.OpenKeyValueAtStart(ctx, conn, js, bus.RoleClaimBucket)
 	if err != nil {
 		t.Fatalf("open the role claim bucket: %v", err)
 	}
-	sessions, err := bustest.EnsureKeyValue(ctx, conn, js, &natsgo.KeyValueConfig{Bucket: bus.SessionBucket, Storage: natsgo.FileStorage})
+	sessions, err := bus.OpenKeyValueAtStart(ctx, conn, js, bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
 	}

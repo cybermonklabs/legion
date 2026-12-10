@@ -93,7 +93,8 @@ func TestALostRequestFailsAtTheReconnectWhileEveryConnectionLineIsHeld(t *testin
 	// Cleanups run last-registered first, so the held lines are let go before the bucket's delete
 	// and the client's Close, and no write the row held outlives it.
 	t.Cleanup(func() { close(h.release) })
-	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	testnats.CreateKeyValueOn(t, client.Conn, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	kv, err := OpenKeyValueAtStart(t.Context(), client.Conn, js, bucket)
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}

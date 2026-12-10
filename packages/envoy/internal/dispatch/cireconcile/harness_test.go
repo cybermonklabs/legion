@@ -18,7 +18,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -189,23 +188,35 @@ func (h *harness) clockAt(start time.Time) (advance func(time.Duration)) {
 	return func(by time.Duration) { now = now.Add(by) }
 }
 
-// newHarnessBeforeTheListener is the stack with no CI bucket: NATS is up, so a pass runs, but
-// nothing has made envoy_ci_state yet, which is where a Dispatch process booted ahead of the
-// listener stands. startListener then makes the bucket, as `envoy-infra buckets` does in a
-// deployment.
+// newHarnessBeforeTheListener is the stack with no CI bucket: NATS is up and provisioned, so a pass
+// runs, but envoy_ci_state is not there, which is where a Dispatch process booted ahead of the
+// listener's bucket stands. startListener then provisions the bucket, as `envoy-infra buckets`
+// does in a deployment.
 func newHarnessBeforeTheListener(t *testing.T, verdict string) *harness {
 	t.Helper()
 	return newHarnessOn(t, verdict, testnats.URL(t))
 }
 
-// newHarnessOn is newHarnessBeforeTheListener on the NATS server at uri. Any options are added to
-// the harness's client after its own, so a test that restarts its server can shorten nats.go's wait
-// between reconnect attempts (bus.WithReconnectWait).
+// newHarnessOn is newHarnessBeforeTheListener on the NATS server at uri. The provisioning step's
+// fixture applies the table there (testnats.Provisioned), and the harness then deletes the CI
+// bucket the table holds, as the test's own change of the server, so the first pass finds no
+// bucket. Any options are added to the harness's client after its own, so a test that restarts its
+// server can shorten nats.go's wait between reconnect attempts (bus.WithReconnectWait).
 func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOption) *harness {
 	t.Helper()
 	ctx := t.Context()
 	database := storetest.Open(t)
-	client, err := bustest.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	admin := testnats.Connect(t, uri)
+	adminJS, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	if err := adminJS.DeleteKeyValue(bus.CIStateBucket); err != nil {
+		t.Fatalf("delete the provisioned %s bucket: %v", bus.CIStateBucket, err)
+	}
+	admin.Close()
+	client, err := bus.Connect([]string{uri}, options...)
 	if err != nil {
 		t.Fatalf("bus connect: %v", err)
 	}
@@ -320,19 +331,22 @@ func (h *harness) endBound() {
 	}
 }
 
-// startListener opens the listener's own store on a fixture's connection (bustest.Fixture), which
-// makes the bucket and watches it, and its real summary loop, both on ciClock at cmd/listener's
-// debounce and tick, and mounts the listener's real webhook handler over them: the pass's job is
-// to make this listener settle, and a record alone does not prove that.
+// startListener provisions the CI bucket the harness deleted, as the provisioning step makes a
+// store the server lacks (testnats.ProvisionedConn), opens the listener's own store, which watches
+// the bucket, and its real summary loop, both on ciClock at cmd/listener's debounce and tick, and
+// mounts the listener's real webhook handler over them: the pass's job is to make this listener
+// settle, and a record alone does not prove that.
 func (h *harness) startListener() {
 	h.t.Helper()
 	h.summary = &summaryWitness{records: map[string]scheduledRecord{}, ended: make(chan struct{})}
-	listener, err := cistore.Open(h.ctx, bustest.Fixture(h.bus.Conn), logging.New("listener"), cistore.WithTTL(time.Hour),
+	testnats.ProvisionedConn(h.t, h.bus.Conn, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	listener, err := cistore.Open(h.ctx, h.bus.Conn, logging.New("listener"), cistore.WithTTL(time.Hour),
 		cistore.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cistore.WithVerify(h.verify), cistore.WithSummaryObserver(h.summary))
 	if err != nil {
 		h.t.Fatalf("open the listener's CI store: %v", err)
 	}
-	// The bucket the listener has just made, which the test's own reads and writes go through (ci).
+	// The bucket the provisioning has just made, which the test's own reads and writes go through
+	// (ci).
 	ci, err := bus.OpenKeyValue(h.giveUp, h.bus.Conn, h.bus.JS(), bus.CIStateBucket)
 	if err != nil {
 		h.t.Fatalf("open the CI bucket: %v", err)

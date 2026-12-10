@@ -59,7 +59,8 @@ func newNotDeployedRig(t *testing.T) *notDeployedRig {
 func newNotDeployedRigReading(t *testing.T, refresh time.Duration) *notDeployedRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bustest.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithStreamSubjectsRefresh(refresh),
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{url}, answeredRequests(t), startGuardAtGiveUp(t), bus.WithStreamSubjectsRefresh(refresh),
 		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)

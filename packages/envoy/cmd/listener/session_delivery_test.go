@@ -15,7 +15,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -34,13 +33,15 @@ type sessionConsumerRig struct {
 	consumers *bus.SessionConsumers
 }
 
-// newSessionConsumerRig is the rig on a server of its own, its session registry opened with
-// sessionOptions beside the harness's own (newListenerDeliveryHarnessOn), and its listener's client
-// waiting to the shared give-up for its JetStream requests (answeredRequests).
+// newSessionConsumerRig is the rig on a server of its own, which it provisions (preCutStore), its
+// session registry opened with sessionOptions beside the harness's own
+// (newListenerDeliveryHarnessOn), and its listener's client waiting to the shared give-up for its
+// JetStream requests (answeredRequests).
 func newSessionConsumerRig(t *testing.T, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bustest.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{url}, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -1274,7 +1275,7 @@ func TestSessionConsumerWithoutTheGrantIsRefusedAndWritesNothing(t *testing.T) {
 	provisionTopology(t, grant.URL, seed)
 	grant.Grant(t, listenerGrantBeforeSessionConsumers()...)
 	credentials := []bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(seed))}
-	client, err := bustest.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), credentials[0])
+	client, err := bus.Connect([]string{grant.URL}, credentials[0])
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}
@@ -1311,13 +1312,10 @@ func TestSessionConsumerWithoutTheGrantIsRefusedAndWritesNothing(t *testing.T) {
 // own subjects, the stream's identity and at most limit consumers, for a case that needs a stream
 // the server refuses the next consumer create on.
 //
-// Nothing reconciles that stream afterwards: a start that owns it (bus.ConnectOwningStream) raises
-// MaxConsumers to the cap the binary compiles, 24000, on every server at or above the floor the
-// bus names (streamMaxConsumersFloor, nats-server v2.12.5, and this module's in-process server is
-// v2.15.1), so the cap holds only while no owning client runs against it. A case that needs a
-// capped stream therefore connects with bus.Connect, which owns and reconciles nothing, and the
-// create below carries every setting such a start would have written that the case reads: the
-// subjects, and the identity a consumer registration answers with and is refused without
+// Nothing changes that stream's consumer cap afterwards: no program changes a stream, and the
+// provisioning the harness runs over it (bustest.Fixture) compares no stream's consumer cap, so the
+// cap holds. The create below carries every setting the case reads: the subjects, and the identity
+// a consumer registration answers with and is refused without
 // (bus.StreamIDMetadataKey, bus.SessionConsumers.StreamID). The cap is carried by the create
 // rather than written after it because a create takes it on every nats-server, while an update
 // that changes it needs that floor.
@@ -1374,9 +1372,8 @@ func TestSessionConsumerAtTheStreamsConsumerLimitIsRefusedAndWritesNothing(t *te
 	const limit = 8
 	url := testnats.URL(t)
 	cappedNotificationStream(t, url, limit)
-	// bus.Connect, not bus.ConnectOwningStream: an owning client's start raises the cap to the
-	// 24000 the binary compiles, on a server at or above the floor as this one is, and the
-	// server then refuses no create at all (cappedNotificationStream).
+	// The server holds the capped stream (cappedNotificationStream), so the listener connects to
+	// it as it is, and the harness provisions the rest over it (bustest.Fixture).
 	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)

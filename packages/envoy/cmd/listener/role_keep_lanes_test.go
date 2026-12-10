@@ -10,7 +10,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -233,7 +232,7 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 		rig.holdClock(ends.Time.Add(31 * time.Minute))
 
 		relay := startListenerRelay(t, rig.uri)
-		faulty, err := bustest.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+		faulty, err := bus.Connect([]string{relay.relayed})
 		if err != nil {
 			t.Fatalf("connect the sweeping listener through the relay: %v", err)
 		}

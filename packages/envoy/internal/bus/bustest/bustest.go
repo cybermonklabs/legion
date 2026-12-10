@@ -24,10 +24,10 @@
 //
 // It holds, too, the fixture of a test whose program connects to stores it no longer makes itself
 // (provisioned.go): Provisioned applies the table through testnats.Provisioned, at the server's
-// count of copies, and connects with bus.Connect. The bus's own tests call testnats.Provisioned
-// and bus.Connect directly. The tests that still connect as the retired owning mode did take
-// ConnectOwningStream, EnsureKeyValue and SetKeyValueMaxAge (owning.go), the test path that stands
-// where those calls of the bus stood, until they move to Provisioned.
+// count of copies, and connects with bus.Connect, and ProvisionedWith takes the provisioning's own
+// options apart from the client's. The bus's own tests call testnats.Provisioned and bus.Connect
+// directly. A bucket a test makes for itself, one no row of the table declares, it creates on its
+// own server (testnats.CreateKeyValueOn) and opens as a start does (bus.OpenKeyValueAtStart).
 package bustest
 
 import (
@@ -43,9 +43,8 @@ const FillSubject = "notifications.github.fill"
 
 // FillStream fills the stream client owns until it holds too much to store one more message of one
 // byte (testnats.FillStream), on subjects below FillSubject. The test must provision the stream
-// with a small byte limit (testnats.WithRowMaxBytes, or bus.WithStreamMaxBytes through
-// ConnectOwningStream): a stream with none fails the test. The stream then refuses every message no
-// smaller than a one-byte fill message, any envelope among them.
+// with a small byte limit (testnats.WithRowMaxBytes): a stream with none fails the test. The stream
+// then refuses every message no smaller than a one-byte fill message, any envelope among them.
 func FillStream(t *testing.T, client *bus.Client) {
 	t.Helper()
 	testnats.FillStream(t, client.JS(), bus.Stream, FillSubject)

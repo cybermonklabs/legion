@@ -14,7 +14,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -51,12 +50,12 @@ type handoffRig struct {
 // startGuardAtGiveUp), which keeps its own clock.
 func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 	t.Helper()
-	client, err := bustest.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t))
+	testnats.Provisioned(t, testnats.URL(t), preCutStore()...)
+	client, err := bus.Connect([]string{testnats.URL(t)}, answeredRequests(t), startGuardAtGiveUp(t))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	bustest.Fixture(client.Conn)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
@@ -783,8 +782,8 @@ func answeredRequests(t testing.TB) bus.ConnectOption {
 // startGuardAtGiveUp is bus.WithStartHangGuard(untilGiveUp(t)): the start's hang guard of a bus
 // client a row needs answered, the time left to the shared give-up in place of the bus's 36 s
 // (startHangGuard), a margin a loaded runner can pass. The guard bounds each step of a start that
-// waits on the cluster: the client's ensure of the stream, the open of each bucket on its
-// connection (bus.EnsureKeyValue) and each step of its keeper's passes. It runs on the client's
+// waits on the cluster: the open of each bucket on its connection (bus.OpenKeyValueAtStart). It
+// runs on the client's
 // own clock, which the client keeps, so a start whose server never answers ends at the give-up with
 // the guard's error naming the request that drew no answer, and every other timer of the client
 // runs as the row set it. The span is read once, as the client connects, so a step armed later on

@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -38,17 +37,16 @@ const (
 )
 
 // rollWindowRig is a listener's /v1 routes whose client dials dial (the server at url, or a relay
-// to it) and owns the stream a deployment of this build left there, which it leaves as it is, and
-// a raw JetStream context of the row's own on url, which plays the newer build and pulls the
-// session consumers as a session's relay does. options are the client's own, applied after its
-// one stream copy (bus.WithReplicas(1)).
+// to it) on the stream a deployment of this build left there, which it leaves as it is, and a raw
+// JetStream context of the row's own on url, which plays the newer build and pulls the session
+// consumers as a session's relay does. options are the client's own.
 func rollWindowRig(t *testing.T, url, dial string, options ...bus.ConnectOption) (*sessionConsumerRig, natsgo.JetStreamContext) {
 	t.Helper()
 	if bus.StreamCaptures(rollTopic) {
 		t.Fatalf("this build compiles a subject capturing %s; the rows need a topic only a newer build's subject captures", rollTopic)
 	}
 	deployNewerBuildsStream(t, url)
-	client, err := bustest.ConnectOwningStream([]string{dial}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
+	client, err := bus.Connect([]string{dial}, options...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -212,7 +210,7 @@ func TestAPublishByAUserThatMayNotReadTheStreamIsJudgedOnTheSubjectsItHolds(t *t
 	}
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
 	deployNewerBuildsStream(t, granted.AdminURL, rollNewerSubject)
-	admin, err := bustest.ConnectOwningStream([]string{granted.AdminURL}, bus.WithReplicas(1))
+	admin, err := bus.Connect([]string{granted.AdminURL})
 	if err != nil {
 		t.Fatalf("connect the admin: %v", err)
 	}
@@ -448,22 +446,13 @@ func TestAFollowedTopicWhoseSecondFormOnlyANewerSubjectCapturesKeepsBothFormsInT
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
 	// The older build's stream: this build's subjects but its issue subject, and the older one
-	// that captures the followed topic's first form alone, under a generation this build leaves as
-	// it is (deployNewerBuildsStream).
+	// that captures the followed topic's first form alone, as the older build's provisioning
+	// leaves it (deployStreamSubjects).
 	subjects := slices.DeleteFunc(bus.StreamCarriedSubjects(), func(subject string) bool {
 		return strings.HasPrefix(subject, "notifications.dispatch.")
 	})
-	if _, err := js.AddStream(&natsgo.StreamConfig{
-		Name:      bus.Stream,
-		Subjects:  append(subjects, olderIssues),
-		Retention: natsgo.LimitsPolicy,
-		Discard:   natsgo.DiscardNew,
-		Storage:   natsgo.FileStorage,
-		Metadata:  map[string]string{bus.StreamIDMetadataKey: id.New(), "dispatch.stream-generation": "1000000"},
-	}); err != nil {
-		t.Fatalf("the older build creates %s: %v", bus.Stream, err)
-	}
-	client, err := bustest.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	deployStreamSubjects(t, url, append(subjects, olderIssues))
+	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}

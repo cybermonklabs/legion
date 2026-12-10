@@ -477,7 +477,8 @@ func bucket(t *testing.T, uri string) (*natsgo.Conn, bus.KeyValue) {
 	return client.Connection(), kv
 }
 
-// clientBucket opens the test bucket on the connection of a bus client of its own
+// clientBucket creates the test bucket, or finds it made already with the same configuration
+// (testnats.CreateKeyValueOn), and opens it as a start does on the connection of a bus client of its own
 // (bustest.HeldClient), so the deadlines the bus arms for the bucket calls made on it run on that
 // client's clock, held to the test's give-up, and its requests wait to that give-up. The client
 // closes when the test ends. A test closes it itself (bustest.Close) to end a watcher the way a
@@ -491,7 +492,8 @@ func clientBucket(t *testing.T, uri string) (*bus.Client, bus.KeyValue) {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := bustest.EnsureKeyValue(t.Context(), conn, js, &natsgo.KeyValueConfig{Bucket: "kvwatch-test"})
+	testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{Bucket: "kvwatch-test"})
+	kv, err := bus.OpenKeyValueAtStart(t.Context(), conn, js, "kvwatch-test")
 	if err != nil {
 		t.Fatalf("bucket: %v", err)
 	}
@@ -1478,7 +1480,8 @@ func TestADisconnectStartsAStaleEpisodeThatTheReadAfterTheReconnectEnds(t *testi
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := bustest.EnsureKeyValue(t.Context(), conn, js, &natsgo.KeyValueConfig{Bucket: testBucketName})
+	testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{Bucket: testBucketName})
+	kv, err := bus.OpenKeyValueAtStart(t.Context(), conn, js, testBucketName)
 	if err != nil {
 		t.Fatalf("bucket: %v", err)
 	}

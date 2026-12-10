@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -286,7 +284,8 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 	}, bus.WithWindowClock(row.window), bus.WithPublishAcknowledgementClock(clocktest.New(time.Time{})))
 	waitFor(t, "the first process taking the publisher hold", row.held.outbox.Publishing)
 	row.working = startProcess(t, "working", storetest.SecondProcess(t, row.database), url, row.counter)
-	reader, err := bustest.ConnectOwningStream([]string{url})
+	// The processes provisioned the server, so the row's own client connects to what it holds.
+	reader, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the row's own NATS client: %v", err)
 	}

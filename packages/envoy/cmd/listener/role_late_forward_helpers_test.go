@@ -15,7 +15,6 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -63,16 +62,16 @@ func newLateForwardRig(t *testing.T) (*crashRig, string) {
 	return rig, listenerURL
 }
 
-// depsOn is another listener of the deployment over the server url names, connected as the
-// user it carries, as machine: a connection, caches, a session delivery and a route record of its
-// own, on the row's clock and with the rig's takeover seams, and with its session registry on the
-// rig's session clock, so it judges each session the rig's registry stamped as the rig's registry
-// does. Its takeover grant's answer is its own session delivery's, as main.go wires it. The rig
-// records no store of its forwards, so the listener reads the stream's own time for each
-// (crashRig.storedAt).
+// depsOn is another listener of the deployment over the server url names, which the rig
+// provisioned, connected as the user it carries, as machine: a connection, caches, a session
+// delivery and a route record of its own, on the row's clock and with the rig's takeover seams, and
+// with its session registry on the rig's session clock, so it judges each session the rig's
+// registry stamped as the rig's registry does. Its takeover grant's answer is its own session
+// delivery's, as main.go wires it. The rig records no store of its forwards, so the listener reads
+// the stream's own time for each (crashRig.storedAt).
 func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 	rig.t.Helper()
-	client, err := bustest.ConnectOwningStream([]string{url}, heldClient(rig.t, bus.WithReplicas(1))...)
+	client, err := bus.Connect([]string{url}, heldClient(rig.t)...)
 	if err != nil {
 		rig.t.Fatalf("connect listener %s: %v", machine, err)
 	}

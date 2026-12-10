@@ -206,20 +206,20 @@ func envelopeTopics(items []contracts.Envelope) []string {
 	return topics
 }
 
-// connectOwningStream is bustest.ConnectOwningStream for a test of this package, with the client's
-// lines written to a buffer of its own rather than to slog.Default(), the standard log these tests
-// read. A client can write after its test has ended: Close returns before nats.go runs the
-// connection's close callback, and the recovery that callback starts logs `envoy nats recovery
-// cancelled` once it finds the client stopped, so on the standard log that line could land in a
-// later test's captured log. The logger goes after the caller's options, so it is the one the client
-// writes to. A failed start and a failed test log what the client wrote, so a failure still shows
-// the client's lines.
-func connectOwningStream(t *testing.T, servers []string, options ...bus.ConnectOption) (*bus.Client, error) {
+// connectWithOwnLog connects a bus client to servers, which the test provisioned first
+// (testnats.Provisioned), with the client's lines written to a buffer of its own rather than to
+// slog.Default(), the standard log these tests read. A client can write after its test has ended:
+// Close returns before nats.go runs the connection's close callback, and the recovery that callback
+// starts logs `envoy nats recovery cancelled` once it finds the client stopped, so on the standard
+// log that line could land in a later test's captured log. The logger goes after the caller's
+// options, so it is the one the client writes to. A failed start and a failed test log what the
+// client wrote, so a failure still shows the client's lines.
+func connectWithOwnLog(t *testing.T, servers []string, options ...bus.ConnectOption) (*bus.Client, error) {
 	t.Helper()
 	logs := &logtest.Buffer{}
 	dump := func() { t.Logf("the bus client's log:\n%s", logs.String()) }
 	own := bus.WithLogger(logging.NewWithWriter("test", logs).Slog())
-	client, err := bustest.ConnectOwningStream(servers, append(slices.Clone(options), own)...)
+	client, err := bus.Connect(servers, append(slices.Clone(options), own)...)
 	if err != nil {
 		dump()
 		return nil, err
@@ -233,11 +233,14 @@ func connectOwningStream(t *testing.T, servers []string, options ...bus.ConnectO
 	return client, nil
 }
 
-// githubStream is a bus client that owns a notification stream of this test's own
-// (connectOwningStream).
+// githubStream is a bus client on an account of this test's own, which it provisions first
+// (testnats.Provisioned, each byte limit under testnats.FixtureMaxBytesCap), so the notification
+// stream is there (connectWithOwnLog).
 func githubStream(t *testing.T) *bus.Client {
 	t.Helper()
-	client, err := connectOwningStream(t, []string{testnats.URL(t)}, bus.WithReplicas(1))
+	uri := testnats.URL(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := connectWithOwnLog(t, []string{uri})
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}

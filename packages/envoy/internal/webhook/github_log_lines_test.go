@@ -39,12 +39,13 @@ func publishedLine(topic, targetID, result string) string {
 func TestAResendWhoseFirstTryWasStoredLogsStored(t *testing.T) {
 	logged := captureLog(t)
 	_, uri := testnats.Start(t)
-	direct, err := connectOwningStream(t, []string{uri}, bus.WithReplicas(1))
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	direct, err := connectWithOwnLog(t, []string{uri})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	proxy := testnats.StartProxy(t, uri)
-	reconnecting, err := connectOwningStream(t, []string{proxy.URL()}, bus.WithReplicas(1))
+	reconnecting, err := connectWithOwnLog(t, []string{proxy.URL()})
 	if err != nil {
 		t.Fatalf("connect through the reply gate: %v", err)
 	}

@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -44,16 +43,18 @@ type frozenWebhookBus struct {
 func newFrozenWebhookBus(t *testing.T, opts ...bus.ConnectOption) *frozenWebhookBus {
 	t.Helper()
 	server, uri := testnats.Start(t)
+	testnats.Provisioned(t, uri, preCutStore()...)
 	return &frozenWebhookBus{server: server, client: connectWebhookBus(t, uri, opts...)}
 }
 
+// connectWebhookBus connects a listener's bus client to the server at uri, which the row
+// provisioned (newFrozenWebhookBus).
 func connectWebhookBus(t *testing.T, uri string, opts ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	client, err := bustest.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1)}, opts...)...)
+	client, err := bus.Connect([]string{uri}, opts...)
 	if err != nil {
 		t.Fatalf("connect the listener's bus: %v", err)
 	}
-	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	return client
 }

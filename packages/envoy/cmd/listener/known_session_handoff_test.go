@@ -47,8 +47,8 @@ func stateAnswering(t *testing.T, agents *legionagents.Store, answering bool) {
 
 // withLegionAgent puts a Legion agent registry on d holding entry, states that the project infra
 // answers, and puts the hand-off on d over the registry as main wires it. The registry opens with
-// opts after WithReplicas(1) (handoffRegistryOptions for a row whose registry reads must not end on
-// the store's own bounds). It answers the registry, so a test can write the entry or the project's
+// opts (handoffRegistryOptions for a row whose registry reads must not end on the store's own
+// bounds). It answers the registry, so a test can write the entry or the project's
 // flag again.
 func withLegionAgent(t *testing.T, d *listenerDeps, entry legionagents.Entry, opts ...legionagents.Option) *legionagents.Store {
 	t.Helper()

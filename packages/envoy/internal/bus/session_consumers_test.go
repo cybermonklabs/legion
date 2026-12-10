@@ -245,7 +245,8 @@ func TestARelayReceiptIsNotStored(t *testing.T) {
 func sessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers) {
 	t.Helper()
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	owner, err := Connect([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -1233,7 +1234,8 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	owner, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -1809,7 +1811,8 @@ func TestAHandOverOnAClosedConnectionReportsTheDrainAndTheNaksThatFailed(t *test
 func TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	owner, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -1891,7 +1894,8 @@ func (f *detachFlushes) seen() []SessionPullFlushEnd {
 func TestADetachCancelledBeforeTheServerConfirmedIsConfirmedByTheNextCaller(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	owner, err := Connect([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -2106,15 +2110,22 @@ func TestSessionConsumersStreamID(t *testing.T) {
 // A NATS user whose grant predates session consumers may read a consumer's info but not create
 // one: Ensure returns ErrConsumerNotGranted, at once rather than after a request timeout, so the
 // listener refuses that registration 503 no_grant and writes nothing - no interest row, no
-// session entry - rather than making the client wait out that timeout first.
+// session entry - rather than making the client wait out that timeout first. The server's one user
+// provisions it under a grant of everything (testnats.ProvisionedConn), as the provisioning step's
+// operator does, before its grant is narrowed to the one under test.
 func TestEnsureWithoutTheCreateGrantIsErrConsumerNotGranted(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	uri := testnats.StartNkeyGranted(t, public, "$JS.API.INFO", "$JS.API.STREAM.>", "$JS.API.CONSUMER.INFO.>", "_INBOX.>").URL
+	grant := testnats.StartNkeyGranted(t, public, ">")
+	provisioning := testnats.Connect(t, grant.URL, testnats.SeedOption(t, seed))
+	testnats.ProvisionedConn(t, provisioning, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	provisioning.Close()
+	grant.Grant(t, "$JS.API.INFO", "$JS.API.STREAM.>", "$JS.API.CONSUMER.INFO.>", "_INBOX.>")
+	uri := grant.URL
 	// Both clients read the user's seed from an environment of their own (testnats.SeedOnly), not
 	// the process's, so the test runs beside the others.
 	environment := WithEnvironment(testnats.SeedOnly(seed))
-	owner, err := ConnectOwningStream([]string{uri}, answered(t, environment)...)
+	owner, err := Connect([]string{uri}, answered(t, environment)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -2148,7 +2159,9 @@ func TestEnsureWithoutTheCreateGrantIsErrConsumerNotGranted(t *testing.T) {
 // The adoption check's read of a candidate (ConsumerAdoptable) is a consumer API request like every
 // other: one the NATS user may not make is ErrConsumerNotGranted, the refusal the listener answers
 // as a grant's (503 no_grant for a session), not a bare publish refusal. The control is the same
-// read under a grant that allows it, which the server answers itself: no such candidate.
+// read under a grant that allows it, which the server answers itself: no such candidate. Each row's
+// server is provisioned by its one user under a grant of everything (testnats.ProvisionedConn)
+// before that user's grant is narrowed to the row's.
 func TestAnAdoptionReadWithoutTheInfoGrantIsErrConsumerNotGranted(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv
 	// (NATS_NKEY_SEED, in each row).
@@ -2165,9 +2178,14 @@ func TestAnAdoptionReadWithoutTheInfoGrantIsErrConsumerNotGranted(t *testing.T) 
 			if tc.granted {
 				grants = append(grants, "$JS.API.CONSUMER.INFO.>")
 			}
-			uri := testnats.StartNkeyGranted(t, public, grants...).URL
+			grant := testnats.StartNkeyGranted(t, public, ">")
+			provisioning := testnats.Connect(t, grant.URL, testnats.SeedOption(t, seed))
+			testnats.ProvisionedConn(t, provisioning, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+			provisioning.Close()
+			grant.Grant(t, grants...)
+			uri := grant.URL
 			t.Setenv("NATS_NKEY_SEED", seed)
-			owner, err := ConnectOwningStream([]string{uri})
+			owner, err := Connect([]string{uri})
 			if err != nil {
 				t.Fatalf("connect the stream's owner: %v", err)
 			}
@@ -2731,7 +2749,8 @@ func TestInactiveThresholdForIsNeverBelowItsFloor(t *testing.T) {
 func TestAConsumerCarriesTheInactiveThresholdItsHandleWasOpenedWith(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	owner, err := Connect([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}

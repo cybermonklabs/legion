@@ -85,15 +85,19 @@ func TestPublishReportsACorePublishNATSDenies(t *testing.T) {
 	}
 }
 
-// jetStreamGrantedClient connects a stream-owning bus client as a user NATS lets publish only to
-// the subjects allow names, beside the JetStream API and the inboxes the client needs to create
-// its stream and to be answered on it.
+// jetStreamGrantedClient connects a bus client as a user NATS lets publish only to the subjects
+// allow names, beside the JetStream API and the inboxes the client needs to read its stream and to
+// be answered on it. That user provisions the server first (testnats.ProvisionedConn), as the
+// server's only user.
 func jetStreamGrantedClient(t *testing.T, allow ...string) *bus.Client {
 	t.Helper()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyGranted(t, public, append([]string{"$JS.API.>", "_INBOX.>"}, allow...)...).URL
+	provisioning := testnats.Connect(t, uri, testnats.SeedOption(t, seed))
+	testnats.ProvisionedConn(t, provisioning, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	provisioning.Close()
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect as the granted user: %v", err)
 	}

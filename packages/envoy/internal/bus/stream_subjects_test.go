@@ -47,7 +47,9 @@ func TestSubjectsCaptureMatchesByNATSWildcardRules(t *testing.T) {
 // filters do not take (streamSubjects).
 func TestReadStreamSubjectsReadsASubjectAddedAtRuntime(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithReplicas(1))
+	uri := testnats.URL(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

@@ -13,7 +13,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -221,13 +220,13 @@ func TestSendAnswersServiceUnavailableWhileTheBusIsUnreachable(t *testing.T) {
 	// The relay the reconnect test uses (reconnect_shutdown_test.go): cut below closes every live
 	// link and refuses every connection after it, as the hub's virtual machine being recreated
 	// (2026-10-23) did to the listener's bus connection.
+	testnats.Provisioned(t, testnats.URL(t), preCutStore()...)
 	relay := startListenerRelay(t, testnats.URL(t))
 	fake := clocktest.New(time.Unix(0, 0))
-	client, err := bustest.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(fake))
+	client, err := bus.Connect([]string{relay.relayed}, bus.WithPublishAcknowledgementClock(fake))
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
-	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	state := budgetRouteDeps(t, client, fake, target)
 	handler := sendHandler(state, logging.New("test"))
@@ -298,13 +297,13 @@ func TestASendAndAPublishAnswerABusThatStoppedAnsweringInsideTheBudget(t *testin
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			t.Parallel()
+			testnats.Provisioned(t, testnats.URL(t), preCutStore()...)
 			relay := startListenerRelay(t, testnats.URL(t))
 			fake := clocktest.New(time.Unix(0, 0))
-			client, err := bustest.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(fake))
+			client, err := bus.Connect([]string{relay.relayed}, bus.WithPublishAcknowledgementClock(fake))
 			if err != nil {
 				t.Fatalf("connect the listener's bus through the relay: %v", err)
 			}
-			bustest.Fixture(client.Conn)
 			t.Cleanup(client.Close)
 			state := budgetRouteDeps(t, client, fake)
 			entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + target, Title: "frozen target"}
@@ -361,12 +360,12 @@ func TestTheSenderStampSpendsOneReadWindowOnAFrozenBus(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			testnats.Provisioned(t, testnats.URL(t), preCutStore()...)
 			relay := startListenerRelay(t, testnats.URL(t))
-			client, err := bustest.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+			client, err := bus.Connect([]string{relay.relayed})
 			if err != nil {
 				t.Fatalf("connect the listener's bus through the relay: %v", err)
 			}
-			bustest.Fixture(client.Conn)
 			t.Cleanup(client.Close)
 			rig := openStampRig(t, client)
 			if row.interest {

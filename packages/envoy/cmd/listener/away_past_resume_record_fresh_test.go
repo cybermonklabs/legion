@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -51,9 +50,9 @@ func TestAFreshModeSessionAwayPastItsResumeRecordIsHandedWhatTheStreamKeptOnItsK
 		t.Fatalf("create the selection bucket at the cutover: %v", err)
 	}
 
-	// After the cutover: a listener in the fresh mode on the same server.
+	// After the cutover: a listener in the fresh mode on the same server, which the rig provisioned.
 	url := testnats.URL(t)
-	client, err := bustest.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithConsumerNames(consumernames.ModeFresh))
+	client, err := bus.Connect([]string{url}, bus.WithConsumerNames(consumernames.ModeFresh))
 	if err != nil {
 		t.Fatalf("connect the listener in the fresh mode: %v", err)
 	}

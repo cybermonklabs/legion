@@ -17,7 +17,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -48,12 +47,12 @@ type roleClaimRetryRig struct {
 // a holder a soft claim may supersede.
 func newRoleClaimRetryRig(t *testing.T, sessionIDs ...string) *roleClaimRetryRig {
 	t.Helper()
+	testnats.Provisioned(t, testnats.URL(t), preCutStore()...)
 	relay := startListenerRelay(t, testnats.URL(t))
-	client, err := bustest.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+	client, err := bus.Connect([]string{relay.relayed})
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
-	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	registry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {

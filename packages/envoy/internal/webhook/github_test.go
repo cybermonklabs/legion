@@ -616,7 +616,9 @@ func TestAnOverLongGitHubDeliveryIsNeverRememberedAsAFailure(t *testing.T) {
 // stream, and the stream keeps every message it held (a real server, a small byte limit).
 func TestADeliveryToAFullStreamIsAnswered503(t *testing.T) {
 	const limit = 16 << 10
-	client, err := connectOwningStream(t, []string{testnats.URL(t)}, bus.WithStreamMaxBytes(limit))
+	uri := testnats.URL(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithRowMaxBytes(bus.Stream, limit))
+	client, err := connectWithOwnLog(t, []string{uri})
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -662,7 +664,8 @@ func TestADeliveryToAFullStreamIsAnswered503(t *testing.T) {
 func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHasRoom(t *testing.T) {
 	const limit = 16 << 10
 	cluster := testnats.StartCluster(t, 3)
-	client, err := connectOwningStream(t, cluster.URLs(), bus.WithReplicas(3), bus.WithStreamMaxBytes(limit))
+	testnats.Provisioned(t, cluster.URL(), testnats.WithReplicas(3), testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithRowMaxBytes(bus.Stream, limit))
+	client, err := connectWithOwnLog(t, cluster.URLs())
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}

@@ -8,6 +8,10 @@ body: |-
   server that holds no `ENVOY_NOTIFICATIONS` ends the start, naming the stream. A store a start
   opens is `bus.OpenKeyValueAtStart`, which answers a bucket the server lacks with
   `bus.ErrBucketMissing`, and the session reaper only reads the session bucket's age.
+  `bus.WithReplicas`, `bus.WithStreamMaxBytes` and `bus.FixtureProvisioning`, which named a test
+  fixture's copies and stream byte limit, are gone with the owning mode: a test provisions its own
+  server with `testnats.Provisioned` (copies `testnats.WithReplicas`, a row's byte limit
+  `testnats.WithRowMaxBytes`) and connects with `bus.Connect`.
 
   The deployed settings stay readable: `ENVOY_NATS_REPLICAS`, `ENVOY_STREAM_MAX_BYTES`,
   `ENVOY_SESSION_MAX_AGE` and `ENVOY_STREAMS_OPERATOR_MADE=1` (or unset) are each logged once at

@@ -87,7 +87,8 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 		for _, store := range []string{"interest row", "known-session record"} {
 			t.Run(row.name+", in its "+store, func(t *testing.T) {
 				url := testnats.URL(t)
-				client, err := bustest.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithStreamSubjectsRefresh(100*time.Millisecond))
+				testnats.Provisioned(t, url, preCutStore()...)
+				client, err := bus.Connect([]string{url}, bus.WithStreamSubjectsRefresh(100*time.Millisecond))
 				if err != nil {
 					t.Fatalf("connect the listener: %v", err)
 				}
@@ -253,7 +254,8 @@ func TestAPublishCountsItsRecipientsByTheTransportItsSendTakes(t *testing.T) {
 		t.Fatalf("UNKNOWN: this build compiles a subject capturing %s; the row needs a topic only %s captures", topic, rollNewerSubject)
 	}
 	url := testnats.URL(t)
-	client, err := bustest.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{url}, bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -355,7 +357,10 @@ func TestThePublishRouteCountsAndSendsOnItsOneDecisionOfTheTransport(t *testing.
 		captured = !client.AskDeployedSubjects().Uncaptured(t.Context(), topic) && !client.UsesCoreTransport(topic)
 		retireStreamSubject(t, js, rollNewerSubject)
 	}
-	client, err = bustest.ConnectOwningStream([]string{relay.URL()}, bus.WithReplicas(1), bus.WithStreamSubjectsRefresh(backgroundReadsHeld),
+	// The server behind the relay is provisioned directly: the relay leaves the stream's info read
+	// unanswered.
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err = bus.Connect([]string{relay.URL()}, bus.WithStreamSubjectsRefresh(backgroundReadsHeld),
 		bus.WithAfterPublishTransport(between))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)

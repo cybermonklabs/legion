@@ -408,7 +408,7 @@ func TestLegionAgentsSurviveAListenerRestart(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
 	connect := func() *bus.Client {
-		client, err := bus.Connect([]string{uri}, bus.WithReplicas(1))
+		client, err := bus.Connect([]string{uri})
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
@@ -621,7 +621,6 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(latest.Close)
-	bustest.Fixture(latest)
 
 	firstStore := l.deps.legionAgents.store()
 	latestStore, err := legionagents.Open(testwait.Context(t), latest)

@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -306,7 +305,8 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 	)
 	uri := testnats.URL(t)
 	relay := startListenerRelay(t, uri)
-	old, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	testnats.Provisioned(t, uri, preCutStore()...)
+	old, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect the old task: %v", err)
 	}
@@ -328,7 +328,7 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 	listener := startListenerProcess(t, promptListenerBinary(t), relay.relayed, machineID)
 	listener.WaitForOutput(t, "subscribe failed, retrying")
 
-	holder, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	holder, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect holder: %v", err)
 	}

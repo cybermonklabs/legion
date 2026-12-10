@@ -7,7 +7,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -49,7 +48,8 @@ func TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSeque
 	// Each connection uses the bus client's prompt redial option. The test waits for what
 	// the reconnected clients can read, regardless of how long redial takes.
 	reconnect := bus.WithPromptReconnect()
-	client, err := bustest.ConnectOwningStream([]string{url}, bus.WithReplicas(1), reconnect)
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{url}, reconnect)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}

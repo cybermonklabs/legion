@@ -66,7 +66,7 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 	}
 	url := testnats.URL(t)
 	deployNewerBuildsStream(t, url, "notifications.x.*")
-	client, err := bustest.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithPromptReconnect())
+	client, err := bus.Connect([]string{url}, bus.WithPromptReconnect())
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}

@@ -11,12 +11,12 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // testEnv is what a test of this package holds: its own NATS server, the bus client a producer
@@ -75,12 +75,14 @@ func setupTestEnv(t *testing.T, options ...testEnvOption) *testEnv {
 	// Start real NATS with JetStream
 	uri := testnats.URL(t)
 
-	// Connect bus client, a fixture's (bustest.Fixture), so the registries create their buckets
-	client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	// The provisioning step's fixture makes every store the registries open, the session bucket at
+	// the test's session age (topology.Inputs.SessionMaxAge): no program changes the bucket's age,
+	// and the registry expires its rows by the age the bucket carries.
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithInputs(topology.Inputs{SessionMaxAge: opts.sessionTTL}))
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}
-	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 
 	// Set up interest registry (NATS KV)
@@ -89,16 +91,6 @@ func setupTestEnv(t *testing.T, options ...testEnvOption) *testEnv {
 		t.Fatalf("failed to create registry: %v", err)
 	}
 
-	// No program changes the session bucket's age, and the registry expires its rows by the age the
-	// bucket carries, so the test sets its TTL there, as the provisioning step with that session age
-	// would have made the bucket.
-	sessionJS, err := client.Conn.JetStream()
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	if _, err := bustest.SetKeyValueMaxAge(t.Context(), client.Conn, sessionJS, bus.SessionBucket, opts.sessionTTL); err != nil {
-		t.Fatalf("set the session bucket's age to %s: %v", opts.sessionTTL, err)
-	}
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionTTL(opts.sessionTTL), session.WithSessionClock(opts.sessionClock))
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)

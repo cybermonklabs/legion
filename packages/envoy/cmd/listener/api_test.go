@@ -2613,12 +2613,12 @@ func TestSubscribeHandlerFailsWhenSessionRegistryPutFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
-	routeClient, err := bustest.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	routeClient, err := bus.Connect([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("open session registry connection: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, routeClient) })
-	sessions, err := openSessionRegistry(t, t.Context(), bustest.Fixture(routeClient.Conn))
+	sessions, err := openSessionRegistry(t, t.Context(), routeClient.Conn)
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -3383,7 +3383,7 @@ func TestMessageHandlersAnswerAMessageNATSCannotTakeWholeWith413(t *testing.T) {
 // NATS cannot take, and the connection stays up.
 func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 	t.Parallel()
-	client, err := bus.Connect([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bus.Connect([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

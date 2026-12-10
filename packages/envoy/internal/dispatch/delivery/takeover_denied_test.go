@@ -12,18 +12,15 @@ import (
 )
 
 // deniedIntakeServer is a server whose intake user may publish anything but deny
-// (testnats.StartNkeyDenied), with the stream created by the server's admin (the returned client),
-// and the intake user's seed, which the row's process connects with (bus.WithEnvironment,
-// testnats.SeedOnly) rather than the process's environment, so the row runs beside the others.
+// (testnats.StartNkeyDenied), provisioned by the server's admin, its no_auth_user, which the
+// returned client is (bustest.ProvisionedWith), and the intake user's seed, which the row's process
+// connects with (bus.WithEnvironment, testnats.SeedOnly) rather than the process's environment, so
+// the row runs beside the others.
 func deniedIntakeServer(t *testing.T, deny ...string) (uri string, owner *bus.Client, seed string) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	uri = testnats.StartNkeyDenied(t, public, deny...)
-	owner, err := bustest.ConnectOwningStream([]string{uri})
-	if err != nil {
-		t.Fatalf("the admin creates the stream: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, owner) })
+	owner = bustest.ProvisionedWith(t, uri, []testnats.ProvisionOption{testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap)})
 	return uri, owner, seed
 }
 

@@ -326,7 +326,7 @@ func TestAScanReadsNoDeletedKeyFromTheLeader(t *testing.T) {
 	}
 }
 
-// wholeScanBucket ensures the bucket name, in memory, on the connection of a bus client of its own
+// wholeScanBucket creates the bucket name, in memory, and opens it on the connection of a bus client of its own
 // (bustest.HeldClient), closed when the test ends, so the deadlines the bus arms for the bucket
 // calls of the scans run on that client's clock, held to the test's give-up.
 func wholeScanBucket(t *testing.T, name string) bus.KeyValue {
@@ -336,7 +336,8 @@ func wholeScanBucket(t *testing.T, name string) bus.KeyValue {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	kv, err := bustest.EnsureKeyValue(testwait.Context(t), conn, js, &natsgo.KeyValueConfig{Bucket: name, Storage: natsgo.MemoryStorage})
+	testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{Bucket: name, Storage: natsgo.MemoryStorage})
+	kv, err := bus.OpenKeyValueAtStart(testwait.Context(t), conn, js, name)
 	if err != nil {
 		t.Fatalf("create bucket %s: %v", name, err)
 	}

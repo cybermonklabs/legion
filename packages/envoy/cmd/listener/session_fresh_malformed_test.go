@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -98,12 +97,13 @@ func copyStoredMessage(t *testing.T, conn *natsgo.Conn, stream, from, key string
 	return awaitKeyHolds(t, conn, key, func(value []byte) bool { return bytes.Equal(value, stored.Data) })
 }
 
-// freshDelivery is a listener's session-consumer connection in the fresh naming mode on uri over
-// a selection bucket whose cutover is done, and register asks it for sessionID's consumer as a
-// registration does.
+// freshDelivery is a listener's session-consumer connection in the fresh naming mode on uri, which
+// it provisions (preCutStore), over a selection bucket whose cutover is done, and register asks it
+// for sessionID's consumer as a registration does.
 func freshDelivery(t *testing.T, uri string) (*sessionDelivery, func(sessionID string) (*deliveryRefusal, sessionDeliveryOutcome)) {
 	t.Helper()
-	client, err := bustest.ConnectOwningStream([]string{uri}, bus.WithConsumerNames(consumernames.ModeFresh))
+	testnats.Provisioned(t, uri, preCutStore()...)
+	client, err := bus.Connect([]string{uri}, bus.WithConsumerNames(consumernames.ModeFresh))
 	if err != nil {
 		t.Fatalf("connect the listener's client: %v", err)
 	}

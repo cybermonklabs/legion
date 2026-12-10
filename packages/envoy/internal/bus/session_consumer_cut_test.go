@@ -8,6 +8,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -18,18 +19,19 @@ import (
 // took: the row waits for the reconnect through awaitReconnectsAfterCut.
 const cutReconnectWait = 10 * time.Millisecond
 
-// cutClients connects the two clients of a cut to the server at uri, each redialling at
-// cutReconnectWait: the stream's owner, on a stream of one replica, and then the session
-// consumers, which write their lines to logger (nil for the client's own). Both are built through
-// answered, so their JetStream requests wait to the test's give-up and not the bus's ten seconds.
-// The test's cleanup closes both.
+// cutClients provisions the server at uri at one copy (testnats.Provisioned) and connects the two
+// clients of a cut to it, each redialling at cutReconnectWait: the stream's owner, and then the
+// session consumers, which write their lines to logger (nil for the client's own). Both are built
+// through answered, so their JetStream requests wait to the test's give-up and not the bus's ten
+// seconds. The test's cleanup closes both.
 // Its consumers carry an ack wait past the test binary's deadline (pastTheDeadline): no delivery
 // comes again on the ack wait while the test runs, so a row that holds a delivery unacked while it
 // waits for a later one, or reads a delivery count, holds it out of reach on every machine. A row
 // that needs another ack wait sets its own before its consumer is made.
 func cutClients(t *testing.T, uri string, logger *slog.Logger) (*Client, *SessionConsumers) {
 	t.Helper()
-	owner, err := ConnectOwningStream([]string{uri}, answered(t, WithReplicas(1), WithReconnectWait(cutReconnectWait))...)
+	testnats.Provisioned(t, uri, testnats.WithReplicas(1), testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	owner, err := Connect([]string{uri}, answered(t, WithReconnectWait(cutReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}

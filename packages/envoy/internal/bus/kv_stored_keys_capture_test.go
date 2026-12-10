@@ -65,7 +65,8 @@ func TestCaptureStreamInfoAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := EnsureKeyValue(ctx, client.Conn, js, &nats.KeyValueConfig{Bucket: captureBucket, Replicas: 3, Storage: nats.MemoryStorage})
+	testnats.CreateKeyValueOn(t, client.Conn, &nats.KeyValueConfig{Bucket: captureBucket, Replicas: 3, Storage: nats.MemoryStorage})
+	kv, err := OpenKeyValueAtStart(ctx, client.Conn, js, captureBucket)
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}

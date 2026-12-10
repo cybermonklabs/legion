@@ -99,8 +99,9 @@ func TestAStartThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *testing.T) {
 	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_found_raised_test"
 	wait := forgedWait(t)
-	if _, err := EnsureKeyValue(wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
-		t.Fatalf("create the one-copy bucket: %v", err)
+	testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
+	if _, err := OpenKeyValueAtStart(wait, conn, js, bucket); err != nil {
+		t.Fatalf("open the one-copy bucket: %v", err)
 	}
 	raiseAsAnotherProgram(t, wait, js, bucket)
 	kv, err := OpenKeyValueAtStart(wait, conn, js, bucket)

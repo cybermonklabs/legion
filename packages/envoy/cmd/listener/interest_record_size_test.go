@@ -18,9 +18,7 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -43,19 +41,29 @@ const (
 func recordSizeBus(t *testing.T, maxValue int32) (*bus.Client, string) {
 	t.Helper()
 	_, url := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", recordTestMaxPayload), []string{"-js"}, true)
-	client, err := bustest.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect to the small-payload server: %v", err)
 	}
 	t.Cleanup(client.Close)
-	bustest.Fixture(client.Conn)
 	if got := client.Conn.MaxPayload(); got != recordTestMaxPayload {
 		t.Fatalf("server max payload = %d, want %d", got, recordTestMaxPayload)
 	}
 	if maxValue != 0 {
-		testnats.CreateKeyValueOn(t, client.Conn, &natsgo.KeyValueConfig{
-			Bucket: bus.InterestBucket, MaxValueSize: maxValue, Storage: natsgo.FileStorage,
-		})
+		// The provisioning made the interest bucket with no bound on a value; the operator's
+		// update of the bucket's stream gives it maxValue (testnats.UpdateStream).
+		js, err := client.Conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("open JetStream: %v", err)
+		}
+		info, err := js.StreamInfo("KV_" + bus.InterestBucket)
+		if err != nil {
+			t.Fatalf("read the interest bucket's stream: %v", err)
+		}
+		bounded := info.Config
+		bounded.MaxMsgSize = maxValue
+		testnats.UpdateStream(t, js, bounded)
 	}
 	return client, url
 }

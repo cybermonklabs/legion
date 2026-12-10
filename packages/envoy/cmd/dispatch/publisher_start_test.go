@@ -3,11 +3,12 @@ package main
 import (
 	"fmt"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -27,8 +28,9 @@ type dispatchStart struct {
 // buffer (bus.WithLogger) where main leaves them to the process's default logger: the lines are
 // the same, and a test that reads them reads its own client's alone, so it runs in parallel with
 // the package's other tests. No program makes a store, so the servers are provisioned first, as
-// the deployment's provisioning step does (bustest.ConnectOwningStream provisions them once and
-// then connects with bus.Connect). It returns the start it made (dispatchStart). The client
+// the deployment's provisioning step does (testnats.Provisioned, each byte limit under
+// testnats.FixtureMaxBytesCap), and the client then connects with bus.Connect. It returns the start
+// it made (dispatchStart). The client
 // returns before it has connected (bus.WithConnectInBackground), so a caller waits for what it
 // expects itself (dispatchStart.awaitStarted).
 func connectDispatchStream(t *testing.T, urls []string, overrides map[string]string, extra ...bus.ConnectOption) dispatchStart {
@@ -41,7 +43,8 @@ func connectDispatchStream(t *testing.T, urls []string, overrides map[string]str
 	logged := &cmdtest.LockedBuffer{}
 	options := append(dispatchClientOptions(env), extra...)
 	options = append(options, bus.WithLogger(slog.New(slog.NewJSONHandler(logged, nil))))
-	client, err := bustest.ConnectOwningStream(urls, serverClient(options...)...)
+	testnats.Provisioned(t, strings.Join(urls, ","), testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect(urls, serverClient(options...)...)
 	if err != nil {
 		t.Fatalf("connect Dispatch's publisher for %v: %v", overrides, err)
 	}

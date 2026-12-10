@@ -24,11 +24,7 @@ func TestTailPrintsEnvelopesOnTheSubject(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	publisher, err := bustest.ConnectOwningStream([]string{url})
-	if err != nil {
-		t.Fatalf("connect publisher: %v", err)
-	}
-	t.Cleanup(publisher.Close)
+	publisher := bustest.ProvisionedWith(t, url, []testnats.ProvisionOption{testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap)})
 
 	var output bytes.Buffer
 	result := make(chan error, 1)
@@ -75,11 +71,7 @@ func TestTailPassesOverTheListenersConnectionProbe(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	publisher, err := bustest.ConnectOwningStream([]string{url})
-	if err != nil {
-		t.Fatalf("connect publisher: %v", err)
-	}
-	t.Cleanup(publisher.Close)
+	publisher := bustest.ProvisionedWith(t, url, []testnats.ProvisionOption{testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap)})
 
 	var output bytes.Buffer
 	result := make(chan error, 1)

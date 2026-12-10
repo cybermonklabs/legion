@@ -277,8 +277,8 @@ func TestATakenRolesWaitingCopyGetsItsDeadLetterFromTheSweepOnceTheRecordFinishe
 	rig.waitPassed(role, held.sequence)
 }
 
-// recreateStream deletes the notification stream and has the fixture's provisioning create it again
-// (setupPublishTestClient, bustest.ConnectOwningStream), so it numbers its messages from 1 again:
+// recreateStream deletes the notification stream and has the provisioning step create it again
+// (testnats.Provisioned, preCutStore), so it numbers its messages from 1 again:
 // under a fresh identity (bus.StreamIDMetadataKey), as the provisioning step after a hub moved
 // without its stream's snapshot creates it, or, with sameIdentity, under the identity it had, as a
 // restore from an older snapshot keeps it. It waits until client reads the new
@@ -295,7 +295,7 @@ func recreateStream(t *testing.T, client *bus.Client, sameIdentity bool) {
 	if err := js.DeleteStream(bus.Stream); err != nil {
 		t.Fatalf("delete the notification stream: %v", err)
 	}
-	setupPublishTestClient(t)
+	testnats.Provisioned(t, testnats.URL(t), preCutStore()...)
 	if sameIdentity {
 		info, err := js.StreamInfo(bus.Stream)
 		if err != nil {

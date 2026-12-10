@@ -18,7 +18,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -194,12 +193,12 @@ func TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget(t *testing.
 	} {
 		t.Run(stall.name, func(t *testing.T) {
 			t.Parallel()
+			testnats.Provisioned(t, testnats.URL(t), preCutStore()...)
 			relay := startSubjectStallRelay(t, testnats.URL(t))
-			client, err := bustest.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+			client, err := bus.Connect([]string{relay.relayed})
 			if err != nil {
 				t.Fatalf("connect the listener's bus through the relay: %v", err)
 			}
-			bustest.Fixture(client.Conn)
 			t.Cleanup(client.Close)
 			const consumer = "listener-healthz-jetstream-stall"
 			bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
