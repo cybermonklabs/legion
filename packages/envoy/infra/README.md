@@ -4398,10 +4398,12 @@ hold stays set until then: `envoy-infra hold release --hold ID` ends it. A `crea
 every bucket it names already there changes nothing and needs no hold: it prints
 `every bucket named exists (<buckets>): nothing to create, so no hold is set` and exits 0.
 
-`create` makes each missing bucket with its configuration (file storage, `--replicas` copies or
-else `ENVOY_NATS_REPLICAS`, each 1 to 5 and refused with exit 2 outside it, and the session
-bucket's 2 hours, the known sessions' 30 days and the CI state's 7 days of age), and leaves a
-bucket that exists as it is. `recreate` deletes each `--bucket` and creates it again.
+`create` makes each missing bucket with its row of the topology table (`streamset.BucketConfig`:
+file storage, the row's byte limit, and the session bucket's 2 hours, the known sessions' 30 days
+and the CI state's 7 days of age), at `--replicas` copies or else `ENVOY_NATS_REPLICAS`, each 1 to
+5 and refused with exit 2 outside it, so the bucket it makes is the one `streams update` holds it
+to, and leaves a bucket that exists as it is. `recreate` deletes each `--bucket` and creates it
+again the same way.
 
 `backup` runs inside a hold, as the first command of a buckets-recreate or buckets-restore hold
 (`--workflow recreate|restore` sets one, or `--hold ID` runs in one): a snapshot names its own
@@ -4443,8 +4445,8 @@ NATS_NKEY_SEED_FILE=<(gcloud secrets versions access latest --secret=<listener-s
 ```
 
 It creates each `--bucket` that `STREAM.INFO KV_<bucket>` reports missing, with `create`'s
-configuration at `--replicas` or `ENVOY_NATS_REPLICAS` copies (set it to the deployment's count, 3
-on a clustered hub), and does nothing else:
+configuration, the bucket's row of the topology table, at `--replicas` or `ENVOY_NATS_REPLICAS`
+copies (set it to the deployment's count, 3 on a clustered hub), and does nothing else:
 
 - with every `--bucket` there it changes nothing and exits 0, so every `up` of the single-node
   compose file after its first passes beside the running listener; when some exist and others are
@@ -4494,7 +4496,9 @@ The declared set is built from the code's own names, never written as a list:
 `ENVOY_NOTIFICATIONS`, each listener bucket, the webhook redelivery bucket, the Legion daemons'
 task bucket `legion_tasks` (`legiontasks.Config`: one entry of history, on file, at the
 deployment's copies, with no age limit), `ENVOY_MEASURE` and the writer hold's barrier stream, each
-with the configuration the program that owns it makes it with.
+but the barrier with its row of the topology table (`topology.Declared`), at the deployment's
+copies and session age, its byte limit included; `--stream-max-bytes` above 0 sets the
+notification stream's in place of its row's.
 Every stream but `ENVOY_MEASURE` is protected: only the operator, under a hold, makes or changes
 one. `ENVOY_MEASURE` too is the operator's alone, made and raised by `update` inside a hold: no
 grant outside a hold, the measurement user's and the operator's `released` one included, holds a
@@ -4517,12 +4521,12 @@ headed `envoy-infra streams update` or `envoy-infra streams census`.
 
 - `check`, run by each deploy, unattended, as the measurement job: it reads each declared stream
   and prints `FAIL` for one that is missing, one with fewer copies than the deployment's count,
-  and each other setting that differs from the build's, and sends no create and no update. A
+  and each other setting that differs from its row's, and sends no create and no update. A
   missing stream is read from the account's stream names, not asked for its info, so it is a fast,
   named result even while a cluster elects its meta leader; a missing copied bucket's line names
   `envoy-infra buckets create`. Its reads ask for no stored subjects.
 - `update` (the writer hold's, inside a `streams-update` hold): it makes each missing protected
-  stream, and `ENVOY_MEASURE`, with the build's configuration and raises each by a start's own
+  stream, and `ENVOY_MEASURE`, with its row's configuration and raises each by a start's own
   rules (subjects only added, limits only raised, copies raised, `envoy_stream_id` kept), and
   stops, naming the stream and the setting, at any other difference. A copied bucket (the
   interest, role-claim, session, known-session and CI state buckets, each of which a listener

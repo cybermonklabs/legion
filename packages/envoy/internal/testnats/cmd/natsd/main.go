@@ -99,6 +99,11 @@ func run(args []string) error {
 	}
 	opts.Host = "127.0.0.1"
 	opts.JetStream = true
+	if opts.JetStreamMaxStore <= 0 {
+		// The declared rows reserve the table's byte limits, past a small disk's free space, and
+		// nats-server takes an explicit limit as given, with no read of the disk.
+		opts.JetStreamMaxStore = int64(testnats.LargeFileStoreLimit)
+	}
 	opts.NoSigs = true
 	srv, err := natsserver.NewServer(opts)
 	if err != nil {
@@ -146,11 +151,11 @@ func adminUser(nkey string) testnats.StaticUser {
 const makeStreamsWait = time.Minute
 
 // makeStreams makes every protected stream of the declared set on the server at url as admin, at
-// one copy with no byte limit and the session bucket's own age, the settings the dev stack's
-// programs run with, and closes its connection. A copied bucket (streamset.Stream.Copied) it
-// creates directly, with the admin's own KV create and only when the server has none, as the
-// writer hold's bucket workflows do: no program of a deployment creates one, so
-// streamset.EnsureStreams, which opens it, is never what creates it.
+// one copy with the table's byte limits and session age, the settings the dev stack's programs run
+// with, and closes its connection. A copied bucket (streamset.Stream.Copied) it creates directly,
+// with the admin's own KV create and only when the server has none, as the writer hold's bucket
+// workflows do: no program of a deployment creates one, so streamset.EnsureStreams, which opens it,
+// is never what creates it.
 func makeStreams(url string, admin nkeys.KeyPair) error {
 	adminKey, err := admin.PublicKey()
 	if err != nil {

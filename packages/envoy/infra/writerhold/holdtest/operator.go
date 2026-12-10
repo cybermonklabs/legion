@@ -150,11 +150,14 @@ func (s *Stack[B, I]) Release(t testing.TB, id string) {
 	}
 }
 
-// SeedProtectedStreams makes every stream the build declares protected, with the build's own
+// SeedProtectedStreams makes every stream the build declares protected, with its row's
 // configuration at three copies (streamset.EnsureStreams, as `envoy-infra streams update` makes
-// them), and each other protected bucket the declared set does not name, as the hub holds them:
-// the operator makes them under a hold of its own (the held grant is the one that creates a
-// protected stream), which is then released with nothing else changed.
+// them), each copied bucket as `envoy-infra buckets create` makes it (streamset.BucketConfig), and
+// each other protected bucket the declared set does not make, the session consumers' records, with
+// its row's configuration too, as the hub holds them: the operator makes them under a hold of its
+// own (the held grant is the one that creates a protected stream), which is then released with
+// nothing else changed. The stack's members hold the reservations of those byte limits
+// (testnats.LargeFileStoreLimit).
 func (s *Stack[B, I]) SeedProtectedStreams(t testing.TB) {
 	t.Helper()
 	ctx := context.Background()
@@ -173,25 +176,34 @@ func (s *Stack[B, I]) SeedProtectedStreams(t testing.TB) {
 	// default.
 	seedCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	// The copied buckets first, with their own configuration, as `envoy-infra buckets create`
+	// The copied buckets first, with their rows' configurations, as `envoy-infra buckets create`
 	// makes them: streamset.EnsureStreams makes no copied bucket.
 	legacy, err := nc.JetStream(nats.MaxWait(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
+	settings := streamset.Settings{Replicas: 3}
+	create := func(bucket string) error {
+		config := streamset.BucketConfig(bucket, settings)
+		if config == nil {
+			return fmt.Errorf("the table declares no bucket %s", bucket)
+		}
+		_, err := legacy.CreateKeyValue(config)
+		return err
+	}
 	for _, bucket := range bus.CopiedBuckets() {
-		if _, err := bus.CreateCopiedBucket(seedCtx, nc, legacy, bucket, 3); err != nil {
+		if err := create(bucket); err != nil {
 			t.Fatalf("holdtest: create copied bucket %s: %v", bucket, err)
 		}
 	}
-	if err := streamset.EnsureStreams(seedCtx, nc, streamset.Settings{Replicas: 3}); err != nil {
+	if err := streamset.EnsureStreams(seedCtx, nc, settings); err != nil {
 		t.Fatalf("holdtest: make the declared streams: %v", err)
 	}
 	for _, bucket := range ProtectedBuckets() {
 		if _, err := js.Stream(seedCtx, "KV_"+bucket); err == nil {
 			continue
 		}
-		if _, err := js.CreateKeyValue(seedCtx, jetstream.KeyValueConfig{Bucket: bucket, Replicas: 3}); err != nil {
+		if err := create(bucket); err != nil {
 			t.Fatalf("holdtest: create bucket %s: %v", bucket, err)
 		}
 	}

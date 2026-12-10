@@ -80,7 +80,7 @@ func TestHoldACreateJetStreamCannotPlaceIsMadeOncePlacementIsPossible(t *testing
 		t.Fatalf("setup: delete KV_%s: %v", bus.InterestBucket, err)
 	}
 
-	member, config := excludeOneMember(t, nc, js, h.s.Cluster.Servers)
+	member, config := excludeOneMember(t, js, h.s.Cluster.Servers)
 
 	stdout := &signalWriter{mark: "JetStream could not place it yet", seen: make(chan struct{})}
 	lifted := make(chan struct{})
@@ -119,18 +119,23 @@ func TestHoldACreateJetStreamCannotPlaceIsMadeOncePlacementIsPossible(t *testing
 
 // excludeOneMember reloads the last of members with the server tag "!jetstream"
 // (jsExcludePlacement), which takes it out of placement, and makes a three-copy create of
-// KV_envoy_interests as the operator on nc until JetStream refuses it with code 10005, so the plant
-// has taken; a create placed before the tag took is deleted again, so the bucket is absent after it.
-// It answers the member and its configuration, for the reload that lifts the tag.
-func excludeOneMember(t *testing.T, nc *natsgo.Conn, js natsgo.JetStreamContext, members []*testnats.Server) (*testnats.Server, string) {
+// KV_envoy_interests as the operator through js, with the configuration `buckets create` makes it
+// with (bucketConfig), until JetStream refuses it with code 10005, so the plant has taken; a create
+// placed before the tag took is deleted again, so the bucket is absent after it. It answers the
+// member and its configuration, for the reload that lifts the tag.
+func excludeOneMember(t *testing.T, js natsgo.JetStreamContext, members []*testnats.Server) (*testnats.Server, string) {
 	t.Helper()
 	member := members[len(members)-1]
 	config := member.Config(t)
 	if err := member.Reload(t, config+"\nserver_tags: [\"!jetstream\"]\n"); err != nil {
 		t.Fatalf("setup: reload with the exclude tag: %v", err)
 	}
+	bucket, err := bucketConfig(bus.InterestBucket, 3)
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
 	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); {
-		_, err := bus.CreateCopiedBucket(context.Background(), nc, js, bus.InterestBucket, 3)
+		_, err := js.CreateKeyValue(bucket)
 		switch {
 		case err == nil:
 			if err := js.DeleteStream("KV_" + bus.InterestBucket); err != nil {
@@ -176,7 +181,7 @@ func TestHoldARestoreJetStreamNeverPlacesStopsAtOneLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	member, config := excludeOneMember(t, nc, js, h.s.Cluster.Servers)
+	member, config := excludeOneMember(t, js, h.s.Cluster.Servers)
 	t.Cleanup(func() { _ = member.Reload(t, config) })
 
 	const limit = 4 * time.Second

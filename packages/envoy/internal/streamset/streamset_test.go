@@ -1,6 +1,7 @@
 package streamset_test
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -98,17 +99,17 @@ func TestServerWritesNamesASubjectDeleteMarkerTTL(t *testing.T) {
 }
 
 // Every row of topology.Declared is a declared stream by its backing stream's name, once, at the
-// deployment's copies. A store the build declares itself (the notification stream, each listener
-// bucket and the webhook redelivery bucket) keeps the build's Protected row; every other row takes
-// the table's configuration and metadata: ENVOY_CI_REVISIONS with its byte limit and topology
-// stamps, KV_envoy_listener with its age and history, and each object store's OBJ_ stream. Neither
-// of the first two is Protected, so a fixture's EnsureStreams leaves it to the operator's update;
-// the Legion task bucket stays Protected. The build's rows keep their place before the table's.
+// deployment's copies, with the table's configuration and metadata: ENVOY_CI_REVISIONS with its
+// byte limit and topology stamps, KV_envoy_listener with its age and history, and each object
+// store's OBJ_ stream. A store the build declares itself (the notification stream, each listener
+// bucket and the webhook redelivery bucket) is Protected; neither ENVOY_CI_REVISIONS nor the
+// listener state bucket is, so a fixture's EnsureStreams leaves it to the operator's update; the
+// Legion task bucket stays Protected. The build's rows keep their place before the table's.
 func TestTheDeclaredSetTakesEveryTopologyRow(t *testing.T) {
 	t.Parallel()
 	declared := streamset.Declared(streamset.Settings{Replicas: 3})
-	built := []string{bus.Stream, "KV_" + bus.WebhookRedeliveryBucket}
-	for _, bucket := range bus.ListenerBuckets() {
+	built := []string{bus.Stream}
+	for _, bucket := range append(bus.ListenerBuckets(), bus.WebhookRedeliveryBucket) {
 		built = append(built, "KV_"+bucket)
 	}
 	names := map[string]int{}
@@ -121,16 +122,24 @@ func TestTheDeclaredSetTakesEveryTopologyRow(t *testing.T) {
 		require.Equal(t, 1, names[store.Name()], "%s is declared more than once", store.Name())
 		require.Equal(t, 3, stream.Config.Replicas, "%s", store.Name())
 		require.Equal(t, store.Bucket != nil, stream.Bucket != nil, "%s", store.Name())
-		if slices.Contains(built, store.Name()) {
-			require.True(t, stream.Protected, "%s", store.Name())
-			continue
-		}
+		require.Equal(t, slices.Contains(built, store.Name()) || store.Name() == "KV_legion_tasks", stream.Protected, "%s", store.Name())
 		require.Equal(t, store.Config().MaxBytes, stream.Config.MaxBytes, "%s", store.Name())
 		require.Equal(t, store.Config().MaxAge, stream.Config.MaxAge, "%s", store.Name())
 		require.Equal(t, store.Config().MaxMsgsPerSubject, stream.Config.MaxMsgsPerSubject, "%s", store.Name())
 		require.Equal(t, store.Config().Subjects, stream.Config.Subjects, "%s", store.Name())
 		require.Equal(t, store.Config().Metadata, stream.Config.Metadata, "%s", store.Name())
 	}
+	for index, name := range built {
+		require.Equal(t, name, declared[index].Name, "the declared set's row %d", index)
+	}
+	// After the build's rows, the table's buckets, then its streams and object stores, then the
+	// barrier.
+	rest := declared[len(built) : len(declared)-1]
+	firstStream := slices.IndexFunc(rest, func(stream streamset.Stream) bool { return stream.Bucket == nil })
+	require.Positive(t, firstStream, "the table's rows after the build's hold no bucket or no stream")
+	require.False(t, slices.ContainsFunc(rest[firstStream:], func(stream streamset.Stream) bool { return stream.Bucket != nil }),
+		"a bucket of the table follows one of its streams")
+	require.True(t, declared[len(declared)-1].Transient, "the barrier is not last")
 	bodies, ok := streamset.Find(declared, topology.ObjectStoreStream(topology.IntakeBodiesObjectStore))
 	require.True(t, ok, "the declared set lacks the intake body store's stream")
 	require.False(t, bodies.Protected)
@@ -148,6 +157,62 @@ func TestTheDeclaredSetTakesEveryTopologyRow(t *testing.T) {
 	require.True(t, ok)
 	require.True(t, tasks.Protected, "EnsureStreams no longer makes the Legion task bucket")
 	require.Equal(t, bus.Stream, declared[0].Name)
+}
+
+// tableRow is the row of topology.DeclaredFor at the session age of settings named name.
+func tableRow(t *testing.T, settings streamset.Settings, name string) topology.Store {
+	t.Helper()
+	for _, store := range topology.DeclaredFor(topology.Inputs{SessionMaxAge: settings.SessionMaxAge}) {
+		if store.Name() == name {
+			return store
+		}
+	}
+	t.Fatalf("the table holds no row %s", name)
+	return topology.Store{}
+}
+
+// Every declared row but the barrier is its row of topology.DeclaredFor at the settings' session
+// age, in every setting: the row's rendered configuration, its metadata among it, at the settings'
+// copies, and on the notification stream at the settings' byte limit where they set one. A bucket's
+// configuration is the row's at those copies, and BucketConfig answers it. The declared set holds
+// no row the table does not. The control is a declared row at another session age, which is not the
+// default age's row: the comparison reads the age the settings give.
+func TestEveryDeclaredRowIsItsTopologyRow(t *testing.T) {
+	t.Parallel()
+	for _, settings := range []streamset.Settings{
+		{},
+		{Replicas: 3, SessionMaxAge: 3 * time.Hour},
+		{Replicas: 5, StreamMaxBytes: 1 << 30, SessionMaxAge: 90 * time.Minute},
+	} {
+		table := topology.DeclaredFor(topology.Inputs{SessionMaxAge: settings.SessionMaxAge})
+		declared := streamset.Declared(settings)
+		require.Len(t, declared, len(table)+1, "the declared set under %+v against the table and the barrier", settings)
+		for _, store := range table {
+			stream, ok := streamset.Find(declared, store.Name())
+			require.True(t, ok, "the declared set under %+v lacks %s", settings, store.Name())
+			want := store.Config()
+			want.Replicas = max(settings.Replicas, 1)
+			if store.Name() == topology.Stream && settings.StreamMaxBytes > 0 {
+				want.MaxBytes = settings.StreamMaxBytes
+			}
+			require.Equal(t, want, stream.Config, "%s under %+v", store.Name(), settings)
+			if store.Bucket == nil {
+				require.Nil(t, stream.Bucket, "%s under %+v", store.Name(), settings)
+				continue
+			}
+			bucket := *store.Bucket
+			bucket.Replicas = max(settings.Replicas, 1)
+			require.Equal(t, &bucket, stream.Bucket, "%s under %+v", store.Name(), settings)
+			require.Equal(t, &bucket, streamset.BucketConfig(bucket.Bucket, settings), "BucketConfig of %s under %+v", bucket.Bucket, settings)
+		}
+	}
+	require.Nil(t, streamset.BucketConfig("envoy_undeclared", streamset.Settings{}))
+
+	later := streamset.Settings{SessionMaxAge: 3 * time.Hour}
+	sessions := "KV_" + topology.SessionBucket
+	at, _ := streamset.Find(streamset.Declared(later), sessions)
+	require.NotEqual(t, tableRow(t, streamset.Settings{}, sessions).Config().MaxAge, at.Config.MaxAge, "control: the 3-hour session bucket")
+	require.Equal(t, tableRow(t, later, sessions).Config().MaxAge, at.Config.MaxAge)
 }
 
 // rowWith is the declared row named name under settings with change applied to its configuration.
@@ -228,11 +293,16 @@ func TestDriftClassesLimitRaisesAndLowerings(t *testing.T) {
 		})
 	}
 
-	// A notification stream whose deployment sets no byte limit keeps whatever the stream has.
+	// A deployment that sets no byte limit holds the notification stream to its row's: a smaller
+	// one deployed is a raise, a larger one a Lowering.
 	stream, _ := streamset.Find(streamset.Declared(streamset.Settings{Replicas: 3}), bus.Stream)
+	rowLimit := tableRow(t, streamset.Settings{}, topology.Stream).Config().MaxBytes
+	require.Equal(t, rowLimit, stream.Config.MaxBytes)
 	info := deployed(stream, 3)
 	info.Config.MaxBytes = 4 << 20
-	require.Empty(t, streamset.Drift(stream, info))
+	require.Equal(t, []streamset.Difference{{Setting: "max_bytes", Want: fmt.Sprint(rowLimit), Got: "4194304", Raise: true}}, streamset.Drift(stream, info))
+	info.Config.MaxBytes = rowLimit + 1
+	require.Equal(t, []streamset.Difference{{Setting: "max_bytes", Want: fmt.Sprint(rowLimit), Got: fmt.Sprint(rowLimit + 1), Lowering: true}}, streamset.Lowerings(stream, info))
 
 	// Copies: IsLowering reads a smaller count as a lowering, Drift reports none above the count.
 	require.True(t, streamset.IsLowering(3, 5))

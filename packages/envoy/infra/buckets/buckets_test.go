@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
+	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -175,8 +176,7 @@ func TestACreateWithEveryBucketThereNeedsNoHold(t *testing.T) {
 	_, js := jetStream(t, uri)
 	present := []string{bus.InterestBucket, bus.SessionBucket}
 	for _, bucket := range present {
-		config, _ := bus.CopiedBucketConfig(bucket, 1)
-		if _, err := js.CreateKeyValue(&config); err != nil {
+		if _, err := js.CreateKeyValue(streamset.BucketConfig(bucket, streamset.Settings{})); err != nil {
 			t.Fatalf("create %s: %v", bucket, err)
 		}
 	}

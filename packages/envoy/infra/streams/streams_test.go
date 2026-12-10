@@ -315,7 +315,7 @@ func TestStreamsCheckChangesNothing(t *testing.T) {
 	requireFailureNaming(t, report, streamset.MeasureStream, "max_bytes")
 	require.Empty(t, h.writes.Take(t), "check asked for a stream write")
 
-	_, err = h.js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage, Replicas: 1})
+	_, err = h.js.CreateKeyValue(streamset.BucketConfig(bus.RoleClaimBucket, streamset.Settings{Replicas: 1}))
 	require.NoError(t, err)
 	h.awaitReadable(t, settings, h.cluster.Name(stopped))
 	h.writes.Take(t)

@@ -1,14 +1,13 @@
-// Package streamset is the set of JetStream streams Envoy declares, each with the build's fixed
-// configuration: the names come from the code's own name functions (bus.Stream,
-// bus.ListenerBuckets, bus.WebhookRedeliveryBucket, natsgrant.HoldBarrierStream) and are never
-// written as a list, and each configuration is the one the program that owns the stream makes it
-// with outside the auth service. Beside the auth service no program but the operator makes or
-// changes a stream (natsgrant.ForCallout, bus.StreamsOperatorMadeEnvVar): the operator makes and
-// raises every stream from this set at deploy time, and reads each against it
+// Package streamset is the set of JetStream streams Envoy declares: every row of topology's table
+// (topology.DeclaredFor), each with the table's configuration at the deployment's copies, and the
+// writer hold's barrier (natsgrant.HoldBarrierStream). Beside the auth service no program but the
+// operator makes or changes a stream (natsgrant.ForCallout, bus.StreamsOperatorMadeEnvVar): the
+// operator makes and raises every stream from this set at deploy time, and reads each against it
 // (packages/envoy/infra/streams, envoy-infra streams).
 package streamset
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,7 +19,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
@@ -31,10 +29,11 @@ import (
 type Settings struct {
 	// Replicas is ENVOY_NATS_REPLICAS, the copies of every stream; 0 is 1.
 	Replicas int
-	// StreamMaxBytes is ENVOY_STREAM_MAX_BYTES, the notification stream's byte limit; 0 sets none.
+	// StreamMaxBytes is ENVOY_STREAM_MAX_BYTES, the notification stream's byte limit in place of
+	// its row's; 0 or less keeps the row's.
 	StreamMaxBytes int64
-	// SessionMaxAge is ENVOY_SESSION_MAX_AGE, the session bucket's age; 0 is the bucket's own
-	// default, bus.SessionBucketMaxAge (session.BucketMaxAge), the age it is created with.
+	// SessionMaxAge is ENVOY_SESSION_MAX_AGE, the session bucket's age, the table's one input
+	// (topology.Inputs); 0 is the table's default (topology.DefaultInputs).
 	SessionMaxAge time.Duration
 }
 
@@ -70,60 +69,64 @@ type Stream struct {
 	// landed. So Update raises a deployed copied bucket's copies, and reports a missing one,
 	// naming `envoy-infra buckets create`, without making it.
 	Copied bool
-	// Bucket is a KV bucket's configuration, as its program opens it (bus.EnsureKeyValue); nil for
-	// a stream that is no bucket.
+	// Bucket is a KV bucket's configuration, its row's at the deployment's copies; nil for a
+	// stream that is no bucket.
 	Bucket *nats.KeyValueConfig
-	// Config is the stream's configuration: a bucket's is the stream nats.go makes for Bucket
-	// (BucketStreamConfig).
+	// Config is the stream's configuration: its row's rendered configuration
+	// (topology.Store.Config), a bucket's the stream nats.go makes for Bucket, with the metadata the
+	// row declares (its topology stamps), at the deployment's copies.
 	Config nats.StreamConfig
 }
 
-// Declared is the declared set under s, in a fixed order: ENVOY_NOTIFICATIONS, each bucket of
-// bus.ListenerBuckets in its order and the webhook redelivery bucket, each with the configuration
-// its program makes it with under s; then every other row of topology.Declared (tableRow), its
+// Declared is the declared set under s: every row of topology.DeclaredFor at s's session age, each
+// as a declared stream under s (row), in a fixed order: ENVOY_NOTIFICATIONS, each bucket of
+// bus.ListenerBuckets in its order and the webhook redelivery bucket; then every other row, its
 // buckets in the table's order before its streams and object stores in the table's order; and the
-// hold's barrier last. The table now holds a row of each store the build declares itself too:
-// those keep the build's configuration, flags and place, so a fixture's EnsureStreams and the
-// operator's update make them as before, and each store appears once.
+// hold's barrier last.
 func Declared(s Settings) []Stream {
-	streams := []Stream{{Name: bus.Stream, Protected: true, Config: bus.NotificationStreamConfig(s.replicas(), s.StreamMaxBytes)}}
-	copied := bus.CopiedBuckets()
-	for _, name := range append(bus.ListenerBuckets(), bus.WebhookRedeliveryBucket) {
-		bucket := BucketConfig(name, s)
-		streams = append(streams, Stream{Name: "KV_" + name, Protected: true, Copied: slices.Contains(copied, name), Bucket: bucket, Config: BucketStreamConfig(bucket)})
+	first := []string{bus.Stream}
+	for _, bucket := range append(bus.ListenerBuckets(), bus.WebhookRedeliveryBucket) {
+		first = append(first, "KV_"+bucket)
 	}
-	table := slices.DeleteFunc(topology.Declared(), func(store topology.Store) bool {
-		_, built := Find(streams, store.Name())
-		return built
-	})
-	for _, store := range table {
+	rank := func(store topology.Store) int {
+		if index := slices.Index(first, store.Name()); index >= 0 {
+			return index
+		}
 		if store.Bucket != nil {
-			streams = append(streams, tableRow(store, s))
+			return len(first)
 		}
+		return len(first) + 1
 	}
+	table := topology.DeclaredFor(topology.Inputs{SessionMaxAge: s.SessionMaxAge})
+	slices.SortStableFunc(table, func(a, b topology.Store) int { return cmp.Compare(rank(a), rank(b)) })
+	streams := make([]Stream, 0, len(table)+1)
 	for _, store := range table {
-		if store.Bucket == nil {
-			streams = append(streams, tableRow(store, s))
-		}
+		streams = append(streams, row(store, s, slices.Contains(first, store.Name())))
 	}
 	return append(streams, Stream{Name: natsgrant.HoldBarrierStream, Protected: true, Transient: true})
 }
 
-// tableRow is store, a row of topology.Declared, as a declared stream under s: the row's rendered
+// row is store, a row of topology.DeclaredFor, as a declared stream under s: the row's rendered
 // configuration (topology.Store.Config: a bucket's or an object store's as nats.go makes its
-// stream), at the deployment's copies in place of the table's, with the metadata the row declares
-// (its topology stamps), which a create carries. Of these rows only the Legion task bucket is
-// Protected, as it was before the table held it.
-func tableRow(store topology.Store, s Settings) Stream {
+// stream), with the metadata the row declares (its topology stamps), at the deployment's copies in
+// place of the table's, and on the notification stream with s.StreamMaxBytes in place of the row's
+// byte limit when it is above 0. It is Protected for a store the build declares itself (first:
+// the notification stream, each listener bucket and the webhook redelivery bucket) and for the
+// Legion task bucket, and Copied for each bucket a listener copies (bus.CopiedBuckets).
+func row(store topology.Store, s Settings, first bool) Stream {
 	config := store.Config()
 	config.Replicas = s.replicas()
-	row := Stream{Name: store.Name(), Protected: store.Name() == legiontasks.Stream, Config: config}
+	if store.Name() == bus.Stream && s.StreamMaxBytes > 0 {
+		config.MaxBytes = s.StreamMaxBytes
+	}
+	declared := Stream{Name: store.Name(), Protected: first || store.Name() == legiontasks.Stream, Config: config}
 	if store.Bucket != nil {
 		bucket := *store.Bucket
 		bucket.Replicas = s.replicas()
-		row.Bucket = &bucket
+		declared.Bucket = &bucket
+		declared.Copied = slices.Contains(bus.CopiedBuckets(), bucket.Bucket)
 	}
-	return row
+	return declared
 }
 
 // Find is the declared stream named name in streams, and false for an undeclared one.
@@ -153,73 +156,16 @@ func HoldStreams() []string {
 	return append(names, "KV_"+bus.LegionAgentBucket, "KV_"+bus.DPoPProofBucket, "KV_"+bus.WebhookRedeliveryBucket)
 }
 
-// BucketConfig is the configuration the program that owns bucket opens it with under s, the one
-// the operator makes it with, for a bucket outside topology.Declared: a copied bucket's is the one
-// it is created with (bus.CopiedBucketConfig: the interest and role-claim buckets, the session
-// registry, here at the deployment's age, the known-session store and the CI state), and then the
-// Legion agent registry with one entry of history (internal/legionagents), the spent proofs
-// (cmd/listener/brokerauth.go) and Dispatch's webhook redelivery state
-// (internal/dispatch/redeliver, at bus.WebhookRedeliveryRetention). Every one is on file at the
-// deployment's copies. A bucket it does not know is nil.
+// BucketConfig is bucket's configuration under s, its declared row's (Declared): its row of
+// topology.DeclaredFor at s's session age, at the deployment's copies. It is the configuration the
+// operator makes the bucket with, a copied bucket's by `envoy-infra buckets create` and recreate
+// among them. A bucket the table does not declare is nil.
 func BucketConfig(bucket string, s Settings) *nats.KeyValueConfig {
-	if copied, ok := bus.CopiedBucketConfig(bucket, s.replicas()); ok {
-		if bucket == bus.SessionBucket && s.SessionMaxAge > 0 {
-			copied.TTL = s.SessionMaxAge
-		}
-		return &copied
-	}
-	cfg := &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: s.replicas()}
-	switch bucket {
-	case bus.LegionAgentBucket:
-		cfg.History = 1
-	case bus.DPoPProofBucket:
-		cfg.TTL = ciphertoken.SpentProofRetention
-	case bus.WebhookRedeliveryBucket:
-		cfg.TTL = bus.WebhookRedeliveryRetention
-	default:
+	stream, ok := Find(Declared(s), "KV_"+bucket)
+	if !ok {
 		return nil
 	}
-	return cfg
-}
-
-// BucketStreamConfig is the stream nats.go v1.55.0 makes for kv, a bucket that mirrors and
-// sources nothing, on nats-server 2.7.2 or later (kv.go, CreateKeyValue): one subject, $KV.<bucket>.>,
-// its history as the per-subject limit, its TTL as the age, roll-ups and direct gets allowed,
-// deletes refused, and discard new.
-func BucketStreamConfig(kv *nats.KeyValueConfig) nats.StreamConfig {
-	history := int64(1)
-	if kv.History > 0 {
-		history = int64(kv.History)
-	}
-	maxBytes := kv.MaxBytes
-	if maxBytes == 0 {
-		maxBytes = -1
-	}
-	maxMsgSize := kv.MaxValueSize
-	if maxMsgSize == 0 {
-		maxMsgSize = -1
-	}
-	duplicates := 2 * time.Minute
-	if kv.TTL > 0 && kv.TTL < duplicates {
-		duplicates = kv.TTL
-	}
-	return nats.StreamConfig{
-		Name:              "KV_" + kv.Bucket,
-		Subjects:          []string{"$KV." + kv.Bucket + ".>"},
-		MaxMsgsPerSubject: history,
-		MaxBytes:          maxBytes,
-		MaxAge:            kv.TTL,
-		MaxMsgSize:        maxMsgSize,
-		Storage:           kv.Storage,
-		Replicas:          max(kv.Replicas, 1),
-		AllowRollup:       true,
-		DenyDelete:        true,
-		Duplicates:        duplicates,
-		MaxMsgs:           -1,
-		MaxConsumers:      -1,
-		AllowDirect:       true,
-		Discard:           nats.DiscardNew,
-	}
+	return stream.Bucket
 }
 
 // Info is a stream's info as STREAM.INFO and STREAM.LIST answer it, read whole: nats.go's
@@ -498,9 +444,10 @@ func Drift(s Stream, info Info) []Difference {
 // limitDrift is how got, a deployed configuration of s, differs from s's in its age, byte,
 // message and per-subject message limits, where 0 or less is no limit: each a Lowering where the
 // build's value lowers the deployed one (IsLowering) and a raise otherwise, on every kind of
-// store; and got with each raise set to the build's value. The notification stream's byte,
-// message and per-subject limits count only where the build sets one: a deployment with no
-// ENVOY_STREAM_MAX_BYTES keeps the byte limit its stream has (bus.ParseStreamMaxBytes).
+// store; and got with each raise set to the build's value. On the notification stream a byte,
+// message or per-subject limit of 0 or less in s counts nothing: the stream keeps the one it has.
+// Its row sets a byte limit, the table's or the deployment's ENVOY_STREAM_MAX_BYTES
+// (Settings.StreamMaxBytes), so that one always counts.
 func limitDrift(s Stream, got nats.StreamConfig) ([]Difference, nats.StreamConfig) {
 	want, raised := s.Config, got
 	var drift []Difference
@@ -548,7 +495,7 @@ func notificationDrift(want, got nats.StreamConfig) []Difference {
 }
 
 // bucketDrift is how a bucket's stream differs, beside its limits, from the one nats.go makes for
-// its declared configuration (BucketStreamConfig): its one subject, size limit, roll-ups, direct
+// its declared configuration (topology.Store.Config): its one subject, size limit, roll-ups, direct
 // gets, discard, and deletes or purges refused where the build refuses them, each a stop.
 func bucketDrift(want, got nats.StreamConfig) []Difference {
 	var d drift
@@ -604,7 +551,7 @@ func sourceNames(sources []*nats.StreamSource) []string {
 // operator's update does. A copied bucket (Stream.Copied) it only opens and raises:
 // bus.EnsureKeyValue makes none, but on a connection a test fixture marked as its own
 // (bus.CreateCopiedBucketsOn), and answers a missing one bus.ErrBucketMissing, so the caller makes
-// it first, as `envoy-infra buckets` does in a deployment (bus.CreateCopiedBucket). conn must be a
+// it first, as `envoy-infra buckets` does in a deployment (BucketConfig). conn must be a
 // connection no client beside the auth service owns (bus.StreamsOperatorMadeEnvVar), whose grant
 // holds the creates and updates: the operator's inside a hold (envoy-infra streams update), or a
 // test's or a dev stack's own admin user. A transient stream is the hold's own to make, and is

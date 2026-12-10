@@ -44,8 +44,9 @@ const (
 )
 
 // forcedCensus is a three-member hub for the census's forced order: the declared streams made, the
-// session consumers' records bucket at three copies, the hook installed, and the operator's
-// connection under exactly the held grant, on which the census runs and takes its barrier.
+// session consumers' records bucket at three copies with its row's configuration, the hook
+// installed, and the operator's connection under exactly the held grant, on which the census runs
+// and takes its barrier.
 type forcedCensus struct {
 	*hub
 	hooks    *testnats.Hooks
@@ -57,10 +58,10 @@ func startForcedCensus(t *testing.T) *forcedCensus {
 	t.Helper()
 	f := &forcedCensus{hub: startHub(t, 3, natsgrant.Operator(natsgrant.OperatorPhaseHeld))}
 	f.makeDeclared(t, streamset.Settings{})
+	// makeDeclared made the records bucket at one copy; the census's forced order needs three.
+	require.NoError(t, f.js.DeleteStream(recordsStream))
 	var err error
-	f.records, err = f.js.CreateKeyValue(&natsgo.KeyValueConfig{
-		Bucket: bus.SessionConsumersBucket, Replicas: 3, Storage: natsgo.FileStorage,
-	})
+	f.records, err = f.js.CreateKeyValue(streamset.BucketConfig(bus.SessionConsumersBucket, streamset.Settings{Replicas: 3}))
 	require.NoError(t, err)
 	f.hooks = testnats.Hook(t)
 	f.operator = f.connect(t, operatorInbox, nil)

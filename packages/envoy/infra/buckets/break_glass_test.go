@@ -35,19 +35,21 @@ import (
 // `create --break-glass` runs as a listener's NATS user: here one holding exactly the grant the hub
 // renders for the in-cluster gke listener (core.ListenerHostPermissions), which receives its
 // replies on the default _INBOX. prefix. It creates the missing session bucket with the stream
-// configuration the copied buckets take (the same configuration the watcher makes through
-// bus.CopiedBucketConfig on a server of its own), sends the bucket's stream reads and one create and
-// no update or delete, opens no hold, and logs one line naming the operator, the server, the
-// bucket and break-glass. The control is the same user's run without the flag, which is a usage
-// error (it needs the hold's flags) and creates nothing.
+// configuration `create` makes it with, its row of the topology table (bucketConfig), sends the
+// bucket's stream reads and one create and no update or delete, opens no hold, and logs one line
+// naming the operator, the server, the bucket and break-glass. The control is the same user's run
+// without the flag, which is a usage error (it needs the hold's flags) and creates nothing.
 func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	stream := "KV_" + bus.SessionBucket
-	// The copied bucket's configuration, on a server of its own.
+	// The row's configuration, on a server of its own.
 	_, referenceURI := testnats.Start(t)
 	_, referenceJS := jetStream(t, referenceURI)
-	config, _ := bus.CopiedBucketConfig(bus.SessionBucket, 1)
-	if _, err := referenceJS.CreateKeyValue(&config); err != nil {
+	config, err := bucketConfig(bus.SessionBucket, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := referenceJS.CreateKeyValue(config); err != nil {
 		t.Fatalf("create the reference bucket: %v", err)
 	}
 	reference, err := referenceJS.StreamInfo(stream)
@@ -91,7 +93,7 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	if strings.Contains(stdout+stderr, seed) {
 		t.Fatalf("create --break-glass printed the nkey seed\n%s%s", stdout, stderr)
 	}
-	// The run's read, the create's own lookup (bus.CreateMissingCopiedBucket), the create, the
+	// The run's read, the create's own lookup (bus.CreateMissingBucket), the create, the
 	// lookup after it, which waits for the member to apply the create, and the handle open, each
 	// counted once however often the bus sent it (distinctSends).
 	if got, want := distinctSends(t, requests.take(t), resends), []string{"INFO." + stream, "INFO." + stream, "CREATE." + stream, "INFO." + stream, "INFO." + stream}; !slices.Equal(got, want) {
@@ -698,8 +700,8 @@ func distinctSends(t *testing.T, requests []string, logs *logtest.Recorder) []st
 //   - At the run's read of the session bucket, which the hub answers "stream not found", the racer
 //     makes the bucket at one copy where the run asks for three. The create's own lookup finds it,
 //     and the run is refused there, having sent the bucket's stream its two reads alone. The control
-//     is the open the normal path takes (bus.CreateCopiedBucket), which raises a bucket its lookup
-//     finds with a stream update.
+//     is bus.CreateCopiedBucket's open, which raises a bucket its lookup finds with a stream
+//     update.
 //   - Between the create's lookup and its create - at the account info the create asks for first,
 //     as nats.go does (bus, createBucketStream) - the racer makes the role-claim bucket with the
 //     discard policy and direct get of a KV made before nats-server 2.7.2 and 2.9. The hub answers

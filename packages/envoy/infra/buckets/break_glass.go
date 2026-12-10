@@ -32,11 +32,12 @@ import (
 // its deleted stream acknowledged were lost when it was deleted, and every listener has answered
 // its writes 503 since, so a create while listeners run loses nothing more.
 //
-// It only creates: each create is bus.CreateMissingCopiedBucket's, which sends the normal path's
-// create (bus.CreateCopiedBucket) with its resend of an unanswered request and its wait for the
-// member answering to apply the create, and answers bus.ErrBucketExists, opening, raising and
-// updating nothing, for a bucket another client made after the read: found by its own lookup, or
-// in the answer to its create. The run then stops there, refused, and creates no bucket after it.
+// It only creates: each create is bus.CreateMissingBucket's, at the bucket's row of the table
+// (bucketConfig), the configuration `create` makes it with and `envoy-infra streams update` holds
+// it to, with bus.CreateCopiedBucket's resend of an unanswered request and its wait for the member
+// answering to apply the create, and answers bus.ErrBucketExists, opening, raising and updating
+// nothing, for a bucket another client made after the read: found by its own lookup, or in the
+// answer to its create. The run then stops there, refused, and creates no bucket after it.
 func breakGlassCreate(ctx context.Context, stdout, stderr io.Writer, o options) int {
 	// A service's credential refuses the run before it connects: a platform token in the
 	// environment (the service variables bus.WithEnvironment presents one from), or a --nats URL
@@ -100,7 +101,12 @@ func breakGlassCreate(ctx context.Context, stdout, stderr io.Writer, o options) 
 			continue
 		}
 		fmt.Fprintf(stderr, "envoy-infra buckets: break-glass: operator %s creates %s on %s, %s and with no writer proof\n", o.operator, bucket, hub, user)
-		if _, err := bus.CreateMissingCopiedBucket(ctx, nc.Conn, js, bucket, o.replicas); errors.Is(err, bus.ErrBucketExists) {
+		config, err := bucketConfig(bucket, o.replicas)
+		if err != nil {
+			fmt.Fprintf(stderr, "envoy-infra buckets: create %s: %v\n", bucket, err)
+			return 1
+		}
+		if _, err := bus.CreateMissingBucket(ctx, nc.Conn, js, *config); errors.Is(err, bus.ErrBucketExists) {
 			fmt.Fprintf(stderr, "envoy-infra buckets create --break-glass: refused: KV_%s was made by another client after the read, and is left as it is: %v\n", bucket, err)
 			return 1
 		} else if err != nil {

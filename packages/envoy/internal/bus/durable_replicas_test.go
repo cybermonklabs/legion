@@ -104,12 +104,13 @@ func requireFileStream(t *testing.T, js nats.JetStreamContext, stream string) {
 //     stream.
 //
 // The listener's own durable is made in cmd/listener (startListenerSubscription), outside this
-// package, and is not read here. The consumer that counts what a session consumer's filter change
-// passes over (passedOverConsumerPrefix) keeps one copy in memory and is no durable: it names no
-// durable, holds no delivery position a reader resumes from, and lapses a minute after its count.
-// Nor is an ordered consumer nats.go makes for a key-value watch or a read, which it makes again
-// from the client's own position. A control row makes a durable at one copy and reads one copy,
-// so the read tells the counts apart.
+// package, and cmd/listener's TestTheListenersDurableKeepsThreeFileCopies reads it the same way.
+// The consumer that counts what a session consumer's filter change passes over
+// (passedOverConsumerPrefix) keeps one copy in memory and is no durable: it names no durable,
+// holds no delivery position a reader resumes from, and lapses a minute after its count. Nor is an
+// ordered consumer nats.go makes for a key-value watch or a read, which it makes again from the
+// client's own position. A control row makes a durable at one copy and reads one copy, so the read
+// tells the counts apart.
 func TestEveryDurableEnvoyMakesKeepsThreeFileCopies(t *testing.T) {
 	t.Parallel()
 	builders := []struct {

@@ -64,6 +64,7 @@ import (
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
+	"github.com/sjawhar/envoy/internal/streamset"
 )
 
 // The commands of `envoy-infra buckets`, each in the hold's table: create, recreate and restore
@@ -442,8 +443,9 @@ func missingBuckets(ctx context.Context, op *writerhold.Operator, buckets []stri
 	return missing, nil
 }
 
-// createMissing creates each of buckets the server reports missing, with its copied-bucket
-// configuration at replicas copies, and leaves each present one as it is. A create JetStream
+// createMissing creates each of buckets the server reports missing, with its row's configuration
+// at replicas copies (bucketConfig) through bus.CreateBucket, which sends an unanswered lookup or
+// create again, and leaves each present one as it is. A create JetStream
 // cannot place yet, a peer still offline after the hold's restart, is made again within bound
 // (writerhold.RetryPlacement). A failure is a *writerhold.Left naming each bucket created before it
 // and the failing one, possibly created, or a plain error when it created nothing.
@@ -470,8 +472,12 @@ func createMissing(ctx context.Context, nc *nats.Conn, stdout io.Writer, buckets
 			outputs["bucket."+bucket] = "exists"
 			continue
 		}
+		config, err := bucketConfig(bucket, replicas)
+		if err != nil {
+			return failed(err)
+		}
 		if err := writerhold.RetryPlacement(ctx, bound, "create KV_"+bucket, stdout, func() error {
-			_, err := bus.CreateCopiedBucket(ctx, nc, js, bucket, replicas)
+			_, err := bus.CreateBucket(ctx, nc, js, *config)
 			return err
 		}); err != nil {
 			left = append(left, "KV_"+bucket+" possibly created")
@@ -485,27 +491,34 @@ func createMissing(ctx context.Context, nc *nats.Conn, stdout io.Writer, buckets
 	return changes, outputs, nil
 }
 
-// recreate deletes each of buckets and creates it again, the create made again within bound while
-// JetStream cannot place it (writerhold.RetryPlacement). A rerun after a delete finds the bucket
-// missing and creates it. A failure is a *writerhold.Left naming what the command left: each
-// bucket recreated before it, and the failing one deleted or possibly deleted.
+// recreate deletes each of buckets and creates it again with its row's configuration at replicas
+// copies (bucketConfig), the create made again within bound while JetStream cannot place it
+// (writerhold.RetryPlacement). A rerun after a delete finds the bucket missing and creates it. A
+// failure is a *writerhold.Left naming what the command left: each bucket recreated before it, and
+// the failing one deleted or possibly deleted.
 func recreate(ctx context.Context, nc *nats.Conn, stdout io.Writer, buckets []string, replicas int, bound time.Duration) (map[string]writerhold.Change, map[string]string, error) {
 	js, err := nc.JetStream(nats.Context(ctx))
 	if err != nil {
 		return nil, nil, err
+	}
+	configs := make([]*nats.KeyValueConfig, len(buckets))
+	for index, bucket := range buckets {
+		if configs[index], err = bucketConfig(bucket, replicas); err != nil {
+			return nil, nil, err
+		}
 	}
 	changes, outputs := map[string]writerhold.Change{}, map[string]string{}
 	var left []string
 	failed := func(what string, err error) (map[string]writerhold.Change, map[string]string, error) {
 		return nil, nil, &writerhold.Left{What: strings.Join(append(left, what), ", "), Err: err}
 	}
-	for _, bucket := range buckets {
+	for index, bucket := range buckets {
 		if err := js.DeleteStream("KV_"+bucket, nats.Context(ctx)); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
 			return failed("KV_"+bucket+" possibly deleted", fmt.Errorf("delete %s: %w", bucket, err))
 		}
 		fmt.Fprintf(stdout, "deleted %s\n", bucket)
 		if err := writerhold.RetryPlacement(ctx, bound, "create KV_"+bucket+" again", stdout, func() error {
-			_, err := bus.CreateCopiedBucket(ctx, nc, js, bucket, replicas)
+			_, err := bus.CreateBucket(ctx, nc, js, *configs[index])
 			return err
 		}); err != nil {
 			return failed("KV_"+bucket+" deleted and possibly not created again", fmt.Errorf("create %s again: %w", bucket, err))
@@ -516,4 +529,16 @@ func recreate(ctx context.Context, nc *nats.Conn, stdout io.Writer, buckets []st
 		outputs["bucket."+bucket] = "recreated"
 	}
 	return changes, outputs, nil
+}
+
+// bucketConfig is bucket's configuration at replicas copies: its row's (streamset.BucketConfig), at
+// the table's default session age, the configuration `envoy-infra streams update` and `envoy-infra
+// topology check` hold the bucket to. nats.go makes the bucket's stream from it as the table renders
+// it (topology.Store.Config), its topology stamps aside, which `streams update` sets.
+func bucketConfig(bucket string, replicas int) (*nats.KeyValueConfig, error) {
+	config := streamset.BucketConfig(bucket, streamset.Settings{Replicas: replicas})
+	if config == nil {
+		return nil, fmt.Errorf("%s has no row in the table (topology.Declared)", bucket)
+	}
+	return config, nil
 }

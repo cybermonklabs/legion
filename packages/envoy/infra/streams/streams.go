@@ -28,7 +28,6 @@ import (
 	"fmt"
 	"maps"
 	"strings"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -209,17 +208,19 @@ func Check(ctx context.Context, conn *nats.Conn, settings streamset.Settings) Re
 	return report
 }
 
-// Update makes every store of the declared set that is missing on conn, with the build's
-// configuration and the topology stamps this run applies (stampedRows), and raises each that is
-// there (streamset.Ensure): its copies, and its byte, message, per-subject message and age limits
-// wherever the build's value raises them, on the notification stream, the buckets and every other
+// Update makes every store of the declared set that is missing on conn, with its row's
+// configuration and the topology stamps the row carries (streamset.Declared takes both from
+// topology.Declared at the settings' session age), and raises each that is there
+// (streamset.Ensure): its copies, and its byte, message, per-subject message and age limits
+// wherever the row's value raises them, on the notification stream, the buckets and every other
 // stream alike; the notification stream's subjects only added and its envoy_stream_id kept. Then it
-// stamps each store that is there and does not carry the applied stamps, a store that needed no
+// stamps each store that is there and does not carry its row's stamps, a store that needed no
 // raise among them, with one update of its configuration as read, every other setting and metadata
 // key (envoy_stream_id among them) kept: envoy.topology.version (topology.VersionMetadataKey) is
-// topology.Version and envoy.topology.inputs (topology.InputsMetadataKey) the digest of the
-// session age settings gives (topology.InputsDigest), the pair `streams lower` and `streams update`
-// bind to (writerhold's streamsBinding). Before it sends any store create or update it reads every
+// topology.Version, envoy.topology.inputs (topology.InputsMetadataKey) the digest of the session
+// age settings gives (topology.InputsDigest), the pair `streams lower` and `streams update` bind to
+// (writerhold's streamsBinding), and on the notification stream topology.StreamGeneration, above
+// every owning build's generation. Before it sends any store create or update it reads every
 // declared store that is there and refuses, naming each store, the setting and both values, every
 // limit the build's value would lower, a limit of 0 or less being no limit, above every finite one,
 // and every support flag nats-server changes on no update (streamset.Lowerings): a refused run
@@ -234,33 +235,7 @@ func Check(ctx context.Context, conn *nats.Conn, settings streamset.Settings) Re
 // any subject. The barrier is not its. A row that sets subject_delete_marker_ttl it refuses before
 // it sends any store create or update (markerFailures).
 func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, phase Phase) (Report, error) {
-	return update(ctx, conn, stampedRows(streamset.Declared(settings), settings.SessionMaxAge), phase)
-}
-
-// stampedRows are rows, each but the transient barrier with the topology stamps an update under a
-// session age of sessionMaxAge applies in its configuration's metadata: topology.Version and
-// topology.InputsDigest of that age (an unset age the default's), and on the notification stream
-// topology.StreamGeneration, the generation topology.Declared stamps there so that an owning build
-// still running changes nothing of the stream; every other metadata key of the row kept.
-// makeAndRaiseRefusing makes a missing store with them and stamps a store that is there with them.
-func stampedRows(rows []streamset.Stream, sessionMaxAge time.Duration) []streamset.Stream {
-	inputs := topology.InputsDigest(topology.Inputs{SessionMaxAge: sessionMaxAge})
-	for i := range rows {
-		if rows[i].Transient {
-			continue
-		}
-		metadata := maps.Clone(rows[i].Config.Metadata)
-		if metadata == nil {
-			metadata = map[string]string{}
-		}
-		metadata[topology.VersionMetadataKey] = topology.Version
-		metadata[topology.InputsMetadataKey] = inputs
-		if rows[i].Name == topology.Stream {
-			metadata[topology.StreamGenerationMetadataKey] = topology.StreamGeneration
-		}
-		rows[i].Config.Metadata = metadata
-	}
-	return rows
+	return update(ctx, conn, streamset.Declared(settings), phase)
 }
 
 // topologyStampKeys are the metadata keys of a row's topology stamps, which makeAndRaiseRefusing

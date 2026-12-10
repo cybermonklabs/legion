@@ -43,14 +43,25 @@ const refusedBeforeAnyWrite = "update stops here, before it sends any store crea
 // values, before it sends any store create or update: on ENVOY_NOTIFICATIONS, holding 16 KiB at no
 // limit, whether the deployment's ENVOY_STREAM_MAX_BYTES would hold what it stores (fitting, 1 MiB)
 // or not (overfull, 4 KiB), and on a bucket row, the webhook redelivery bucket's with a test's
-// limit of 1 MiB. The spent-proof bucket, missing and before that bucket in the declared order, is
-// not made, and the notification stream keeps its limit and every message. The fault control is
-// the same bucket row with only the refusal before any write removed
-// (UpdateRowsWithoutTheLoweringGuard): the run makes the spent-proof bucket and only then stops at
-// the bucket row, a store write the refusal never sends.
+// limit of 1 MiB. The fixture makes both at their rows' byte limits and lifts each to none, as a
+// store made before the table held one has it. The spent-proof bucket, missing and before that
+// bucket in the declared order, is not made, and the notification stream keeps its limit and every
+// message. The fault control is the same bucket row, beside a notification stream row at no limit,
+// with only the refusal before any write removed (UpdateRowsWithoutTheLoweringGuard): the run
+// makes the spent-proof bucket and only then stops at the bucket row, a store write the refusal
+// never sends.
 func TestStreamsUpdateRefusesUnlimitedToFiniteMaxBytes(t *testing.T) {
 	h := startHub(t, 1, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
 	h.makeDeclared(t, streamset.Settings{})
+	webhook := "KV_" + bus.WebhookRedeliveryBucket
+	for _, name := range []string{bus.Stream, webhook} {
+		info, err := h.js.StreamInfo(name)
+		require.NoError(t, err)
+		unlimited := info.Config
+		unlimited.MaxBytes = -1
+		_, err = h.js.UpdateStream(&unlimited)
+		require.NoError(t, err, "lift %s's byte limit", name)
+	}
 	payload := make([]byte, 1<<10)
 	for range 16 {
 		_, err := h.js.Publish("notifications.team.bytes", payload)
@@ -61,7 +72,6 @@ func TestStreamsUpdateRefusesUnlimitedToFiniteMaxBytes(t *testing.T) {
 	require.LessOrEqual(t, stored.Config.MaxBytes, int64(0), "the fixture's notification stream has a byte limit")
 	dpop := "KV_" + bus.DPoPProofBucket
 	require.NoError(t, h.js.DeleteKeyValue(bus.DPoPProofBucket))
-	webhook := "KV_" + bus.WebhookRedeliveryBucket
 	bucketRow := func(c *natsgo.StreamConfig) { c.MaxBytes = 1 << 20 }
 	conn := h.connect(t, operatorInbox, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
@@ -96,6 +106,7 @@ func TestStreamsUpdateRefusesUnlimitedToFiniteMaxBytes(t *testing.T) {
 	}
 
 	rows := withRow(t, streamset.Declared(streamset.Settings{}), webhook, bucketRow)
+	rows = withRow(t, rows, bus.Stream, func(c *natsgo.StreamConfig) { c.MaxBytes = -1 })
 	h.writes.Take(t)
 	report, err := streams.UpdateRowsWithoutTheLoweringGuard(ctx, conn, rows, phase(natsgrant.OperatorPhaseHeld))
 	require.NoError(t, err)

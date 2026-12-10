@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  `envoy-infra streams check|update|lower` and the census declare every store by its row of
+  `topology.Declared()`, at the session age `--session-max-age` gives and the deployment's copies,
+  with the row's topology stamps: the notification stream, the listener buckets and the webhook
+  redelivery bucket now carry the table's byte limits too, where they carried none. The
+  notification stream takes the table's byte limit when `--stream-max-bytes`
+  (`ENVOY_STREAM_MAX_BYTES`) is unset, and that value in its place when it is set. `envoy-infra
+  buckets create`, `recreate` and `create --break-glass` make each copied bucket with its row's
+  configuration, its byte limit included, so a bucket they make is the one `streams update` and
+  `envoy-infra topology check` expect. A deployed store with no byte limit is now one `streams
+  update` refuses to lower; `streams lower` sets the row's limit inside the same hold.
+time: 2026-12-10T09:35:04Z
+custom:
+    Issue: INFRA-7052

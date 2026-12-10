@@ -46,7 +46,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	tokenFile := flags.String("token-file", "", "the platform token the hub's auth service admits the measurement job by")
 	seedFile := flags.String("nkey-seed-file", "", "a static hub's measurement user's nkey seed")
 	replicas := flags.String("replicas", os.Getenv(bus.ReplicasEnvVar), "the deployment's replica count")
-	maxBytes := flags.String("stream-max-bytes", os.Getenv(bus.StreamMaxBytesEnvVar), "the notification stream's byte limit")
+	maxBytes := flags.String("stream-max-bytes", os.Getenv(bus.StreamMaxBytesEnvVar), "the notification stream's byte limit in place of its row's in the topology table (unset or 0: the row's)")
 	maxAge := flags.String("session-max-age", os.Getenv(bus.SessionMaxAgeEnvVar), "the session bucket's age")
 	if code := flagerr.Parse(flags, args, "streams", CheckUsage+"\n", stderr); code >= 0 {
 		return code

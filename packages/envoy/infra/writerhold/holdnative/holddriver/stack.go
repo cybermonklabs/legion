@@ -469,7 +469,7 @@ func (s *stack) renderNATSConfig() (string, string, error) {
     "routes": $HOLD_NATS_ROUTE_URLS
   },
 %s  "jetstream": {
-    "max_file_store": 1Gi,
+    "max_file_store": 1Ti,
     "max_memory_store": 0,
     "store_dir": $HOLD_NATS_STORE_DIR
   },
@@ -1111,6 +1111,11 @@ func (s *stack) withSetupHold(ctx context.Context, fn func(ctx context.Context, 
 	return fnErr
 }
 
+// seedStreams makes the protected stores under a setup hold, each with its row's configuration at
+// three copies, which the servers' file store limit (1Ti in nats.conf) holds the reservations of:
+// each copied bucket as `envoy-infra buckets create` makes it (streamset.BucketConfig), every other
+// protected stream as `envoy-infra streams update` does (streamset.Ensure), and the session
+// consumers' bucket.
 func (s *stack) seedStreams(ctx context.Context) error {
 	var createdNames []string
 	err := s.withSetupHold(ctx, func(ctx context.Context, nc *nats.Conn) error {
@@ -1122,16 +1127,25 @@ func (s *stack) seedStreams(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("open JetStream: %w", err)
 		}
+		settings := streamset.Settings{Replicas: 3}
+		create := func(bucket string) error {
+			config := streamset.BucketConfig(bucket, settings)
+			if config == nil {
+				return fmt.Errorf("the table declares no bucket %s", bucket)
+			}
+			_, err := legacyJS.CreateKeyValue(config)
+			return err
+		}
 		for _, bucket := range bus.CopiedBuckets() {
 			if s.opts.omitCIState && bucket == bus.CIStateBucket {
 				continue
 			}
-			if _, err := bus.CreateCopiedBucket(ctx, nc, legacyJS, bucket, 3); err != nil {
+			if err := create(bucket); err != nil {
 				return fmt.Errorf("create copied bucket %s: %w", bucket, err)
 			}
 			createdNames = append(createdNames, "KV_"+bucket)
 		}
-		for _, stream := range streamset.Declared(streamset.Settings{Replicas: 3}) {
+		for _, stream := range streamset.Declared(settings) {
 			if stream.Transient || stream.Copied {
 				continue
 			}
@@ -1144,11 +1158,7 @@ func (s *stack) seedStreams(ctx context.Context) error {
 			createdNames = append(createdNames, stream.Name)
 		}
 		if _, err := js.Stream(ctx, "KV_"+bus.SessionConsumersBucket); err != nil {
-			if _, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{
-				Bucket:   bus.SessionConsumersBucket,
-				Replicas: 3,
-				Storage:  jetstream.FileStorage,
-			}); err != nil {
+			if err := create(bus.SessionConsumersBucket); err != nil {
 				return fmt.Errorf("create KV_%s: %w", bus.SessionConsumersBucket, err)
 			}
 		}

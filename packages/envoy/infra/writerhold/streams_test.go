@@ -3,6 +3,7 @@ package writerhold
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -27,7 +28,9 @@ import (
 // each holding exactly natsgrant.Operator(phase)'s lists, so a step run as that user runs under
 // exactly that phase's grant. It holds one more user, oldReleased: released's grant with the
 // snapshot of KV_envoy_sessions and its chunks' acknowledgements added, the control of the
-// residual a reads-only released grant closes.
+// residual a reads-only released grant closes. Its file store limit, testnats.LargeFileStoreLimit,
+// holds the reservations of the table's byte limits (seedProtected), which nats-server takes as
+// given, with no read of the disk.
 type grantHub struct {
 	server      *testnats.Server
 	url         string
@@ -60,7 +63,8 @@ func startGrantHub(t *testing.T) *grantHub {
 	users = append(users, fmt.Sprintf("{ nkey: %q, permissions: %s }", public, permissionsConfig(oldReleasedGrant())))
 	_, admin := testnats.User(t)
 	users = append(users, fmt.Sprintf("{ nkey: %q }", admin))
-	config := fmt.Sprintf("jetstream {}\nauthorization {\n  users = [\n    %s\n  ]\n}\nno_auth_user: %q\n", strings.Join(users, ",\n    "), admin)
+	config := fmt.Sprintf("jetstream { max_file_store: %d }\nauthorization {\n  users = [\n    %s\n  ]\n}\nno_auth_user: %q\n",
+		int64(testnats.LargeFileStoreLimit), strings.Join(users, ",\n    "), admin)
 	hub.server, hub.url = testnats.StartConfig(t, config, []string{"-js"}, true)
 	return hub
 }
@@ -118,38 +122,27 @@ func (h *grantHub) admin(t *testing.T) (*nats.Conn, jetstream.JetStream, nats.Je
 }
 
 // seedProtected creates every protected stream the preflight reads (streamset.HoldStreams) but
-// skip, as the hub holds them: the notification stream with its carried subjects, the copied
-// buckets with the configuration envoy-infra buckets creates them with, and the other buckets,
-// each on file storage, so a restart of the server keeps them as the hub's restart does.
+// skip, as the hub holds them: each with its row's configuration at one copy (streamset.Declared),
+// the notification stream's and each bucket's, which is the configuration envoy-infra buckets
+// creates a copied bucket with (streamset.BucketConfig), each on file storage, so a restart of the
+// server keeps them as the hub's restart does.
 func seedProtected(t *testing.T, legacy nats.JetStreamContext, skip ...string) {
 	t.Helper()
-	skipped := func(stream string) bool {
-		for _, name := range skip {
-			if name == stream {
-				return true
-			}
-		}
-		return false
-	}
-	if !skipped(bus.Stream) {
-		_, err := legacy.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: nats.FileStorage})
-		require.NoError(t, err, "create %s", bus.Stream)
-	}
-	buckets := []nats.KeyValueConfig{{Bucket: bus.SessionConsumersBucket, Storage: nats.FileStorage}}
-	for _, bucket := range bus.CopiedBuckets() {
-		config, ok := bus.CopiedBucketConfig(bucket, 1)
-		require.True(t, ok, bucket)
-		buckets = append(buckets, config)
-	}
-	for _, bucket := range []string{bus.LegionAgentBucket, bus.DPoPProofBucket, bus.WebhookRedeliveryBucket} {
-		buckets = append(buckets, nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage})
-	}
-	for _, config := range buckets {
-		if skipped(kvStreamPrefix + config.Bucket) {
+	declared := streamset.Declared(streamset.Settings{})
+	for _, name := range streamset.HoldStreams() {
+		if slices.Contains(skip, name) {
 			continue
 		}
-		_, err := legacy.CreateKeyValue(&config)
-		require.NoError(t, err, "create bucket %s", config.Bucket)
+		stream, ok := streamset.Find(declared, name)
+		require.True(t, ok, "%s has no declared row", name)
+		if stream.Bucket != nil {
+			_, err := legacy.CreateKeyValue(stream.Bucket)
+			require.NoError(t, err, "create bucket %s", stream.Bucket.Bucket)
+			continue
+		}
+		config := stream.Config
+		_, err := legacy.AddStream(&config)
+		require.NoError(t, err, "create %s", name)
 	}
 }
 
@@ -261,7 +254,7 @@ func TestHoldPreflightAnAbsentBucket(t *testing.T) {
 	requireRefusal(t, err, StepPreflight, interests, "does not declare it absent")
 	t.Logf("an absent copied bucket in a cutover hold: %v", err)
 	// In the buckets-create hold that declares it, once the selection bucket exists, it passes.
-	_, err = legacy.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.SessionConsumersBucket, Storage: nats.FileStorage})
+	_, err = legacy.CreateKeyValue(streamset.BucketConfig(bus.SessionConsumersBucket, streamset.Settings{}))
 	require.NoError(t, err)
 	readings, err = ReadProtectedStreams(ctx, prepare, []string{interests})
 	require.NoError(t, err)

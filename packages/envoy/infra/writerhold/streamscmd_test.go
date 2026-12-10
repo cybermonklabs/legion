@@ -261,10 +261,10 @@ func TestHoldTheStreamsCommands(t *testing.T) {
 // streams-update hold with KV_envoy_roles gone, the update reports the bucket missing, naming
 // `envoy-infra buckets create`, the one command that makes a copied bucket, and exits 1, its stop
 // recorded; the bucket stays absent. The control is the same update once the bucket is back, as
-// envoy-infra buckets create makes it (bus.CreateCopiedBucket): it is done. An update whose
-// open-only ensure refuses the bucket through a failed STREAM.INFO ("bucket is missing; only
-// `envoy-infra buckets` creates it") makes no bucket either, and this row fails there at the
-// finding's text.
+// envoy-infra buckets create makes it (its row's configuration, streamset.BucketConfig): it is
+// done. An update whose open-only ensure refuses the bucket through a failed STREAM.INFO ("bucket
+// is missing; only `envoy-infra buckets` creates it") makes no bucket either, and this row fails
+// there at the finding's text.
 func TestHoldTheUpdateMakesNoCopiedBucket(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
@@ -295,7 +295,7 @@ func TestHoldTheUpdateMakesNoCopiedBucket(t *testing.T) {
 	operator(func(nc *nats.Conn, _ jetstream.JetStream) {
 		legacy, err := nc.JetStream(nats.MaxWait(time.Minute))
 		require.NoError(t, err)
-		_, err = bus.CreateCopiedBucket(ctx, nc, legacy, bus.RoleClaimBucket, 3)
+		_, err = legacy.CreateKeyValue(streamset.BucketConfig(bus.RoleClaimBucket, streamset.Settings{Replicas: 3}))
 		require.NoError(t, err, "make %s again as envoy-infra buckets create makes it", roles)
 	})
 	h.awaitStreamLeaders()

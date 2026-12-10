@@ -367,7 +367,7 @@ func StreamsCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	flags.Var(&o.daemonDatabases, "daemon-database", "a daemon store's database, <project>=<file> (the file's first line holds its URL, its second the Cloud SQL instance that URL reaches); repeat")
 	flags.StringVar(&o.dispatchDatabaseFile, "dispatch-database-file", "", "the file holding Dispatch's database URL, whose selection records name its fresh consumer names")
 	flags.StringVar(&o.replicas, "replicas", os.Getenv(bus.ReplicasEnvVar), "the deployment's replica count")
-	flags.StringVar(&o.maxBytes, "stream-max-bytes", os.Getenv(bus.StreamMaxBytesEnvVar), "the notification stream's byte limit")
+	flags.StringVar(&o.maxBytes, "stream-max-bytes", os.Getenv(bus.StreamMaxBytesEnvVar), "the notification stream's byte limit in place of its row's in the topology table (unset or 0: the row's)")
 	flags.StringVar(&o.sessionMaxAge, "session-max-age", os.Getenv(bus.SessionMaxAgeEnvVar), "the session bucket's age")
 	if code := flagerr.Parse(flags, args[1:], "streams", streamsUsage, stderr); code >= 0 {
 		return code
@@ -568,8 +568,8 @@ const lowerReadingPrefix = "reading."
 // (topology.InputsMetadataKey); and the two settings that pick the declared rows' copies and the
 // notification stream's byte limit (streamset.Declared), --replicas under replicasKey, 0 read as
 // the 1 it means, and --stream-max-bytes under streamMaxBytesKey, any value of 0 or less read as
-// the no limit it means. Both commands of one hold apply the same declared set only when every
-// value is equal.
+// 0, which leaves the notification stream the table's byte limit. Both commands of one hold apply
+// the same declared set only when every value is equal.
 func streamsBinding(settings streamset.Settings) map[string]string {
 	return map[string]string{
 		topologyVersionKey: topology.Version,

@@ -56,18 +56,40 @@ func CreateMissingCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.Jet
 	return openCopiedBucket(ctx, conn, js, bucket, replicas, createOnly)
 }
 
+// CreateBucket is CreateCopiedBucket with config in place of CopiedBucketConfig: it creates the
+// bucket config names with config, or opens it as it is when it exists, with the same resend of an
+// unanswered lookup or create and the same wait for the member answering to apply it.
+// `envoy-infra buckets` calls it with the bucket's row of the topology table
+// (streamset.BucketConfig), the configuration `envoy-infra streams update` holds the bucket to.
+func CreateBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config nats.KeyValueConfig) (KeyValue, error) {
+	return openBucket(ctx, conn, js, config, openOrCreate)
+}
+
+// CreateMissingBucket is CreateMissingCopiedBucket with config in place of CopiedBucketConfig: a
+// bucket its lookup finds, or one another client makes between that lookup and its create, is
+// ErrBucketExists, and is neither opened, raised nor updated. `envoy-infra buckets create
+// --break-glass` calls it with the bucket's row of the topology table.
+func CreateMissingBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config nats.KeyValueConfig) (KeyValue, error) {
+	return openBucket(ctx, conn, js, config, createOnly)
+}
+
 // openCopiedBucket opens bucket, one a listener copies, with its configuration at replicas copies
 // (CopiedBucketConfig), as mode says: CreateCopiedBucket's and CreateMissingCopiedBucket's one body.
-// Its lines go where EnsureKeyValue's do: where the client that owns conn writes, and where
-// slog.Default() points at each line when no client owns it (loggerOwning); and its hang guard and
-// the limits of its reads run on that client's clock, the real one when no client owns conn
-// (WithClock, ownClock), and the guard is that client's (WithStartHangGuard, ownStartGuard), as
-// EnsureKeyValue's do: it looks that client up once (clientOwning).
 func openCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, replicas int, mode bucketOpen) (KeyValue, error) {
 	config, ok := CopiedBucketConfig(bucket, replicas)
 	if !ok {
 		return KeyValue{}, fmt.Errorf("%s is no bucket a listener copies", bucket)
 	}
+	return openBucket(ctx, conn, js, config, mode)
+}
+
+// openBucket opens the bucket config names with config, as mode says. Its lines go where
+// EnsureKeyValue's do: where the client that owns conn writes, and where slog.Default() points at
+// each line when no client owns it (loggerOwning); and its hang guard and the limits of its reads
+// run on that client's clock, the real one when no client owns conn (WithClock, ownClock), and the
+// guard is that client's (WithStartHangGuard, ownStartGuard), as EnsureKeyValue's do: it looks that
+// client up once (clientOwning).
+func openBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config nats.KeyValueConfig, mode bucketOpen) (KeyValue, error) {
 	owner := clientOwning(conn)
 	return openKeyValue(withWaitClock(ctx, owner.ownClock()), owner.log(), owner.ownStartGuard(), owner, conn, js, &config, mode)
 }

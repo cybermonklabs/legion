@@ -21,8 +21,8 @@ import (
 )
 
 // lowerLimit is the notification stream's byte limit the lower tests' routes apply, 64 MiB: the
-// seeded stream has none, so `streams update` alone refuses it as a lowering, and `streams lower`
-// takes it, the stream holding nothing.
+// seeded stream holds its row's, far above it, so `streams update` alone refuses it as a lowering,
+// and `streams lower` takes it, the stream holding nothing.
 const lowerLimit = 64 << 20
 
 // lowerReadings are the readings hold id's done `streams lower` entry records, by store.
@@ -208,9 +208,21 @@ func TestTheNextHoldsBarrierPutSucceedsOnAJustLoweredBucket(t *testing.T) {
 
 	// fixture is a stack whose protected streams are seeded, the bucket at three copies, history 1
 	// and no byte limit, holding exactly its row's byte limit less room bytes and no barrier key.
+	// The seed makes the bucket at its row's byte limit, so the fixture lifts it to none, as a
+	// bucket made before the table held one has it.
 	fixture := func(t *testing.T, room uint64) *heldStack {
 		h := newHeldStack(t)
 		h.seedProtectedStreams()
+		h.asOperatorWithoutTheSteps(func(ctx context.Context, nc *nats.Conn) {
+			js, err := jetstream.New(nc)
+			require.NoError(t, err)
+			s, err := js.Stream(ctx, stream)
+			require.NoError(t, err)
+			config := s.CachedInfo().Config
+			config.MaxBytes = -1
+			_, err = js.UpdateStream(ctx, config)
+			require.NoError(t, err, "setup: lift %s's byte limit", stream)
+		})
 		h.fillBucket(bucket, limit-room)
 		config := h.streamConfig(stream)
 		require.Equal(t, 3, config.Replicas, "the seeded %s's copies", stream)
@@ -286,14 +298,14 @@ func TestTheNextHoldsBarrierPutSucceedsOnAJustLoweredBucket(t *testing.T) {
 }
 
 // `streams lower` with no --hold prepares and sets a streams-update hold and lowers the
-// notification stream from no limit to the route's; the hold stays held and its record is not
-// complete, so its output names `streams update --hold` as the next step and never release, and
-// `hold release` is refused. `streams update --hold` with the same settings then completes the
-// record, its journal hold set, lower, update, names release as the next step, and `hold release`
-// ends the hold. The lower's done entry records the stream's reading and the binding both commands
-// applied: topology.Version, topology.InputsDigest of the session age, the copies and the stream
-// byte limit. A second identical route lowers nothing and the update changes no declared store the
-// released grant reads.
+// notification stream from its row's byte limit, as seeded, to the route's; the hold stays held
+// and its record is not complete, so its output names `streams update --hold` as the next step
+// and never release, and `hold release` is refused. `streams update --hold` with the same settings
+// then completes the record, its journal hold set, lower, update, names release as the next step,
+// and `hold release` ends the hold. The lower's done entry records the stream's reading and the
+// binding both commands applied: topology.Version, topology.InputsDigest of the session age, the
+// copies and the stream byte limit. A second identical route lowers nothing and the update changes
+// no declared store the released grant reads.
 func TestStreamsLowerThenUpdateCompletesOneHold(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
@@ -364,12 +376,14 @@ func TestACompletedStreamsUpdateHoldRefusesLower(t *testing.T) {
 	id := h.row().HoldID
 	require.True(t, h.journal(id).Complete)
 	before := h.journalCommands(id)
+	seeded := h.streamConfig(bus.Stream).MaxBytes
+	require.Greater(t, seeded, int64(lowerLimit), "the seeded %s's byte limit is not above the lower's", bus.Stream)
 
 	code, _, stderr := h.streamsRun(nil, "lower", "--hold", id, "--stream-max-bytes", fmt.Sprint(lowerLimit))
 	require.Equal(t, 1, code, "a lower after the update completed the hold")
 	require.Contains(t, stderr, holdrecord.ErrAlreadyDone.Error())
 	require.Equal(t, before, h.journalCommands(id), "the refused lower wrote to the journal")
-	require.LessOrEqual(t, h.streamConfig(bus.Stream).MaxBytes, int64(0), "the refused lower lowered %s", bus.Stream)
+	require.Equal(t, seeded, h.streamConfig(bus.Stream).MaxBytes, "the refused lower lowered %s", bus.Stream)
 	code, _, _ = h.run(actionRelease, "--hold", id, "--reason", "the update is done")
 	require.Zero(t, code)
 }

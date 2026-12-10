@@ -7,7 +7,6 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/legiontasks",
         "//packages/envoy/natsgrant",
         "//packages/envoy/topology",

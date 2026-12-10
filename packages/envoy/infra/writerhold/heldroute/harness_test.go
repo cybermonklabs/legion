@@ -145,8 +145,7 @@ func declaredRow(t *testing.T, name string) topology.Store {
 }
 
 // declaredStream is the declared stream named name as the streams commands apply it under
-// settings (streamset.Declared): a table row at the deployment's copies, or a store the build
-// declares itself.
+// settings (streamset.Declared): its table row at the deployment's copies.
 func declaredStream(t *testing.T, settings streamset.Settings, name string) streamset.Stream {
 	t.Helper()
 	stream, ok := streamset.Find(streamset.Declared(settings), name)
@@ -1613,17 +1612,17 @@ func (s *stack) connectAdmin(ctx context.Context) *admin {
 }
 
 // makeDeclared makes every declared store but skip as the build makes it under the fixture's
-// settings: each copied bucket as `envoy-infra buckets create` does (bus.CreateCopiedBucket), and
-// every other store as `envoy-infra streams update` does (streamset.Ensure). Then it stamps each
-// store it made with the topology version before this head's and the default inputs' digest, as
-// the earlier provisioning left them.
+// settings: each copied bucket as `envoy-infra buckets create` does, with its row's configuration
+// (streamset.BucketConfig), and every other store as `envoy-infra streams update` does
+// (streamset.Ensure). Then it stamps each store it made with the topology version before this
+// head's and the default inputs' digest, as the earlier provisioning left them.
 func (a *admin) makeDeclared(ctx context.Context, skip ...string) {
 	a.t.Helper()
 	for _, bucket := range bus.CopiedBuckets() {
 		if slices.Contains(skip, "KV_"+bucket) {
 			continue
 		}
-		if _, err := bus.CreateCopiedBucket(ctx, a.nc, a.legacy, bucket, a.settings.Replicas); err != nil {
+		if _, err := a.legacy.CreateKeyValue(streamset.BucketConfig(bucket, a.settings)); err != nil {
 			a.t.Fatalf("make the copied bucket %s: %v", bucket, err)
 		}
 	}

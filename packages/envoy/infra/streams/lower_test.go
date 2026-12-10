@@ -251,7 +251,12 @@ func (l *lowerHub) checkLowerings(t *testing.T, limit lowerLimit, current int64,
 			if current > 0 {
 				require.Less(t, want, current, "the case's limit lowers no limit of %d", current)
 			}
-			row := lowerRow(t, lowerStore, func(config *natsgo.StreamConfig) { limit.set(config, want) })
+			// The row asks for this case's limit alone: its other limit stays the store's own, so a
+			// fitting case lowers only the setting under test.
+			row := lowerRow(t, lowerStore, func(config *natsgo.StreamConfig) {
+				config.MaxBytes, config.MaxMsgs = before.Config.MaxBytes, before.Config.MaxMsgs
+				limit.set(config, want)
+			})
 
 			result, err := streams.LowerRows(l.ctx, l.conn, []streamset.Stream{row}, phase(natsgrant.OperatorPhaseHeld))
 			writes := l.writes.Take(t)
@@ -412,10 +417,13 @@ func TestStreamsLowerChecksMessageCountBeforeUpdating(t *testing.T) {
 // held lower reads no limit, 0 or less, as above every finite one: on the webhook redelivery
 // bucket with no byte and no message limit, it takes a fitting finite limit of each and one that
 // holds exactly the stored amount with the reserve, and refuses one a barrier put short of the
-// reserve and an overfull one, the store set back to no limit before each (checkLowerings).
+// reserve and an overfull one, the store set back to no limit before each (checkLowerings). The
+// fixture makes the bucket at its row's byte limit and lifts it to none, as a bucket made before
+// the table held one has it.
 func TestStreamsLowerTreatsUnlimitedAsAboveEveryFiniteLimit(t *testing.T) {
 	l := startLowerHub(t)
 	l.stamp(t, lowerStore)
+	l.change(t, lowerStore, func(c *natsgo.StreamConfig) { c.MaxBytes, c.MaxMsgs = -1, -1 })
 	bucket := l.info(t, lowerStore)
 	require.LessOrEqual(t, bucket.Config.MaxBytes, int64(0), "the fixture's %s has a byte limit", lowerStore)
 	require.LessOrEqual(t, bucket.Config.MaxMsgs, int64(0), "the fixture's %s has a message limit", lowerStore)

@@ -50,7 +50,9 @@ func TestBehindTheCalloutTheDeclaredStreamsAreMadeAsTheAdmin(t *testing.T) {
 	}
 
 	keys := testnats.NewCalloutKeys(t)
-	url := testnats.StartWithCallout(t, keys, adminUser(adminKey))
+	// Members with the file store limit natsd gives its own server (testnats.LargeFileStoreLimit),
+	// which holds the reservations of the table's byte limits.
+	url := testnats.LargeFileStoreLimit.StartClusterWithCallout(t, 3, keys, adminUser(adminKey)).Servers[0].URL()
 	require.NoError(t, makeStreams(url, admin))
 	conn, err := natsgo.Connect(url, natsgo.Nkey(adminKey, admin.Sign))
 	require.NoError(t, err)

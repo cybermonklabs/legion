@@ -143,9 +143,6 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 	measureConfig.RePublish = &natsgo.RePublish{Source: ">", Destination: "plant.measure.>"}
 	_, err = c.js.AddStream(&measureConfig)
 	require.NoError(t, err)
-	tasks := legiontasks.Config(1)
-	_, err = c.js.CreateKeyValue(&tasks)
-	require.NoError(t, err)
 	info, err = c.js.StreamInfo(legiontasks.Stream)
 	require.NoError(t, err)
 	tasksRepublishing := info.Config
