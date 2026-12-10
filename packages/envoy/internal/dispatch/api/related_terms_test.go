@@ -403,7 +403,8 @@ func TestRelatedTermsQueryCastsAndMatchesTheItemsHoldingTheChosenWords(t *testin
 	}
 	// The related q binds nothing of its own but the viewer, so the body's own eight parameters
 	// are followed by the acting credential at $9 and the viewer at $10.
-	rows, err := database.Pool.Query(context.Background(), relatedQOpener(10)+searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", 9),
+	const seen = 9
+	rows, err := database.Pool.Query(context.Background(), relatedQOpener(seen)+searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", seen),
 		picked.TSQuery, "CAST", searchMaxLimit, "", headlineOptions, 0, contracts.SearchKindDepth, searchFusionK,
 		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer))
 	if err != nil {

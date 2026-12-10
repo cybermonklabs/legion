@@ -77,9 +77,9 @@ func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
 	return s.viewerOf(r, caller)
 }
 
-// viewerOf is what caller, r's live caller with its credential, may read now: access.Resolve,
-// read with no cut, since what a person may read at a past time is what they may read today, and
-// the project access tables' shadows at a cut say what they could read then.
+// viewerOf resolves the caller's present access. WithoutCut keeps the pool from binding the
+// resolution query to a past cut; VisibleProjectsSQL also names public.projects explicitly so
+// other callers of Resolve read present projects even under a cut.
 func (s *server) viewerOf(r *http.Request, caller model.Actor) (model.Viewer, error) {
 	return access.Resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, caller)
 }

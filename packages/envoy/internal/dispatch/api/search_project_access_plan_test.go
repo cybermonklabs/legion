@@ -31,9 +31,8 @@ var planCorpusGrowingTables = []string{
 // that grows with the data, over its projects - OPEN, VAULT where the fixture holds it, THIRD and
 // FOURTH: 600 issues of each with a comment, an ask and a message each, 600 documents of each with
 // a version, a vector for each of them, and the events and keyword versions each post's history
-// reads at a cut. It is the corpus of the cross-family review of this change
-// (dispatch://INFRA-8757), where a statement's natural plan, priced as the planner prices
-// production's tables, is what is compared, since on the handful of rows of a fixture every plan
+// reads at a cut. A statement's natural plan, priced as the planner prices production's tables, is
+// what is compared, since on the handful of rows of a fixture every plan
 // costs about the same. Autovacuum is off on its tables and the seed ends in one VACUUM ANALYZE,
 // so the statistics and the visibility map every read of the check plans against are the ones the
 // seed left, whatever else the test binary runs beside it: an autovacuum or auto-analyze landing
@@ -191,8 +190,7 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		related("relatedMeaningExcluding", relatedMeaningExcludingQuery, "", true, true),
 		related("relatedMeaningScopedExcluding", relatedMeaningScopedExcludingQuery, "OPEN", true, true),
 		related("relatedMeaningJoinedExcluding", relatedMeaningJoinedExcludingQuery, "OPEN", true, true),
-		{"relatedOtherProjects", relatedOtherProjectsSQL, []any{embed.Literal(queryVector()), "OPEN", identity, searchMeaningFloor,
-			contracts.SearchKindDepth, access.VisibilityArgument(viewer), refs.VisibilityArg(model.Actor{})}},
+		{"relatedOtherProjects", relatedOtherProjectsSQL, relatedOtherProjectsArguments(queryVector(), "OPEN", identity, viewer)},
 	}
 	for _, ranked := range []bool{false, true} {
 		suffix, filter := "Whole", whole
@@ -293,12 +291,9 @@ type planCorpusNode struct {
 // its access tests made true (searchAccessTestMarker), for a reader who may read every project: of
 // each growing table, and of the whole statement, no more than a quarter more shared buffers than
 // it, beside a margin of 64 for the tests' own reads. A plan may read a table another way than the
-// statement without the tests reads it - hash the 110 pages of the corpus' issues where it probed
-// issues_pkey 2,404 times for 7,206 - and not read more of it.
-// Written as a coalesce or a case, an access test is priced as passing half the rows, and the
-// planner traded owner reads by primary key for whole reads of issues, artifacts and embeddings:
-// the cross-project question statement read 3,027 shared buffers here where it read 171 without
-// the tests (dispatch://INFRA-8757).
+// statement without the tests reads it, provided it does not read more of it. Written as a coalesce
+// or a case, an access test is priced as passing half the rows, which can make the planner trade
+// owner reads by primary key for whole reads of issues, artifacts and embeddings.
 //
 // bob, who may not read VAULT, pays for nothing but the rows he may read: each statement reads, for
 // him, no more than a quarter more shared buffers, beside 64, than a reader of every project reads
@@ -309,9 +304,7 @@ type planCorpusNode struct {
 // before it reads the window's owner (searchLabelReadable), and a post's project at a cut is its
 // keyword version's own (searchAsOfVersionThen), not a read of its issue. A walk whose limit the
 // readable rows do not fill still comes back short and sorts them exactly a second time
-// (searchMeaningCandidates), for bob as for any reader whose candidates do not fill it: the
-// joined shapes of a search of OPEN and VAULT read 40,971 shared buffers for bob where a reader of
-// every project reads 24,752.
+// (searchMeaningCandidates), for bob as for any reader whose candidates do not fill it.
 func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)

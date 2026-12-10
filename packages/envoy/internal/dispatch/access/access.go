@@ -62,10 +62,8 @@ func fragment(name, sql string) string { return Marker + name + " */ " + sql }
 // is a restricted member: a broker token's list existed before projects could be private, when its
 // caller was answered no list (R9), and a personal token's list is new with private projects.
 //
-// It names projects by its schema, public.projects, the one table it reads that a read at a cut
-// shadows (asof.ShadowedTables): what a caller may read is what it may read now, at a past time
-// too, so a request at a cut that resolves its caller (api's viewerOf) reads the projects as they
-// stand, never as they stood at the cut.
+// It names projects by its schema, public.projects, so a statement bound at a cut still reads
+// present projects. Resolve's other access tables have no shadows.
 func VisibleProjectsSQL() string {
 	return fragment("VisibleProjectsSQL", `
 		with deployment as (
@@ -169,6 +167,12 @@ func ListsClause(projectExpr, viewerParam string) string {
 func ProjectClause(projectExpr, viewerParam string) string {
 	return clause("ProjectClause", fmt.Sprintf(`(%s or (%s::jsonb->'sees') ? (%s))`,
 		ViewerFlag(viewerParam, "all"), viewerParam, projectExpr))
+}
+
+// EveryProjectClause passes when the viewer sees every present project. The uncorrelated
+// subquery can be evaluated once per statement; public.projects bypasses an as-of shadow.
+func EveryProjectClause(viewerParam string) string {
+	return clause("EveryProjectClause", "not exists (select from public.projects every_project where not "+ProjectClause("every_project.key", viewerParam)+")")
 }
 
 // HiddenPrivateProjectClause passes a row of the project keyExpr names when that project is

@@ -113,7 +113,7 @@ const (
 	relatedSearchFailedMissing = "the search behind it failed"
 	relatedCancelledMissing    = "the request that ran it ended before the check finished"
 	// relatedAccessTimedOut opens the text of a check whose caller's access did not answer within
-	// its allowance (relatedInput.resolveViewer), the allowance itself following.
+	// its allowance (relatedInput.viewer), the allowance itself following.
 	relatedAccessTimedOut = "the read of the caller's access did not answer within "
 )
 
@@ -204,18 +204,18 @@ func withSuggestions(payload any, advice *writeAdvice, suggestions *model.Sugges
 // the request's one mark, one check's open cursor would have the pool refuse the others' reads
 // and records (store.ErrNestedAcquire).
 //
-// caller is the edit's live caller, credential and all (optionalActor): every check offers only
-// items of the projects it may read now (access.Resolve, read once for the edit), and where that
-// cannot be read every block's check answers that it was not made.
+// viewer resolves the edit's live caller, credential and all: every check offers only items of
+// the projects it may read now, and where that cannot be read the check answers it was not made.
 func (s *server) decisionBlockChecks(
-	ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor, caller model.Actor,
+	ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor model.Actor,
+	viewer func(context.Context) (model.Viewer, error),
 ) []decisionBlockCheck {
 	if len(blocks) == 0 {
 		return nil
 	}
 	bounded, cancel, _ := s.relatedBounds(ctx)
 	defer cancel()
-	viewer, viewerErr := access.Resolve(bounded, s.deps.Store.Pool, caller)
+	resolveViewer := sync.OnceValues(func() (model.Viewer, error) { return viewer(bounded) })
 	checks := make([]decisionBlockCheck, len(blocks))
 	var overflow []relatedCheckRecord
 	var running sync.WaitGroup
@@ -228,7 +228,8 @@ func (s *server) decisionBlockChecks(
 		}
 		input := relatedInput{
 			project: artifact.Project, text: block.Question, title: block.Question,
-			source: source, question: true, record: true, viewer: viewer,
+			source: source, question: true, record: true,
+			viewer: func(context.Context) (model.Viewer, error) { return resolveViewer() },
 		}
 		checks[index] = decisionBlockCheck{BlockID: block.ID, Question: block.Question}
 		if index >= decisionBlockCheckLimit {
@@ -238,11 +239,6 @@ func (s *server) decisionBlockChecks(
 				source: source, suggestions: suggestions,
 				record: relatedRecord{project: artifact.Project, reason: relatedReasonTooManyBlocks, terms: []string{}},
 			})
-			continue
-		}
-		if viewerErr != nil {
-			slog.Warn("dispatch: related-item check not made", "error", viewerErr)
-			checks[index].Suggestions = s.relatedCheckNotRun(ctx, input, relatedReasonSearchFailed, relatedSearchFailedMissing)
 			continue
 		}
 		checkCtx, err := store.ForConcurrentRead(bounded)
@@ -307,26 +303,22 @@ type relatedInput struct {
 	// record writes the check's records: write_suggestions rows for an issue or ask source and one
 	// related_checks row. The no-write route leaves it false.
 	record bool
-	// viewer is what the check's caller - the writer, or the related route's reader - may read
-	// now (access.Resolve over the request's credential): every statement of the check holds its
-	// rows to the projects it sees (searchReadable, relatedOtherProjectsSQL), so a check offers
-	// nobody an item of a project they may not read. A check refuses its unresolved zero value
-	// before it reads any project (requireSearchViewer).
-	viewer model.Viewer
-	// resolveViewer, where it is set, reads viewer under the check's own allowance, as the first
-	// read of the check (runRelatedCheck), in place of the viewer above: a write's check resolves
-	// its writer's access there (relatedCheckOf), so that read is bounded and timed as the check's
-	// other reads are, and one that fails or runs out of the allowance answers, and records, the
-	// check as not made.
-	resolveViewer func(context.Context) (model.Viewer, error)
+	// viewer resolves what the check's caller may read under the check's allowance. Every
+	// statement holds its rows to those projects; a failed or timed-out read makes no check.
+	viewer func(context.Context) (model.Viewer, error)
+}
+
+// fixedRelatedViewer adapts a viewer already resolved by the route to a check's callback.
+func fixedRelatedViewer(viewer model.Viewer) func(context.Context) (model.Viewer, error) {
+	return func(context.Context) (model.Viewer, error) { return viewer, nil }
 }
 
 // relatedCheckOf is relatedCheck for the caller of r, a write whose check rides its answer: the
 // check offers only items of the projects that caller may read now (callerViewer, read under the
-// check's allowance: relatedInput.resolveViewer), and a caller whose access cannot be read in time
+// check's allowance: relatedInput.viewer), and a caller whose access cannot be read in time
 // is answered, and recorded, as a check not made.
 func (s *server) relatedCheckOf(r *http.Request, input relatedInput) *model.Suggestions {
-	input.resolveViewer = func(ctx context.Context) (model.Viewer, error) {
+	input.viewer = func(ctx context.Context) (model.Viewer, error) {
 		return s.callerViewer(r.WithContext(ctx))
 	}
 	return s.relatedCheck(r.Context(), input)
@@ -436,22 +428,20 @@ func (s *server) runRelatedCheck(
 		return notMade(relatedReasonSearchFailed, relatedSearchFailedMissing)
 	}
 
-	// The caller's access, read under the allowance as the check's first read where the check
-	// resolves it itself (relatedInput.resolveViewer): a read the allowance ends answers as a timed
-	// out check, and one that fails as a check whose search failed.
-	if input.resolveViewer != nil {
-		viewer, err := input.resolveViewer(bounded)
-		switch {
-		case err != nil && bounded.Err() != nil:
-			slog.Warn("dispatch: related-item check not made", "error", err)
-			return ended(relatedAccessTimedOut + allowance.String())
-		case err != nil:
-			slog.Warn("dispatch: related-item check not made", "error", err)
-			return notMade(relatedReasonSearchFailed, relatedSearchFailedMissing)
-		}
-		input.viewer = viewer
+	// Read the caller's access under the allowance, before any project search.
+	if input.viewer == nil {
+		return searchFailed(errors.New("related check viewer was not supplied"))
 	}
-	if err := requireSearchViewer(input.viewer); err != nil {
+	viewer, err := input.viewer(bounded)
+	switch {
+	case err != nil && bounded.Err() != nil:
+		slog.Warn("dispatch: related-item check not made", "error", err)
+		return ended(relatedAccessTimedOut + allowance.String())
+	case err != nil:
+		slog.Warn("dispatch: related-item check not made", "error", err)
+		return notMade(relatedReasonSearchFailed, relatedSearchFailedMissing)
+	}
+	if err := requireSearchViewer(viewer); err != nil {
 		return searchFailed(err)
 	}
 
@@ -501,7 +491,7 @@ func (s *server) runRelatedCheck(
 			// keyword matches anything, so there is no query to run.
 			stage.response = displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: suggestionSearchDepth}
 		default:
-			stage.response, stage.err = s.relatedSearch(keywordCtx, s.deps.Store.Pool, relatedKeywordStatement, project, input.viewer, pick.terms, excluded)
+			stage.response, stage.err = s.relatedSearch(keywordCtx, s.deps.Store.Pool, relatedKeywordStatement, project, viewer, pick.terms, excluded)
 		}
 		stage.took = clk.Now().Sub(stagesStarted)
 		keyword <- stage
@@ -561,7 +551,7 @@ func (s *server) runRelatedCheck(
 		// (relatedStage.cross), and the leg runs on until the check's wait for it is over.
 		meaning = make(chan relatedStage, 1)
 		s.goReadWorker(func() {
-			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, input.viewer, pick, excluded)
+			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, viewer, pick, excluded)
 			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
 		})

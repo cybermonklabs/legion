@@ -7226,7 +7226,7 @@ The search leaves out everything the write's owner holds
 Up to three open issues take the places before any item of another kind, and everything a `done` issue owns comes last, since an issue is what a filer can act on and keyword search otherwise puts an issue already closed as a duplicate above the open issue it was closed into.
 `GET` and `POST /api/v1/projects/{key}/related` (`dispatch related`) both run the check on a title and a text and write nothing; the `POST` form answers `other_projects` and the `GET` form does not.
 The check offers only items of the projects its caller may read now, every statement of it binding that caller's viewer as search's statements do (A search answers only items of the projects its caller may read, above):
-the writer's for a write's check, read as the check's first read under its allowance and inside its time (`relatedCheckOf`, `relatedInput.resolveViewer`; once for all of an edit's blocks), and the reader's for the related routes.
+the writer's for a write's check, read as the check's first read under its allowance and inside its time (`relatedCheckOf`, `relatedInput.viewer`; once for all of an edit's blocks), and the reader's for the related routes.
 So `other_projects` offers no answered question of a project the caller may not read, and, as the check's other statements, none reserved for its author (`refs.VisibleKind`, bound as a credential that proves no author).
 `GET` and `POST /api/v1/projects/{key}/related` and `POST /api/v2/projects/{key}/related-searches` answer a private project the caller may not read `404 PROJECT_NOT_FOUND`, with the body a project nobody holds answers, before they read anything of it.
 A write's check whose caller's access cannot be read is not made: it says the search behind it failed, or, where the read did not answer within the allowance, that the read of the caller's access did not answer within it.
@@ -9232,7 +9232,7 @@ Each item below names a path with its method and identity, then its purpose.
   Until the counts loop's first fill ends after the server listens, it answers `503 SEARCH_COVERAGE_NOT_FILLED` (`the search coverage counts are not filled yet; try again later`).
   With more than 100,000 delta rows not yet folded into the counts it reads no further and answers `503 SEARCH_COVERAGE_FOLD_BEHIND` (`more than 100,000 rows of writes are not folded into the search coverage counts yet; try again later`).
   The report counts the items of every project, private ones included, so it is answered only to a caller that may read every project now (`access.Resolve`, `access.ProjectClause`); any other caller is answered `404 NOT_FOUND` (`no search coverage report is this credential's to read: …`), as a read nobody holds, before any count is read.
-  While no project is private that refuses only a caller that does not see every public project: a restricted member, or a login no `people` row holds.
+  While no project is private, a restricted member or a login with no `people` row is refused if it cannot see every public project.
 
 - `/api/v1/going/catalogue` (GET; cookie, trusted header, or bearer)
 

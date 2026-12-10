@@ -363,7 +363,9 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	go func() {
 		defer close(finished)
 		checked <- srv.decisionBlockChecks(context.Background(), model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
-			model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))
+			model.Actor{Kind: "user", ID: "alice"}, func(ctx context.Context) (model.Viewer, error) {
+				return srv.viewerOf(httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx), model.BrowserActor("alice"))
+			})
 	}()
 	testcleanup.Add(t, func() { <-finished })
 	testcleanup.Add(t, releaseAll)

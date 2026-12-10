@@ -141,7 +141,7 @@ func TestRelatedCheckReportsNotMadeWhenItsContextIsDone(t *testing.T) {
 	<-expired.Done()
 
 	suggestions := srv.relatedCheck(expired, relatedInput{
-		project: "ANY", text: "a title that would otherwise search", viewer: everyProjectViewer,
+		project: "ANY", text: "a title that would otherwise search", viewer: fixedRelatedViewer(everyProjectViewer),
 		source: suggestionSource{kind: "issue", issueKey: "ANY-1"},
 	})
 	if suggestions.Outcome != "not_made" || suggestions.Missing != "the request that ran it ended before the check finished" || suggestions.Search != "" {
@@ -300,7 +300,7 @@ func suggestionsBehindLock(
 
 	answered := make(chan *model.Suggestions, 1)
 	go func() {
-		answered <- srv.relatedCheck(context.Background(), relatedInput{project: project, text: text, source: source, viewer: everyProjectViewer})
+		answered <- srv.relatedCheck(context.Background(), relatedInput{project: project, text: text, source: source, viewer: fixedRelatedViewer(everyProjectViewer)})
 	}()
 	// The wait ends on one of two facts: the call's backend queued behind the lock, which takes
 	// milliseconds, or the call's answer arriving first, which fails the row; the call's allowance

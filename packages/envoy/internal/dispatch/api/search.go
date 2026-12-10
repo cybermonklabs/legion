@@ -182,11 +182,9 @@ func searchKeywordLegs(rank func(searchColumn string) string) string {
 }
 
 // searchProjectScope is how a statement narrows its rows to the projects a search names: to the
-// one project $2 names, or to every project where $2 is empty (searchOneProject); or to
-// each project of the list $2 names (searchSeveralProjects), two or more
-// (R1.3 of dispatch://INFRA-4071/spec). They are forms of each
-// statement rather than one list predicate, so the statements a search of one project or of
-// every project runs keep the text, and so the plans, their measurements were taken of.
+// one project $2 names, or to every project where $2 is empty (searchOneProject); or to each
+// project of the list $2 names (searchSeveralProjects), two or more. The forms are separate so
+// one-project and all-project searches keep their query plans.
 type searchProjectScope int
 
 const (
@@ -730,7 +728,7 @@ const searchViewer = `(select q.viewer from q)`
 // read that project now (access.ProjectClause over searchViewer), and no row of no project: it is
 // the test of an arm whose rows each belong to a project - an issue, a document of a project, a
 // message on an issue. Every arm of every search statement binds it, or searchOwnedReadable or
-// searchLabelledReadable, inside its own select, beside its project scope and before its candidate
+// searchLabelReadable, inside its own select, beside its project scope and before its candidate
 // limit, so a row of a project the caller may not read takes no place in a limit, no count and no
 // rank. Each is written in the form searchPlanNeutral gives it.
 func searchReadable(project string) string {
@@ -744,10 +742,9 @@ func searchReadable(project string) string {
 // owner and q is placed on the join that brings the last of them in, the top of the arm's join
 // tree, where it costs the same rows whichever way each join below it is made. On the owner's
 // scan, which is where a test of the owner's column alone is placed, it is a cost every issue the
-// arm could hash pays, which tilted the message arm's issue join from a hash of issues to a probe
-// of issues_pkey per window (7,206 shared buffers more on the plan corpus), and on a join of q
-// with issues alone it moved the message arm's read of embeddings from embeddings_kind_project to
-// the whole table (TestTheProjectAccessTestsKeepEachStatementsPlan).
+// arm could hash pays, which can tilt the message arm's issue join from a hash of issues to a probe
+// of issues_pkey per window, or move its embeddings read from embeddings_kind_project to the
+// whole table (TestTheProjectAccessTestsKeepEachStatementsPlan).
 func searchJoinedReadable(project string) string {
 	return searchPlanNeutral(access.ProjectClause(`(case when e.id is not null then `+project+` end)`, "q.viewer"))
 }
@@ -765,12 +762,10 @@ func searchJoinedReadableOrNone(project string) string {
 // null test of an expression it holds no statistics of as passing nearly every row
 // (DEFAULT_NOT_UNK_SEL, 0.995), where it prices the test as written - a coalesce, a case - as
 // passing half (boolvarsel's default, 0.5). At half, each arm the test sits in is priced as reading
-// twice the rows to fill its limit, and the planner traded the owner reads by primary key the arm
-// made without the test for whole reads of issues, artifacts and embeddings, and the cross-project
-// question statement read 3,027 shared buffers where it had read 171 (the plans
-// TestTheProjectAccessTestsKeepEachStatementsPlan holds). Nearly every row is what the test passes
-// for every reader of a deployment whose projects are public, and the arm's plan is then the one it
-// had without the test; a reader the test holds to fewer projects reads further into the same plan.
+// twice the rows to fill its limit, and the planner can trade the owner reads by primary key for
+// whole reads of issues, artifacts and embeddings. Nearly every row is what the test passes for
+// every reader of a deployment whose projects are public; a reader the test holds to fewer
+// projects reads further into the same plan.
 func searchPlanNeutral(test string) string {
 	return searchAccessTestMarker + `(nullif(` + test + `, false) is not null)`
 }
@@ -793,23 +788,15 @@ func searchOwnedReadable(project, session string) string {
 	return searchPlanNeutral(access.OwnedRowClause(project, session, searchViewer))
 }
 
-// searchLabelReadable is the test the comment arm's walk binds (searchMeaningCommentArm), over the
-// project label the window row carries (embeddings.project_key): a labelled window passes where
-// the caller may read its project, and an unlabelled one passes the walk, since only its owner
-// says what it belongs to, and the arm holds that owner above the limit (searchOwnedReadable). An
-// unlabelled window of a project the caller may not read can so take a place in the walk's limit.
-// No present statement holds that arm (searchMeaningUnindexedKinds); the arm takes the issue arm's
-// unlabelled branch (meaning_issue_unlabelled) before a release puts it back.
-func searchLabelReadable(label string) string {
-	return searchPlanNeutral(`(` + label + ` is null or ` + access.ProjectClause(label, searchViewer) + `)`)
-}
-
-// searchLabelledReadable is the test of a meaning walk that reads no owner below its limit and
-// takes labelled vectors alone: a window whose project label (embeddings.project_key) names a
-// project the caller may read. A vector the label fill has not reached is the arm's to read
-// through its owner in a branch of its own (meaning_issue_unlabelled), so no unlabelled vector of
-// a project the caller may not read takes a place in the walk's limit.
-func searchLabelledReadable(label string) string {
+// searchLabelReadable tests a window's project label. When unlabelledPasses is true, an
+// unlabelled window passes for its owner to be checked above the walk's limit; otherwise only
+// labelled windows of readable projects pass. The latter form keeps its null test outside
+// searchPlanNeutral so the planner can use the label to narrow the walk. Present search statements
+// exclude the comment meaning arm (searchMeaningUnindexedKinds).
+func searchLabelReadable(label string, unlabelledPasses bool) string {
+	if unlabelledPasses {
+		return searchPlanNeutral(`(` + label + ` is null or ` + access.ProjectClause(label, searchViewer) + `)`)
+	}
 	return `(` + label + ` is not null and ` + searchPlanNeutral(access.ProjectClause(label, searchViewer)) + `)`
 }
 
@@ -1591,13 +1578,12 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 	// The window arms of the shapes that read the label (every shape but the joined ones) drop a
 	// window of a project the caller may not read on that label before they read its owner. In a
 	// joined shape, whose owner-side estimate is a handful of rows (q's filters), a filter on the
-	// window's scan moved the ask arm's embeddings read to the inner side of a nested loop rescanned
-	// once a candidate (133,761 shared buffers where the shape read 38,100 without the tests,
-	// TestTheProjectAccessTestsKeepEachStatementsPlan); the joined shapes read a named project's
-	// owners first and gain nothing from it.
+	// window's scan can move the ask arm's embeddings read to the inner side of a nested loop
+	// rescanned once a candidate; the joined shapes read a named project's owners first and gain
+	// nothing from it.
 	label := ""
 	if !scope.joined() {
-		label = "\n     and " + searchLabelReadable("e.project_key")
+		label = "\n     and " + searchLabelReadable("e.project_key", true)
 	}
 	ask := searchMeaningCandidates("meaning_ask", `
   select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, `+askBlockNodeSQL+` as block_id, e.id as window_id, e.covers,
@@ -1799,8 +1785,8 @@ totals as (
 //
 // The caller's project access is a predicate on the same column, which the walk can test only of
 // a labelled vector: the walk takes labelled vectors of projects the caller may read alone
-// (searchLabelledReadable), and the vectors the label fill has not reached are a branch of their
-// own, meaning_issue_unlabelled, that joins each one's issue and tests the issue's project before
+// (searchLabelReadable with unlabelledPasses false), and the vectors the label fill has not reached
+// are a branch of their own, meaning_issue_unlabelled, which joins each one's issue and tests its project before
 // its own limit of $7. Those vectors are few - none once the fill is done, and the branch reads
 // them through embeddings_kind_project's `kind = 'issue' and project_key is null` - so it sorts
 // them exactly, and it reads them only where some may exist or the walk may have missed some: the
@@ -1827,7 +1813,7 @@ func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen 
   select e.id as issue_key, e.embedding <=> $9::vector as distance
     from embeddings e
    where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("e.project_key")+`
-     and `+searchLabelledReadable("e.project_key")+`
+     and `+searchLabelReadable("e.project_key", false)+`
      and `+refs.VisibleKind("issue", "e.id", searchParam(seen))+`
      and (select `+unfiltered+` from q)`, "e.embedding <=> $9::vector", "$7") +
 		`meaning_issue_unlabelled as materialized (
@@ -1993,7 +1979,7 @@ func searchMeaningCommentArm(scope meaningProjectScope, window searchWindow, see
     from embeddings e
    where e.kind = 'comment_block' and e.embedding is not null and e.model = $11` +
 		scope.candidateProject(searchMeaningCommentProject) + `
-     and ` + searchLabelReadable("e.project_key") + `
+     and ` + searchLabelReadable("e.project_key", true) + `
      and ` + refs.VisibleKind("comment", windowItemUUID+`::text`, searchParam(seen)) + `
    order by distance
    ` + searchWindowLimit + `

@@ -25,22 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// everyProjectViewer is the viewer a test that calls a search or a related-item check below its
-// route binds: the server's own, which sees every project (model.ServerViewer), so such a test
-// answers what it answered before every search held its rows to its caller's projects, the rule
-// TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead holds the routes to.
-var everyProjectViewer = *model.ServerViewer
-
-// withoutViewer is a search statement's arguments (searchQueryArguments,
-// searchMeaningQueryArguments) less the caller's viewer, which they bind last: the arguments of a
-// statement of main's, frozen before every search held its rows to its caller's projects, that a
-// test compares a statement with.
-func withoutViewer(arguments []any) []any {
-	return slices.Clone(arguments[:len(arguments)-1])
-}
 
 // projectAccessWord is the word every item of the project access fixture holds in its text, rare
 // enough that a search for it names those items and nothing else, and the text whose embedding
@@ -140,8 +127,7 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 		embedWindowsAs(t, database, embedder, window.kind, window.owner, near())
 	}
 	processAllPending(t, database, embedder)
-	seedExec(t, database, "bob, a full member", `insert into people (email, member_kind) values ('bob', 'full')
-		on conflict (email) do update set member_kind = excluded.member_kind`)
+	seedMember(t, database, deps, "bob", "full", "")
 	if vault {
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
@@ -466,9 +452,11 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 			t.Errorf("%s with no viewer: got %v, want the unresolved-viewer error", test.name, err)
 		}
 	}
-	check, _ := f.served.runRelatedCheck(ctx, relatedInput{project: "OPEN", text: projectAccessWord}, time.Now())
-	if check.Outcome != relatedNotMade || check.Missing != relatedSearchFailedMissing {
-		t.Errorf("related check with no viewer: got %+v, want not made because search failed", check)
+	for _, viewer := range []func(context.Context) (model.Viewer, error){nil, fixedRelatedViewer(model.Viewer{})} {
+		check, _ := f.served.runRelatedCheck(ctx, relatedInput{project: "OPEN", text: projectAccessWord, viewer: viewer}, time.Now())
+		if check.Outcome != relatedNotMade || check.Missing != relatedSearchFailedMissing {
+			t.Errorf("related check with no viewer: got %+v, want not made because search failed", check)
+		}
 	}
 	seedExec(t, f.database, "a restricted member with no project", `insert into people (email, member_kind) values ('nobody@example.com', 'restricted')`)
 	viewer, err := access.Resolve(ctx, f.database.Pool, model.BrowserActor("nobody@example.com"))
@@ -498,48 +486,52 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	requireVaultWalkCrowd(t, held.database)
 	word := url.QueryEscape(projectAccessWord)
 
-	// Each form of the route a search is read through, and each statement shape: every project's
-	// meaning statement, one project's (scoped, joined once filtered), several projects', the
-	// keyword statement alone, a kind set, the Until form, and the issue key arm.
-	present := []string{
-		"/api/v1/search?q=" + word,
-		"/api/v1/search?q=" + word + "&keywords_only=true",
-		"/api/v1/search?q=" + word + "&project=VAULT",
-		"/api/v1/search?q=" + word + "&project=VAULT&keywords_only=true",
-		"/api/v1/search?q=" + word + "&project=OPEN",
-		"/api/v1/search?q=" + word + "&status=triage",
-		"/api/v1/search?q=" + word + "&kind=ask&kind=message",
-		"/api/v1/search?q=VAULT-1",
-		"/api/v1/search?q=1",
-		"/api/v1/search/results?q=" + word,
-		"/api/v1/search/results?q=" + word + "&keywords_only=true",
-		"/api/v2/search-results?q=" + word,
-		"/api/v2/search-results?q=" + word + "&keywords_only=true",
-		"/api/v2/search-results?q=" + word + "&project=VAULT",
-		"/api/v2/search-results?q=" + word + "&project=OPEN&project=VAULT",
-		"/api/v2/search-results?q=" + word + "&project=OPEN&project=VAULT&keywords_only=true",
-		"/api/v2/search-results?q=" + word + "&from=2000-01-01T00:00:00Z&to=2100-01-01T00:00:00Z",
+	// Each URL declares whether alice must find every VAULT item, and whether its
+	// project scope excludes VAULT even for her.
+	type targetCase struct {
+		target         string
+		everyVaultItem bool
+		excludesVault  bool
 	}
-	// The same at a past time: the cut's keyword and meaning statements, ranking each post kind
-	// first (no filter) and reading them whole (a status filter), over every project and VAULT.
-	past := []string{
-		"/api/v1/search/results?q=" + word,
-		"/api/v1/search/results?q=" + word + "&keywords_only=true",
-		"/api/v1/search/results?q=" + word + "&project=VAULT",
-		"/api/v1/search/results?q=" + word + "&status=triage",
-		"/api/v1/search/results?q=VAULT-1",
+	present := []targetCase{
+		{target: "/api/v1/search?q=" + word, everyVaultItem: true},
+		{target: "/api/v1/search?q=" + word + "&keywords_only=true"},
+		{target: "/api/v1/search?q=" + word + "&project=VAULT"},
+		{target: "/api/v1/search?q=" + word + "&project=VAULT&keywords_only=true"},
+		{target: "/api/v1/search?q=" + word + "&project=OPEN", excludesVault: true},
+		{target: "/api/v1/search?q=" + word + "&status=triage"},
+		{target: "/api/v1/search?q=" + word + "&kind=ask&kind=message"},
+		{target: "/api/v1/search?q=VAULT-1"},
+		{target: "/api/v1/search?q=1"},
+		{target: "/api/v1/search/results?q=" + word},
+		{target: "/api/v1/search/results?q=" + word + "&keywords_only=true"},
+		{target: "/api/v2/search-results?q=" + word, everyVaultItem: true},
+		{target: "/api/v2/search-results?q=" + word + "&keywords_only=true"},
+		{target: "/api/v2/search-results?q=" + word + "&project=VAULT"},
+		{target: "/api/v2/search-results?q=" + word + "&project=OPEN&project=VAULT"},
+		{target: "/api/v2/search-results?q=" + word + "&project=OPEN&project=VAULT&keywords_only=true"},
+		{target: "/api/v2/search-results?q=" + word + "&from=2000-01-01T00:00:00Z&to=2100-01-01T00:00:00Z"},
+	}
+	// The same at a past time, ranking each post kind first and reading them whole.
+	past := []targetCase{
+		{target: "/api/v1/search/results?q=" + word, everyVaultItem: true},
+		{target: "/api/v1/search/results?q=" + word + "&keywords_only=true"},
+		{target: "/api/v1/search/results?q=" + word + "&project=VAULT"},
+		{target: "/api/v1/search/results?q=" + word + "&status=triage"},
+		{target: "/api/v1/search/results?q=VAULT-1"},
 	}
 	type read struct {
-		target, absentTarget string
-		// everyVaultItem is whether alice's answer holds each of VAULT's items.
-		everyVaultItem bool
+		targetCase
+		absentTarget string
 	}
 	var reads []read
 	for _, target := range present {
-		reads = append(reads, read{target, target, target == present[0] || target == present[11]})
+		reads = append(reads, read{targetCase: target, absentTarget: target.target})
 	}
-	for index, target := range past {
-		reads = append(reads, read{withAsOf(t, target, held.cut), withAsOf(t, target, absent.cut), index == 0})
+	for _, target := range past {
+		absentTarget := withAsOf(t, target.target, absent.cut)
+		target.target = withAsOf(t, target.target, held.cut)
+		reads = append(reads, read{targetCase: target, absentTarget: absentTarget})
 	}
 	for _, read := range reads {
 		t.Run(read.target, func(t *testing.T) {
@@ -562,7 +554,7 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 					t.Errorf("%s reads hits ranked %v; where VAULT was never written %v", reader, got.ranks, never.ranks)
 				}
 			}
-			if read.target == present[4] {
+			if read.excludesVault {
 				return
 			}
 			alice := held.search(t, read.target, "alice")
@@ -792,14 +784,9 @@ func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 	handler, database, deps := rig.handler, rig.database, rig.deps
 	createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
 	const carol = "carol@example.com"
-	seedExec(t, database, "carol, a restricted member", `insert into people (email, member_kind) values ($1, 'restricted')`, carol)
-	seedExec(t, database, "bob, a full member", `insert into people (email, member_kind) values ('bob', 'full')
-		on conflict (email) do update set member_kind = excluded.member_kind`)
+	seedMember(t, database, deps, carol, "restricted", "HOME")
+	seedMember(t, database, deps, "bob", "full", "")
 	by := model.Actor{Kind: "user", ID: "alice"}
-	accessWrite(t, database, "name carol on HOME's access list", func(tx pgx.Tx) error {
-		_, _, err := access.AddPrincipal(ctx, tx, deps.Events, "HOME", access.PrincipalPerson, carol, by)
-		return err
-	})
 	fileComment := seedConversationFileComment(t, database)
 	var fileAsk string
 	if err := database.Pool.QueryRow(ctx, `
@@ -861,145 +848,6 @@ func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 	}{{"the session", true}, {"bob", false}, {carol, false}})
 }
 
-// accessWrite commits write, one of the access package's writes, in a transaction of its own.
-func accessWrite(t *testing.T, database *store.Store, what string, write func(tx pgx.Tx) error) {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin %s: %v", what, err)
-	}
-	defer tx.Rollback(ctx)
-	if err := write(tx); err != nil {
-		t.Fatalf("%s: %v", what, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit %s: %v", what, err)
-	}
-}
-
-// seedConversationFileComment stores a file of the conversation of conversationSession and a
-// comment on it holding "zebraquill", and answers the comment's id. No route writes a comment on a
-// conversation's file (ARTIFACT_AGENT_OWNED); a row an older binary left is what a search reads, as
-// TestArtifactReadsServeARowWithNoProject seeds it.
-func seedConversationFileComment(t *testing.T, database *store.Store) string {
-	t.Helper()
-	var file string
-	if err := database.Pool.QueryRow(context.Background(), `
-		insert into artifacts (session_id, slug, name, kind, created_by)
-		values ($1, 'photo-png', 'photo.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
-		returning id::text
-	`, conversationSession).Scan(&file); err != nil {
-		t.Fatalf("store a conversation's file: %v", err)
-	}
-	const fileComment = "00000000-0000-4000-8000-000000000542"
-	seedExec(t, database, "a comment on the conversation's file", `
-		insert into comments (id, artifact_id, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', 'Zebraquill wording here.')
-	`, fileComment, file)
-	return fileComment
-}
-
-// TestASearchArmsOwnerRuleIsItemOwnerClause: the test each comment and ask arm binds over the owner
-// it joins - searchOwnedReadable at the present, searchAsOfOwnedReadable at a cut - answers every
-// row as access.ItemOwnerClause does over the same row, for each reader and before and after a
-// project is made private. The rows are a comment and an ask on an issue, on a project's document
-// and on a conversation's file; the readers the server, the conversation's own session, the
-// project's owner, a full member, a restricted member the project names and the shared token.
-func TestASearchArmsOwnerRuleIsItemOwnerClause(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
-	issue := createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
-	document := createProjectDocument(t, handler, "HOME", "Handbook", "# Handbook\n\nThe home handbook.\n")
-	const carol = "carol@example.com"
-	seedExec(t, database, "carol, a restricted member", `insert into people (email, member_kind) values ($1, 'restricted')`, carol)
-	seedExec(t, database, "bob, a full member", `insert into people (email, member_kind) values ('bob', 'full')
-		on conflict (email) do update set member_kind = excluded.member_kind`)
-	by := model.Actor{Kind: "user", ID: "alice"}
-	accessWrite(t, database, "name carol on HOME's access list", func(tx pgx.Tx) error {
-		_, _, err := access.AddPrincipal(ctx, tx, deps.Events, "HOME", access.PrincipalPerson, carol, by)
-		return err
-	})
-	seedConversationFileComment(t, database)
-	for _, row := range []struct {
-		sql   string
-		owner string
-	}{
-		{`insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'On the issue.')`, issue.Key},
-		{`insert into comments (artifact_id, author, body) values ($1::uuid, '{"kind":"user","id":"alice"}', 'On the handbook.')`, document.ID},
-		{`insert into asks (issue_key, author, question) values ($1, '{"kind":"user","id":"alice"}', 'On the issue?')`, issue.Key},
-		{`insert into asks (artifact_id, author, question) values ($1::uuid, '{"kind":"user","id":"alice"}', 'On the handbook?')`, document.ID},
-		{`insert into asks (artifact_id, author, question) select a.id, '{"kind":"user","id":"alice"}', 'On the file?' from artifacts a where a.session_id = $1`, conversationSession},
-	} {
-		seedExec(t, database, "a comment or an ask on the issue, the document or the file", row.sql, row.owner)
-	}
-	readers := map[string]model.Actor{
-		"the server":       {Kind: "server", Credential: &model.Credential{}},
-		"the session":      {Kind: "session", ID: conversationSession, Credential: &model.Credential{Session: conversationSession}},
-		"alice":            model.BrowserActor("alice"),
-		"bob":              model.BrowserActor("bob"),
-		"carol":            model.BrowserActor(carol),
-		"the shared token": {Credential: &model.Credential{}},
-	}
-	// Each row's three answers: ItemOwnerClause's, the present arm's and the arm's at a cut.
-	statement := func(table, artifact string) string {
-		return `with q as (select $1::jsonb as viewer)
-			select r.id::text, ` + access.ItemOwnerClause("r.issue_key", artifact, "$1") + `,
-			       ` + searchOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") + `,
-			       ` + searchAsOfOwnedReadable("(r.issue_key is not null or p.key is not null)", "coalesce(i.project_key, p.key)", "a.session_id") + `
-			  from ` + table + ` r
-			  left join issues i on i.key = r.issue_key
-			  left join artifacts a on a.id = ` + artifact + `
-			  left join projects p on p.key = a.project_key, q
-			 order by r.id`
-	}
-	answered := map[bool]int{}
-	check := func(state string) {
-		t.Helper()
-		for name, reader := range readers {
-			viewer := *model.ServerViewer
-			if name != "the server" {
-				var err error
-				if viewer, err = access.Resolve(ctx, database.Pool, reader); err != nil {
-					t.Fatalf("resolve what %s may read: %v", name, err)
-				}
-			}
-			for _, table := range []struct{ name, artifact string }{
-				{"comments", "r.artifact_id"}, {"asks", "coalesce(r.artifact_id, r.block_artifact_id)"},
-			} {
-				rows, err := database.Pool.Query(ctx, statement(table.name, table.artifact), access.VisibilityArgument(viewer))
-				if err != nil {
-					t.Fatalf("read the %s' rules for %s: %v", table.name, name, err)
-				}
-				for rows.Next() {
-					var id string
-					var owner, present, atCut bool
-					if err := rows.Scan(&id, &owner, &present, &atCut); err != nil {
-						t.Fatalf("scan: %v", err)
-					}
-					answered[owner]++
-					if present != owner || atCut != owner {
-						t.Errorf("%s, %s reads %s %s: ItemOwnerClause answers %t, the present arm %t, the arm at a cut %t",
-							state, name, table.name, id, owner, present, atCut)
-					}
-				}
-				if err := rows.Err(); err != nil {
-					t.Fatalf("read the %s' rules for %s: %v", table.name, name, err)
-				}
-			}
-		}
-	}
-	check("while no project is private")
-	accessWrite(t, database, "make HOME private", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "HOME", model.ProjectPrivate, by)
-		return err
-	})
-	check("once HOME is private")
-	if answered[true] == 0 || answered[false] == 0 {
-		t.Fatalf("the rules answered %d rows true and %d false, so the comparison decides nothing", answered[true], answered[false])
-	}
-}
-
 // TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor: the related-item check's
 // cross-project leg reads its questions as the check's other statements read their rows, as a
 // credential that proves no author (refs.VisibleKind, relatedSearch), so an answered question of
@@ -1052,7 +900,7 @@ func TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor(t *testing.T) {
 
 // TestAWritesCheckReadsItsCallersAccessWithinItsAllowance: a write's related-item check reads its
 // writer's access as its own first read, under the check's allowance and inside its time
-// (relatedInput.resolveViewer), so a read of that access that waits on a lock past the allowance
+// (relatedInput.viewer), so a read of that access that waits on a lock past the allowance
 // answers the check not made, for time, and records it so, rather than holding the write's answer
 // for as long as the lock is held.
 func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
@@ -1071,7 +919,7 @@ func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin lock tx: %v", err)
 	}
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
 	if _, err := lockTx.Exec(context.Background(), "lock table people in access exclusive mode"); err != nil {
 		t.Fatalf("lock people: %v", err)
 	}

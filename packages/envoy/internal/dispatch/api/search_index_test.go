@@ -14,12 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -377,14 +373,9 @@ func planTreeOf(
 // leg's design: a plan that reads embeddings whole takes far longer than the 300 ms grace of a
 // question's check (crossProjectGrace), the stage then answers with no cross-project item and
 // records no reason, since the leg is offered beside the check's own result and never decides it
-// (TestCrossProjectRelatedQueryFailingKeepsTheOneProjectAnswer). Production offers nothing of
-// another project, other_project_offers reads 0, and 0 is also what "no other project qualified"
-// reads. This case catches a statement whose order the index cannot serve. It does not catch a
-// planner that chooses to join first and order after, as the comment arm's did on the load-test
-// corpus, where it read 5,166 ms of a 5,351 ms statement (INFRA-988, searchMeaningCommentArm in
-// search.go): the three assertions below do not look for a join between the index scan and its
-// limit. TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin walks the plan for that, for the
-// issue arm alone.
+// (TestCrossProjectRelatedQueryFailingKeepsTheOneProjectAnswer). This case catches a statement
+// whose order the index cannot serve; it does not catch a planner that joins before ordering.
+// TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin checks that for the issue arm.
 //
 // enable_seqscan and enable_sort are off for this EXPLAIN only, for the reason the test at the
 // top of this file gives: a fixture's handful of rows is read whole and sorted however the
@@ -409,13 +400,9 @@ func TestTheCrossProjectQuestionStatementReadsTheHNSWIndex(t *testing.T) {
 		t.Fatalf("the answered question %s of XPLOT holds no embedded window, so the statement has nothing to plan for", offered)
 	}
 
-	// The seven parameters relatedOtherProjects binds, in its own order: the question's vector,
-	// the project that asks, the embedder's identity, the floor, the depth, the caller's viewer
-	// and the acting credential.
-	root, planJSON := planTreeOf(t, database, relatedOtherProjectsSQL, []any{
-		embed.Literal(queryVector()), "XPLAN", embedder.Identity(), searchMeaningFloor, contracts.SearchKindDepth,
-		access.VisibilityArgument(everyProjectViewer), refs.VisibilityArg(model.Actor{}),
-	}, "set local enable_seqscan = off", "set local enable_sort = off")
+	root, planJSON := planTreeOf(t, database, relatedOtherProjectsSQL,
+		relatedOtherProjectsArguments(queryVector(), "XPLAN", embedder.Identity(), everyProjectViewer),
+		"set local enable_seqscan = off", "set local enable_sort = off")
 
 	if scan := root.find(func(node planNode) bool { return node.NodeType == "Seq Scan" }); scan != nil {
 		t.Errorf("the cross-project statement's plan reads %s with a Seq Scan, want every table read through an index:\n%s",

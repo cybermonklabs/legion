@@ -23,9 +23,9 @@ import (
 // It reads the windows of embeddings of kind ask_part and joins asks as the same-project ask arm
 // joins them (meaning_ask_candidates in search.go), then issues and artifacts for the owner. A
 // row qualifies when the ask is a question, somebody answered it, the answer carries text, the ask
-// belongs to another project than the one that asks, one the check's caller may read now ($6, its
+// belongs to another project than the one that asks, one the check's caller may read now ($7, its
 // viewer, access.ProjectClause), and the ask is no node reserved for its author that the check's
-// acting credential is not ($7, refs.VisibleKind), bound as the check's other statements bind it
+// acting credential is not ($6, refs.VisibleKind), bound as the check's other statements bind it
 // (relatedSearch), as one that proves no author. Whether somebody answered it and what the answer
 // says are the ask's node's (asks.NodeStateOf, asks.NodeAnswerTextOf).
 // The result does not include answer content.
@@ -37,18 +37,9 @@ import (
 // (searchMeaningCandidates), so neither the index's graph nor a narrow filter can silently
 // reduce the candidate set.
 //
-// The asks are joined as the statement joined them before it read the caller's access, and the
-// answered tests stand beside the window's own in the select; the project and author tests are
-// written as searchPlanNeutral writes search's, and the author test reads the ask's id through the
-// joined window (`case when e.id is not null then k.id end`, which is k.id), so the planner tests
-// it on a joined row and not on each ask its scan reads. Priced as passing half the rows, as they
-// are written plain, the planner ran the author test's probe of graph_nodes for each ask before
-// the answered test that keeps a handful, and read embeddings, artifacts and issues whole beside
-// it - 3,027 shared buffers where the statement without the two tests read 171; written neutral
-// but on the ask alone, it still probed graph_nodes for every ask, 2,588
-// (TestTheProjectAccessTestsKeepEachStatementsPlan); and a subquery of the asks fenced with
-// `offset 0` read asks whole where the vector order needed every table read through an index
-// (TestTheCrossProjectQuestionStatementReadsTheHNSWIndex).
+// The project and author tests are written as searchPlanNeutral writes search's. The author test
+// reads the ask's id through the joined window (`case when e.id is not null then k.id end`,
+// which is k.id), so the planner tests it on a joined row and not on each ask its scan reads.
 //
 // The candidate CTE takes searchWindowCandidates windows, as the same-project ask arm does: one
 // ask holds more than one window. The rows at or above searchMeaningFloor are then folded to the
@@ -57,8 +48,8 @@ import (
 //
 // Parameters: $1 the question's embedding (a vector literal), $2 the project that asks, $3 the
 // embedder's identity (embed.Embedder.Identity), $4 searchMeaningFloor, $5
-// contracts.SearchKindDepth, $6 the caller's viewer (access.VisibilityArgument), $7 the acting
-// credential (refs.VisibilityArg).
+// contracts.SearchKindDepth, $6 the acting credential (refs.VisibilityArg), $7 the caller's viewer
+// (access.VisibilityArgument).
 //
 // Columns: the owner (an issue's key, title and status, or an owning project document's id, slug
 // and name), the project of the row, the document the ask stands on (its slug, its name and
@@ -83,8 +74,8 @@ var relatedOtherProjectsSQL = `with ` + searchMeaningCandidates("other_project",
      and btrim(coalesce(`+asks.NodeAnswerTextOf("k")+`, '')) <> ''
      and coalesce(i.project_key, a.project_key) is not null
      and coalesce(i.project_key, a.project_key) <> $2
-     and `+searchPlanNeutral(access.ProjectClause("coalesce(i.project_key, a.project_key)", "$6"))+`
-     and `+searchPlanNeutral(refs.VisibleKind("ask", "(case when e.id is not null then k.id end)::text", "$7"))+``,
+     and `+searchPlanNeutral(access.ProjectClause("coalesce(i.project_key, a.project_key)", "$7"))+`
+     and `+searchPlanNeutral(refs.VisibleKind("ask", "(case when e.id is not null then k.id end)::text", "$6"))+``,
 	"e.embedding <=> $1::vector", fmt.Sprint(searchWindowCandidates)) + `best as (
   select distinct on (other_project_candidates.id) *, 1 - distance as r from other_project_candidates
    where 1 - distance >= $4
@@ -98,6 +89,13 @@ select b.issue_key, b.issue_title, b.issue_status, b.owner_artifact_id::text, b.
  order by b.r desc, b.id
  limit $5
 `
+
+// relatedOtherProjectsArguments binds the same credential and viewer as the check's other reads.
+// The check has no credential proving its writer is the author of a reserved question.
+func relatedOtherProjectsArguments(vector []float32, project, identity string, viewer model.Viewer) []any {
+	return []any{embed.Literal(vector), project, identity, searchMeaningFloor, contracts.SearchKindDepth,
+		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer)}
+}
 
 // relatedOtherProjects reads the answered questions of the other projects that stand closest in
 // meaning to the text of a check whose write is a question. vector is the embedding the check has
@@ -140,11 +138,7 @@ func (s *server) relatedOtherProjects(
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	// The acting credential, as relatedSearch binds it: the check holds no credential of its
-	// writer's that proves an author, so a question reserved for its author is offered to nobody.
-	rows, err := tx.Query(ctx, relatedOtherProjectsSQL,
-		embed.Literal(vector), project, identity, searchMeaningFloor, contracts.SearchKindDepth, access.VisibilityArgument(viewer),
-		refs.VisibilityArg(model.Actor{}))
+	rows, err := tx.Query(ctx, relatedOtherProjectsSQL, relatedOtherProjectsArguments(vector, project, identity, viewer)...)
 	if err != nil {
 		return nil, fmt.Errorf("search the answered questions of other projects: %w", err)
 	}

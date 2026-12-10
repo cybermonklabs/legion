@@ -11,8 +11,7 @@ import (
 
 // searchCoverageReaderSQL is whether the viewer bound at $1 may read every project there is: the
 // one reader the coverage report, which counts the items of every project, can answer.
-var searchCoverageReaderSQL = `select not exists (select from projects every_project where not ` +
-	access.ProjectClause("every_project.key", "$1") + `)`
+var searchCoverageReaderSQL = `select ` + access.EveryProjectClause("$1")
 
 // searchCoverage answers GET /api/v1/search/coverage and GET /api/v2/search-coverage: how much of
 // what meaning search ranks has a current vector from the embedder search embeds its queries with,
@@ -36,8 +35,8 @@ var searchCoverageReaderSQL = `select not exists (select from projects every_pro
 // The report counts the items of every project, and a count holds what a private project holds,
 // so it is answered only to a caller that may read every project now (callerViewer,
 // searchCoverageReaderSQL). Any other caller is answered 404 NOT_FOUND, as a read nobody holds,
-// before any count is read. While no project is private that refuses only a caller that does not
-// see every public project: a restricted member, or a login no people row holds.
+// before any count is read. While no project is private, a caller such as a restricted member or
+// a login with no people row is refused if it cannot see every public project.
 func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A search at a past time, the cut (decision 8 of INFRA-4620's plan), runs statements of its own.
+// A search at a past time, the cut, runs statements of its own.
 // Leg builders of their own make them (searchAsOfKeywordLegs, searchAsOfMeaningBody), beside the
 // present ones, so no statement of the related-item check changes (related_statements.go). They
 // run under the cut, so the store binds them (asof.Bind): a table that a statement names bare is
@@ -263,7 +263,7 @@ func searchAsOfBoundedPosts(seen int) string {
 	standing := func(kind, deleted string) string {
 		arm := `  select v.kind, v.id, v.r
     from text_matched v
-   where v.kind = '` + kind + `' and ($2 = '' or v.project_key = $2) and ` + searchReadable("v.project_key") + `
+   where v.kind = '` + kind + `' and ` + searchOneProject.ofReadable("v.project_key") + `
      and ` + matched + ` is not null`
 		if deleted != "" {
 			arm += `
@@ -351,7 +351,7 @@ func searchAsOfKeywordLegs(cut string, ranksFirst bool, kinds searchKinds) strin
          null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
          false as own, v.r as r
     from text_matched v join issues i on i.key = v.id, q
-   where v.kind = 'issue' and not (i.key = any(q.own_keys)) and ($2 = '' or i.project_key = $2) and ` + searchReadable("i.project_key") +
+   where v.kind = 'issue' and not (i.key = any(q.own_keys)) and ` + searchOneProject.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince) + `
   union all
   select 'issue', 'keyword', i.key, null::uuid, null::uuid, i.key, null::text,
@@ -359,7 +359,7 @@ func searchAsOfKeywordLegs(cut string, ranksFirst bool, kinds searchKinds) strin
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
          true, ` + rank + `
     from q, unnest(q.own_keys) as named(key), issues i, text_versions v
-   where i.key = named.key and v.kind = 'issue' and v.id = i.key and ($2 = '' or i.project_key = $2) and ` + searchReadable("i.project_key") +
+   where i.key = named.key and v.kind = 'issue' and v.id = i.key and ` + searchOneProject.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince)
 	legs := joinKeywordSearchArms(kinds, [...]string{issue, "\n" + searchAsOfDocumentLegs(cut), posts[0], posts[1], posts[2]})
 	if ranksFirst && kinds&asOfPostKinds != asOfPostKinds {
@@ -403,14 +403,14 @@ const (
 // (searchAsOfPostRowFilters).
 var searchAsOfPostArms = [...]string{
 	"\n" + searchAsOfCommentArm + `, q
-   where c.kind = 'comment' and ($2 = '' or coalesce(i.project_key, p.key) = $2) and ` + searchOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
+   where c.kind = 'comment' and ` + searchOneProject.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
 		searchAsOfPostRowFilters("i.status", "c", searchAsOfEditedAt("comments", "c.id")),
 	"\n" + searchAsOfAskArm + `, q
    where k.kind = 'ask' and ($2 = '' or ` + searchAsOfAskProject + ` = $2) and ` +
 		searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskDocumentProject+" is not null)", searchAsOfAskProject, searchAsOfAskDocumentSession) +
 		searchAsOfPostRowFilters("i.status", "k", searchAsOfEditedAt("asks", "k.id")),
 	"\n" + searchAsOfMessageArm + `, q
-   where m.kind = 'message' and ($2 = '' or i.project_key = $2) and ` + searchReadable("i.project_key") +
+   where m.kind = 'message' and ` + searchOneProject.ofReadable("i.project_key") +
 		searchAsOfPostRowFilters("i.status", "m", searchAsOfEditedAt("messages", "m.id")),
 }
 
@@ -553,7 +553,7 @@ func searchAsOfDocumentLegs(cut string) string {
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and v.search @@ q.tsq and ($2 = '' or p.key = $2) and ` + searchReadable("p.key") + ` and v.created_at <= ` + cut +
+   where a.kind = 'doc' and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") + ` and v.created_at <= ` + cut +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince) + `
   union all
 ` + columns + `
@@ -564,7 +564,7 @@ func searchAsOfDocumentLegs(cut string) string {
                          order by n.number desc limit 1) v
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and d.created_at > ` + cut + ` and v.search @@ q.tsq and ($2 = '' or p.key = $2) and ` + searchReadable("p.key") +
+   where a.kind = 'doc' and d.created_at > ` + cut + ` and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince)
 }
 
@@ -1177,12 +1177,9 @@ func searchAsOfIssueProject(key string) string {
 	return "(select present_issue.project_key from public.issues present_issue where present_issue.key = " + key + ")"
 }
 
-// searchSeesEveryProject is whether the caller sees every project there is now, read once for the
-// statement (an uncorrelated subquery of the present table, public.projects, since what a caller
-// reads at a cut is what it may read today): no project is one it may not read
-// (access.ProjectClause over searchViewer, which passes every project to the server's own viewer).
-var searchSeesEveryProject = `(select not exists (select from public.projects every_project where not ` +
-	access.ProjectClause("every_project.key", searchViewer) + `))`
+// searchSeesEveryProject is whether the caller sees every project now. The uncorrelated
+// subquery reads public.projects once for the statement, including at a cut.
+var searchSeesEveryProject = `(select ` + access.EveryProjectClause(searchViewer) + `)`
 
 // searchAsOfReadable is searchReadable of project behind the test that the caller sees every
 // project (searchSeesEveryProject), for an arm at a cut whose project is an expression that reads a
