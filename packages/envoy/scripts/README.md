@@ -61,6 +61,39 @@ NATS server is a process of this checkout's own build, stopped on exit with the
 listener and the two fake clients. CI runs it as the `envoy-e2e-local` job of
 `.github/workflows/ci.yaml` on every change its `envoy_e2e_local` filter matches.
 
+## scrub-github-fixture
+
+Scrubs one recorded GitHub webhook body (JSON) for the load corpus
+(`fixtures/github/recorded/`), so the body holds no real host, login, email or id. It reads the body
+from a path, or from standard input with none or `-`, and writes the scrubbed body to standard
+output in jq's own form (two spaces of indentation, the keys in their input order).
+
+```bash
+packages/envoy/scripts/scrub-github-fixture <body.json> >scrubbed.json
+```
+
+Each `login` and `username` value becomes `scrubbed-login-<n>` (a `[bot]` suffix kept), and every
+word of another string that is such a login, in any letter case, becomes the same value; a login
+before `.git` (`<login>.git` in a clone URL) is such a word. Each URL's host, and the host of each
+git address (`git@<host>:`, `ssh://git@<host>` and an organization's `org-<digits>@<host>:`), becomes
+`example.invalid`, its user kept, and each email becomes `<scrubbed login>@example.invalid`. Each
+number under an `id` or `*_id` key becomes `1000000 + <n>`, and each string under a `node_id` or
+`*_node_id` key becomes `SCRUBBED_NODE_ID_<n>`. The same input value takes the same output value
+everywhere in one body; every other value is kept as it was, a number inside a URL or a text
+included.
+
+It refuses a body it cannot scrub whole, writes nothing, names each field (its jq path) on standard
+error and exits 1: a URL that carries userinfo other than `ssh://git@`, an IP address, a
+`<user>@<host>:` address whose user is neither `git` nor `org-<digits>`, and a host left outside a
+URL or an email (`github.com/octocat` in a text). An input that is not one JSON object also exits 1,
+and a usage error exits 2. It needs jq 1.7 or later.
+
+`scrub-github-fixture.test.sh` puts a recorded `check_suite` body from octokit/webhooks'
+payload-examples through it and compares the output with the expected body byte for byte, reads the
+same body on standard input, checks a comment's text, and checks each refusal and exit status. It
+needs jq alone; CI runs it in the `envoy-go-checks` job
+(`.github/workflows/ci-job-envoy-go-checks.yaml`).
+
 ## e2e-refill.sh
 
 Proves on the real listener and a NATS server of its own (`internal/testnats/cmd/natsd`, its file

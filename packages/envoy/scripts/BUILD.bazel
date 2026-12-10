@@ -219,6 +219,14 @@ harness_test(
     data = [":files"],
 )
 
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the scrub and refusal test for
+# scrub-github-fixture (jq alone; no network or Go build).
+harness_test(
+    name = "scrub_github_fixture_test",
+    src = "scrub-github-fixture.test.sh",
+    data = [":files"],
+)
+
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for
 # store-forms-check.sh (stand-ins for dev-broker.sh and agent-secrets; no stack).
 harness_test(
@@ -441,6 +449,12 @@ filegroup(
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
     ],
+)
+
+filegroup(
+    name = "files_fixtures_github_recorded_any",
+    srcs = glob(["fixtures/github/recorded/*"]),
+    visibility = ["//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__"],
 )
 
 # The paths the model manifest names (tools/models/internal/manifest), and formal-models' step
