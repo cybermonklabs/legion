@@ -1389,6 +1389,136 @@ describe("Dispatch at the held HTTP and agent-stream boundaries", () => {
       commandResult: null,
     });
   });
+
+  test("a stopped answer withdraws the attempt each entry names, and for a null entry alone the newest attempt at the press", async () => {
+    const dispatch = new FakeDispatch();
+    dispatch.openRetry();
+    dispatch.pressStop();
+    dispatch.openRetry();
+    dispatch.answerStop(
+      dispatch.holdStopAnswer({
+        v: 1,
+        outcome: "stopped",
+        withdrawn: [ATTEMPT_MESSAGE_ID, ATTEMPT_MESSAGE_ID],
+        withdrawn_attempts: [1, null],
+      })
+    );
+    // Attempt 3 opened after the press, so the null entry withdraws attempt 2.
+    expect(dispatch.withdrawnAttempts).toEqual([1, 2]);
+
+    const answered = new FakeDispatch();
+    answered.openRetry();
+    const retryReply = await post(answered, "reply", { body: "done" }, answered.fetch, false, 2);
+    expect(retryReply.status).toBe(201);
+    answered.pressStop();
+    answered.answerStop(
+      answered.holdStopAnswer({
+        v: 1,
+        outcome: "stopped",
+        withdrawn: [ATTEMPT_MESSAGE_ID, ATTEMPT_MESSAGE_ID],
+        withdrawn_attempts: [null, 1],
+      })
+    );
+    // The null entry chooses attempt 2, which the session already answered, so the Stop skips it.
+    expect(answered.withdrawnAttempts).toEqual([1]);
+  });
+
+  test("only a body follow-up naming attempt 1, with no command outcome, moves off an attempt the session cannot answer", async () => {
+    const dispatch = new FakeDispatch({ body: "/example" });
+    dispatch.openRetry();
+    dispatch.openRetry();
+    dispatch.pressStop();
+    dispatch.answerStop(
+      dispatch.holdStopAnswer({
+        v: 1,
+        outcome: "stopped",
+        withdrawn: [ATTEMPT_MESSAGE_ID, ATTEMPT_MESSAGE_ID],
+        withdrawn_attempts: [1, 2],
+      })
+    );
+    const reply = (body: Record<string, unknown>, followUp: boolean, attempt = 1) =>
+      post(dispatch, "reply", body, dispatch.agentFetch, followUp, attempt);
+    const stored = () => [1, 2, 3].map((attempt) => dispatch.observation(attempt).stored);
+    const kept: [Record<string, unknown>, boolean, number][] = [
+      [{ error: "The Stop withdrew this Send." }, true, 1],
+      [{ body: "a first answer" }, false, 1],
+      [{ body: "a later answer" }, true, 2],
+    ];
+    // Each is judged on the withdrawn attempt it names, though attempt 3 is open: Dispatch stores
+    // nothing and answers that attempt as it stands.
+    for (const [body, followUp, attempt] of kept) {
+      const response = await reply(body, followUp, attempt);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        attempt,
+        withdrawn_at: "2026-09-30T00:00:00Z",
+      });
+    }
+    // A command outcome is refused on attempt 1, which this session never accepted, and is not
+    // moved either.
+    const outcome = await reply({ body: "the command ran", command_outcome: "ran" }, true);
+    expect(outcome.status).toBe(403);
+    expect(await outcome.json()).toMatchObject({ code: "REPLY_FORBIDDEN" });
+    expect(dispatch.observation(1)).toMatchObject({ stored: "withdrawn", commandOutcome: null });
+    expect(stored()).toEqual(["withdrawn", "withdrawn", "none"]);
+    // The earlier CLI's request moves to attempt 3, the session's one attempt no Stop withdrew.
+    expect((await reply({ body: "The agent's answer." }, true)).status).toBe(201);
+    expect(stored()).toEqual(["withdrawn", "withdrawn", "reply"]);
+  });
+
+  test("a moved follow-up lands on the session's accepted attempt no Stop withdrew, else its highest such attempt, else its highest", async () => {
+    const cases = [
+      // Attempt 2 is the accepted turn: it takes the reply, though attempt 3 is higher.
+      {
+        withdrawn: [1],
+        accepted: true,
+        answer: { body: "The agent's answer." },
+        stored: ["withdrawn", "reply", "none"],
+      },
+      // No attempt is accepted: the highest attempt no Stop withdrew, attempt 2, takes it.
+      {
+        withdrawn: [1, 3],
+        accepted: false,
+        answer: { body: "The agent's answer." },
+        stored: ["withdrawn", "reply", "withdrawn"],
+      },
+      // Every later attempt is withdrawn: the reply lands on the highest, attempt 3, which stores
+      // nothing and answers as it stands.
+      {
+        withdrawn: [1, 2, 3],
+        accepted: false,
+        answer: { attempt: 3, withdrawn_at: "2026-09-30T00:00:00Z" },
+        stored: ["withdrawn", "withdrawn", "withdrawn"],
+      },
+    ];
+    for (const { withdrawn, accepted, answer, stored } of cases) {
+      const dispatch = new FakeDispatch();
+      dispatch.openRetry();
+      if (accepted) {
+        const accept = await post(dispatch, "accept", {}, dispatch.fetch, false, 2);
+        expect(accept.status).toBe(200);
+      }
+      dispatch.openRetry();
+      dispatch.pressStop();
+      dispatch.answerStop(
+        dispatch.holdStopAnswer({
+          v: 1,
+          outcome: "stopped",
+          withdrawn: withdrawn.map(() => ATTEMPT_MESSAGE_ID),
+          withdrawn_attempts: withdrawn,
+        })
+      );
+      const moved = await post(
+        dispatch,
+        "reply",
+        { body: "The agent's answer." },
+        dispatch.agentFetch,
+        true
+      );
+      expect(await moved.json()).toMatchObject(answer);
+      expect([1, 2, 3].map((attempt) => dispatch.observation(attempt).stored)).toEqual(stored);
+    }
+  });
 });
 
 test("runOrder rejects an early or extra HTTP request at the step after which it arrives", async () => {

@@ -463,8 +463,12 @@ export class Continuations<Kind extends string> {
 type StoppedAnswer = Extract<AgentStreamInterruptAnswer, { readonly outcome: "stopped" }>
 
 /** The stream's stopped answer, as the live view builds it (`answerInterrupt`,
- *  ../src/agent-stream-runner.ts). */
-function stoppedAnswer(withdrawn: readonly string[], attempts?: readonly number[]): StoppedAnswer {
+ *  ../src/agent-stream-runner.ts), through the contract's own parser: an entry of `attempts` is
+ *  null where the session does not know that withdrawal's attempt. */
+function stoppedAnswer(
+  withdrawn: readonly string[],
+  attempts?: readonly (number | null)[],
+): StoppedAnswer {
   const answer = parseAgentStreamInterruptAnswer({
     v: AGENT_STREAM_PROTOCOL,
     outcome: "stopped",

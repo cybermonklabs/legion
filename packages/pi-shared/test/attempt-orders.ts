@@ -218,7 +218,8 @@ type StopAnswer = {
   readonly v: 1;
   readonly outcome: "stopped";
   readonly withdrawn: readonly string[];
-  readonly withdrawn_attempts?: readonly number[];
+  /** One attempt per entry of `withdrawn`, or null where the session does not know it. */
+  readonly withdrawn_attempts?: readonly (number | null)[];
 };
 interface HttpAnswer {
   readonly status: number;
@@ -368,9 +369,11 @@ export function legacyReplyOutcome(
  *
  * The message has one attempt, and a second after the person's retry (`openRetry`), an Aside to
  * the same session. Dispatch accepts one attempt of a message, and only its latest one
- * (`acceptDeliveryAs`). A body reply naming an attempt a Stop withdrew is stored on the
- * session's later attempt (`answerMessageDelivery`). A stopped answer withdraws exactly the
- * attempts it names, and the newest one at the press where it names none (`recordWithdrawals`).
+ * (`acceptDeliveryAs`). A body follow-up naming attempt 1 with no command outcome, the earlier
+ * CLI's request, moves off attempt 1 to the session's later attempt where the session cannot
+ * answer attempt 1 (`answerMessageDelivery`); every other reply is judged on the attempt it names.
+ * A stopped answer withdraws the attempt each entry names, and the newest one at the press for an
+ * entry that names none (`recordWithdrawals`).
  * The retry's requests, and the agent's own (`agentFetch`), are answered at arrival. The
  * session's answers list (`GET /api/v1/agents/{session}/answers`) reads the message's command
  * outcome as `itemRows` in sessionanswers.go does.
@@ -809,10 +812,11 @@ export class FakeDispatch {
   }
 
   /**
-   * `recordWithdrawals`: with `withdrawn_attempts`, each distinct pair of message and attempt
-   * withdraws exactly that attempt where it is this session's and existed at the press; without
-   * it, each distinct message withdraws its newest attempt to the session at the press. An
-   * attempt the session already answered with a reply or a command outcome is skipped.
+   * `recordWithdrawals`: each entry of `withdrawn` that names the message chooses one attempt of it
+   * to this session that existed at the press: the attempt its `withdrawn_attempts` entry names, or
+   * the newest such attempt where that entry is null or the answer carries no `withdrawn_attempts`.
+   * Each chosen attempt is read once, however many entries chose it, and one the session already
+   * answered with a reply or a command outcome is skipped.
    */
   #recordWithdrawals(answer: JsonObject): void {
     const ids = Array.isArray(answer.withdrawn) ? answer.withdrawn : [];
@@ -820,18 +824,16 @@ export class FakeDispatch {
     const pressed = this.#attempts
       .slice(0, this.#pressed ?? this.#attempts.length)
       .filter((record) => record.sessionID === this.sessionID);
-    const seen = new Set<string>();
+    const chosen = new Set<AttemptRecord>();
     for (const [index, id] of ids.entries()) {
       if (id !== this.messageID) continue;
-      const attempt: unknown = named?.[index];
-      const pair = named === undefined ? String(id) : `${id}#${String(attempt)}`;
-      if (seen.has(pair)) continue;
-      seen.add(pair);
-      const chosen =
-        named === undefined ? pressed.at(-1) : pressed.find((record) => record.attempt === attempt);
-      if (chosen === undefined || chosen.reply !== undefined || chosen.commandOutcome !== null)
-        continue;
-      chosen.withdrawn = true;
+      const attempt: unknown = named?.[index] ?? null;
+      const record =
+        attempt === null ? pressed.at(-1) : pressed.find((other) => other.attempt === attempt);
+      if (record !== undefined) chosen.add(record);
+    }
+    for (const record of chosen) {
+      if (record.reply === undefined && record.commandOutcome === null) record.withdrawn = true;
     }
   }
 
@@ -851,29 +853,31 @@ export class FakeDispatch {
       return;
     }
     const actor = (request.body.actor as { id?: unknown } | undefined)?.id;
-    // A body reply naming an attempt the session cannot answer - one a Stop withdrew, or another
-    // session's - is answered on the session's latest later attempt (`answerMessageDelivery`).
+    // Dispatch moves only the earlier CLI's request (`answerMessageDelivery`): a body follow-up
+    // naming attempt 1 with no command outcome, where the session cannot answer attempt 1 because
+    // a Stop withdrew it or it is another session's (this fake has no role holder, so no session
+    // may answer another's attempt). It lands on the session's later attempt: its accepted one no
+    // Stop withdrew, else its highest no Stop withdrew, else its highest. An error, a command
+    // outcome, a reply without `follow_up` or one naming another attempt keeps its attempt.
     if (
       request.route !== "written" &&
+      request.attempt === 1 &&
+      request.followUp &&
       typeof request.body.body === "string" &&
-      request.body.command_outcome === undefined
+      request.body.command_outcome === undefined &&
+      (record.withdrawn || record.sessionID !== actor)
     ) {
-      const named = record;
-      const later = this.#attempts
-        .filter((other) => other.sessionID === actor && other.attempt > named.attempt)
-        .at(-1);
-      if (later !== undefined && (named.withdrawn || named.sessionID !== actor)) record = later;
+      const later = this.#attempts.filter(
+        (other) => other.sessionID === actor && other.attempt > 1
+      );
+      const open = later.filter((other) => !other.withdrawn);
+      record = open.find((other) => other.accepted) ?? open.at(-1) ?? later.at(-1) ?? record;
     }
     if (record.sessionID !== actor) {
       request.answer = {
         status: 403,
         body: { code: "REPLY_FORBIDDEN", error: "session may act only on its own delivery" },
       };
-      return;
-    }
-    // A recorded withdrawal is terminal even for a later body or command outcome.
-    if (record.withdrawn && request.route !== "written") {
-      request.answer = { status: 200, body: this.#attemptJson(record) };
       return;
     }
     if (
@@ -889,6 +893,12 @@ export class FakeDispatch {
             "command_outcome requires the original session of an accepted direct command Send or Aside",
         },
       };
+      return;
+    }
+    // A recorded withdrawal is terminal even for a later body or a command outcome Dispatch takes:
+    // as in `answerMessageDelivery`, a command outcome it would refuse is refused first.
+    if (record.withdrawn && request.route !== "written") {
+      request.answer = { status: 200, body: this.#attemptJson(record) };
       return;
     }
     if (request.route === "written") {
@@ -1117,8 +1127,9 @@ export class FakeDispatch {
 /**
  * The agent's `dispatch message --in-reply-to <message>` from the session's shell, as the
  * `dispatch` command runs it (`executeDispatchTool`, `messageCommand`), on `dispatch.agentFetch`.
- * The fake serves no thread read, so the command names attempt 1, its fallback, and Dispatch
- * decides which attempt the reply lands on (`answerMessageDelivery`).
+ * The fake serves no thread read, so the command names attempt 1, its fallback, as a follow-up
+ * (`follow_up=true`), and Dispatch decides which attempt the reply lands on
+ * (`answerMessageDelivery`).
  */
 export async function agentReplyThrough(dispatch: FakeDispatch, host: AttemptHost): Promise<void> {
   await executeDispatchTool({
