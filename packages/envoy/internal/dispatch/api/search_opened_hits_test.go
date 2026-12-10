@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -62,7 +62,7 @@ func requireOpenedHits(t *testing.T, database *store.Store, what, search string,
 }
 
 // openedHitOf is the body the command bar sends for hit, opened at rank.
-func openedHitOf(hit model.SearchResult, rank int) map[string]any {
+func openedHitOf(hit displaymodel.SearchResult, rank int) map[string]any {
 	return map[string]any{"kind": hit.Kind, "id": hit.ID, "rank": rank}
 }
 
@@ -98,11 +98,11 @@ func createSixIssuesNaming(t *testing.T, handler http.Handler, project, word str
 
 // searchPage is alice's search at target, its record's id and its hits, failing t for a page of
 // fewer than want hits.
-func searchPage(t *testing.T, handler http.Handler, target string, want int) (string, []model.SearchResult) {
+func searchPage(t *testing.T, handler http.Handler, target string, want int) (string, []displaymodel.SearchResult) {
 	t.Helper()
 	response := serveSearch(handler, searchAs(target, "alice", ""))
 	id := searchIDOf(t, target, response)
-	page := decodeBody[model.SearchResponse](t, response)
+	page := decodeBody[displaymodel.SearchResponse](t, response)
 	if len(page.Results) < want {
 		t.Fatalf("%s answered %d hits, want %d at least", target, len(page.Results), want)
 	}
