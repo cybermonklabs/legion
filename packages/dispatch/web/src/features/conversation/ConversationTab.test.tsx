@@ -3170,7 +3170,9 @@ const WINDOW_HEIGHT = 800;
 
 test("landing on the card a link names is the page's own move, and the reader's scroll is not", async () => {
   const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
-  const innerHeight = window.innerHeight;
+  // Put back as the row found it, not by assignment: an own `innerHeight` left on the window hides
+  // the height every later `happyDOM.setViewport` gives it, in this file and the files after it.
+  const innerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
   const scrollBy = window.scrollBy;
   const scrollTo = window.scrollTo;
   let scrolled = 0;
@@ -3232,7 +3234,11 @@ test("landing on the card a link names is the page's own move, and the reader's 
     stub.restore();
     window.scrollBy = scrollBy;
     window.scrollTo = scrollTo;
-    window.innerHeight = innerHeight;
+    if (innerHeight === undefined) {
+      Reflect.deleteProperty(window, "innerHeight");
+    } else {
+      Object.defineProperty(window, "innerHeight", innerHeight);
+    }
     if (pagePort === undefined) {
       Reflect.deleteProperty(document.documentElement, "clientHeight");
     } else {
@@ -3494,7 +3500,8 @@ async function drawAskCards(point: "button" | "textbox", carrier: "column" | "pa
   });
   const stub = stubLists({ asks: [newest, reading] });
   const queryClient = newQueryClient();
-  const innerHeight = window.innerHeight;
+  // Put back as the row found it, not by assignment, as the link-landing case above says.
+  const innerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
   const scrollBy = window.scrollBy;
   Object.defineProperty(window, "innerHeight", {
     configurable: true,
@@ -3536,7 +3543,8 @@ async function drawAskCards(point: "button" | "textbox", carrier: "column" | "pa
     view.unmount();
     column.remove();
     window.scrollBy = scrollBy;
-    window.innerHeight = innerHeight;
+    if (innerHeight === undefined) Reflect.deleteProperty(window, "innerHeight");
+    else Object.defineProperty(window, "innerHeight", innerHeight);
     sizes.restore();
     layout.restore();
     stub.restore();
