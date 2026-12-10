@@ -4503,7 +4503,7 @@ func TestMetrics(t *testing.T) {
 	t.Parallel()
 	met := metrics.New()
 	received := met.NewCounter("envoy_messages_received_total", "Total messages received by the listener")
-	delivered := met.NewCounter("envoy_messages_delivered_total", "Total message delivery attempts")
+	delivered := met.NewCounter(listenerDurableOutcomesMetric, "Outcomes for each recipient of the machine durable's deliveries and of role sends, by delivery_status; not receipts")
 	naked := met.NewCounter("envoy_messages_naked_total", "Total messages NAK'd for retry")
 	duration := met.NewHistogram("envoy_delivery_duration_seconds", "Duration of message delivery attempts", metrics.DefaultBuckets)
 	met.NewGauge("envoy_active_sessions", "Number of active sessions")
@@ -4529,7 +4529,7 @@ func TestMetrics(t *testing.T) {
 	// All 7 metric names must be present.
 	expected := []string{
 		"envoy_messages_received_total",
-		"envoy_messages_delivered_total",
+		listenerDurableOutcomesMetric,
 		"envoy_messages_naked_total",
 		"envoy_delivery_duration_seconds",
 		"envoy_active_sessions",
@@ -4546,8 +4546,8 @@ func TestMetrics(t *testing.T) {
 	if !strings.Contains(body, `envoy_messages_received_total{source="agent",topic_prefix="notifications.github"} 2`) {
 		t.Errorf("expected received_total to be 2, body:\n%s", body)
 	}
-	if !strings.Contains(body, `envoy_messages_delivered_total{delivery_status="delivered"} 1`) {
-		t.Errorf("expected delivered_total{delivered} to be 1, body:\n%s", body)
+	if !strings.Contains(body, listenerDurableOutcomesMetric+`{delivery_status="delivered"} 1`) {
+		t.Errorf("expected %s{delivered} to be 1, body:\n%s", listenerDurableOutcomesMetric, body)
 	}
 	if !strings.Contains(body, `envoy_messages_naked_total 1`) {
 		t.Errorf("expected naked_total to be 1, body:\n%s", body)

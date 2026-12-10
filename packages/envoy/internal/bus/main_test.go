@@ -34,6 +34,13 @@ import (
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const busTestParallelism = 8
 
+// captureFixtures is the -capture flag: with it, the tests that capture what the module's
+// nats-server answers write those answers under testdata/, where the tests that read them find
+// them, and without it they write nothing. Each fixture names the command that writes it
+// (TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery,
+// TestCaptureTheStreamInfoAnswerWithAHole).
+var captureFixtures = flag.Bool("capture", false, "write the nats-server answers this package's fixtures hold under testdata/")
+
 // TestMain sets the package's default -parallel and removes the NATS server the package's tests
 // share (testnats.Main).
 func TestMain(m *testing.M) {

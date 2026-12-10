@@ -182,6 +182,10 @@ type sessionDelivery struct {
 	// recreation of a session's consumer (sessionConsumerCounts); nil, which counts nothing, unless
 	// main or a test sets it.
 	consumerCounts *sessionConsumerCounts
+	// outcomes counts what each delivery of this listener's relays came to, and the messages a
+	// consumer delete took (deleteConsumer); nil, which counts nothing, unless main or a test sets
+	// it before the relays start (startSessionRelays has its gauges follow them).
+	outcomes *deliveryOutcomes
 	// marks is the last mark taken (mark).
 	marks atomic.Uint64
 	// now is the clock of the no-grant backoff; time.Now unless a test sets it.

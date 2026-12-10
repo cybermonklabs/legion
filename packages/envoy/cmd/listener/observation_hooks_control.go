@@ -55,11 +55,10 @@ var listenerObservation = newObservation()
 // timing keep the real clock.
 var observationClock = clocktest.New(time.Now())
 
-// observedRuns is each session's latest relay run, by the run id this build draws at its start
-// (observedRunContext) and the run's context, which relay-before-move-heard waits on.
+// observedRuns is each session's latest relay run, by the run id its context carries
+// (observeRunStart) and that context, which relay-before-move-heard waits on.
 var observedRuns struct {
 	sync.Mutex
-	next      uint64
 	bySession map[string]observedRun
 }
 
@@ -165,18 +164,17 @@ func observedRequestOf(request bus.PullRequest, err error) *observedPullRequest 
 	return observed
 }
 
-// observedRunContext draws the run's id, records the run as its session's latest, and returns ctx
-// carrying the run's origin (bus.WithPullOrigin), which the run's barriers and pull requests name.
-func observedRunContext(ctx context.Context, sessionID string) context.Context {
+// observeRunStart records the run whose context is ctx as sessionID's latest, by the run id ctx
+// carries (bus.WithPullOrigin, set by sessionRelays.start beside its relay's id), which the run's
+// barriers and pull requests name.
+func observeRunStart(ctx context.Context, sessionID string) {
+	origin, _ := bus.PullOriginOf(ctx)
 	observedRuns.Lock()
-	observedRuns.next++
-	id := "run-" + strconv.FormatUint(observedRuns.next, 10)
+	defer observedRuns.Unlock()
 	if observedRuns.bySession == nil {
 		observedRuns.bySession = map[string]observedRun{}
 	}
-	observedRuns.bySession[sessionID] = observedRun{id: id, ctx: ctx}
-	observedRuns.Unlock()
-	return bus.WithPullOrigin(ctx, bus.PullOrigin{SessionID: sessionID, RunID: id})
+	observedRuns.bySession[sessionID] = observedRun{id: origin.RunID, ctx: ctx}
 }
 
 // latestRun is sessionID's latest run, and false when no run of it started.

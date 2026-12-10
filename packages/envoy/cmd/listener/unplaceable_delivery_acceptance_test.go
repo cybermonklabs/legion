@@ -22,8 +22,8 @@ import (
 )
 
 // The delivery harness names its counters test_messages_*; they are the listener's
-// envoy_messages_delivered_total and envoy_messages_naked_total (main.go) under a test name, so the
-// series below are those two counters' series.
+// envoy_listener_durable_outcomes_total and envoy_messages_naked_total (main.go) under a test
+// name, so the series below are those two counters' series.
 const (
 	deliveredCounter = "test_messages_delivered"
 	nakedCounter     = "test_messages_naked"
