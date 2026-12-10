@@ -2349,6 +2349,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest$
             - pkg: github.com/sjawhar/envoy/internal/clock/clocktest$
             - pkg: github.com/sjawhar/envoy/internal/cmdtest$
+            - pkg: github.com/sjawhar/envoy/internal/contracts/contractstest$
+            - pkg: github.com/sjawhar/envoy/internal/contracts/fixturetest$
             - pkg: github.com/sjawhar/envoy/internal/cputest$
             - pkg: github.com/sjawhar/envoy/internal/dpopproof/dpopprooftest$
             - pkg: github.com/sjawhar/envoy/internal/explaintest$
