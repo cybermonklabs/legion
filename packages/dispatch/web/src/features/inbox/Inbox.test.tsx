@@ -2739,15 +2739,23 @@ const viewOwnSendOrders = (["Answer", "Reply"] as const).flatMap((send) =>
  *  a pointer move over the list sets is the hold's own. */
 const MOTION_HOLD_SETTLE_MS = 400;
 
-/** The pointer travelling over the list, inside the rows' own root, until the returned call leaves
- *  it. Its one move arms the motion hold (`useMotionHold`), and the test holds the settle timer
- *  that move sets in place of the clock: that timer never runs, so the hold keeps the rows it drew
- *  however long a step takes, under any load, and takes in the read it kept exactly when the
- *  returned call leaves the list. Only the timers of the settle time that the move itself sets are
- *  held; every other timer stays real. No interval runs, so nothing is left to clear. */
-async function travelOverList(): Promise<() => Promise<void>> {
+/** The pointer travelling over the list, inside the rows' own root, until the returned call ends
+ *  that travel. Its one move arms the motion hold (`useMotionHold`), and the test holds the
+ *  settle timers that move sets in place of the clock: they never run by themselves, so the hold
+ *  keeps the rows it drew however long a step takes, under any load, and takes in the read it
+ *  kept exactly when the returned call ends the travel. With no `settleOn`, the move goes over
+ *  the list on no row (`travel`), and the returned call leaves the list (`rest`). With
+ *  `settleOn`, the move goes onto that element, and the returned call has the pointer settle
+ *  there, still over the list: it runs the held timers' own callbacks, as the clock would once
+ *  the pointer stops. Only the timers of the settle time that the move itself sets are held;
+ *  every other timer stays real. No interval runs, so nothing is left to clear. */
+async function travelOverList({
+  settleOn,
+}: {
+  settleOn?: HTMLElement;
+} = {}): Promise<() => Promise<void>> {
   const realTimeout = window.setTimeout.bind(window);
-  let held = 0;
+  const settles: (() => void)[] = [];
   await act(async () => {
     const settleTimer = spyOn(window, "setTimeout").mockImplementation(((
       handler: TimerHandler,
@@ -2755,19 +2763,26 @@ async function travelOverList(): Promise<() => Promise<void>> {
       ...rest: unknown[]
     ) => {
       if (delay !== MOTION_HOLD_SETTLE_MS) return realTimeout(handler, delay, ...rest);
-      held += 1;
+      if (typeof handler !== "function") throw new Error("the motion hold armed a string timer");
+      settles.push(() => handler(...rest));
       // An id no real timer has, so the hold's own clear of it clears nothing else.
-      return -held;
+      return -settles.length;
     }) as typeof window.setTimeout);
     try {
-      travel();
+      // A bare move arms the motion hold without user-event also sending hover transitions.
+      if (settleOn === undefined) travel();
+      else fireEvent.pointerMove(settleOn);
     } finally {
       settleTimer.mockRestore();
     }
   });
-  if (held === 0) throw new Error("the pointer's move armed no motion hold over the list");
+  if (settles.length === 0)
+    throw new Error("the pointer's move armed no motion hold over the list");
   return async () => {
-    await act(async () => rest());
+    await act(async () => {
+      if (settleOn === undefined) rest();
+      else for (const settle of settles) settle();
+    });
   };
 }
 
@@ -6968,18 +6983,16 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
     if (row === null) throw new Error(`${resting} row missing`);
     await user.hover(row);
     const before = row.getBoundingClientRect().top;
-    /** The pointer travelling on over the list: the motion hold's own pointermove. */
-    const travel = () => fireEvent.pointerMove(row);
+    // The pointer travels on over that row, the hold keeping the read it drew, until it settles
+    // there below (`travelOverList`).
+    const settleOnRow = await travelOverList({ settleOn: row });
 
     const trigger = screen.getByRole("button", { name: "Snooze selected asks" });
     act(() => trigger.focus());
     await user.keyboard("{Enter}");
-    travel();
     await user.keyboard("tom");
-    travel();
     await user.keyboard("{Enter}");
     await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(2));
-    travel();
     await act(async () => {
       landed.resolve();
       await landed.promise;
@@ -6992,6 +7005,7 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
     scrolled.mockClear();
 
     // The pointer rests, and the rows go.
+    await settleOnRow();
     await waitFor(() => expect(rowIds()).not.toContain(last));
     const after = shortRow(nextRow);
     await waitFor(() => expect(after).toHaveFocus());
