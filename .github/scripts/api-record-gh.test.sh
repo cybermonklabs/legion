@@ -12,7 +12,8 @@ action_dir=$script_dir/../actions/api-record
 work=$(mktemp -d)
 server=''
 killed=''
-trap '[ -z "$server" ] || kill "$server" 2>/dev/null || true; [ -z "$killed" ] || kill -KILL -- "-$killed" 2>/dev/null || true; rm -rf "$work"' EXIT
+proxy_pid=''
+trap '[ -z "$server" ] || kill "$server" 2>/dev/null || true; [ -z "$killed" ] || kill -KILL -- "-$killed" 2>/dev/null || true; [ -z "$proxy_pid" ] || kill "$proxy_pid" 2>/dev/null || true; rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 # shellcheck source=.github/scripts/gh-read.sh
@@ -67,6 +68,7 @@ def route(value):
     value = re.sub(r'^/repos/[^/]+/[^/]+', '/repos/{owner}/{repo}', value)
     value = re.sub(r'/releases/tags/[^/]+', '/releases/tags/{tag}', value)
     value = re.sub(r'/workflows/[^/]+', '/workflows/{workflow_id}', value)
+    value = re.sub(r'/artifacts/[^/]+/zip$', '/artifacts/{artifact_id}/zip', value)
     return value
 expected = sorted((line.split()[1], route(line.split()[2])) for line in open(sys.argv[2]))
 actual = sorted((row['method'], row['route']) for row in starts)
@@ -196,6 +198,58 @@ assert row['rate_resource'] == 'graphql'
 print('true')
 PY
 )"
+finish
+
+echo 'case: real gh records a direct API redirect and sends its blob CONNECT through the refusing proxy'
+fresh proxy-blob-redirect
+touch "$work/state/blob-redirect"
+python3 "$script_dir/ci-fault-proxy.py" --mode fail --hosts blob.example.invalid \
+  --port 0 --port-file "$RUNNER_TEMP/proxy.port" 2> "$RUNNER_TEMP/proxy.log" &
+proxy_pid=$!
+for _ in $(seq 100); do
+  [ ! -s "$RUNNER_TEMP/proxy.port" ] || break
+  kill -0 "$proxy_pid" 2>/dev/null || { cat "$RUNNER_TEMP/proxy.log" >&2; exit 1; }
+  sleep 0.05
+done
+[ -s "$RUNNER_TEMP/proxy.port" ] || { echo 'refusing proxy wrote no port' >&2; exit 1; }
+proxy_url="http://127.0.0.1:$(<"$RUNNER_TEMP/proxy.port")"
+if HTTP_PROXY="$proxy_url" http_proxy="$proxy_url" HTTPS_PROXY="$proxy_url" https_proxy="$proxy_url" \
+  NO_PROXY=api.github.com,uploads.github.com no_proxy=api.github.com,uploads.github.com \
+  recorded api repos/o/r/actions/artifacts/1/zip > "$RUNNER_TEMP/out" 2> "$RUNNER_TEMP/err"; then
+  rc=0
+else
+  rc=$?
+fi
+kill "$proxy_pid"
+wait "$proxy_pid" 2>/dev/null || true
+proxy_pid=''
+check 'real gh fails on the refused redirected transfer' "$([ "$rc" -ne 0 ] && echo true || echo false)"
+check 'the recorder matches the direct API request in the independent stand-in log' "$(trace_matches)"
+check 'only the direct API request reached the stand-in' "$(python3 - "$work/state/log" <<'PY'
+import sys
+requests = [line.split()[1:] for line in open(sys.argv[1])]
+assert requests == [["GET", "/repos/o/r/actions/artifacts/1/zip"]], requests
+print("true")
+PY
+)"
+check 'the blob CONNECT was refused and no API request went through the proxy' "$(python3 - "$RUNNER_TEMP/proxy.log" <<'PY'
+import sys
+connects = [line.strip() for line in open(sys.argv[1]) if " CONNECT " in line]
+assert connects == ["ci-fault-proxy: 504 CONNECT blob.example.invalid:443"], connects
+print("true")
+PY
+)"
+check 'the API response is 302 with its own rate headers, never the proxy status' "$(python3 - "$RUNNER_TEMP/api-record/journal.jsonl" <<'PY'
+import json
+import sys
+responses = [row for row in map(json.loads, open(sys.argv[1])) if row["kind"] == "response"]
+assert [(row["status"], row["rate_resource"], row["rate_remaining"]) for row in responses] == [("302", "core", "14999")]
+print("true")
+PY
+)"
+check 'no credential or body sentinel reaches the proxy evidence' \
+  "$(! grep -F -e "$GH_TOKEN" -e 'api-record-body-sentinel' -e 'api-trace-sentinel' \
+    "$RUNNER_TEMP/proxy.log" "$RUNNER_TEMP/out" "$RUNNER_TEMP/err" && echo true || echo false)"
 finish
 
 echo 'case: gh at GH_HOST=github.localhost through HTTP_PROXY records nothing'

@@ -17,7 +17,7 @@ go_test(
     srcs = ["github_test.go"],
     data = [
         "//.github/actions/api-record:all_files",  # keep
-        "//tools/bazelci:fixtures",  # keep
+        "//tools:bazelci_testdata",  # keep
     ],
     embed = [":github"],
 )

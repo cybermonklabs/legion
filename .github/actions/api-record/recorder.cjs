@@ -17,6 +17,7 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const net = require('node:net');
 const tls = require('node:tls');
+const { domainToASCII } = require('node:url');
 const os = require('node:os');
 const { spawn, spawnSync } = require('node:child_process');
 const readline = require('node:readline');
@@ -693,6 +694,8 @@ async function postJob({ env = process.env, print = writeStdout } = {}) {
 // has connectTimeoutMs. Bytes are relayed both ways until either side closes. The answer's status
 // and five rate headers are read off the first bytes upstream, past any 1xx head, before its body,
 // and the forwarder takes its own process.hrtime.bigint() reading of their arrival then.
+// TLS upstreams use HTTPS_PROXY/https_proxy and the original Host's NO_PROXY match,
+// including non-API redirect hops; an HTTP proxy receives CONNECT, then TLS only.
 // A /graphql answer's body (4 MiB at most) and its request's (1 MiB at most) are kept in memory
 // for the cost and the bound, then dropped; no other header and no other body is kept. The
 // response is written when the answer ends, with that header-arrival reading, and an error row
@@ -728,6 +731,7 @@ function parseHead(text, request) {
   if (!target.startsWith('/') || !authority) return null;
   return { method: match[1], path: target, hostname: authority[1].replace(/^\[|\]$/g, '').toLowerCase(),
     port: authority[2] ? Number(authority[2]) : null, authorization: value('authorization') ?? null, chunked,
+    portText: authority[2] ?? null,
     upstreamHead: Buffer.from(`${[first, ...headers.filter(header => !HOP_HEADERS.has(header.name)).map(header => header.line)].join('\r\n')}\r\n${UPSTREAM_END}`, 'latin1') };
 }
 function dechunk(bytes) {
@@ -744,8 +748,94 @@ function dechunk(bytes) {
     at += size + 2;
   }
 }
+// NO_PROXY as gh's Go client reads it (golang.org/x/net/http/httpproxy, Config and useProxy):
+// comma-separated, case-folded entries; `*` anywhere bypasses every host; an IP or CIDR entry
+// matches only an IP-literal target, IPv4-mapped IPv6 included; `example.com` matches that host
+// and its subdomains, `.example.com` and `*.example.com` its subdomains only; an entry's port must
+// equal the target's, and an entry with no host before its port is ignored. localhost and loopback
+// addresses always bypass. A rule list of null bypasses everything.
+const LOOPBACK = new net.BlockList();
+LOOPBACK.addSubnet('127.0.0.0', 8, 'ipv4');
+LOOPBACK.addAddress('::1', 'ipv6');
+const MAPPED_IPV4 = new net.BlockList();
+MAPPED_IPV4.addSubnet('::ffff:0:0', 96, 'ipv6');
+function ipFamily(address) {
+  const version = address.includes('%') ? 0 : net.isIP(address);
+  return version === 4 ? 'ipv4' : version === 6 ? 'ipv6' : null;
+}
+// Go's net.SplitHostPort: `host:port` with one colon, or `[host]:port`; the port may be empty.
+function splitHostPort(value) {
+  let host, port;
+  if (value.startsWith('[')) {
+    const end = value.indexOf(']');
+    if (end < 0 || value[end + 1] !== ':') return null;
+    host = value.slice(1, end); port = value.slice(end + 2);
+  } else {
+    const at = value.lastIndexOf(':');
+    if (at < 0 || value.indexOf(':') !== at) return null;
+    host = value.slice(0, at); port = value.slice(at + 1);
+  }
+  return /[[\]:]/.test(port) || /[[\]]/.test(host) ? null : { host, port };
+}
+function noProxyRules(value) {
+  const rules = [];
+  for (const part of value.split(',')) {
+    const entry = part.trim().toLowerCase();
+    if (!entry) continue;
+    if (entry === '*') return null;
+    const [address, prefix, ...more] = entry.split('/');
+    const network = prefix === undefined || more.length ? null : ipFamily(address);
+    if (network && /^\d+$/.test(prefix) && Number(prefix) <= (network === 'ipv4' ? 32 : 128)) {
+      const ips = new net.BlockList();
+      ips.addSubnet(address, Number(prefix), network);
+      // Go unmasks mapped networks to IPv4 only when the network retains all 96
+      // mapping bits; an ordinary IPv6 CIDR never includes a mapped/IPv4 target.
+      const ipv4 = network === 'ipv4' || (Number(prefix) >= 96 && MAPPED_IPV4.check(address, network));
+      rules.push({ ips, port: '', ipv4 });
+      continue;
+    }
+    const split = splitHostPort(entry);
+    if (split && !split.host) continue;
+    const host = split ? split.host : entry, port = split ? split.port : '';
+    const family = ipFamily(host);
+    if (family) {
+      const ips = new net.BlockList();
+      ips.addAddress(host, family);
+      rules.push({ ips, port });
+      continue;
+    }
+    let suffix = host.startsWith('*.') ? host.slice(1) : host;
+    if (/[^\x00-\x7f]/.test(suffix)) suffix = domainToASCII(suffix) || suffix;
+    rules.push(suffix.startsWith('.') ? { suffix, port } : { suffix: `.${suffix}`, exact: suffix, port });
+  }
+  return rules;
+}
+function bypassesProxy(rules, hostname, port) {
+  const family = ipFamily(hostname);
+  if (hostname === 'localhost' || (family && LOOPBACK.check(hostname, family)) || rules === null) return true;
+  const ipv4 = family === 'ipv4' || (family === 'ipv6' && MAPPED_IPV4.check(hostname, family));
+  return rules.some(rule => (!rule.port || rule.port === String(port)) && (rule.ips
+    ? family !== null && (rule.ipv4 === undefined || rule.ipv4 === ipv4) && rule.ips.check(hostname, family)
+    : family === null && (hostname.endsWith(rule.suffix) || hostname === rule.exact)));
+}
 function forwardSocket(recorder, { listen, client, connectTimeoutMs = 300000, apiHost = null, token = null }) {
   const env = recorder.env;
+  let proxy = null;
+  if (env.HTTPS_PROXY || env.https_proxy) {
+    try {
+      const value = (env.HTTPS_PROXY || env.https_proxy).trim();
+      const address = value.includes('://') ? value : `http://${value}`;
+      proxy = new URL(address);
+      if (proxy.protocol !== 'http:' || proxy.username || proxy.password || /^http:\/\/[^/?#]*@/i.test(address)) {
+        throw new Error('unsupported proxy');
+      }
+    } catch {
+      // Reject before listening so callers retain their collection-only fallback or
+      // allocated refusal, with a collection_error instead of a measured exchange.
+      return Promise.reject(new Error('unsupported upstream proxy'));
+    }
+  }
+  const noProxy = proxy ? noProxyRules(env.NO_PROXY || env.no_proxy || '') : null;
   let test = null;
   if (env.API_RECORD_TEST === '1' && env.API_RECORD_TEST_UPSTREAM) {
     // A test's stand-in, never GitHub: a malformed address fails the listen, not over to TLS.
@@ -806,29 +896,68 @@ function forwardSocket(recorder, { listen, client, connectTimeoutMs = 300000, ap
     const connect = (request, rest) => {
       const host = test ? test[1] : request.hostname, port = test ? Number(test[2]) : request.port ?? 443;
       const plain = test && env.API_RECORD_TEST_UPSTREAM_TLS !== '1';
-      upstream = plain ? net.connect({ host, port }) : tls.connect({ host, port, ALPNProtocols: ['http/1.1'], ...(net.isIP(host) ? {} : { servername: host }) });
-      const timer = setTimeout(() => upstream.destroy(), connectTimeoutMs);
-      upstream.once(plain ? 'connect' : 'secureConnect', () => clearTimeout(timer));
-      upstream.on('error', () => { /* 'close' follows; no upstream message reaches a log. */ });
-      upstream.once('close', () => { clearTimeout(timer); finish(); });
-      fromUpstream = chunk => {
-        if (finished) return;
-        if (seq !== null) read(chunk);
-        if (!socket.destroyed && !socket.write(chunk)) upstream.pause();
+      const timer = setTimeout(() => upstream?.destroy(), connectTimeoutMs);
+      const closed = () => { clearTimeout(timer); finish(); };
+      const watch = stream => {
+        if (stream === upstream) return stream;
+        upstream?.off('close', closed);
+        upstream = stream;
+        stream.on('error', () => { /* 'close' follows; no upstream message reaches a log. */ });
+        stream.once('close', closed);
+        return stream;
       };
-      upstream.on('data', fromUpstream);
-      socket.on('drain', () => upstream.resume());
-      upstream.on('drain', () => socket.resume());
-      fromClient = chunk => {
-        if (finished) return;
-        if (graphql) keep(sent, chunk, REQUEST_BODY_LIMIT);
-        if (!upstream.write(chunk)) socket.pause();
+      const relayUpstream = tunnel => {
+        if (finished) { tunnel?.destroy(); return; }
+        const stream = plain ? (tunnel ?? net.connect({ host, port }))
+          : tls.connect({ host, port, ALPNProtocols: ['http/1.1'], ...(net.isIP(host) ? {} : { servername: host }), ...(tunnel ? { socket: tunnel } : {}) });
+        watch(stream);
+        if (plain && tunnel) clearTimeout(timer);
+        else stream.once(plain ? 'connect' : 'secureConnect', () => clearTimeout(timer));
+        fromUpstream = chunk => {
+          if (finished) return;
+          if (seq !== null) read(chunk);
+          if (!socket.destroyed && !socket.write(chunk)) upstream.pause();
+        };
+        stream.on('data', fromUpstream);
+        socket.on('drain', () => upstream.resume());
+        stream.on('drain', () => socket.resume());
+        fromClient = chunk => {
+          if (finished) return;
+          if (graphql) keep(sent, chunk, REQUEST_BODY_LIMIT);
+          if (!upstream.write(chunk)) socket.pause();
+        };
+        stream.write(request.upstreamHead);
+        if (rest.length) fromClient(rest);
+        socket.on('data', fromClient);
+        socket.on('end', () => upstream.end());
+        stream.resume();
+        socket.resume();
       };
-      upstream.write(request.upstreamHead);
-      if (rest.length) fromClient(rest);
-      socket.on('data', fromClient);
-      socket.on('end', () => upstream.end());
-      socket.resume();
+      const targetPort = request.port === null ? '443' : request.portText;
+      if (!proxy || bypassesProxy(noProxy, request.hostname, targetPort)) { relayUpstream(); return; }
+      // No request head, body or credential is sent before the tunnel's TLS stream.
+      const transport = watch(net.connect({ host: proxy.hostname.replace(/^\[|\]$/g, ''), port: Number(proxy.port || 80) }));
+      const authority = `${net.isIP(request.hostname) === 6 ? `[${request.hostname}]` : request.hostname}:${targetPort}`;
+      let connectHead = Buffer.alloc(0);
+      const readConnect = chunk => {
+        if (finished) return;
+        connectHead = Buffer.concat([connectHead, chunk]);
+        const end = connectHead.indexOf('\r\n\r\n');
+        if (end < 0) {
+          if (connectHead.length > HEAD_LIMIT) transport.destroy();
+          return;
+        }
+        const parsed = end + 4 <= HEAD_LIMIT ? parseHead(connectHead.subarray(0, end).toString('latin1'), false) : null;
+        // An upstream speaks only after the client's first TLS or request bytes, so bytes after
+        // the CONNECT answer are no tunnel this forwarder can use.
+        if (parsed?.status !== 200 || connectHead.length > end + 4) { transport.destroy(); return; }
+        transport.pause();
+        transport.off('data', readConnect);
+        connectHead = null;
+        relayUpstream(transport);
+      };
+      transport.on('data', readConnect);
+      transport.once('connect', () => transport.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`));
     };
     const onHead = chunk => {
       if (!head.length && chunk[0] === 0x16) return refuse('forward_tls_refused');

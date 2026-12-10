@@ -101,6 +101,33 @@ test('forward without ready runs the original command with its args, stdin, stat
   assert.equal(result.code, 17); assert.equal(result.stderr, 'err'); assert.deepEqual(JSON.parse(result.stdout), [['two words', ''], 'stdin', null, null]); assert.equal(rows(x, 'request_start').length, 0);
 });
 
+test('forward validates unsupported HTTPS proxy configuration before either child route and preserves collection-only fallback', async t => {
+  for (const fixed of [false, true]) {
+    for (const allocation of [undefined, '', '100']) {
+      const x = rig(t);
+      x.env.HTTPS_PROXY = 'http://' + ['fixture-a', 'fixture-b'].join(':') + '@127.0.0.1:9';
+      if (allocation === undefined) delete x.env.API_ALLOCATION; else x.env.API_ALLOCATION = allocation;
+      const marker = path.join(x.temp, 'child-ran');
+      const script = `const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(marker)},'ran');console.log(JSON.stringify([process.argv.slice(1),fs.readFileSync(0,'utf8'),process.env.API_RECORD_FORWARD_URL??null]));process.exitCode=17;`;
+      const route = fixed ? ['--listen', '127.0.0.1:0', '--env', 'API_RECORD_FORWARD_URL'] : ['--listen-env', 'API_RECORD_FORWARD_URL'];
+      const result = await child(t, x, process.execPath, [x.r.file('cli.cjs'), 'forward', ...route, '--', process.execPath, '-e', script, 'two words', ''], 'stdin');
+      if (allocation === undefined) {
+        assert.equal(result.code, 17);
+        assert.deepEqual(JSON.parse(result.stdout), [['two words', ''], 'stdin', null]);
+        assert.equal(fs.existsSync(marker), true);
+      } else {
+        assert.notEqual(result.code, 0);
+        assert.equal(fs.existsSync(marker), false);
+      }
+      assert.match(result.stderr, /forward_listen_failed/);
+      assert.equal(result.stderr.includes('proxy-fixture-pass'), false);
+      assert.equal(rows(x, 'request_start').length, 0);
+      assert.equal(rows(x, 'collection_error').at(-1).summary.reason, 'forward_listen_failed');
+      clean(x);
+    }
+  }
+});
+
 test('curl retains its retry count, backoff and Retry-After and counts answered attempts with -D', { timeout: 30000 }, async t => {
   const x = rig(t), trace = [];
   x.env.API_RECORD_TEST_UPSTREAM = await upstream(t, (req, res) => {

@@ -53,6 +53,8 @@ the files a case writes to <state dir>, read at each request:
                request trace prints as it came, line for line.
   redirect     present: GET /repos/o/r/moved answers a 301 to /repos/o/r/pulls/1, which gh
                follows, before any refusal, with the text of redirect-body as its body.
+  blob-redirect present: GET /repos/o/r/actions/artifacts/1/zip answers 302 to the synthetic
+               https://blob.example.invalid/blob, for the recorder's real-gh proxy regression.
   workflow     present: GET /repos/o/r/actions/workflows/ci.yaml answers that workflow, id 7, so
                gh workflow run goes on to its dispatch, which `answer` decides like any route.
   recorder     present: recorder-only cases keep api.github.com and uploads.github.com in
@@ -296,6 +298,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+        elif os.path.exists(os.path.join(state, "blob-redirect")) and path == "/repos/o/r/actions/artifacts/1/zip":
+            self.answer(302, {}, [("Location", "https://blob.example.invalid/blob")])
         elif read("reply"):
             status, message = read("reply").split(" ", 1)
             self.answer(int(status), {"message": message, "documentation_url": "https://docs.github.com/rest",

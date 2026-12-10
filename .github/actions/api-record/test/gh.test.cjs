@@ -10,9 +10,10 @@ const path = require('node:path');
 const net = require('node:net');
 const tls = require('node:tls');
 const http = require('node:http');
+const https = require('node:https');
 const zlib = require('node:zlib');
 const { once } = require('node:events');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const local = require('node:module').createRequire(__filename);
 const api = local('../recorder.cjs');
 const { drainedChannel } = local('./channel.cjs');
@@ -24,7 +25,7 @@ function rig(t, extra = {}, runner = undefined) {
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
   const env = { ...process.env, RUNNER_TEMP: temp, API_RECORD_TEST: '1', API_RECORD_TEST_CHANNEL_PID: drainedChannel(t), API_RECORD_TRACE: '',
     GH_HOST: '', GH_CONFIG_DIR: path.join(temp, 'config'), GH_TOKEN: TOKEN, GITHUB_TOKEN: '', GH_DEBUG: '',
-    HTTP_PROXY: '', HTTPS_PROXY: '', http_proxy: '', https_proxy: '',
+    HTTP_PROXY: '', HTTPS_PROXY: '', http_proxy: '', https_proxy: '', NO_PROXY: '', no_proxy: '',
     GITHUB_REPOSITORY: 'example/project', GITHUB_REPOSITORY_ID: '42', GITHUB_WORKFLOW_REF: 'example/project/.github/workflows/test.yaml@main',
     GITHUB_EVENT_NAME: 'pull_request', GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '1', GITHUB_JOB: 'test',
     INPUT_MATRIX: '{}', 'INPUT_JOB-WORKFLOW': '.github/workflows/test.yaml', 'INPUT_GITHUB-TOKEN': TOKEN, ...extra };
@@ -40,8 +41,8 @@ function wire(name) {
   assert.ok(at > 0 && at < captured.indexOf('\r\n\r\n') && captured.indexOf(WIRE_CREDENTIAL, at + 1) === -1, `${name}.http holds the credential placeholder once, in its head`);
   return Buffer.concat([captured.subarray(0, at), Buffer.from(WIRE_CREDENTIAL.replace('<GH_TOKEN>', TOKEN)), captured.subarray(at + WIRE_CREDENTIAL.length)]);
 }
-async function upstream(t, handler, raw = false) {
-  const server = raw ? net.createServer(handler) : http.createServer(handler);
+async function upstream(t, handler, raw = false, secure = undefined) {
+  const server = secure ? https.createServer(secure, handler) : raw ? net.createServer(handler) : http.createServer(handler);
   const sockets = new Set();
   server.on('connection', socket => { sockets.add(socket); socket.on('error', () => {}); socket.on('close', () => sockets.delete(socket)); });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -235,14 +236,308 @@ test('the upstream connect timeout covers a TLS handshake and the test upstream 
 });
 
 async function child(x, args, input = '', executable = x.r.file('bin/gh')) {
-  const processChild = spawn(executable, args, { env: x.env, stdio: ['pipe', 'pipe', 'pipe'] });
-  let stdout = '', stderr = ''; processChild.stdout.on('data', bytes => { stdout += bytes; }); processChild.stderr.on('data', bytes => { stderr += bytes; }); processChild.stdin.end(input);
+  const processChild = spawn(executable, args, { env: x.env, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+  let stdout = '', stderr = ''; processChild.stdout.on('data', bytes => { stdout += bytes; }); processChild.stderr.on('data', bytes => { stderr += bytes; }); processChild.stdin?.end(input);
   const [code, signal] = await once(processChild, 'close'); return { code, signal, stdout, stderr };
 }
 function fakeGh(x, text) {
   const file = path.join(x.temp, 'fake-gh'); fs.writeFileSync(file, `#!${process.execPath}\n${text}\n`, { mode: 0o700 }); x.env.API_RECORD_REAL_GH = file; return file;
 }
-test('the gh wrapper uses API_RECORD_REAL_GH or real-gh, preserves args and stdio, and bypasses absent ready, other GH_HOSTs and every proxy spelling', async t => {
+async function connectProxy(t, respond) {
+  const heads = [], bytes = [];
+  const address = await upstream(t, socket => {
+    let head = Buffer.alloc(0);
+    socket.on('data', chunk => bytes.push(chunk));
+    const read = chunk => {
+      head = Buffer.concat([head, chunk]);
+      const end = head.indexOf('\r\n\r\n');
+      if (end < 0) return;
+      socket.off('data', read);
+      heads.push(head.subarray(0, end).toString('latin1'));
+      respond(socket);
+    };
+    socket.on('data', read);
+  }, true);
+  return { url: `http://${address}`, heads, bytes };
+}
+function socketGh(x, targets) {
+  fakeGh(x, `const fs=require('node:fs'),http=require('node:http');
+const config=fs.readFileSync(process.env.GH_CONFIG_DIR+'/config.yml','utf8');
+const socketPath=JSON.parse(config.trim().slice('http_unix_socket: '.length));
+async function request(target){
+  const url=new URL(target);
+  return new Promise((resolve,reject)=>{
+    const req=http.get({socketPath,path:url.pathname+url.search,
+      headers:{Host:url.host,...(url.hostname==='api.github.com'?{Authorization:'token '+process.env.GH_TOKEN}:{})}},
+      res=>{res.resume();res.on('end',()=>resolve({status:res.statusCode,location:res.headers.location}));});
+    req.on('error',reject);
+  });
+}
+(async()=>{
+  const statuses=[];
+  try{
+    for(const target of ${JSON.stringify(targets)}){
+      const answer=await request(target);statuses.push(answer.status);
+      if(answer.location)statuses.push((await request(answer.location)).status);
+    }
+    console.log(JSON.stringify({statuses,error:null}));
+  }catch(error){console.log(JSON.stringify({statuses,error:error.code||'failed'}));process.exitCode=19;}
+})().catch(()=>{process.exitCode=90;});`);
+}
+function proxyKeptNoCredential(proxy) {
+  const wire = Buffer.concat(proxy.bytes).toString('latin1');
+  assert.equal(wire.includes(TOKEN), false);
+  assert.doesNotMatch(wire, /(?:^|\r\n)(?:proxy-)?authorization:/i);
+}
+function certificate(x) {
+  const cert = path.join(x.temp, 'cert.pem'), key = path.join(x.temp, 'key.pem');
+  const made = spawnSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '1',
+    '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', key, '-out', cert], { encoding: 'utf8' });
+  assert.equal(made.status, 0, `openssl made no certificate for the stand-in: ${made.error ?? made.stderr}`);
+  x.env.NODE_EXTRA_CA_CERTS = cert;
+  return { key: fs.readFileSync(key), cert: fs.readFileSync(cert) };
+}
+test('gh keeps API calls recorded and honours HTTPS proxy blob refusal and NO_PROXY under every allocation mode', { timeout: 30000 }, async t => {
+  for (const spelling of ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'all']) {
+    for (const allocation of [undefined, '', '100']) {
+      const x = rig(t, { NO_PROXY: 'api.github.com,uploads.github.com', no_proxy: 'api.github.com,uploads.github.com' });
+      if (allocation === undefined) delete x.env.API_ALLOCATION; else x.env.API_ALLOCATION = allocation;
+      const trace = [];
+      x.env.API_RECORD_TEST_UPSTREAM = await upstream(t, (req, res) => {
+        trace.push([req.headers.host, req.url, req.headers.authorization ?? null]);
+        if (req.url === '/rate_limit') res.end('API answer');
+        else if (req.headers.host === 'api.github.com') {
+          res.writeHead(302, { Location: 'https://blob.example.invalid/blob' }); res.end();
+        } else res.end('blob answer');
+      });
+      const proxy = await connectProxy(t, socket => socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n'));
+      for (const name of spelling === 'all' ? ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'] : [spelling]) x.env[name] = proxy.url;
+      socketGh(x, ['https://api.github.com/rate_limit', 'https://api.github.com/repos/o/r/actions/artifacts/1/zip']);
+      const result = await child(x, ['api', 'repos/o/r/actions/artifacts/1/zip']);
+      const proxied = spelling === 'all' || spelling.toLowerCase() === 'https_proxy';
+      assert.equal(result.code, proxied ? 19 : 0, `${spelling}: ${result.stderr}`);
+      const answer = JSON.parse(result.stdout);
+      assert.deepEqual(answer.statuses, proxied ? [200, 302] : [200, 302, 200], spelling);
+      assert.equal(answer.error !== null, proxied, spelling);
+      assert.deepEqual(trace.map(row => row[0]), proxied ? ['api.github.com', 'api.github.com'] : ['api.github.com', 'api.github.com', 'blob.example.invalid'], spelling);
+      assert.equal(trace[0][2], `token ${TOKEN}`);
+      assert.equal(trace[1][2], `token ${TOKEN}`);
+      if (!proxied) assert.equal(trace[2][2], null);
+      assert.deepEqual(proxy.heads, proxied ? ['CONNECT blob.example.invalid:443 HTTP/1.1\r\nHost: blob.example.invalid:443'] : [], spelling);
+      assert.equal(requests(x, 'request_start').length, 2, spelling);
+      assert.deepEqual(requests(x, 'response').map(row => row.status), ['200', '302'], spelling);
+      proxyKeptNoCredential(proxy); clean(x);
+    }
+  }
+});
+test('an API CONNECT refusal records its start and null-status error, never the proxy HTTP status', { timeout: 15000 }, async t => {
+  for (const spelling of ['HTTPS_PROXY', 'https_proxy']) {
+    for (const allocation of [undefined, '', '100']) {
+      const x = rig(t);
+      if (allocation === undefined) delete x.env.API_ALLOCATION; else x.env.API_ALLOCATION = allocation;
+      let direct = 0;
+      x.env.API_RECORD_TEST_UPSTREAM = await upstream(t, (_req, res) => { direct++; res.end('must use proxy'); });
+      const proxy = await connectProxy(t, socket => socket.end('HTTP/1.1 403 Forbidden\r\nX-Ratelimit-Remaining: 999\r\nContent-Length: 0\r\n\r\n'));
+      x.env[spelling] = proxy.url;
+      socketGh(x, ['https://api.github.com/rate_limit']);
+      const result = await child(x, ['api', 'rate_limit']);
+      assert.equal(result.code, 19, result.stderr);
+      assert.equal(direct, 0);
+      assert.deepEqual(proxy.heads, ['CONNECT api.github.com:443 HTTP/1.1\r\nHost: api.github.com:443']);
+      assert.equal(requests(x, 'request_start').length, 1);
+      assert.deepEqual(requests(x, 'response').map(row => [row.status, row.response_at, row.rate_remaining]), [[null, null, null]]);
+      proxyKeptNoCredential(proxy); clean(x);
+    }
+  }
+});
+test('a successful CONNECT carries API TLS, not the proxy status or plaintext credential', { timeout: 10000 }, async t => {
+  const x = rig(t);
+  const trace = [];
+  const target = await upstream(t, (req, res) => { trace.push(req.headers.authorization); res.writeHead(201); res.end('TLS answer'); }, false, certificate(x));
+  x.env.API_RECORD_TEST_UPSTREAM = target; x.env.API_RECORD_TEST_UPSTREAM_TLS = '1';
+  const proxy = await connectProxy(t, socket => {
+    const tunnel = net.connect({ host: '127.0.0.1', port: Number(target.split(':')[1]) });
+    t.after(() => tunnel.destroy());
+    tunnel.on('error', () => socket.destroy());
+    socket.on('close', () => tunnel.destroy());
+    tunnel.once('connect', () => {
+      socket.write('HTTP/1.1 200 Connection established\r\n\r\n');
+      socket.pipe(tunnel); tunnel.pipe(socket);
+    });
+  });
+  x.env.HTTPS_PROXY = proxy.url;
+  socketGh(x, ['https://api.github.com/rate_limit']);
+  const result = await child(x, ['api', 'rate_limit']);
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { statuses: [201], error: null });
+  assert.deepEqual(trace, [`token ${TOKEN}`]);
+  assert.deepEqual(proxy.heads, ['CONNECT api.github.com:443 HTTP/1.1\r\nHost: api.github.com:443']);
+  assert.equal(requests(x, 'request_start').length, 1);
+  assert.deepEqual(requests(x, 'response').map(row => row.status), ['201']);
+  proxyKeptNoCredential(proxy); clean(x);
+});
+test('NO_PROXY uses exact hosts, subdomains, wildcard and ports with uppercase precedence', async t => {
+  for (const [upper, lower, direct] of [
+    ['api.github.com', '', true], ['GITHUB.COM', '', true], ['.github.com', '', true],
+    ['elsewhere.invalid, api.github.com:443', '', true], ['*', '', true],
+    ['api.github.com:444', '', false], ['notgithub.com', '', false], ['github.com.example.invalid', '', false],
+    ['', '.github.com', true], ['elsewhere.invalid', '*', false],
+  ]) {
+    const x = rig(t, { NO_PROXY: upper, no_proxy: lower });
+    let received = 0;
+    x.env.API_RECORD_TEST_UPSTREAM = await upstream(t, (_req, res) => { received++; res.end('direct'); });
+    const proxy = await connectProxy(t, socket => socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'));
+    x.env.HTTPS_PROXY = proxy.url;
+    const listener = await api.forwardSocket(x.r, { listen: x.socket, client: 'gh' }); t.after(() => listener.close(0));
+    await exchange(x.socket, wire('rest-get'));
+    assert.equal(received, Number(direct), `${upper} / ${lower}`);
+    assert.equal(proxy.heads.length, direct ? 0 : 1);
+    assert.deepEqual(requests(x, 'response').map(row => row.status), [direct ? '200' : null]);
+    proxyKeptNoCredential(proxy);
+  }
+});
+// Each row: NO_PROXY, no_proxy, the request's Host, and the CONNECT authority the proxy must see,
+// or null where the request must reach the origin directly. These follow Go's httpproxy, which
+// gh applied itself before its requests took the recorder's socket.
+async function noProxyRows(t, rows) {
+  for (const [upper, lower, host, through] of rows) {
+    const label = `${upper} / ${lower} / ${host}`;
+    const x = rig(t, { NO_PROXY: upper, no_proxy: lower });
+    const origin = [];
+    x.env.API_RECORD_TEST_UPSTREAM = await upstream(t, (req, res) => { origin.push(req.headers.host); res.end('direct'); });
+    const proxy = await connectProxy(t, socket => socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'));
+    x.env.HTTPS_PROXY = proxy.url;
+    const listener = await api.forwardSocket(x.r, { listen: x.socket, client: 'gh' }); t.after(() => listener.close(0));
+    const answer = await exchange(x.socket, Buffer.from(`GET /rate_limit HTTP/1.1\r\nHost: ${host}\r\n\r\n`));
+    assert.deepEqual(origin, through ? [] : [host], label);
+    assert.deepEqual(proxy.heads, through ? [`CONNECT ${through} HTTP/1.1\r\nHost: ${through}`] : [], label);
+    assert.equal(answer.toString('latin1').includes('403'), false, label);
+    const recordedHost = /^(?:api|uploads)\.github\.com(?::\d+)?$/.test(host);
+    assert.deepEqual(requests(x, 'response').map(row => row.status), recordedHost ? [through ? null : '200'] : [], label);
+    proxyKeptNoCredential(proxy);
+  }
+}
+test('localhost and loopback IPv4, IPv6 and IPv4-mapped targets bypass the HTTPS proxy with no NO_PROXY entry', async t => {
+  await noProxyRows(t, [
+    ['', '', 'localhost:8443', null],
+    ['', '', '127.0.0.1', null],
+    ['', '', '127.4.5.6:8443', null],
+    ['', '', '[::1]', null],
+    ['', '', '[::ffff:127.0.0.1]', null],
+    ['', '', 'localhost.example.invalid', 'localhost.example.invalid:443'],
+    ['', '', '10.1.2.3', '10.1.2.3:443'],
+  ]);
+});
+test('NO_PROXY CIDR and IP entries match IP-literal targets, IPv4-mapped included, with their ports, and never hostnames', async t => {
+  await noProxyRows(t, [
+    ['10.0.0.0/8', '', '10.1.2.3', null],
+    ['10.0.0.0/8', '', '11.0.0.1', '11.0.0.1:443'],
+    ['10.0.0.0/8', '', '[::ffff:10.1.2.3]', null],
+    ['10.0.0.0/8', '', 'ten.example.invalid', 'ten.example.invalid:443'],
+    ['2001:db8::/32', '', '[2001:db8::5]', null],
+    ['2001:db8::/32', '', '[2001:db9::1]', '[2001:db9::1]:443'],
+    ['10.1.2.3:8443', '', '10.1.2.3:8443', null],
+    ['::/0', '', '10.1.2.3', '10.1.2.3:443'],
+    ['::/0', '', '[::ffff:10.1.2.3]', '[::ffff:10.1.2.3]:443'],
+    ['::/0', '', '[2001:db8::5]', null],
+    ['::ffff:0:0/96', '', '10.1.2.3', null],
+    ['::ffff:10.0.0.0/95', '', '10.1.2.3', '10.1.2.3:443'],
+    ['10.1.2.3:8443', '', '10.1.2.3', '10.1.2.3:443'],
+    ['10.1.2.3', '', '[::ffff:10.1.2.3]', null],
+    ['[2001:db8::5]:443', '', '[2001:db8::5]', null],
+    ['github.com', '', '10.1.2.3', '10.1.2.3:443'],
+  ]);
+});
+test('NO_PROXY .domain and *.domain entries match subdomains only, while a plain domain matches itself and its subdomains', async t => {
+  await noProxyRows(t, [
+    ['.github.com', '', 'api.github.com', null],
+    ['.github.com', '', 'github.com', 'github.com:443'],
+    ['*.github.com', '', 'github.com', 'github.com:443'],
+    ['*.github.com', '', 'api.github.com', null],
+    ['.api.github.com', '', 'api.github.com', 'api.github.com:443'],
+    ['*.api.github.com', '', 'api.github.com', 'api.github.com:443'],
+    ['github.com', '', 'github.com', null],
+    ['API.GitHub.Com', '', 'api.github.com', null],
+    ['bücher.example', '', 'xn--bcher-kva.example', null],
+    ['.bücher.example', '', 'xn--bcher-kva.example', 'xn--bcher-kva.example:443'],
+    ['*.bücher.example', '', 'sub.xn--bcher-kva.example', null],
+  ]);
+});
+test('NO_PROXY ignores malformed entries as Go does and keeps an empty port, a later *, and the first nonempty spelling', async t => {
+  await noProxyRows(t, [
+    ['api.github.com:', '', 'api.github.com:8443', null],
+    ['api.github.com:0443', '', 'api.github.com', 'api.github.com:443'],
+    ['api.github.com:0443', '', 'api.github.com:0443', null],
+    ['api.github.com:https', '', 'api.github.com', 'api.github.com:443'],
+    [':443, [::1], a:b:c, 10.0.0.0/33', '', 'api.github.com', 'api.github.com:443'],
+    ['elsewhere.invalid, *', '', 'api.github.com', null],
+    ['elsewhere.invalid', 'api.github.com', 'api.github.com', 'api.github.com:443'],
+    ['', 'api.github.com', 'api.github.com', null],
+  ]);
+});
+test('the connect timeout covers both the CONNECT head and the following TLS handshake', { timeout: 5000 }, async t => {
+  for (const tlsStall of [false, true]) {
+    const x = rig(t);
+    x.env.API_RECORD_TEST_UPSTREAM = '127.0.0.1:1'; x.env.API_RECORD_TEST_UPSTREAM_TLS = '1';
+    const proxy = await connectProxy(t, socket => { if (tlsStall) socket.write('HTTP/1.1 200 Connection established\r\n\r\n'); });
+    x.env.HTTPS_PROXY = proxy.url;
+    const listener = await api.forwardSocket(x.r, { listen: x.socket, client: 'gh', connectTimeoutMs: 50 }); t.after(() => listener.close(0));
+    await exchange(x.socket, wire('rest-get'));
+    assert.equal(proxy.heads.length, 1);
+    assert.equal(requests(x, 'request_start').length, 1);
+    assert.deepEqual(requests(x, 'response').map(row => row.status), [null]);
+    proxyKeptNoCredential(proxy);
+  }
+});
+test('an oversized CONNECT head is refused without waiting for the proxy to close', { timeout: 3000 }, async t => {
+  const x = rig(t);
+  x.env.API_RECORD_TEST_UPSTREAM = '127.0.0.1:1';
+  const proxy = await connectProxy(t, socket => socket.write(`HTTP/1.1 200 Connection established\r\nX-Large: ${'x'.repeat(65536)}`));
+  x.env.HTTPS_PROXY = proxy.url;
+  const listener = await api.forwardSocket(x.r, { listen: x.socket, client: 'gh', connectTimeoutMs: 60000 }); t.after(() => listener.close(0));
+  await exchange(x.socket, wire('rest-get'));
+  assert.equal(proxy.heads.length, 1);
+  assert.deepEqual(requests(x, 'response').map(row => row.status), [null]);
+  proxyKeptNoCredential(proxy);
+});
+test('bytes a proxy sends after its CONNECT 200 end the exchange as a connect failure, not an answer', { timeout: 3000 }, async t => {
+  const x = rig(t);
+  x.env.API_RECORD_TEST_UPSTREAM = '127.0.0.1:1';
+  const proxy = await connectProxy(t, socket => socket.write('HTTP/1.1 200 Connection established\r\n\r\nHTTP/1.1 200 OK\r\nX-Ratelimit-Remaining: 999\r\nContent-Length: 0\r\n\r\n'));
+  x.env.HTTPS_PROXY = proxy.url;
+  const listener = await api.forwardSocket(x.r, { listen: x.socket, client: 'gh', connectTimeoutMs: 60000 }); t.after(() => listener.close(0));
+  const answer = await exchange(x.socket, wire('rest-get'));
+  assert.equal(answer.length, 0);
+  assert.equal(proxy.heads.length, 1);
+  assert.deepEqual(requests(x, 'response').map(row => [row.status, row.rate_remaining]), [[null, null]]);
+  proxyKeptNoCredential(proxy);
+});
+test('unsupported HTTPS proxies use visible collection-only fallback or allocated refusal before the gh child', async t => {
+  const userinfoProxy = 'http://' + ['fixture-a', 'fixture-b'].join(':') + '@127.0.0.1:9';
+  for (const proxy of ['https://127.0.0.1:9', 'socks5://127.0.0.1:9', userinfoProxy]) {
+    for (const allocation of [undefined, '', '100']) {
+      const x = rig(t, { HTTPS_PROXY: proxy });
+      if (allocation === undefined) delete x.env.API_ALLOCATION; else x.env.API_ALLOCATION = allocation;
+      const marker = path.join(x.temp, 'child-ran');
+      fakeGh(x, `require('node:fs').writeFileSync(${JSON.stringify(marker)},'ran');console.log(process.env.GH_CONFIG_DIR);process.exitCode=23;`);
+      const result = await child(x, ['api', 'rate_limit']);
+      if (allocation === undefined) {
+        assert.equal(result.code, 23);
+        assert.equal(result.stdout.trim(), x.env.GH_CONFIG_DIR);
+        assert.equal(fs.existsSync(marker), true);
+      } else {
+        assert.notEqual(result.code, 0);
+        assert.equal(fs.existsSync(marker), false);
+      }
+      assert.match(result.stderr, /forward_listen_failed/);
+      assert.equal(requests(x, 'request_start').length, 0);
+      assert.equal(requests(x, 'collection_error').at(-1).summary.reason, 'forward_listen_failed');
+      assert.equal(result.stderr.includes('proxy-fixture-pass'), false);
+      clean(x);
+    }
+  }
+});
+test('the gh wrapper preserves executable selection, args and stdio, bypasses absent ready and other hosts, and records every proxy spelling', async t => {
   const x = rig(t); const executable = fakeGh(x, `let text='';process.stdin.on('data',b=>text+=b);process.stdin.on('end',()=>{console.log(JSON.stringify({args:process.argv.slice(2),text,config:process.env.GH_CONFIG_DIR}));console.error('gh-stderr');process.exitCode=23;});`);
   fs.writeFileSync(x.r.file('real-gh'), executable);
   const args = ['api', 'two words', '', '--header=x:y'];
@@ -251,7 +546,8 @@ test('the gh wrapper uses API_RECORD_REAL_GH or real-gh, preserves args and stdi
     if (more.ready === false) fs.renameSync(x.r.file('ready'), x.r.file('not-ready'));
     const result = await child(x, args, 'stdin-data'); assert.equal(result.code, 23); assert.equal(result.stderr, 'gh-stderr\n');
     assert.deepEqual(JSON.parse(result.stdout).args, args); assert.equal(JSON.parse(result.stdout).text, 'stdin-data');
-    if (!Object.hasOwn(more, 'API_RECORD_REAL_GH')) assert.equal(JSON.parse(result.stdout).config, x.env.GH_CONFIG_DIR);
+    if (Object.keys(more).some(name => /proxy/i.test(name))) assert.equal(path.dirname(JSON.parse(result.stdout).config), x.r.dir);
+    else if (!Object.hasOwn(more, 'API_RECORD_REAL_GH')) assert.equal(JSON.parse(result.stdout).config, x.env.GH_CONFIG_DIR);
     if (more.ready === false) fs.renameSync(x.r.file('not-ready'), x.r.file('ready'));
     x.env = before;
   }
@@ -285,22 +581,6 @@ test('the gh shim refuses missing recording pieces under an allocation, includin
       fs.unlinkSync(marker);
       x.env.GH_HOST = '';
     }
-  }
-});
-test('the gh shim refuses a proxied GitHub child under an allocation, including empty', async t => {
-  const x = rig(t);
-  const marker = path.join(x.temp, 'child-starts');
-  fakeGh(x, `require('node:fs').appendFileSync(${JSON.stringify(marker)},'started\\n');process.exitCode=23;`);
-  for (const proxy of ['HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy']) {
-    x.env[proxy] = 'http://127.0.0.1:9';
-    for (const allocation of ['', '100']) {
-      x.env.API_ALLOCATION = allocation;
-      const refused = await child(x, ['api', 'rate_limit']);
-      assert.notEqual(refused.code, 0, proxy);
-      assert.equal(fs.existsSync(marker), false, `${proxy}: no allocated child starts`);
-      assert.match(refused.stderr, /API_ALLOCATION/, proxy);
-    }
-    x.env[proxy] = '';
   }
 });
 test('gh-read refuses a missing recorder shim on traced, unread and rate-limit paths under an allocation, including empty', async t => {

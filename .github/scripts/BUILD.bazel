@@ -74,6 +74,7 @@ harness_test(
     src = "api-record-gh.test.sh",
     data = [
         "api-trace-tap.cjs",
+        "ci-fault-proxy.py",
         "gh-read.sh",
         "gh-read-stand-in.py",
         "test-lib.sh",
@@ -1391,6 +1392,7 @@ exports_files(
     ["test-lib.sh"],
     visibility = [
         "//.github/actions/architecture-check:__pkg__",
+        "//.github/actions/install-jj:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
     ],

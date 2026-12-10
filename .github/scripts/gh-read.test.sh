@@ -996,8 +996,9 @@ check "the stand-in ends the request" "$(is "$(threads)" "$idle")"
 check "and prints nothing for the closed socket" "$(is "$(<"$work/drop-err")" '')"
 
 # The recorder cases have their own job-local files and never walk to the runner's channel.
-# Existing cases above keep GH_HOST=github.localhost and HTTP_PROXY, so the recorder's bin/gh
-# passes them through to exactly the real gh (or the stand-in gh) GH_READ_GH names.
+# Existing cases above keep GH_HOST=github.localhost, so the recorder's bin/gh passes them
+# through to exactly the real gh (or the stand-in gh) GH_READ_GH names; HTTP_PROXY only routes
+# that gh to the stand-in.
 recorder_credential=gh-read-recorder-synthetic-credential
 recorded_drive() {
   runtime=$(mktemp -d "$work/recorder.XXXXXX")

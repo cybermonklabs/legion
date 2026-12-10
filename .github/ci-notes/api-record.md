@@ -272,10 +272,11 @@ The test channel names its own pipe-owning process and never walks up to CI's re
 The action copies `bin/gh` and saves the executable on its current `PATH` in `real-gh`.
 `gh-read.sh` supplies its own real executable through `API_RECORD_REAL_GH`, so a test's stand-in stays the executable that runs.
 For a non-`github.com` `GH_HOST`, the wrapper execs that executable unchanged.
-For `github.com`, a missing `ready`, saved Node or CLI, or a nonempty upper- or lower-case `HTTP_PROXY` or `HTTPS_PROXY`, permits that fallback only when `API_ALLOCATION` is unset.
+For `github.com`, a missing `ready`, saved Node or CLI permits that fallback only when `API_ALLOCATION` is unset.
 If `API_ALLOCATION` is set, including the empty string, the wrapper refuses the unrecorded GitHub command before its child starts.
 Collection-only fallbacks and non-API hosts are not recorded as this job's GitHub budget.
 Otherwise the wrapper runs `cli.cjs gh -- <args>` with the action's saved Node.
+Setting a proxy variable does not bypass this recording route.
 `cli.cjs` explicitly calls the recorder module, even when an inherited `NODE_OPTIONS` preload has already cached that module.
 The same entry point serves Go observers, curl and mise; it does not remove or rewrite the real client's `NODE_OPTIONS`.
 The helper's free `GET /rate_limit` probe takes this route too, still bounded by `timeout 30`.
@@ -288,18 +289,46 @@ TERM, INT and HUP reach the child.
 After gh exits, the forwarder drains connections for at most five seconds, removes the directory and returns gh's status, or 128 plus its signal.
 A listen failure writes a `forward_listen_failed` collection error.
 Without `API_ALLOCATION`, gh runs with its original configuration; with that variable set, the child is refused and the step fails.
+An unsupported upstream proxy configuration is rejected before listening or starting the recorded child.
+It takes that same collection-error path: collection-only callers keep their original client configuration and exit status, while an allocated caller is refused.
+Other proxy schemes and proxy userinfo are unsupported.
 
 `forwardSocket(recorder, { listen, client, connectTimeoutMs, apiHost, token })` is the one forwarder reused by socket clients and the mise command.
 `listen` is a Unix socket path or `{host: '127.0.0.1', port}`: port 0 for a command-local listener, or the native tool-fallback job's fixed port.
 It returns `{close, address}`; `close` retains its five-second drain default.
 Only the mise listener sets `apiHost: 'api.github.com'`, replacing its loopback Host before connecting and recording.
-Its connect timeout defaults to 300 seconds and covers TLS setup.
+Its connect timeout defaults to 300 seconds and covers the proxy connection, CONNECT head and TLS handshake.
 It records the request head before connecting upstream, forces `Connection: close`, skips informational response heads and timestamps the final response head.
 Only the two API hosts consume a request number; other hosts are relayed without observations.
 A TLS hello sent directly to the socket is refused with `forward_tls_refused`, and a malformed head or one above 64 KiB with `forward_head_refused`, each without a start.
 It reads GraphQL request and answer bytes only in memory for the existing bound and cost rules, including chunk framing and gzip answers.
 `API_RECORD_TEST_UPSTREAM=<host:port>` selects a plain local upstream with the original Host only under `API_RECORD_TEST=1`.
 `API_RECORD_TEST_UPSTREAM_TLS=1` makes that test upstream use real TLS instead, so an independent silent server can prove curl's connect timeout covers TLS setup.
+
+For each TLS upstream, the recorder uses the first nonempty `HTTPS_PROXY` or `https_proxy` from its own environment.
+`HTTP_PROXY` and `http_proxy` alone do not proxy TLS requests, but their presence does not bypass recording.
+The first nonempty `NO_PROXY` or `no_proxy` supplies a comma-separated bypass list.
+`localhost` and loopback IPv4 or IPv6 addresses, including IPv4-mapped loopback, always connect directly.
+IP addresses and CIDR entries match only literal IP targets, with IPv4-mapped addresses treated as Go treats them.
+A plain domain matches itself and its subdomains at a dot boundary.
+A leading `.` or `*.` matches subdomains only, not the bare domain.
+Matching is case-insensitive, and a port-qualified entry must match the target's port.
+An empty port matches any port; malformed entries are ignored as in gh's Go proxy rules.
+`*` bypasses every host.
+A matched host, or an unset HTTPS proxy, connects directly as before.
+Otherwise the same forwarder opens TCP to the HTTP proxy and sends only `CONNECT host:port HTTP/1.1` and its `Host` header, never an Authorization header or token.
+A 200 CONNECT answer starts TLS over that socket before the API request is sent.
+The proxy head is bounded to 64 KiB, and neither it nor a refused CONNECT is an API response.
+Bytes the proxy sends after its 200 answer, before the client's TLS or request bytes, end the exchange as a connect failure.
+An API connect failure retains its request start and the existing null-status error observation, with no fabricated HTTP status or rate headers.
+A failed non-API hop creates no recorder observation and the client sees its connection failure.
+
+The unreadable-download proof sets proxy variables only for its reader child and keeps both bypass lists exactly `api.github.com,uploads.github.com`.
+Those API requests stay direct and recorded, while a redirect's blob-host hop uses the refusing CONNECT proxy.
+The Node behavioral tests cover that route, accepted TLS tunnels, NO_PROXY matching, refused, oversized or trailing proxy heads, connect deadlines and unsupported-proxy fallback.
+The existing real-gh harness has a runner-only redirect regression using the real fault proxy: an API 302 is recorded and direct, while the synthetic blob-host CONNECT is refused with 504.
+Its proxy variables are child-local and both bypass lists stay exactly `api.github.com,uploads.github.com`.
+This route-compatibility case does not replace the live unreadable-download proof's required 403 refusal.
 
 ### Runner gh version and checks
 
