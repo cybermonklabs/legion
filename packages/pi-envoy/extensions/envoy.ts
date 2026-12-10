@@ -359,6 +359,7 @@ import {
   shellCommandWithheldReport,
 } from "../src/typed-shell";
 import { type CardDelivery, UnwrittenFrames } from "../src/unwritten-frames";
+import { shouldSuppressControllerWatchedWorkflowSuccess } from "../src/watched-workflow-filter";
 import { type AskGateRegistration, registerAskGate } from "./askgate/askgate";
 import {
   ADVISOR_GATE_ENTRY_TYPE,
@@ -2834,6 +2835,28 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const deliver = async (owner: Relay, relayed: ConsumerFrame): Promise<void> => {
     const session = owner.sessionID;
     const rendered = renderInbound(relayed.data, session, relayed.subject);
+    // A controller's role-owned watched workflow topics receive every completed run on the
+    // repository's default branch, and explicit green runs need no card or model turn. Settle
+    // them before claiming or carding; every other conclusion, payload, or subscription keeps
+    // ordinary delivery.
+    if (
+      shouldSuppressControllerWatchedWorkflowSuccess({
+        watchedWorkflowsRoleOwned: publishedInterface?.roleClaim.watchedWorkflowsRoleOwned === true,
+        isRoleBound: registrationState.isRoleBound(relayed.subject),
+        subject: relayed.subject,
+        envelope: rendered.envelope,
+      })
+    ) {
+      logger.debug("envoy: suppressed a successful controller watched-workflow run", {
+        subject: relayed.subject,
+        eventID: rendered.envelope?.event_id,
+      });
+      // done() releases the consumer slot; the resume point still stops at any earlier
+      // unwritten frame. There is no host work to add to owner.handoff.
+      relayed.done();
+      owner.delivery.persist();
+      return;
+    }
     const dedupeIdentity = ClaimIdentitySchema.safeParse(rendered.envelope);
     const identity = dedupeIdentity.success ? dedupeIdentity.data : undefined;
     const btw = !rendered.skip && rendered.delivery?.mode === "btw" ? rendered.delivery : undefined;
