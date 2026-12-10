@@ -1152,6 +1152,16 @@ export const SEARCH_QUERY_HINT = "search with a short phrase of a few words, not
  */
 export const SEARCH_KIND_DEPTH = 100;
 
+/**
+ * Each kind's window budget for a meaning search of the present, until comments and documents
+ * have vector indexes of their own: the most document windows, and apart from them the most
+ * comment windows, one search reads to rank its keyword-matched documents and comments with the
+ * meaning of their own windows. Generated into Go as `contracts.SearchOwnWindowDocumentWindows`
+ * and `contracts.SearchOwnWindowCommentWindows`, where the server walks each kind's candidates.
+ */
+export const SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS = 250;
+export const SEARCH_OWN_WINDOW_COMMENT_WINDOWS = 50;
+
 /** PROJECT_KEY_PATTERN's rule in words. Every refusal of a key that is not a project key gives
  *  it, the tool's and the server's alike: generated into Go as `contracts.ProjectKeyRule`. */
 export const PROJECT_KEY_RULE =
@@ -3195,7 +3205,8 @@ export const dispatchToolSpecs = [
       "Issues, asks and messages are also found by meaning; until comments and documents have " +
       "vector indexes of their own, a live search finds them by keyword only. It takes the matched " +
       "comments and documents in keyword order, each kind apart, and, while a kind's windows fit in " +
-      "its window budget (250 document windows, 50 comment windows), ranks each with the meaning of " +
+      `its window budget (${SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS} document windows, ` +
+      `${SEARCH_OWN_WINDOW_COMMENT_WINDOWS} comment windows), ranks each with the meaning of ` +
       "its own windows and names its best block; the first of a kind that does not fit, and every " +
       "later one of the same kind, ranks on its words alone, so an oversized document stops no " +
       "comment's ranking. A search at a past time (as_of) is unchanged.",
@@ -3251,7 +3262,8 @@ export const dispatchToolSpecs = [
       "It searches by meaning and by the text's rarest words, and says how it searched; until " +
       "comments and documents have vector indexes of their own it finds them by their words only. " +
       "It takes the matched comments and documents in keyword order, each kind apart, and, while a " +
-      "kind's windows fit in its window budget (250 document windows, 50 comment windows), ranks each " +
+      `kind's windows fit in its window budget (${SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS} document ` +
+      `windows, ${SEARCH_OWN_WINDOW_COMMENT_WINDOWS} comment windows), ranks each ` +
       "with the meaning of its own windows; the first of a kind that does not fit, and every later one " +
       "of the same kind, ranks on its words alone, so an oversized document stops no comment's ranking. " +
       "When meaning search cannot run it searches by keywords only and says why. When it could not " +

@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS` (250) and `SEARCH_OWN_WINDOW_COMMENT_WINDOWS` (50) are each
+  kind's window budget for a meaning search of the present, until comments and documents have
+  vector indexes of their own: the most document windows, and apart from them the most comment
+  windows, one search reads to rank its keyword-matched documents and comments with the meaning of
+  their own windows. `scripts/gen-go.ts` emits them as `contracts.SearchOwnWindowDocumentWindows`
+  and `contracts.SearchOwnWindowCommentWindows`, which Dispatch's search reads, and the
+  `dispatch_search` and `dispatch_related` descriptions name them.
+time: 2026-12-10T02:02:20Z
+custom:
+  Issue: INFRA-8556

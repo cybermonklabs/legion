@@ -200,6 +200,17 @@ const ProjectKeyPattern = "^[A-Z][A-Z0-9]{1,9}$"
 // `dispatch search` command's account of it cannot drift apart.
 const SearchKindDepth = 100
 
+// SearchOwnWindowDocumentWindows is the document window budget of a meaning search of the
+// present: the most document windows one search reads to rank its keyword-matched documents with
+// the meaning of their own windows. Generated from SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS in
+// packages/contracts so the server's budget and the tools' account of it cannot drift apart.
+const SearchOwnWindowDocumentWindows = 250
+
+// SearchOwnWindowCommentWindows is the comment window budget of a meaning search of the present,
+// apart from the document one. Generated from SEARCH_OWN_WINDOW_COMMENT_WINDOWS in
+// packages/contracts.
+const SearchOwnWindowCommentWindows = 50
+
 // SearchDegradedEmbedderUnavailable is GET /api/v1/search's SearchResponse.degraded value when
 // meaning search could not run for this request and search fell back to keyword-only ranking.
 // Generated from SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE in packages/contracts so the string

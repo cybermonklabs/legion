@@ -1712,9 +1712,12 @@ func searchOwnWindowLegs(kinds searchKinds, seen int) string {
 // TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore holds the comment budget,
 // TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget the count, and
 // TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner the reads through the owner.
+// The numbers are contracts' (SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS and
+// SEARCH_OWN_WINDOW_COMMENT_WINDOWS), so the tools' account of them and the routes' descriptions
+// (searchOwnWindowBudgetDescription) read the same two.
 const (
-	searchOwnWindowDocumentWindows = 250
-	searchOwnWindowCommentWindows  = 50
+	searchOwnWindowDocumentWindows = contracts.SearchOwnWindowDocumentWindows
+	searchOwnWindowCommentWindows  = contracts.SearchOwnWindowCommentWindows
 )
 
 // searchOwnWindowLegName is the name of own's meaning CTE; its candidates that fit are the CTE of

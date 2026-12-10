@@ -19,12 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"and the text is held to the body's 1 MiB bound. exclude_issue leaves that issue of the project and "+
 			"everything it holds out of the results and out of the word statistics; exclude_issues leaves each of up to "+
 			"%d issues of the project out of the results alone (400 EXCLUDE_ISSUE_INPUT for a key the project does not "+
-			"hold, or a longer list); keywords_only true skips meaning search. Until comments and documents have "+
-			"vector indexes of their own, the check finds them by their words only: it takes the comments and "+
-			"documents its keyword arms keep in keyword order, each kind apart, and ranks each whose windows, with "+
-			"every earlier one's of its kind, fit within its kind's budget - %d document windows, %d comment windows "+
-			"- with the meaning of its own windows; the first of a kind that does not fit, and every later one of the "+
-			"same kind, ranks on its words alone, so a document that does not fit stops no comment's term. "+
+			"hold, or a longer list); keywords_only true skips meaning search. %s "+
 			"Answers the create's advice.suggestions "+
 			"shape: outcome found, none or not_made (a blank text is not_made, the reason in missing), search, "+
 			"search_note, search_query and related, with up to 3 open issues before any item of another kind and "+
@@ -34,7 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"ranked by meaning alone and offered with no claim that they answer the question. 404 PROJECT_NOT_FOUND for "+
 			"a project that does not exist. It answers for the forms of /api/v1/projects/{key}/related, so the Link of "+
 			"that route's GET names this POST: the GET's query fields go in this route's JSON body.",
-			contracts.IssueTitleMax, relatedExcludeLimit, searchOwnWindowDocumentWindows, searchOwnWindowCommentWindows),
+			contracts.IssueTitleMax, relatedExcludeLimit, searchOwnWindowBudgetDescription()),
 		Handler:  s.postRelatedSearchV2,
 		Resource: "related-searches", Kind: kindComputation,
 		Query: relatedSearchV2Query{},
