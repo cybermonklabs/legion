@@ -135,7 +135,16 @@ started by a test runs is that process's, and is in the test's time only.
 Checkpoint requests come from each ordered attrs.statements entry, never the helper's error or
 attempts attribute. A successful file_copy CREATE requests two, wal_log zero; it opens a
 lifetime even when migration or JIT later fails. Each successful DROP that ends that lifetime
-requests one. Renames carry lifetimes on the same established server. No Statement call is
+requests one. A successful DROP of a named database with no lifetime in the job, on its
+established server, requests 0 or 1, since dropdb's one return before its RequestCheckpoint is
+IF EXISTS of a database that does not exist: it reads `0–1 (bound: a successful drop of a name
+with no lifetime in the job)`, and the name is absent after it. A DROP after a CREATE of its name
+that failed with 55006 counts 0, since createdb raises 55006 only after its duplicate-name check
+passed. A CREATE refused with 42P04 shows the name existed, so it clears an absent mark (a live
+lifetime stays), and a later successful DROP of the name reads the bound. A count or sum that
+holds a bound reads as its labelled range, each reason named once (`bound: straddling
+statements` too), and a gap in it still makes it a gap.
+Renames carry lifetimes on the same established server. No Statement call is
 not run, not a failed attempt. A failed statement is zero only when its exact recorded build
 or explicitly mapped pinned image, SQLSTATE, file, routine and ereport START line match
 database_cost_pg_sites.json. Missing outcomes, unknown strategies, builds or locations are gaps.
@@ -2442,9 +2451,59 @@ def operation_gap(operation: dict, reason: str) -> str:
             f"{operation['kind']} statement {operation['index']}: {reason}")
 
 
-def request_sum(operations: list[dict]) -> int | str:
-    gaps = [operation["requests"] for operation in operations if not number(operation["requests"])]
-    return "; ".join(dict.fromkeys(gaps)) if gaps else sum(operation["requests"] for operation in operations)
+# Why a request figure is a finite L–U and no point, in the order its label names them. dropdb's one
+# return before its RequestCheckpoint is IF EXISTS of a database that does not exist, so a successful
+# drop of a name with no lifetime in the job requested 0 or 1. PostgreSQL records no instant for a
+# request, so an operation that straddles a window's edge may have made its requests on either side.
+UNLIVED_DROP = "a successful drop of a name with no lifetime in the job"
+STRADDLING = "straddling statements"
+BOUND_REASONS = (UNLIVED_DROP, STRADDLING)
+
+
+class RequestBound:
+    """A request count L–U, L below U, that PostgreSQL's code bounds where no record gives the point,
+    with each reason (BOUND_REASONS) it is no point. It adds to a count or to another bound and to
+    nothing else, and has no number of its own, so no sum makes it a point. It is no `not read` text:
+    it is complete evidence, and a gap in the same sum still makes the sum a gap."""
+
+    __slots__ = ("low", "high", "reasons")
+
+    def __init__(self, low: int, high: int, reasons: frozenset[str]):
+        if (type(low) is not int or type(high) is not int or not 0 <= low < high or not reasons
+                or not reasons <= set(BOUND_REASONS)):
+            raise ValueError(f"no request bound: {low!r}–{high!r} {sorted(reasons)}")
+        self.low, self.high, self.reasons = low, high, frozenset(reasons)
+
+    def __add__(self, other: object) -> "RequestBound":
+        if isinstance(other, RequestBound):
+            return RequestBound(self.low + other.low, self.high + other.high, self.reasons | other.reasons)
+        if type(other) is int:
+            return RequestBound(self.low + other, self.high + other, self.reasons)
+        return NotImplemented
+
+    __radd__ = __add__
+
+    def __str__(self) -> str:
+        labels = "; ".join(f"bound: {reason}" for reason in BOUND_REASONS if reason in self.reasons)
+        return f"{self.low}–{self.high} ({labels})"
+
+
+UNLIVED_DROP_BOUND = RequestBound(0, 1, frozenset({UNLIVED_DROP}))
+
+
+def straddled(requests: int | RequestBound) -> int | RequestBound:
+    """What an operation that straddles a window's edge adds to that window: 0 to L, and to U all it
+    may have requested."""
+    if isinstance(requests, RequestBound):
+        return RequestBound(0, requests.high, requests.reasons | {STRADDLING})
+    return RequestBound(0, requests, frozenset({STRADDLING})) if requests else 0
+
+
+def request_sum(operations: list[dict]) -> int | RequestBound | str:
+    """The operations' requests: their gaps where any is one, else their count or labelled bound."""
+    values = [operation["requests"] for operation in operations]
+    gaps = [value for value in values if isinstance(value, str)]
+    return "; ".join(dict.fromkeys(gaps)) if gaps else sum(values)
 
 
 def server_instance(key: str | None) -> str | None:
@@ -2500,6 +2559,9 @@ def compute_job_lifetimes(executions: list[Execution]) -> None:
                 operation["site"] = site
                 if site == "createdb-55006-source-in-use":
                     lifetimes[key] = False
+                elif site == "createdb-42P04-database-exists" and lifetimes.get(key) is False:
+                    # The refusal shows the name existed: no absent mark survives it, a live one stays.
+                    del lifetimes[key]
             else:
                 operation["requests"] = operation_gap(operation, "failed outcome has no verified build and pre-checkpoint location")
                 lifetimes.pop(key, None)
@@ -2511,10 +2573,12 @@ def compute_job_lifetimes(executions: list[Execution]) -> None:
                 operation["requests"] = CREATE_REQUESTS.get(strategy, operation_gap(operation, f"unknown strategy {strategy!r}"))
             if name:
                 lifetimes[key] = True
-        elif not name or key not in lifetimes:
+        elif not name:
             operation["requests"] = operation_gap(operation, "successful drop has no established lifetime or absent name")
         else:
-            operation["requests"] = int(lifetimes[key])
+            # A name with no lifetime in the job requested 0 or 1 (UNLIVED_DROP); either way the drop
+            # leaves it absent, so a later drop of it on this server counts 0.
+            operation["requests"] = int(lifetimes[key]) if key in lifetimes else UNLIVED_DROP_BOUND
             lifetimes[key] = False
 
 
@@ -3005,9 +3069,10 @@ def intersects(a: float, b: float, windows: list[tuple[float, float]]) -> bool:
     return any((a < y and b > x) or (a == b and x <= a <= y) for x, y in windows)
 
 
-def request_bounds(operations: list[dict], windows: list[tuple[float, float]]) -> tuple[int, int] | str:
-    """Finite logical-request L–U, once per physical operation across the merged union."""
-    low = high = 0
+def request_bounds(operations: list[dict], windows: list[tuple[float, float]]) -> int | RequestBound | str:
+    """Finite logical-request L–U, once per physical operation across the merged union: an operation
+    wholly inside adds its requests, one that straddles an edge adds what straddled gives."""
+    total: int | RequestBound = 0
     seen = set()
     windows = merged_intervals(windows)
     for op in operations:
@@ -3016,18 +3081,14 @@ def request_bounds(operations: list[dict], windows: list[tuple[float, float]]) -
         seen.add(op["id"])
         if isinstance(op["requests"], str):
             return op["requests"]
-        high += op["requests"]
-        if any(a <= op["start"] and op["end"] <= b for a, b in windows):
-            low += op["requests"]
-    return low, high
+        inside = any(a <= op["start"] and op["end"] <= b for a, b in windows)
+        total += op["requests"] if inside else straddled(op["requests"])
+    return total
 
 
 def requests_in(operations: list[dict], windows: list[tuple[float, float]]) -> str:
-    bounds = request_bounds(operations, windows)
-    if isinstance(bounds, str):
-        return bounds
-    low, high = bounds
-    return f"{low} (exact)" if low == high else f"{low}–{high} (bound: straddling statements)"
+    requests = request_bounds(operations, windows)
+    return f"{requests} (exact)" if type(requests) is int else str(requests)
 
 
 def binary_window(execution: Execution) -> list[tuple[float, float]]:
@@ -3533,9 +3594,10 @@ class Table:
 
 
 def shown(value: object, column: str = "") -> str:
-    """A figure as the document spells it: a count whole, any other number to two decimals."""
-    if isinstance(value, str):
-        return value
+    """A figure as the document spells it: a count whole, a bound as its labelled range, any other
+    number to two decimals."""
+    if isinstance(value, (str, RequestBound)):
+        return str(value)
     if value is None:
         return "not read"
     if column in COUNT_COLUMNS or column in ("server num_done delta",
@@ -4033,7 +4095,7 @@ class Document:
             self.model.problems.extend(f"{label} / {ex.job.name} / {ex.label}: {gap}" for gap in figure_gaps(sub))
         # A phase can contain several executions in one job. Attribute the union once, not a
         # sum of each execution's bounds (which would count another operation repeatedly).
-        low = high = 0
+        own_requests: int | RequestBound = 0
         own_gap = None
         grouped_others = []
         grouped_counts = []
@@ -4044,8 +4106,7 @@ class Document:
             if isinstance(bounds, str):
                 own_gap = bounds
             else:
-                low += bounds[0]
-                high += bounds[1]
+                own_requests += bounds
             keys = sorted({server["key"] for ex in selected for server in ex.servers
                            if server.get("key") and not server["key"].startswith("not read")})
             for key in keys:
@@ -4054,7 +4115,7 @@ class Document:
                 grouped_counts.append(overlap_count(key, parts, peers, set(selected)) if parts else 0)
                 grouped_others.append(f"{context.job.name} {key}: {bound}")
         if not missing:
-            figures["checkpoints requested"] = own_gap or (low if low == high else f"{low}–{high} (bound: straddling statements)")
+            figures["checkpoints requested"] = own_gap or own_requests
         if grouped_others:
             prior = figures["other binaries' checkpoint requests"]
             if isinstance(prior, str) and "not read" in prior:
