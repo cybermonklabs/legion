@@ -133,7 +133,7 @@ jobs:
                 "$PWD"/packages/daemon/go.mod | "$PWD"/packages/daemon/go.sum | \
                 "$PWD"/tools/go.mod | "$PWD"/tools/go.sum)
                 paths+=("${1#"$PWD"/}") ;;
-              *) echo "::error::$1, a path the plugin builds from, is not one the push paths cover"; exit 1 ;;
+              *) echo "::error::$1, a path the plugin builds from, is not one the push paths cover" >&2; exit 1 ;;
             esac
           }
           targets=$(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json)

@@ -43,4 +43,4 @@ jobs:
           ci_log_guard docker pull "$IMAGE"
           docker run --pull=never --rm -e SHELLCHECK_OPTS=--severity=warning -v "$PWD:/repo" -w /repo \
             "$IMAGE" \
-            -verbose -format '{{range $err := .}}::error file={{$err.Filepath}},line={{$err.Line}},col={{$err.Column}}::{{$err.Filepath}}:{{$err.Line}}:{{$err.Column}}: {{$err.Message}} [{{$err.Kind}}]\n{{end}}'
+            -verbose -format '{{range $err := .}}::error file={{$err.Filepath}},line={{$err.Line}},col={{$err.Column}}::{{$err.Filepath}}:{{$err.Line}}:{{$err.Column}}: {{$err.Message}} [{{$err.Kind}}]\n{{end}}' >&2
