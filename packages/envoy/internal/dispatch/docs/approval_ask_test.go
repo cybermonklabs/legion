@@ -150,9 +150,8 @@ func TestOpenApprovalAskAmongMergesOnlyVisibleMatchingRestores(t *testing.T) {
 			t.Fatalf("encode the approval: %v", err)
 		}
 		if _, err := database.Pool.Exec(ctx, `
-			insert into asks (id, issue_key, author, question, kind, approval, state, answer, resolution, created_at)
+			insert into asks (id, issue_key, author, question, kind, approval, state, resolution, created_at)
 			values ($1, $2, '{"kind":"session","id":"planner"}', 'Approve document.md?', 'approval', $3, $4,
-			        case when $4 = 'open' then null else '{"text":"old"}'::jsonb end,
 			        case when $4 = 'open' then null else '{"kind":"withdrawn","reason":"closed","actor":{"kind":"user","id":"alice"},"at":"2026-01-01T00:00:00Z"}'::jsonb end,
 			        '2026-01-01T00:00:00Z'::timestamptz + $5 * interval '1 hour')
 		`, row.id, row.owner, approval, row.state, row.hour); err != nil {

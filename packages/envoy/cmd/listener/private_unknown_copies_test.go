@@ -408,6 +408,7 @@ func TestACopyReadInOneFormWaitsForTheViewToTellItsProject(t *testing.T) {
 		// UNSURE's owner makes it public while the view cannot tell.
 		rig.awaitApplied(t, rig.deleteKey(t, unsureProject))
 		before := rig.lastSeq(t)
+		ctx := testwait.Context(t)
 		runTakenRoleDrain(ctx, rig.harness.config, role)
 		heir.requireNoFrame(t, event, unsureQuiet)
 		if copied := onAgentSubject(t, rig, before, successor, func(message privateRigStored) bool { return message.item.EventID == event }); len(copied) != 0 {
