@@ -285,18 +285,17 @@ drain_counts() {
 # line that ends OK) and from bazel-remote's own directory, where each entry it served is kept:
 # test, an entry with an output under testlogs/ (a test's log or XML, which only a test action
 # writes); build, any other entry; and unread, an entry no longer in the directory to read. A key
-# counts once however often it was read. It prints no line of the log: they name the bucket.
+# counts once however often it was read, and one grep reads every entry found, since a job can read
+# thousands. It prints no line of the log: they name the bucket.
 drain_hits() {
-  local log=$1 dir=$2 hash build=0 test=0 unread=0
-  local -a entries
+  local log=$1 dir=$2 hash test=0 unread=0
+  local -a entries found=()
   while read -r hash; do
     entries=("$dir/ac.v2/${hash:0:2}/$hash"-*)
-    if [ ! -f "${entries[0]}" ]; then
-      unread=$((unread + 1))
-    elif grep -aqF testlogs/ "${entries[0]}"; then
-      test=$((test + 1))
+    if [ -f "${entries[0]}" ]; then
+      found+=("${entries[0]}")
     else
-      build=$((build + 1))
+      unread=$((unread + 1))
     fi
   done < <(awk '
     function hex64(s) { return length(s) == 64 && s !~ /[^0-9a-f]/ }
@@ -312,7 +311,11 @@ drain_hits() {
     }
     END { for (key in served) if (!(key in wrote)) print key }
   ' "$log")
-  echo "$build $test $unread"
+  # grep -l exits 1 when no entry names testlogs/, and xargs then 123: the count is still whole.
+  if [ "${#found[@]}" -gt 0 ]; then
+    test=$(printf '%s\0' "${found[@]}" | xargs -0 grep -laF testlogs/ -- | wc -l) || true
+  fi
+  echo "$((${#found[@]} - test)) $((test)) $unread"
 }
 
 # Waits for the uploads the job's bazel-remote has queued, for at most BAZEL_REMOTE_DRAIN_SECONDS

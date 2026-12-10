@@ -229,6 +229,7 @@ filegroup(
     srcs = [
         ":ci_tools",
         "//:bazel_pins",
+        "//.github/actions/remote-cache-drain:all_files",
         "//.github/actions/setup-bazel:all_files",
     ],
 )
