@@ -86,6 +86,15 @@ filegroup(
 )
 
 filegroup(
+    name = "action_ci_unit_result",
+    srcs = [
+        "//.github/actions/ci-unit-result:all_files",
+        "//.github/scripts:ci_unit_results.py",
+        "//bazel:bazel_patterns.py",
+    ],
+)
+
+filegroup(
     name = "action_install_changie",
     srcs = [
         ":ci_tools",
@@ -770,6 +779,7 @@ job_steps_test(
         "//.github/actions:go-test-events-check/action.yml",
         "//.github/scripts:go-cpu-exec.py",
         "//.github/scripts:go-tagged-tests.sh",
+        "//.github/scripts:go_build_tags.py",
         "//.github/scripts:go_legs.py",
         "//.github/scripts:postgres-roundtrips.sh",
         "//.github/scripts:postgres-service-address.sh",
@@ -799,6 +809,7 @@ job_steps_test(
         ":action_architecture_check",
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_dispatch_results",
         ":action_setup_bazel",
         ":action_setup_bun",
@@ -896,6 +907,7 @@ job_steps_test(
         ":action_go_test_events_upload",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
+        "//.github/scripts:go_build_tags.py",
         "//.github/scripts:go_legs.py",
         "//.github/scripts:race_memory.py",
         "//:native_go_legs",
@@ -909,6 +921,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_dispatch_results",
         ":action_go_test_events_upload",
         ":action_setup_bazel",
@@ -1278,14 +1291,15 @@ job_steps_test(
 # not use among them (install-model-tools, the only reader of the quint, quint-evaluator,
 # temurin-jre and apalache rows). It also holds the filegroup of each action its steps use, and of
 # each other action that names a file outside its own directory (architecture-check, bazel-test,
-# go-cpu-report, go-cpu-start, spec-check), since job-steps.sh holds every action of the target to
-# the files it names.
+# ci-unit-result, go-cpu-report, go-cpu-start, spec-check), since job-steps.sh holds every action of
+# the target to the files it names.
 job_steps_test(
     name = "tool-fallback_steps",
     data = [
         ":action_architecture_check",
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_ci_unit_result",
         ":action_go_cpu_report",
         ":action_go_cpu_start",
         ":action_install_changie",
