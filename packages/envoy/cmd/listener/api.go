@@ -4280,9 +4280,12 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// principal. The admission keeps that state, so its own write below writes nothing even
 		// where the bucket opened since (session.Admission).
 		principal := requestPrincipal(r)
-		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal,
-			sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"),
+		clearSends := &landedSends{}
+		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal, clearSends,
 			func() { d.checkCounters.Registrations.Inc([2]string{"path", "full"}) })
+		if err == nil {
+			clearSends.landed(sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"))
+		}
 		if err != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 			logger.Warn("listener refused a registration whose principal it could not record first",
 				slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
@@ -4300,7 +4303,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		released, err := hold.releaseRefusedRoles(ctx, d.registry)
 		defer func() {
 			if hold != nil && hold.scanCause != nil {
-				logger.LogEvent(slog.LevelInfo, "role registry fell back to a scan of the role bucket to release a session's claims of roles it may not hold; its claim view cannot be served",
+				logger.LogEvent(registrationLogLevel(unchanged), "role registry fell back to a scan of the role bucket to release a session's claims of roles it may not hold; its claim view cannot be served",
 					slog.String("session_id", body.SessionID), slog.String("reason", hold.scanCause.Error()))
 			}
 		}()

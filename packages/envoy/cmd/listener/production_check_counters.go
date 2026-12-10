@@ -1,6 +1,8 @@
 package main
 
 import (
+	"sync/atomic"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
@@ -92,4 +94,16 @@ func (s labelledSent) Inc(labels ...[2]string) {
 		return
 	}
 	s.counter.Inc(append([][2]string{s.label}, labels...)...)
+}
+
+// landedSends holds the bucket writes a call sends until the call has landed.
+type landedSends struct{ sends atomic.Int64 }
+
+func (s *landedSends) Inc(...[2]string) { s.sends.Add(1) }
+
+// landed moves series once for each write the call sent.
+func (s *landedSends) landed(series bus.Sent) {
+	for range s.sends.Load() {
+		series.Inc()
+	}
 }
