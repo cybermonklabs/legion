@@ -82,12 +82,14 @@ func environReads(t *testing.T, dir string) []string {
 }
 
 // The processor reads its settings only through its table of serviceboot.Setting rows (R19): the
-// table's 20 rows, each named once with its type, default, rule and description; the program's
+// table's 21 rows, each named once with its type, default, rule and description; the program's
 // one read of the environment, os.Environ in main, which it hands to processor.ReadSettings, and
 // no read of the environment in the processor's package; and each row's malformed values, the
 // ports 0 and 65536 of each listen address among them, which stop the start naming the setting,
-// with no fallback and with no secret's value or URL in the refusal. A row whose every value is
-// well formed says why.
+// with no fallback and with no secret's value or URL in the refusal. The pod token's file
+// (AGENT_SECRETS_POD_TOKEN_FILE) is required with no default: unset, a missing file, an unreadable
+// file and a blank file each refuse the start, and the refusal prints neither the path nor the
+// file's contents. A row whose every value is well formed says why.
 func TestEachProcessorSettingIsARowOfItsTable(t *testing.T) {
 	t.Parallel()
 	rows := processor.Settings()
@@ -100,8 +102,8 @@ func TestEachProcessorSettingIsARowOfItsTable(t *testing.T) {
 		require.NotEmpty(t, row.RuleText, "%s has no rule", row.Name)
 		require.NotEmpty(t, row.Description, "%s has no description", row.Name)
 	}
-	require.Len(t, rows, 20, "the processor's settings table: %q", names)
-	for _, name := range []string{"ENVOY_INTAKE_GITHUB_READ_PROFILE", "DISPATCH_URL"} {
+	require.Len(t, rows, 21, "the processor's settings table: %q", names)
+	for _, name := range []string{"ENVOY_INTAKE_GITHUB_READ_PROFILE", "DISPATCH_URL", processor.PodTokenFileSetting} {
 		row := rows[slices.Index(names, name)]
 		require.Equal(t, "always", row.Required, "%s is required", name)
 		require.Equal(t, "none", row.Default, "%s has no default", name)
@@ -131,6 +133,16 @@ func TestEachProcessorSettingIsARowOfItsTable(t *testing.T) {
 	require.NoError(t, os.WriteFile(badSeedFile, []byte("not-a-seed\n"), 0o600))
 	seedFile := filepath.Join(dir, "seed")
 	require.NoError(t, os.WriteFile(seedFile, userSeed, 0o600))
+	// The pod token's files that hold no token: a directory, which no user reads as a file, root
+	// included; a file of mode 000 that holds one, which root alone reads, so its row runs only
+	// under another user; and a blank file.
+	podTokenDirectory := filepath.Join(dir, "pod-token-directory")
+	require.NoError(t, os.Mkdir(podTokenDirectory, 0o700))
+	const lockedPodTokenText = "example-pod-token-in-a-locked-file"
+	lockedPodToken := filepath.Join(dir, "locked-pod-token")
+	require.NoError(t, os.WriteFile(lockedPodToken, []byte(lockedPodTokenText), 0o000))
+	blankPodToken := filepath.Join(dir, "blank-pod-token")
+	require.NoError(t, os.WriteFile(blankPodToken, []byte(" \n\t\n"), 0o600))
 
 	valid := func(t *testing.T) map[string]string {
 		settings := proctest.ProgramSettings(t, "nats://127.0.0.1:4222")
@@ -158,6 +170,7 @@ func TestEachProcessorSettingIsARowOfItsTable(t *testing.T) {
 		require.Equal(t, proctest.ExampleReadProfile, values.GitHubReadProfile)
 		require.Equal(t, proctest.ExampleDispatchURL, values.DispatchURL)
 		require.Empty(t, values.MergeWindowApp)
+		require.Equal(t, settings[processor.PodTokenFileSetting], values.PodTokenFile)
 		for _, name := range names {
 			value, set := values.Lookup(name)
 			want, wanted := settings[name]
@@ -205,6 +218,10 @@ func TestEachProcessorSettingIsARowOfItsTable(t *testing.T) {
 	// Each row's malformed values. A value set to "" is set and empty; unset marks a row the
 	// start requires, refused while it is absent.
 	const unset = "\x00unset"
+	podTokenFiles := []string{unset, "", " ", unreadable, podTokenDirectory, blankPodToken}
+	if os.Geteuid() != 0 {
+		podTokenFiles = append(podTokenFiles, lockedPodToken)
+	}
 	malformed := map[string][]string{
 		hooks.ListSetting:                  {unset, "", unreadable, badList},
 		"ENVOY_INTAKE_FAULT_REPOSITORIES":  {"example-org", "example-org/", "/example-repo", "example-org/a/b", "example org/repo"},
@@ -225,6 +242,7 @@ func TestEachProcessorSettingIsARowOfItsTable(t *testing.T) {
 		"ENVOY_INTAKE_GITHUB_READ_PROFILE": {unset, "", " "},
 		"DISPATCH_URL":                     {unset, "", "dispatch.example.test", "ftp://dispatch.example.test", "https://", "https://user:secret@"},
 		"ENVOY_MERGE_WINDOW_APP_ID":        {"0", "01", "x", "-5341305"},
+		processor.PodTokenFileSetting:      podTokenFiles,
 	}
 	wellFormed := map[string]string{
 		"ENVOY_GITHUB_MENTION_TRIGGER": "any text is a trigger the listener matches, and blank is the listener's default",
@@ -241,7 +259,7 @@ func TestEachProcessorSettingIsARowOfItsTable(t *testing.T) {
 		ports := strings.Join(malformed[listen], " ")
 		require.True(t, strings.Contains(ports, ":0 ") && strings.Contains(ports, ":65536"), "%s's rows hold ports 0 and 65536", listen)
 	}
-	secret := map[string]bool{bus.NkeySeedEnvVar: true, cipherclient.BrokerURLVar: true, "DISPATCH_URL": true}
+	secret := map[string]bool{bus.NkeySeedEnvVar: true, cipherclient.BrokerURLVar: true, "DISPATCH_URL": true, processor.PodTokenFileSetting: true}
 	for _, name := range names {
 		for _, value := range malformed[name] {
 			label := value
@@ -264,6 +282,9 @@ func TestEachProcessorSettingIsARowOfItsTable(t *testing.T) {
 				require.Contains(t, err.Error(), name, "the refusal of %s=%q does not name the setting", name, value)
 				if secret[name] && strings.TrimSpace(value) != "" && value != unset {
 					require.NotContains(t, err.Error(), value, "the refusal of %s prints its value", name)
+				}
+				if name == processor.PodTokenFileSetting {
+					require.NotContains(t, err.Error(), lockedPodTokenText, "the refusal of %s prints the file's contents", name)
 				}
 			})
 		}

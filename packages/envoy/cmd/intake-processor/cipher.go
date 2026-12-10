@@ -16,26 +16,41 @@ import (
 // podEnrollment publishes complete signers atomically. A broker outage holds the grant loops,
 // not receipt processing, readiness or shutdown; no request uses a partially enrolled identity.
 type podEnrollment struct {
-	key     *ecdsa.PrivateKey
-	source  cipherclient.Source
-	session *cipherclient.SessionClient
-	current atomic.Pointer[cipherclient.KeySigner]
+	key *ecdsa.PrivateKey
+	// podTokenFile is the file AGENT_SECRETS_POD_TOKEN_FILE names (processor.PodTokenFileSetting):
+	// the token for the broker's pod audience, read again before each enrollment and renewal.
+	podTokenFile string
+	session      *cipherclient.SessionClient
+	current      atomic.Pointer[cipherclient.KeySigner]
 }
 
+// processorCipher is the processor's route to Cipher and its pod enrollment, which enrolls and
+// renews with the token for the broker's pod audience that AGENT_SECRETS_POD_TOKEN_FILE names, and
+// never with the exchange token its Dispatch credential trades (processorDispatchCredential).
 func processorCipher(values processor.Values) (*github.Cipher, *podEnrollment, error) {
-	getenv := func(name string) string { value, _ := values.Lookup(name); return value }
+	getenv := settingsGetenv(values)
 	key, err := cipherclient.MachineKey(getenv)
 	if err != nil {
 		return nil, nil, err
 	}
-	source, err := cipherclient.MachineIdentity(getenv)
-	if err != nil {
-		return nil, nil, err
-	}
-	e := &podEnrollment{key: key, source: source}
+	e := &podEnrollment{key: key, podTokenFile: values.PodTokenFile}
 	route := github.NewCipher(cipheraddr.New(getenv(cipherclient.BrokerURLVar)), e, "")
 	e.session = route.Session
 	return route, e, nil
+}
+
+// processorDispatchCredential is the processor's credential at Dispatch (github.DispatchCredential):
+// the identity AGENT_SECRETS_MACHINE_IDENTITY names, which trades the token for the broker's
+// exchange audience that AGENT_SECRETS_MACHINE_TOKEN_FILE names, and never the pod token its
+// enrollment presents.
+func processorDispatchCredential(values processor.Values, logger *slog.Logger) (*cipherclient.Client, error) {
+	return github.DispatchCredential(settingsGetenv(values), logger)
+}
+
+// settingsGetenv answers each row of processor.Settings the environment set, as os.Getenv would,
+// and "" for every other name.
+func settingsGetenv(values processor.Values) func(string) string {
+	return func(name string) string { value, _ := values.Lookup(name); return value }
 }
 
 func (e *podEnrollment) EnrollmentID() string {
@@ -57,12 +72,13 @@ func (e *podEnrollment) SignRequestObject(audience cipheraddr.Address, names []s
 }
 
 // run retries enrollment independently of the grant keepers and renews its lease halfway to its
-// stated expiry. Each retry rereads the projected token, which kubelet rotates in place.
+// stated expiry. Each enrollment and each renewal reads the pod token again (processor.PodToken),
+// since the kubelet rewrites it in place.
 func (e *podEnrollment) run(ctx context.Context, logger *slog.Logger) {
 	backoff := 5 * time.Second
 	logged := false
 	for ctx.Err() == nil {
-		token, _, err := e.source.Token(ctx)
+		token, err := processor.PodToken(e.podTokenFile)
 		var expires time.Time
 		if err == nil {
 			if signer := e.current.Load(); signer == nil {

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/intake/hooks"
+	"github.com/sjawhar/envoy/internal/intake/processor"
 	"github.com/sjawhar/envoy/internal/intake/proctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
@@ -53,8 +54,12 @@ func TestTheAdminPortServesAHooksDeliveryPageAsGitHubAnsweredIt(t *testing.T) {
 	cipher.Secrets.Put(policytest.Proxied(policytest.TypeSecret("RIG_APP", cipher.Operator, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), "github"))
 	require.NoError(t, cipher.Policy.Refresh(t.Context()))
 	rig := proctest.NewRig(t)
-	tokenFile := filepath.Join(directory, "projected-token")
-	require.NoError(t, os.WriteFile(tokenFile, []byte(cipher.MintAccountPodToken(t, account, "intake-admin-test-pod", time.Hour)), 0o600))
+	// The processor's two broker tokens, each for one of the rig's audiences: the pod token it
+	// enrolls with, and the exchange token its Dispatch credential trades.
+	podToken := filepath.Join(directory, "pod-token")
+	require.NoError(t, os.WriteFile(podToken, []byte(cipher.MintAccountPodToken(t, account, "intake-admin-test-pod", time.Hour)), 0o600))
+	exchangeToken := filepath.Join(directory, "exchange-token")
+	require.NoError(t, os.WriteFile(exchangeToken, []byte(cipher.MintSubjectToken(t, account, "intake-admin-test-pod")), 0o600))
 	hookFile := filepath.Join(directory, "hooks.json")
 	encoded, err = json.Marshal(struct {
 		Hooks hooks.List `json:"hooks"`
@@ -64,7 +69,8 @@ func TestTheAdminPortServesAHooksDeliveryPageAsGitHubAnsweredIt(t *testing.T) {
 	listen := freeAddress(t)
 	process, metrics := processorProcess(t, rig.URL, map[string]string{
 		cipherclient.BrokerURLVar:        cipher.URL,
-		cipherclient.MachineTokenFileVar: tokenFile,
+		processor.PodTokenFileSetting:    podToken,
+		cipherclient.MachineTokenFileVar: exchangeToken,
 		hooks.ListSetting:                hookFile,
 		"ENVOY_INTAKE_ADMIN_LISTEN":      listen,
 	})

@@ -3181,12 +3181,16 @@ rolls the receiver, and a change to the ConfigMap recreates the processor, throu
 `resourceVersion` on the pod template, since neither program reads its settings again.
 
 Each program connects to NATS with the projected token of its pod's own ServiceAccount for
-`natsAudience`, read-only at `/var/run/secrets/envoy/nats-token` (`NATS_SERVICE_TOKEN_FILE`), and
-the processor proves its identity at the secrets broker with a second projected token, for
-`agentSecretsAudience`, read-only at `/var/run/secrets/intake-cipher/token`
-(`AGENT_SECRETS_MACHINE_IDENTITY=kubernetes`, `AGENT_SECRETS_MACHINE_TOKEN_FILE`). The kubelet
-mints each for an hour and rewrites it before it lapses; no token is an input or part of the
-state.
+`natsAudience`, read-only at `/var/run/secrets/envoy/nats-token` (`NATS_SERVICE_TOKEN_FILE`). The
+processor carries two more projected tokens for the secrets broker, each read-only in a directory
+of its own, because the broker refuses one token at both its audiences: the pod token, for
+`agentSecretsAudience` (the broker's `BROKER_K8S_OIDC_AUDIENCE`), at
+`/var/run/secrets/intake-cipher-pod/token` (`AGENT_SECRETS_POD_TOKEN_FILE`), which it enrolls and
+renews its enrollment with; and the exchange token, for `agentSecretsExchangeAudience` (the
+broker's `BROKER_EXCHANGE_K8S_AUDIENCE`), at `/var/run/secrets/intake-cipher-exchange/token`
+(`AGENT_SECRETS_MACHINE_IDENTITY=kubernetes`, `AGENT_SECRETS_MACHINE_TOKEN_FILE`), which it trades
+for its Dispatch credential. The receiver carries neither. The kubelet mints each token for an hour
+and rewrites it before it lapses; no token is an input or part of the state.
 
 ### Inputs
 
@@ -3202,7 +3206,8 @@ resolves, and an unknown value at preview stays unknown.
 | `natsUrls` | required; output | The NATS servers both programs dial, comma-joined as `NATS_URLS`: at least one, none blank or holding a comma. |
 | `natsAudience` | required | The audience of each pod's NATS token; no whitespace or control character, and not `agentSecretsAudience`, so the NATS token is never spendable at the broker. |
 | `agentSecretsUrl` | required | The secrets broker, the processor's `AGENT_SECRETS_URL`: an absolute `http` or `https` URL with a host and no user, password, query or fragment (not echoed). |
-| `agentSecretsAudience` | required | The audience of the processor's broker token; no whitespace or control character. |
+| `agentSecretsAudience` | required | The broker's pod audience, that of the processor's pod token; no whitespace or control character. |
+| `agentSecretsExchangeAudience` | required, no default | The broker's exchange audience, `BROKER_EXCHANGE_K8S_AUDIENCE`, that of the processor's exchange token; no whitespace or control character, and neither `agentSecretsAudience` nor `natsAudience`, so no one token is spendable at two of them. |
 | `githubReadProfile` | required, no default | The Cipher profile entry of the processor's GitHub read grants, `ENVOY_INTAKE_GITHUB_READ_PROFILE`: an installation names its own. No whitespace or control character (not echoed). |
 | `dispatchUrl` | required, no default; output | Dispatch's base URL, the processor's `DISPATCH_URL`, whose covered-repositories route it reads, such as `gcp:Dispatch`'s `url`: an absolute `http` or `https` URL with a host and no user, password, query or fragment (not echoed); trailing slashes are dropped. |
 | `verdictAppId` | required | The verdict App's id, the processor's `ENVOY_VERDICT_APP_ID`, which it requires: a whole number above 0 with no leading zero. |
@@ -3227,9 +3232,10 @@ reads those settings under the listener's names.
 
 Provision the stores and durable consumers each program's README lists, which neither creates,
 admit both accounts at the NATS auth service under their service kinds `intake-receiver` and
-`intake-processor`, and give the processor's account its Cipher profile entries. The component
-grants none of these. `release-envoy-infra.yaml` releases the component in the plugin; the images
-are released apart (`release-envoy-listener.yaml`).
+`intake-processor`, give the processor's account its Cipher profile entries, and list it at the
+broker's token exchange, whose `BROKER_EXCHANGE_K8S_AUDIENCE` is `agentSecretsExchangeAudience`.
+The component grants none of these. `release-envoy-infra.yaml` releases the component in the
+plugin; the images are released apart (`release-envoy-listener.yaml`).
 
 ## host:Listener
 

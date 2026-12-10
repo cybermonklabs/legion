@@ -139,8 +139,9 @@ func TestBuiltProcessorRefusesAnUnknownArgument(t *testing.T) {
 
 // A malformed setting stops the built processor's start, exit 2, naming the setting, before it
 // listens or dials: each listen address with port 0 and with port 65536, a required setting
-// absent, a merge window App that is no App id, and a NATS seed that is no seed, whose refusal
-// prints none of it. The control starts with its own settings and serves its health.
+// absent, a pod token file that does not exist, a merge window App that is no App id, and a NATS
+// seed that is no seed, whose refusal prints none of it. The control starts with its own settings
+// and serves its health.
 func TestBuiltProcessorRefusesAMalformedSetting(t *testing.T) {
 	t.Parallel()
 	const notASeed = "SUnot-a-seed-example"
@@ -154,6 +155,8 @@ func TestBuiltProcessorRefusesAMalformedSetting(t *testing.T) {
 		{name: "ENVOY_INTAKE_ADMIN_LISTEN", value: "127.0.0.1:65536"},
 		{name: "DISPATCH_URL", absent: true},
 		{name: "ENVOY_INTAKE_GITHUB_READ_PROFILE", absent: true},
+		{name: processor.PodTokenFileSetting, absent: true},
+		{name: processor.PodTokenFileSetting, value: "/nonexistent/envoy-intake-pod-token"},
 		{name: "ENVOY_MERGE_WINDOW_APP_ID", value: "01"},
 		{name: bus.NkeySeedEnvVar, value: notASeed},
 	} {

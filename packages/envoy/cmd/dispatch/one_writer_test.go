@@ -69,11 +69,17 @@ const (
 // The processor's Cipher: its account, the service and the person the rig maps it to, the rig's
 // GitHub App secret, and the two profile entries its grants are asked of (R13): the read entry of
 // the covered account's installation tokens and the App entry of the App's JSON Web Token, whose
-// App (the rig stand's, App 123456) the hook list names.
+// App (the rig stand's, App 123456) the hook list names. The account is the one the rig's exchange
+// lists for that person with no session of its own (ciphertest.ExchangeRolesAccount), so the
+// processor's Dispatch credential trades under oneWriterSession, the session it names
+// (github.DispatchSession), once the rig's daemon has registered the processor's pod, oneWriterPod,
+// for it.
 const (
-	oneWriterAccount   = "system:serviceaccount:example-ns:example-intake-processor"
+	oneWriterAccount   = ciphertest.ExchangeRolesAccount
 	oneWriterService   = "envoy-intake-processor"
-	oneWriterPerson    = "ada@example.com"
+	oneWriterSession   = "envoy-intake-processor"
+	oneWriterPod       = "one-writer-processor-pod"
+	oneWriterPerson    = ciphertest.ExchangePerson
 	oneWriterRigApp    = "RIG_APP"
 	oneWriterReadEntry = "INTAKE_READ"
 	oneWriterAppEntry  = "INTAKE_APP"
@@ -866,7 +872,10 @@ func oneWriterAddress(t *testing.T) string {
 // the covered repository's listing and its head (oneWriterFixtures), the processor's account
 // mapped to a person whose agent-tier secret the App is, and a Dispatch of the covered-repositories
 // route alone, and answers the rig and the processor's settings (processor.Settings) less its two
-// ports.
+// ports. The processor's two tokens each live an hour, one for each of the rig's audiences: the
+// pod audience, which AGENT_SECRETS_POD_TOKEN_FILE's token enrolls the processor at, and the
+// exchange audience, which AGENT_SECRETS_MACHINE_TOKEN_FILE's token is traded at for its Dispatch
+// credential (dispatch://INFRA-8421/comment/bed2f756-3306-4b29-84ff-e6cecba2d371).
 func startOneWriterCipher(t *testing.T, natsURL string) (*ciphertest.Rig, map[string]string) {
 	t.Helper()
 	directory := oneWriterFixtures(t)
@@ -876,9 +885,21 @@ func startOneWriterCipher(t *testing.T, natsURL string) (*ciphertest.Rig, map[st
 	if err := rig.Policy.Refresh(t.Context()); err != nil {
 		t.Fatalf("read the rig's App secret: %v", err)
 	}
-	token := filepath.Join(t.TempDir(), "projected-token")
-	if err := os.WriteFile(token, []byte(rig.MintAccountPodToken(t, oneWriterAccount, "one-writer-processor-pod", 2*time.Hour)), 0o600); err != nil {
-		t.Fatal(err)
+	podToken := rig.MintAccountPodToken(t, oneWriterAccount, oneWriterPod, time.Hour)
+	podTokenFile, exchangeTokenFile := filepath.Join(t.TempDir(), "pod-token"), filepath.Join(t.TempDir(), "exchange-token")
+	for file, token := range map[string]string{podTokenFile: podToken, exchangeTokenFile: rig.MintSubjectToken(t, oneWriterAccount, oneWriterPod)} {
+		if err := os.WriteFile(file, []byte(token), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The rig's exchange lists the processor's account with no session of its own, so its pod
+	// trades only under a session a registrar registered for it: the rig's daemon registers the
+	// processor's pod for oneWriterSession, which its Dispatch credential names.
+	status, body := rig.Req(t, http.MethodPost, "/v1/oauth/exchange/pod-sessions",
+		map[string]string{"Authorization": "Bearer " + rig.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour)},
+		map[string]string{"pod_token": podToken, "session": oneWriterSession})
+	if status != http.StatusOK {
+		t.Fatalf("the rig's daemon registers the processor's pod for %s = %d %s; want 200", oneWriterSession, status, body)
 	}
 	hookList, err := json.Marshal(struct {
 		Hooks hooks.List `json:"hooks"`
@@ -896,21 +917,27 @@ func startOneWriterCipher(t *testing.T, natsURL string) (*ciphertest.Rig, map[st
 		"ENVOY_VERDICT_APP_ID":             "7100001",
 		cipherclient.BrokerURLVar:          rig.URL,
 		cipherclient.IdentityVar:           cipherclient.IdentityKubernetes,
-		cipherclient.MachineTokenFileVar:   token,
+		cipherclient.MachineTokenFileVar:   exchangeTokenFile,
 		cipherclient.MachineAudienceVar:    "envoy-intake-processor-example",
 		"ENVOY_INTAKE_GITHUB_READ_PROFILE": oneWriterReadEntry,
-		"DISPATCH_URL":                     startOneWriterDispatch(t).URL,
+		"DISPATCH_URL":                     startOneWriterDispatch(t, rig).URL,
+		"AGENT_SECRETS_POD_TOKEN_FILE":     podTokenFile,
 	}
 }
 
 // startOneWriterDispatch is the Dispatch the processor reads its covered list from: the
 // covered-repositories route (reconcile.CoveredRoute) naming both repositories, as Dispatch tracks
-// them, whatever credential the processor presents.
-func startOneWriterDispatch(t *testing.T) *httptest.Server {
+// them, to a caller presenting a live broker token of oneWriterSession, the one the processor's
+// exchange token is traded for (oneWriterTradedSession). Any other caller is answered 401.
+func startOneWriterDispatch(t *testing.T, rig *ciphertest.Rig) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != reconcile.CoveredRoute {
 			http.NotFound(w, r)
+			return
+		}
+		if session, err := oneWriterTradedSession(r, rig); err != nil || session != oneWriterSession {
+			http.Error(w, fmt.Sprintf("no live broker token of the session %s: session %q (%v)", oneWriterSession, session, err), http.StatusUnauthorized)
 			return
 		}
 		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
@@ -923,6 +950,36 @@ func startOneWriterDispatch(t *testing.T) *httptest.Server {
 	}))
 	t.Cleanup(server.Close)
 	return server
+}
+
+// oneWriterTradedSession is the session of the broker token r presents, `Authorization: DPoP
+// <token>` as cipherclient.NewTokenTransport presents one, as the rig's introspection reads it
+// back, asked as the listener asks it; an error where r presents none or the token is not live.
+// It runs on the server's goroutine, so it fails no test itself.
+func oneWriterTradedSession(r *http.Request, rig *ciphertest.Rig) (string, error) {
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "DPoP ")
+	if !ok || token == "" {
+		return "", errors.New("the request presents no DPoP broker token")
+	}
+	request, err := http.NewRequestWithContext(r.Context(), http.MethodPost, rig.URL+"/v1/oauth/introspect", strings.NewReader(url.Values{"token": {token}}.Encode()))
+	if err != nil {
+		return "", err
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Authorization", "Bearer "+rig.ListenerToken)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	var read struct {
+		Active  bool   `json:"active"`
+		Session string `json:"session"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&read); err != nil || response.StatusCode != http.StatusOK || !read.Active {
+		return "", fmt.Errorf("the broker's introspection = %d, active %t (%v)", response.StatusCode, read.Active, err)
+	}
+	return read.Session, nil
 }
 
 // oneWriterFixtures writes the GitHub stand's routes (proxyrulestest.ReadGitHubFixtures): the

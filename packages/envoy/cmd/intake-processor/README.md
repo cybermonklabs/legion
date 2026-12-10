@@ -11,7 +11,7 @@ It holds a delivery whose envelope NATS refuses for good in `envoy_intake_held`,
 
 ## Settings
 
-The processor reads only these twenty rows.
+The processor reads only these twenty-one rows.
 A malformed value stops startup and names the setting, with no fallback.
 Secrets, credentials and URLs are not printed.
 
@@ -31,12 +31,13 @@ Secrets, credentials and URLs are not printed.
 |`ENVOY_GITHUB_REPOSITORY_RENAMES`|None|Comma-separated `<former owner>/<name>=<current owner>/<name>`, as the listener reads it.|
 |`ENVOY_CI_VERIFY`|`off`|`on` or `off`: whether a settlement waits for Dispatch's read of its head, as the listener names it.|
 |`AGENT_SECRETS_URL`|Required|Absolute `http` or `https` URL of the secrets broker the processor asks its grants of.|
-|`AGENT_SECRETS_MACHINE_IDENTITY`|Required|An identity the Cipher client proves, with the rows it needs.|
-|`AGENT_SECRETS_MACHINE_TOKEN_FILE`|Unset|Nonblank path of the pod's service account token; the `kubernetes` identity needs it.|
+|`AGENT_SECRETS_MACHINE_IDENTITY`|Required|An identity the Cipher client proves, with the rows it needs: the processor's identity at the broker's token exchange, which it trades for its Dispatch credential.|
+|`AGENT_SECRETS_MACHINE_TOKEN_FILE`|Unset|Nonblank path of the pod's projected token for the broker's exchange audience (`BROKER_EXCHANGE_K8S_AUDIENCE`), which the `kubernetes` identity trades; that identity needs it.|
 |`AGENT_SECRETS_MACHINE_AUDIENCE`|Unset|Nonblank audience; the `metadata` identity needs it.|
 |`ENVOY_INTAKE_GITHUB_READ_PROFILE`|Required|Nonblank name of the Cipher profile entry the processor asks its GitHub read grants of.|
 |`DISPATCH_URL`|Required|Absolute `http` or `https` URL of Dispatch, whose covered-repositories route the processor reads.|
 |`ENVOY_MERGE_WINDOW_APP_ID`|None|The App that posts the merge window's `merge-window` runs, as the listener reads it: trimmed, blank is none, else a whole number above 0 with no leading zero.|
+|`AGENT_SECRETS_POD_TOKEN_FILE`|Required|Readable file holding the pod's nonblank projected token for the broker's pod audience (`BROKER_K8S_OIDC_AUDIENCE`), which the processor enrolls and renews its enrollment with. A missing, unreadable or blank file stops startup, naming the setting and never the file's contents.|
 
 Use one NATS credential mechanism: a seed (direct or file), a service token file, or a Google audience.
 With none, the connection carries no credential; this is useful only for a local test server.
@@ -154,6 +155,8 @@ The port closes at shutdown before the processor drains.
   Another repository or SHA neither fires nor disarms it.
 
 Cipher enrollment and renewal run independently of receipt processing.
+The enrollment and each renewal present the token `AGENT_SECRETS_POD_TOKEN_FILE` names, read again before each, as the kubelet rewrites it in place.
+The Dispatch credential trades the other token, the one `AGENT_SECRETS_MACHINE_TOKEN_FILE` names: the broker refuses one token at both audiences.
 Until enrollment and the App grant are served, the hook listing answers 503.
 The enrollment key stays in memory, not on disk.
 A container restart in the same pod creates a new key; the broker can refuse it with `ALREADY_ENROLLED` until the old enrollment's lease expires.

@@ -37,6 +37,7 @@ go_test(
         "cli_test.go",
         "drain_test.go",
         "durables_test.go",
+        "tokens_test.go",
     ],
     data = ["//packages/envoy:tree"],  # keep
     embed = [":intake-processor_lib"],
@@ -47,6 +48,7 @@ go_test(
     ],  # keep
     deps = select({
         "@rules_go//go/platform:aix": [
+            "//packages/envoy/cipheraddr",
             "//packages/envoy/cipherclient",
             "//packages/envoy/ciphertest",
             "//packages/envoy/internal/bus",
@@ -56,6 +58,7 @@ go_test(
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/intake/delivery",
+            "//packages/envoy/internal/intake/github",
             "//packages/envoy/internal/intake/held",
             "//packages/envoy/internal/intake/hooks",
             "//packages/envoy/internal/intake/intaketest",
@@ -71,6 +74,7 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:android": [
+            "//packages/envoy/cipheraddr",
             "//packages/envoy/cipherclient",
             "//packages/envoy/ciphertest",
             "//packages/envoy/internal/bus",
@@ -80,6 +84,7 @@ go_test(
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/intake/delivery",
+            "//packages/envoy/internal/intake/github",
             "//packages/envoy/internal/intake/held",
             "//packages/envoy/internal/intake/hooks",
             "//packages/envoy/internal/intake/intaketest",
@@ -95,6 +100,7 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:darwin": [
+            "//packages/envoy/cipheraddr",
             "//packages/envoy/cipherclient",
             "//packages/envoy/ciphertest",
             "//packages/envoy/internal/bus",
@@ -104,6 +110,7 @@ go_test(
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/intake/delivery",
+            "//packages/envoy/internal/intake/github",
             "//packages/envoy/internal/intake/held",
             "//packages/envoy/internal/intake/hooks",
             "//packages/envoy/internal/intake/intaketest",
@@ -119,6 +126,7 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/cipheraddr",
             "//packages/envoy/cipherclient",
             "//packages/envoy/ciphertest",
             "//packages/envoy/internal/bus",
@@ -128,6 +136,7 @@ go_test(
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/intake/delivery",
+            "//packages/envoy/internal/intake/github",
             "//packages/envoy/internal/intake/held",
             "//packages/envoy/internal/intake/hooks",
             "//packages/envoy/internal/intake/intaketest",
@@ -143,6 +152,7 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/cipheraddr",
             "//packages/envoy/cipherclient",
             "//packages/envoy/ciphertest",
             "//packages/envoy/internal/bus",
@@ -152,6 +162,7 @@ go_test(
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/intake/delivery",
+            "//packages/envoy/internal/intake/github",
             "//packages/envoy/internal/intake/held",
             "//packages/envoy/internal/intake/hooks",
             "//packages/envoy/internal/intake/intaketest",
@@ -167,6 +178,7 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:illumos": [
+            "//packages/envoy/cipheraddr",
             "//packages/envoy/cipherclient",
             "//packages/envoy/ciphertest",
             "//packages/envoy/internal/bus",
@@ -176,6 +188,7 @@ go_test(
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/intake/delivery",
+            "//packages/envoy/internal/intake/github",
             "//packages/envoy/internal/intake/held",
             "//packages/envoy/internal/intake/hooks",
             "//packages/envoy/internal/intake/intaketest",
@@ -191,6 +204,7 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:ios": [
+            "//packages/envoy/cipheraddr",
             "//packages/envoy/cipherclient",
             "//packages/envoy/ciphertest",
             "//packages/envoy/internal/bus",
@@ -200,6 +214,7 @@ go_test(
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/intake/delivery",
+            "//packages/envoy/internal/intake/github",
             "//packages/envoy/internal/intake/held",
             "//packages/envoy/internal/intake/hooks",
             "//packages/envoy/internal/intake/intaketest",
@@ -215,6 +230,7 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:linux": [
+            "//packages/envoy/cipheraddr",
             "//packages/envoy/cipherclient",
             "//packages/envoy/ciphertest",
             "//packages/envoy/internal/bus",
@@ -224,6 +240,7 @@ go_test(
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/intake/delivery",
+            "//packages/envoy/internal/intake/github",
             "//packages/envoy/internal/intake/held",
             "//packages/envoy/internal/intake/hooks",
             "//packages/envoy/internal/intake/intaketest",
@@ -239,6 +256,7 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/cipheraddr",
             "//packages/envoy/cipherclient",
             "//packages/envoy/ciphertest",
             "//packages/envoy/internal/bus",
@@ -248,6 +266,7 @@ go_test(
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/intake/delivery",
+            "//packages/envoy/internal/intake/github",
             "//packages/envoy/internal/intake/held",
             "//packages/envoy/internal/intake/hooks",
             "//packages/envoy/internal/intake/intaketest",
@@ -263,6 +282,7 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/cipheraddr",
             "//packages/envoy/cipherclient",
             "//packages/envoy/ciphertest",
             "//packages/envoy/internal/bus",
@@ -272,6 +292,7 @@ go_test(
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/intake/delivery",
+            "//packages/envoy/internal/intake/github",
             "//packages/envoy/internal/intake/held",
             "//packages/envoy/internal/intake/hooks",
             "//packages/envoy/internal/intake/intaketest",
@@ -287,6 +308,7 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:solaris": [
+            "//packages/envoy/cipheraddr",
             "//packages/envoy/cipherclient",
             "//packages/envoy/ciphertest",
             "//packages/envoy/internal/bus",
@@ -296,6 +318,7 @@ go_test(
             "//packages/envoy/internal/clock",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/intake/delivery",
+            "//packages/envoy/internal/intake/github",
             "//packages/envoy/internal/intake/held",
             "//packages/envoy/internal/intake/hooks",
             "//packages/envoy/internal/intake/intaketest",

@@ -145,8 +145,7 @@ func open(ctx context.Context, values processor.Values, server *processor.Server
 	if err != nil {
 		return err
 	}
-	getenv := func(name string) string { value, _ := values.Lookup(name); return value }
-	credential, err := github.DispatchCredential(getenv, logger)
+	credential, err := processorDispatchCredential(values, logger)
 	if err != nil {
 		return err
 	}

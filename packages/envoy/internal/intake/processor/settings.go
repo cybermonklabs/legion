@@ -27,10 +27,19 @@ const (
 	defaultMetricsListen = ":9090"
 )
 
+// PodTokenFileSetting names the file of the processor's projected ServiceAccount token for the
+// broker's pod audience (BROKER_K8S_OIDC_AUDIENCE), which it enrolls and renews its enrollment
+// with. cipherclient.MachineTokenFileVar names the other token, for the broker's exchange
+// audience (BROKER_EXCHANGE_K8S_AUDIENCE), which the processor trades for its Dispatch
+// credential: the broker refuses one token for both
+// (dispatch://INFRA-8421/comment/bed2f756-3306-4b29-84ff-e6cecba2d371).
+const PodTokenFileSetting = "AGENT_SECRETS_POD_TOKEN_FILE"
+
 // Settings is every setting the processor reads, its one table (R19): its own ENVOY_INTAKE_*
 // settings, its NATS address and credential, the listener's CI settings under the listener's
-// names, its Cipher enrolment, the Cipher profile entry of its read grants, Dispatch's address
-// and the merge window's App. ReadSettings reads the environment through these rows alone.
+// names, its identity at the broker's exchange, the Cipher profile entry of its read grants,
+// Dispatch's address, the merge window's App and the pod token it enrolls with. ReadSettings
+// reads the environment through these rows alone.
 func Settings() []serviceboot.Setting {
 	return []serviceboot.Setting{
 		{Name: hooks.ListSetting, Type: "file", Default: "none", RuleText: `readable file holding one JSON object {"hooks": [...]} (internal/intake/hooks)`, Required: "always", Description: "the hook list file, the key hooks.json of the ConfigMap envoy-intake-processor-hooks"},
@@ -47,12 +56,13 @@ func Settings() []serviceboot.Setting {
 		{Name: "ENVOY_GITHUB_REPOSITORY_RENAMES", Type: "rename list", Default: "none", RuleText: "comma-separated <former owner>/<name>=<current owner>/<name> (ghrename.Parse)", Description: "the repository renames, as the listener names them"},
 		{Name: "ENVOY_CI_VERIFY", Type: "switch", Default: "off", RuleText: "on or off; unset is off", Description: "whether a settlement waits for a read of the head, as the listener names it"},
 		{Name: cipherclient.BrokerURLVar, Type: "URL", Default: "none", RuleText: "absolute http or https URL with a host", Required: "always", Description: "the secrets broker the processor asks its grants of"},
-		{Name: cipherclient.IdentityVar, Type: "identity kind", Default: "none", RuleText: "an identity cipherclient.MachineIdentity proves, with the rows it needs", Required: "always", Description: "the processor's identity at the broker"},
-		{Name: cipherclient.MachineTokenFileVar, Type: "file", Default: "unset", RuleText: "nonblank path; the kubernetes identity needs it", Description: "the pod's service account token the identity is proven with"},
+		{Name: cipherclient.IdentityVar, Type: "identity kind", Default: "none", RuleText: "an identity cipherclient.MachineIdentity proves, with the rows it needs", Required: "always", Description: "the processor's identity at the broker's token exchange, which trades for its Dispatch credential"},
+		{Name: cipherclient.MachineTokenFileVar, Type: "file", Default: "unset", RuleText: "nonblank path; the kubernetes identity needs it", Description: "the pod's projected service account token for the broker's exchange audience, which the kubernetes identity trades"},
 		{Name: cipherclient.MachineAudienceVar, Type: "string", Default: "unset", RuleText: "nonblank audience; the metadata identity needs it", Description: "that token's audience"},
 		{Name: "ENVOY_INTAKE_GITHUB_READ_PROFILE", Type: "profile entry", Default: "none", RuleText: "nonblank name of a Cipher profile entry", Required: "always", Description: "the Cipher profile entry the processor asks its GitHub read grants of"},
 		{Name: "DISPATCH_URL", Type: "URL", Default: "none", RuleText: "absolute http or https URL with a host", Required: "always", Description: "the base URL of Dispatch, whose covered-repositories route the processor reads"},
 		{Name: "ENVOY_MERGE_WINDOW_APP_ID", Type: "GitHub App id", Default: "none", RuleText: "trimmed; blank is none; else a whole number above 0 with no leading zero", Description: "the App that posts the merge window's merge-window check runs, as the listener names it"},
+		{Name: PodTokenFileSetting, Type: "file", Default: "none", RuleText: "readable file holding a nonblank token, read again before each enrollment and each renewal", Required: "always", Description: "the pod's projected service account token for the broker's pod audience, which the processor enrolls and renews its enrollment with"},
 	}
 }
 
@@ -76,7 +86,11 @@ type Values struct {
 	DispatchURL string
 	// MergeWindowApp is the merge window's App, empty where it names none (cistore.WithMergeWindowApp).
 	MergeWindowApp string
-	environment    map[string]string
+	// PodTokenFile is the file PodTokenFileSetting names, which held a token when ReadSettings
+	// read it. The kubelet rewrites it in place, so the processor reads it again before each
+	// enrollment and each renewal (PodToken).
+	PodTokenFile string
+	environment  map[string]string
 }
 
 // Lookup answers the rows of Settings the environment set, as os.LookupEnv does, to the NATS
@@ -163,7 +177,30 @@ func ReadSettings(environ []string) (Values, error) {
 	if v.MergeWindowApp, err = appID("ENVOY_MERGE_WINDOW_APP_ID", set["ENVOY_MERGE_WINDOW_APP_ID"]); err != nil {
 		return Values{}, err
 	}
+	if v.PodTokenFile = strings.TrimSpace(set[PodTokenFileSetting]); v.PodTokenFile == "" {
+		return Values{}, fmt.Errorf("%s is required: the file of the token for the broker's pod audience, which the processor enrolls with", PodTokenFileSetting)
+	}
+	if _, err := PodToken(v.PodTokenFile); err != nil {
+		return Values{}, err
+	}
 	return v, nil
+}
+
+// PodToken is the token the file path holds, trimmed: the processor's projected token for the
+// broker's pod audience, which PodTokenFileSetting names. The kubelet rewrites that file in place
+// before the token lapses, so the processor reads it at each enrollment and each renewal, and
+// never once at start. A refusal names PodTokenFileSetting and the read's reason alone
+// (redact.File), never the path or the file's contents.
+func PodToken(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("%s names a file that could not be read: %w", PodTokenFileSetting, redact.File(err))
+	}
+	token := strings.TrimSpace(string(data))
+	if token == "" {
+		return "", fmt.Errorf("%s names a blank file", PodTokenFileSetting)
+	}
+	return token, nil
 }
 
 // listenAddress is the listen address of the setting name, its fallback where set holds none, its
@@ -298,9 +335,10 @@ func appID(name, raw string) (string, error) {
 	return id, nil
 }
 
-// cipherEnrolment refuses a Cipher enrolment the processor could not prove: the broker's address
-// an http or https URL, the identity one cipherclient.MachineIdentity proves from the table's
-// rows, and each set row of the identity nonblank.
+// cipherEnrolment refuses a Cipher setting the processor could not use: the broker's address an
+// http or https URL, the identity its Dispatch credential trades, which one
+// cipherclient.MachineIdentity proves from the table's rows, and each set row of that identity
+// nonblank. The token its enrollment presents is PodTokenFileSetting's (PodToken).
 func cipherEnrolment(set map[string]string) error {
 	if _, err := baseURL(cipherclient.BrokerURLVar, set[cipherclient.BrokerURLVar]); err != nil {
 		return err
@@ -315,7 +353,7 @@ func cipherEnrolment(set map[string]string) error {
 		return err
 	}
 	if identity == nil {
-		return fmt.Errorf("%s is required: the identity the processor proves at the broker", cipherclient.IdentityVar)
+		return fmt.Errorf("%s is required: the identity the processor trades at the broker for its Dispatch credential", cipherclient.IdentityVar)
 	}
 	return nil
 }

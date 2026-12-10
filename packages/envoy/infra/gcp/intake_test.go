@@ -2,6 +2,7 @@ package gcp_test
 
 import (
 	"encoding/json"
+	"path"
 	"strings"
 	"testing"
 
@@ -38,6 +39,7 @@ const (
 	intakeNatsAudience   = "example-nats-audience"
 	intakeSecretsURL     = "https://secrets.internal.example"
 	intakeSecretsAud     = "example-secrets-audience"
+	intakeExchangeAud    = "example-secrets-exchange-audience"
 	intakeReadProfile    = "EXAMPLE_GITHUB_READ"
 	intakeDispatchURL    = "https://dispatch.internal.example"
 	intakeVerdictApp     = "4321"
@@ -50,19 +52,47 @@ const (
 // intakeInputs are every required input of gcp:Intake, as a consumer's program sends them.
 func intakeInputs() map[string]property.Value {
 	return map[string]property.Value{
-		"receiverImage":        property.New(intakeReceiverImage),
-		"processorImage":       property.New(intakeProcessorImage),
-		"githubWebhookSecret":  property.New(intakeGitHubSecret).WithSecret(true),
-		"slackSigningSecret":   property.New(intakeSlackSecret).WithSecret(true),
-		"hookList":             property.New(intakeHookList),
-		"natsUrls":             stringArray(intakeNatsURL),
-		"natsAudience":         property.New(intakeNatsAudience),
-		"agentSecretsUrl":      property.New(intakeSecretsURL),
-		"agentSecretsAudience": property.New(intakeSecretsAud),
-		"githubReadProfile":    property.New(intakeReadProfile),
-		"dispatchUrl":          property.New(intakeDispatchURL),
-		"verdictAppId":         property.New(intakeVerdictApp),
+		"receiverImage":                property.New(intakeReceiverImage),
+		"processorImage":               property.New(intakeProcessorImage),
+		"githubWebhookSecret":          property.New(intakeGitHubSecret).WithSecret(true),
+		"slackSigningSecret":           property.New(intakeSlackSecret).WithSecret(true),
+		"hookList":                     property.New(intakeHookList),
+		"natsUrls":                     stringArray(intakeNatsURL),
+		"natsAudience":                 property.New(intakeNatsAudience),
+		"agentSecretsUrl":              property.New(intakeSecretsURL),
+		"agentSecretsAudience":         property.New(intakeSecretsAud),
+		"agentSecretsExchangeAudience": property.New(intakeExchangeAud),
+		"githubReadProfile":            property.New(intakeReadProfile),
+		"dispatchUrl":                  property.New(intakeDispatchURL),
+		"verdictAppId":                 property.New(intakeVerdictApp),
 	}
+}
+
+// intakeArgs are intakeInputs as a Go program gives them to gcp.NewIntake.
+func intakeArgs() *gcp.IntakeArgs {
+	return &gcp.IntakeArgs{
+		ReceiverImage: intakeReceiverImage, ProcessorImage: intakeProcessorImage,
+		GitHubWebhookSecret: pulumi.String(intakeGitHubSecret), SlackSigningSecret: pulumi.String(intakeSlackSecret),
+		HookList: pulumi.String(intakeHookList), NatsUrls: pulumi.StringArray{pulumi.String(intakeNatsURL)},
+		NatsAudience: intakeNatsAudience, AgentSecretsUrl: intakeSecretsURL, AgentSecretsAudience: intakeSecretsAud,
+		AgentSecretsExchangeAudience: intakeExchangeAud, GitHubReadProfile: intakeReadProfile,
+		DispatchUrl: pulumi.String(intakeDispatchURL), VerdictAppId: intakeVerdictApp,
+	}
+}
+
+// refusedBeforeAProvider is NewIntake's refusal of args, with no provider passed and so nothing
+// registered: an input it refuses is refused before the component requires a provider.
+func refusedBeforeAProvider(t *testing.T, args *gcp.IntakeArgs) (*core.InputError, error) {
+	t.Helper()
+	m := intakeMocks()
+	err := m.Run(func(ctx *pulumi.Context) error {
+		_, err := gcp.NewIntake(ctx, "example-intake", args)
+		return err
+	})
+	var input *core.InputError
+	require.ErrorAs(t, err, &input)
+	require.Empty(t, m.Types())
+	return input, err
 }
 
 // intakeMocks is newMocks with a ConfigMap's resourceVersion added to its state, as the API server
@@ -214,10 +244,8 @@ func TestConstructIntake(t *testing.T) {
 		require.Equal(t, intakeVerdictApp, processor["ENVOY_VERDICT_APP_ID"])
 		require.Equal(t, intakeSecretsURL, processor["AGENT_SECRETS_URL"])
 		require.Equal(t, "kubernetes", processor["AGENT_SECRETS_MACHINE_IDENTITY"])
-		require.Equal(t, "/var/run/secrets/intake-cipher/token", processor["AGENT_SECRETS_MACHINE_TOKEN_FILE"])
-		require.Contains(t, deploymentPodTemplate(t, m, intakeProcessor)["spec"].(map[string]any)["volumes"], map[string]any{"name": "cipher-token", "projected": map[string]any{"sources": []any{
-			map[string]any{"serviceAccountToken": map[string]any{"audience": intakeSecretsAud, "expirationSeconds": 3600.0, "path": "token"}},
-		}}})
+		require.Equal(t, "/var/run/secrets/intake-cipher-pod/token", processor["AGENT_SECRETS_POD_TOKEN_FILE"])
+		require.Equal(t, "/var/run/secrets/intake-cipher-exchange/token", processor["AGENT_SECRETS_MACHINE_TOKEN_FILE"])
 		for _, name := range []string{"ENVOY_GITHUB_MENTION_TRIGGER", "ENVOY_GITHUB_REPOSITORY_RENAMES", "ENVOY_CI_VERIFY", "ENVOY_INTAKE_FAULT_REPOSITORIES"} {
 			require.NotContains(t, processor, name, "an unset input renders no %s", name)
 		}
@@ -569,25 +597,11 @@ func TestTheIntakeInputsRefuseAMissingImage(t *testing.T) {
 		} {
 			t.Run(image+" "+name, func(t *testing.T) {
 				t.Parallel()
-				args := &gcp.IntakeArgs{
-					ReceiverImage: intakeReceiverImage, ProcessorImage: intakeProcessorImage,
-					GitHubWebhookSecret: pulumi.String(intakeGitHubSecret), SlackSigningSecret: pulumi.String(intakeSlackSecret),
-					HookList: pulumi.String(intakeHookList), NatsUrls: pulumi.StringArray{pulumi.String(intakeNatsURL)},
-					NatsAudience: intakeNatsAudience, AgentSecretsUrl: intakeSecretsURL, AgentSecretsAudience: intakeSecretsAud,
-					GitHubReadProfile: intakeReadProfile, DispatchUrl: pulumi.String(intakeDispatchURL), VerdictAppId: intakeVerdictApp,
-				}
+				args := intakeArgs()
 				edit(args)
-				m := intakeMocks()
-				// No provider is passed: the image is refused before the component requires one.
-				err := m.Run(func(ctx *pulumi.Context) error {
-					_, err := gcp.NewIntake(ctx, "example-intake", args)
-					return err
-				})
-				var input *core.InputError
-				require.ErrorAs(t, err, &input)
+				input, err := refusedBeforeAProvider(t, args)
 				require.Equal(t, image, input.Input)
 				require.ErrorContains(t, err, image+" is required")
-				require.Empty(t, m.Types())
 			})
 		}
 		inputs := intakeInputs()
@@ -595,4 +609,99 @@ func TestTheIntakeInputsRefuseAMissingImage(t *testing.T) {
 		requireRefusedBeforeRegistering(t, inputs, image+" is required")
 	}
 	requireRequiredWithNoDefault(t, "receiverImage", "processorImage")
+}
+
+// The processor's pod carries two projected ServiceAccount tokens for the secrets broker, each
+// read-only and living 3600 seconds, at the path its setting names: agentSecretsAudience's at
+// AGENT_SECRETS_POD_TOKEN_FILE, which the processor enrolls and renews its enrollment with, and
+// agentSecretsExchangeAudience's at AGENT_SECRETS_MACHINE_TOKEN_FILE, which its kubernetes identity
+// (AGENT_SECRETS_MACHINE_IDENTITY) trades for its Dispatch credential
+// (dispatch://INFRA-8421/comment/bed2f756-3306-4b29-84ff-e6cecba2d371). The receiver's pod carries
+// neither token, neither volume and none of those settings, and agentSecretsExchangeAudience is
+// required with no default.
+func TestTheIntakeProcessorCarriesItsTwoBrokerTokens(t *testing.T) {
+	t.Parallel()
+	m := constructedIntake(t)
+	processor := intakeEnv(t, m, intakeProcessor)
+	require.Equal(t, "kubernetes", processor["AGENT_SECRETS_MACHINE_IDENTITY"])
+	volumes := deploymentPodTemplate(t, m, intakeProcessor)["spec"].(map[string]any)["volumes"].([]any)
+	mounts := intakeContainer(t, m, intakeProcessor)["volumeMounts"].([]any)
+	var tokenVolumes []any
+	for setting, audience := range map[string]string{
+		"AGENT_SECRETS_POD_TOKEN_FILE":     intakeSecretsAud,
+		"AGENT_SECRETS_MACHINE_TOKEN_FILE": intakeExchangeAud,
+	} {
+		file, ok := processor[setting].(string)
+		require.True(t, ok, "the processor's pod sets %s", setting)
+		var mount map[string]any
+		for _, item := range mounts {
+			if candidate := item.(map[string]any); candidate["mountPath"] == path.Dir(file) {
+				require.Nil(t, mount, "one mount holds the file %s names", setting)
+				mount = candidate
+			}
+		}
+		require.NotNil(t, mount, "a mount holds the file %s names, %s", setting, file)
+		require.Equal(t, true, mount["readOnly"], "the token %s names is mounted read-only", setting)
+		var volume any
+		for _, item := range volumes {
+			if item.(map[string]any)["name"] == mount["name"] {
+				volume = item
+			}
+		}
+		require.Equal(t, map[string]any{"name": mount["name"], "projected": map[string]any{"sources": []any{
+			map[string]any{"serviceAccountToken": map[string]any{"audience": audience, "expirationSeconds": 3600.0, "path": path.Base(file)}},
+		}}}, volume, "the file %s names is the projected token for %s", setting, audience)
+		tokenVolumes = append(tokenVolumes, mount["name"])
+	}
+	require.NotEqual(t, tokenVolumes[0], tokenVolumes[1], "each token is a volume of its own")
+
+	receiver := intakeEnv(t, m, intakeReceiver)
+	for _, setting := range []string{"AGENT_SECRETS_POD_TOKEN_FILE", "AGENT_SECRETS_MACHINE_TOKEN_FILE", "AGENT_SECRETS_MACHINE_IDENTITY"} {
+		require.NotContains(t, receiver, setting, "the receiver holds no broker token")
+	}
+	for _, item := range deploymentPodTemplate(t, m, intakeReceiver)["spec"].(map[string]any)["volumes"].([]any) {
+		volume := item.(map[string]any)
+		require.NotContains(t, tokenVolumes, volume["name"], "the receiver mounts no broker token")
+		projected, _ := volume["projected"].(map[string]any)
+		sources, _ := projected["sources"].([]any)
+		for _, source := range sources {
+			token, _ := source.(map[string]any)["serviceAccountToken"].(map[string]any)
+			require.NotContains(t, []any{intakeSecretsAud, intakeExchangeAud}, token["audience"], "the receiver's volume %s holds a broker token", volume["name"])
+		}
+	}
+	requireRequiredWithNoDefault(t, "agentSecretsExchangeAudience")
+}
+
+// agentSecretsExchangeAudience is refused, before the component requires a provider or registers
+// anything, as a core.InputError naming it: unset, blank, holding whitespace or a control
+// character, holding an nkey seed, or equal to agentSecretsAudience or to natsAudience, since the
+// broker refuses one token at its pod and exchange audiences alike and the NATS token crosses every
+// CONNECT.
+func TestTheIntakeInputsRefuseABadExchangeAudience(t *testing.T) {
+	t.Parallel()
+	seed, _ := testnats.User(t)
+	for name, value := range map[string]string{
+		"unset":                         "",
+		"blank":                         " ",
+		"with a space":                  "example secrets exchange audience",
+		"with a newline":                "example-secrets-exchange-audience\n",
+		"with a control character":      "example-secrets\x00exchange-audience",
+		"holding an nkey seed":          seed,
+		"equal to agentSecretsAudience": intakeSecretsAud,
+		"equal to natsAudience":         intakeNatsAudience,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			args := intakeArgs()
+			args.AgentSecretsExchangeAudience = value
+			input, err := refusedBeforeAProvider(t, args)
+			require.Equal(t, "agentSecretsExchangeAudience", input.Input)
+			require.ErrorContains(t, err, "agentSecretsExchangeAudience")
+			require.NotContains(t, err.Error(), seed, "the refusal prints no seed")
+		})
+	}
+	inputs := intakeInputs()
+	delete(inputs, "agentSecretsExchangeAudience")
+	requireRefusedBeforeRegistering(t, inputs, "agentSecretsExchangeAudience is required")
+	requireRequiredWithNoDefault(t, "agentSecretsExchangeAudience")
 }

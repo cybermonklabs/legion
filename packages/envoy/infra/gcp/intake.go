@@ -57,18 +57,23 @@ const (
 	// their source and holds these to them.
 	intakeReceiverGraceSeconds  = 18
 	intakeProcessorGraceSeconds = 35
-	// intakeCipherTokenDir is where the processor mounts its projected ServiceAccount token for
-	// the secrets broker's audience, read-only; AGENT_SECRETS_MACHINE_TOKEN_FILE names the file
-	// intakeCipherTokenFile in it.
-	intakeCipherTokenDir  = "/var/run/secrets/intake-cipher"
-	intakeCipherTokenFile = "token"
+	// The processor's two projected ServiceAccount tokens for the secrets broker, each read-only in
+	// a directory of its own as the file intakeCipherTokenFile, living agentSecretsTokenSeconds
+	// (dispatch://INFRA-8421/comment/bed2f756-3306-4b29-84ff-e6cecba2d371): the pod token, for
+	// agentSecretsAudience, which the processor enrolls and renews with and
+	// AGENT_SECRETS_POD_TOKEN_FILE names, and the exchange token, for agentSecretsExchangeAudience,
+	// which it trades for its Dispatch credential and AGENT_SECRETS_MACHINE_TOKEN_FILE names. The
+	// broker refuses one token at both audiences.
+	intakeCipherPodTokenDir      = "/var/run/secrets/intake-cipher-pod"
+	intakeCipherExchangeTokenDir = "/var/run/secrets/intake-cipher-exchange"
+	intakeCipherTokenFile        = "token"
 )
 
 // IntakeArgs are gcp:Intake's inputs. A value the consumer's program knows when it runs is a plain
 // field; a value another resource may produce (the two webhook secrets, the hook list, the NATS
 // addresses, Dispatch's address) is a Pulumi input, judged once it resolves. hookList,
-// githubReadProfile and dispatchUrl are required and have no default (R15); mergeWindowAppId is
-// optional with no default.
+// githubReadProfile, dispatchUrl and agentSecretsExchangeAudience are required and have no default
+// (R15); mergeWindowAppId is optional with no default.
 type IntakeArgs struct {
 	// The receiver's and the processor's released images; the component pins neither.
 	ReceiverImage  string `pulumi:"receiverImage"`
@@ -87,11 +92,16 @@ type IntakeArgs struct {
 	// system:serviceaccount:envoy:envoy-intake-receiver, the processor as
 	// system:serviceaccount:envoy:envoy-intake-processor.
 	NatsAudience string `pulumi:"natsAudience"`
-	// AgentSecretsUrl is the secrets broker the processor asks its grants of (AGENT_SECRETS_URL),
-	// and AgentSecretsAudience the audience of the processor's projected ServiceAccount token it
-	// proves its identity at the broker with (AGENT_SECRETS_MACHINE_IDENTITY=kubernetes).
-	AgentSecretsUrl      string `pulumi:"agentSecretsUrl"`
-	AgentSecretsAudience string `pulumi:"agentSecretsAudience"`
+	// AgentSecretsUrl is the secrets broker the processor asks its grants of (AGENT_SECRETS_URL).
+	// AgentSecretsAudience is the broker's pod audience (BROKER_K8S_OIDC_AUDIENCE), that of the
+	// processor's projected token AGENT_SECRETS_POD_TOKEN_FILE names, which it enrolls and renews
+	// its enrollment with. AgentSecretsExchangeAudience is the broker's exchange audience
+	// (BROKER_EXCHANGE_K8S_AUDIENCE), that of the token AGENT_SECRETS_MACHINE_TOKEN_FILE names,
+	// which the processor's kubernetes identity (AGENT_SECRETS_MACHINE_IDENTITY) trades for its
+	// Dispatch credential; it has no default, and is neither agentSecretsAudience nor natsAudience.
+	AgentSecretsUrl              string `pulumi:"agentSecretsUrl"`
+	AgentSecretsAudience         string `pulumi:"agentSecretsAudience"`
+	AgentSecretsExchangeAudience string `pulumi:"agentSecretsExchangeAudience"`
 	// GitHubReadProfile is the Cipher profile entry of the processor's GitHub read grants,
 	// ENVOY_INTAKE_GITHUB_READ_PROFILE.
 	GitHubReadProfile string `pulumi:"githubReadProfile"`
@@ -149,7 +159,8 @@ func intakeSeededInput(args *IntakeArgs) (string, bool) {
 	fields := []struct{ path, value string }{
 		{"receiverImage", args.ReceiverImage}, {"processorImage", args.ProcessorImage},
 		{"natsAudience", args.NatsAudience}, {"agentSecretsUrl", args.AgentSecretsUrl},
-		{"agentSecretsAudience", args.AgentSecretsAudience}, {"githubReadProfile", args.GitHubReadProfile},
+		{"agentSecretsAudience", args.AgentSecretsAudience}, {"agentSecretsExchangeAudience", args.AgentSecretsExchangeAudience},
+		{"githubReadProfile", args.GitHubReadProfile},
 		{"verdictAppId", args.VerdictAppId}, {"mergeWindowAppId", args.MergeWindowAppId},
 	}
 	for _, optional := range []struct {
@@ -195,8 +206,8 @@ func resolveIntake(args *IntakeArgs) (intakeSettings, error) {
 	for _, input := range []struct{ name, value string }{
 		{"receiverImage", args.ReceiverImage}, {"processorImage", args.ProcessorImage},
 		{"natsAudience", args.NatsAudience}, {"agentSecretsUrl", args.AgentSecretsUrl},
-		{"agentSecretsAudience", args.AgentSecretsAudience}, {"githubReadProfile", args.GitHubReadProfile},
-		{"verdictAppId", args.VerdictAppId},
+		{"agentSecretsAudience", args.AgentSecretsAudience}, {"agentSecretsExchangeAudience", args.AgentSecretsExchangeAudience},
+		{"githubReadProfile", args.GitHubReadProfile}, {"verdictAppId", args.VerdictAppId},
 	} {
 		if strings.TrimSpace(input.value) == "" {
 			return s, core.InputErrorf(input.name, "%s is required", input.name)
@@ -223,6 +234,18 @@ func resolveIntake(args *IntakeArgs) (intakeSettings, error) {
 	// could present it at the broker, as refuseSharedAudiences refuses it for gcp:Dispatch.
 	if args.AgentSecretsAudience == args.NatsAudience {
 		return s, core.InputErrorf("natsAudience", "natsAudience is also agentSecretsAudience: the NATS token would be spendable at the secrets broker, so give natsAudience an audience of its own")
+	}
+	if holdsSpaceOrControl(args.AgentSecretsExchangeAudience) {
+		return s, core.InputErrorf("agentSecretsExchangeAudience", "agentSecretsExchangeAudience holds whitespace or a control character, which the broker's exchange audience holds nowhere")
+	}
+	// The broker refuses one token at its pod audience and its exchange audience alike, and the
+	// NATS token crosses every CONNECT, so the exchange token's audience is neither of the others.
+	for _, other := range []struct{ input, audience string }{
+		{"agentSecretsAudience", args.AgentSecretsAudience}, {"natsAudience", args.NatsAudience},
+	} {
+		if args.AgentSecretsExchangeAudience == other.audience {
+			return s, core.InputErrorf("agentSecretsExchangeAudience", "agentSecretsExchangeAudience is also %s: one token would be spendable at both, so give the broker's exchange audience an audience of its own", other.input)
+		}
 	}
 	if err := checkIntakeURL("agentSecretsUrl", args.AgentSecretsUrl); err != nil {
 		return s, err
@@ -414,8 +437,10 @@ func intakeReceiverPod(args *IntakeArgs, s intakeSettings, natsURLs pulumi.Strin
 
 // intakeProcessorPod is the processor's pod, its settings in the order of its table
 // (processor.Settings), each optional one only when its input is set: its NATS credential as the
-// receiver's, the hook list's ConfigMap mounted read-only at intakeHooksDir, and its projected
-// ServiceAccount token for the secrets broker's audience, read-only at intakeCipherTokenDir.
+// receiver's, the hook list's ConfigMap mounted read-only at intakeHooksDir, and its two projected
+// ServiceAccount tokens for the secrets broker (intakeCipherToken): the pod token for
+// agentSecretsAudience, read-only at intakeCipherPodTokenDir, and the exchange token for
+// agentSecretsExchangeAudience, read-only at intakeCipherExchangeTokenDir.
 func intakeProcessorPod(args *IntakeArgs, s intakeSettings, natsURLs, dispatchURL pulumi.StringOutput) corev1.PodSpecArgs {
 	natsEnv, natsVolume := natsTokenCredential(args.NatsAudience)
 	env := corev1.EnvVarArray{valueEnv("ENVOY_INTAKE_HOOK_LIST", intakeHookListPath)}
@@ -442,20 +467,24 @@ func intakeProcessorPod(args *IntakeArgs, s intakeSettings, natsURLs, dispatchUR
 		}
 		env = append(env, valueEnv("ENVOY_CI_VERIFY", verify))
 	}
+	podTokenMount, podTokenVolume := intakeCipherToken("cipher-pod-token", intakeCipherPodTokenDir, args.AgentSecretsAudience)
+	exchangeTokenMount, exchangeTokenVolume := intakeCipherToken("cipher-exchange-token", intakeCipherExchangeTokenDir, args.AgentSecretsExchangeAudience)
 	env = append(env,
 		valueEnv("AGENT_SECRETS_URL", args.AgentSecretsUrl),
 		valueEnv("AGENT_SECRETS_MACHINE_IDENTITY", "kubernetes"),
-		valueEnv("AGENT_SECRETS_MACHINE_TOKEN_FILE", intakeCipherTokenDir+"/"+intakeCipherTokenFile),
+		valueEnv("AGENT_SECRETS_MACHINE_TOKEN_FILE", intakeCipherExchangeTokenDir+"/"+intakeCipherTokenFile),
 		valueEnv("ENVOY_INTAKE_GITHUB_READ_PROFILE", args.GitHubReadProfile),
 		corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_URL"), Value: dispatchURL},
 	)
 	if args.MergeWindowAppId != "" {
 		env = append(env, valueEnv("ENVOY_MERGE_WINDOW_APP_ID", args.MergeWindowAppId))
 	}
+	env = append(env, valueEnv("AGENT_SECRETS_POD_TOKEN_FILE", intakeCipherPodTokenDir+"/"+intakeCipherTokenFile))
 	mounts := corev1.VolumeMountArray{
 		natsCredentialMount(natsVolume),
 		corev1.VolumeMountArgs{Name: pulumi.String("hooks"), MountPath: pulumi.String(intakeHooksDir), ReadOnly: pulumi.Bool(true)},
-		corev1.VolumeMountArgs{Name: pulumi.String("cipher-token"), MountPath: pulumi.String(intakeCipherTokenDir), ReadOnly: pulumi.Bool(true)},
+		podTokenMount,
+		exchangeTokenMount,
 	}
 	volumes := corev1.VolumeArray{
 		natsVolume,
@@ -463,13 +492,22 @@ func intakeProcessorPod(args *IntakeArgs, s intakeSettings, natsURLs, dispatchUR
 			Name:  pulumi.String(intakeHooksName),
 			Items: corev1.KeyToPathArray{corev1.KeyToPathArgs{Key: pulumi.String(intakeHooksKey), Path: pulumi.String(intakeHooksKey)}},
 		}},
-		corev1.VolumeArgs{Name: pulumi.String("cipher-token"), Projected: &corev1.ProjectedVolumeSourceArgs{Sources: corev1.VolumeProjectionArray{
-			corev1.VolumeProjectionArgs{ServiceAccountToken: &corev1.ServiceAccountTokenProjectionArgs{
-				Audience: pulumi.String(args.AgentSecretsAudience), ExpirationSeconds: pulumi.Int(agentSecretsTokenSeconds), Path: pulumi.String(intakeCipherTokenFile),
-			}},
-		}}},
+		podTokenVolume,
+		exchangeTokenVolume,
 	}
 	return intakePod(intakeProcessorName, args.ProcessorImage, s.processorCPU, s.processorMemory, intakeProcessorGraceSeconds, env, mounts, volumes)
+}
+
+// intakeCipherToken is one of the processor's projected ServiceAccount tokens for the secrets
+// broker: the volume name, holding the token for audience as the file intakeCipherTokenFile,
+// living agentSecretsTokenSeconds, and its read-only mount at dir.
+func intakeCipherToken(name, dir, audience string) (corev1.VolumeMountArgs, corev1.VolumeArgs) {
+	return corev1.VolumeMountArgs{Name: pulumi.String(name), MountPath: pulumi.String(dir), ReadOnly: pulumi.Bool(true)},
+		corev1.VolumeArgs{Name: pulumi.String(name), Projected: &corev1.ProjectedVolumeSourceArgs{Sources: corev1.VolumeProjectionArray{
+			corev1.VolumeProjectionArgs{ServiceAccountToken: &corev1.ServiceAccountTokenProjectionArgs{
+				Audience: pulumi.String(audience), ExpirationSeconds: pulumi.Int(agentSecretsTokenSeconds), Path: pulumi.String(intakeCipherTokenFile),
+			}},
+		}}}
 }
 
 // NewIntake resolves its inputs (resolveIntake), requires the consumer's Kubernetes provider, and

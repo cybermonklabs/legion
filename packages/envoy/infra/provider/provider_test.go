@@ -475,9 +475,9 @@ func TestSchemaServesTheWebhookListenerComponentWithNoSecretInput(t *testing.T) 
 
 // The plugin serves envoy-infra:gcp:Intake as a component with exactly these inputs and outputs.
 // The receiver's two webhook secrets are its only secret inputs; each input another resource may
-// produce takes an output; and hookList, githubReadProfile and dispatchUrl are required with no
-// default, as are the images, the NATS and Cipher settings and the verdict App, while
-// mergeWindowAppId and the sizes are optional.
+// produce takes an output; and hookList, githubReadProfile, dispatchUrl and
+// agentSecretsExchangeAudience are required with no default, as are the images, the NATS and
+// Cipher settings and the verdict App, while mergeWindowAppId and the sizes are optional.
 func TestSchemaServesTheIntakeComponentWithItsSecrets(t *testing.T) {
 	t.Parallel()
 	intake, ok := servedSchema(t).Resources["envoy-infra:gcp:Intake"]
@@ -485,7 +485,7 @@ func TestSchemaServesTheIntakeComponentWithItsSecrets(t *testing.T) {
 	require.True(t, intake.IsComponent)
 	required := []string{
 		"receiverImage", "processorImage", "githubWebhookSecret", "slackSigningSecret", "hookList", "natsUrls", "natsAudience",
-		"agentSecretsUrl", "agentSecretsAudience", "githubReadProfile", "dispatchUrl", "verdictAppId",
+		"agentSecretsUrl", "agentSecretsAudience", "agentSecretsExchangeAudience", "githubReadProfile", "dispatchUrl", "verdictAppId",
 	}
 	require.ElementsMatch(t, required, intake.RequiredInputs)
 	require.ElementsMatch(t, append(required,
