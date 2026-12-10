@@ -27,11 +27,12 @@ import (
 // only the DialOptions among them.
 type ConnectOption interface{ apply(*connectOpts) }
 
-// DialOption is a ConnectOption Dial honours too: WithConnectInBackground, WithSilentCutDetection,
-// WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait and WithRedialWait. Dial's
-// name and environment are its parameters, so WithName and WithEnvironment are not DialOptions,
-// and neither are the options of a client's JetStream (WithReplicas, WithPublishAcknowledgementClock).
+// DialOption is a ConnectOption Dial honours too: WithCredential, WithConnectInBackground,
+// WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline,
+// WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait
+// and WithRedialWait. Dial's name and environment are its parameters, so WithName and
+// WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
+// (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
 func (o DialOption) apply(opts *connectOpts) { o(opts) }
@@ -91,6 +92,9 @@ type connectOpts struct {
 	startCheck         func(*Client) error
 	closedHook         func()
 	closeSettleBound   time.Duration
+	// credential is WithCredential's NATS credential with its keeper beside it, nil for the one
+	// the environment names (connectCredential).
+	credential nats.Option
 	// clock is WithClock's clock and dialClock WithDialClock's, each clock.Real once
 	// parseConnectOptions has run; reconnectWait and requestWait are WithReconnectWait's and
 	// WithRequestWait's waits, zero for the bus's own; and connectedVersion is
@@ -950,17 +954,20 @@ type Client struct {
 
 // Dial opens a tuned core NATS connection using envoy's standard options (5s connect timeout,
 // infinite reconnect every second, retry-loop for the initial 10 attempts), as the NATS user
-// environment names (credential), through the SOCKS5 proxy it names (socks5Proxy). A caller
+// environment names (credential), or as WithCredential's credential, through the SOCKS5 proxy
+// environment names (socks5Proxy). A caller
 // that needs core pub/sub on a connection of its own uses it: nats.go re-subscribes core
 // subscriptions on reconnect by itself, so it needs none of Client's recovery, and it touches no
 // stream. It refuses a NATS server that is not this machine's on the same terms as Connect,
 // reading ENVOY_ALLOW_REMOTE_NATS from environment too, which answers as os.LookupEnv does
 // (WithEnvironment), and a server URL nats.go would read other than as written (checkedNATSURLs).
 //
-// It takes the DialOptions: WithConnectInBackground, which returns the connection before it has
-// connected (a core subscription made on it before then is sent once it connects),
-// WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, and, for a test, WithClock, WithDialClock, WithReconnectWait and WithRedialWait.
+// It takes the DialOptions: WithCredential, which presents a credential the caller holds in place
+// of the one environment names and reads no credential variable, WithConnectInBackground, which
+// returns the connection before it has connected (a core subscription made on it before then is
+// sent once it connects), WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline,
+// WithInboxPrefix, WithLogger, WithReconnectErrClock, and, for a test, WithClock, WithDialClock,
+// WithReconnectWait and WithRedialWait.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.
@@ -974,7 +981,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	if err := refuseRemoteNATS(urls, environment); err != nil {
 		return nil, err
 	}
-	credential, err := credential(environment)
+	credential, err := opts.connectCredential(environment)
 	if err != nil {
 		return nil, err
 	}
@@ -1062,7 +1069,7 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	if err := refuseRemoteNATS(configured, opts.environment); err != nil {
 		return nil, err
 	}
-	credential, err := credential(opts.environment)
+	credential, err := opts.connectCredential(opts.environment)
 	if err != nil {
 		return nil, err
 	}

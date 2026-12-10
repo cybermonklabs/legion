@@ -220,6 +220,7 @@ packages/envoy:
       - internal/dispatch/legionfacts           # 50 s (run 47345337242)
       - loadtest                                # 41 s
       - internal/listenertest                   # not measured in CI yet: it builds the listener twice (ordinary and observation build), 6 s locally on a warm build cache
+      - cmd/envoy-probe                         # not measured in CI yet: it builds the listener and both probe builds, and its live test drives 31 of the probe's intervals through a listener process
       - internal/cistore                        # 25 s
       - internal/dispatch/mergewindow/conflicts # 21 s (run 46279011553)
       - internal/dispatch/mergewindow           # 18 s (run 46279011553)
@@ -243,6 +244,7 @@ packages/envoy:
       - internal/googleidentity                 # 3 s
       - internal/webhook                        # 3 s
       - cmd/natsprobe                           # 2 s
+      - cmd/envoy-probe/probe
       - cmd/dev-proxy-stands                    # 2 s
       - internal/mcpbridge                      # 1 s
       - internal/testwait                       # 1 s

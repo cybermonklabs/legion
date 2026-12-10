@@ -25,5 +25,12 @@ go_library(
 go_test(
     name = "ciphertokentest_test",
     srcs = ["brokertokentest_test.go"],
-    deps = [":ciphertokentest"],
+    deps = [
+        ":ciphertokentest",
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/clock",
+    ],
 )

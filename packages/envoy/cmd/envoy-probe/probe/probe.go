@@ -1,0 +1,575 @@
+// Package probe is the envoy probe's logic: a program that holds a test session of its own on a
+// listener, as a session plugin does, sends that session a direct message and a role message every
+// interval as a second session of its own, and serves on /metrics, for each path, the time of its
+// last accepted send, the send time of its oldest message with no receipt, the count of messages
+// with no receipt the receipt bound after their send, and a send-to-receipt histogram, all on its
+// own clock (series.go). cmd/envoy-probe runs it; README.md there has its settings, its standard
+// output and the observation build's control routes, whose operations are control.go's.
+package probe
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/buildversion"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natscred"
+)
+
+// The listener routes the probe calls (listenerwire's bodies).
+const (
+	subscribeRoute   = "/v1/interests/subscribe"
+	unsubscribeRoute = "/v1/interests/unsubscribe"
+	roleSetRoute     = "/v1/roles/set"
+	sendRoute        = "/v1/messages/send"
+	publishRoute     = "/v1/messages/publish"
+)
+
+// requestTimeout bounds each call the probe makes to the listener, on the real clock: a send that
+// does not answer within it is failed, and the next interval's send is made all the same.
+const requestTimeout = 10 * time.Second
+
+// overdueScan is how often the probe scans its awaited messages for one that has reached the
+// receipt bound, on its own clock (scanOverdue).
+const overdueScan = time.Second
+
+// tradeTimeout bounds each session's first trade at the broker, on the real clock: a probe whose
+// broker never answers exits rather than serve series of sends it cannot make.
+const tradeTimeout = 30 * time.Second
+
+// heartbeatBuild is the interval at which both sessions register again, as time.ParseDuration
+// reads it: empty for contracts.SessionHeartbeat, a session plugin's own, unless a test build sets
+// another with -ldflags "-X github.com/sjawhar/envoy/cmd/envoy-probe/probe.heartbeatBuild=<d>",
+// so a test sees registrations go on while the probe's clock stands still. It runs on the real
+// clock in every build.
+var heartbeatBuild = ""
+
+// Deps is what the probe takes from the program that runs it.
+type Deps struct {
+	// Clock is the probe's clock: its sends, its overdue scans, its receipts' ages and the window
+	// of its maximum gauge run on it. The normal build hands it clock.Real; the registrations, the
+	// broker's proofs and every network deadline run on the real clock whatever it is.
+	Clock clock.Clock
+	// Getenv reads a broker session credential's settings (internal/cipherclient), and Lookup is
+	// the environment bus.Dial reads the hub's reach, proxy and NATS credential from.
+	Getenv func(string) string
+	Lookup func(string) (string, bool)
+	// Stdout takes the probe's JSON lines (line); Log its log.
+	Stdout io.Writer
+	Log    *slog.Logger
+}
+
+// Probe is one run of the probe.
+type Probe struct {
+	settings  Settings
+	clock     clock.Clock
+	lookup    func(string) (string, bool)
+	log       *slog.Logger
+	out       *output
+	registry  *metrics.Registry
+	series    *series
+	heartbeat time.Duration
+
+	// instance is this process's client instance id, which both sessions' registrations and the
+	// role claim carry; epoch the delivery epoch of its NATS connection; run the first part of the
+	// id of every message this process sends, so a frame of another run is told from its own.
+	instance, epoch, run string
+
+	// holderHTTP presents the session's credential, senderHTTP the sender's: one bearer from the
+	// token file for both, or each session's own broker token.
+	holderHTTP, senderHTTP *http.Client
+	// session is the session's broker client, whose credential its NATS connection presents, nil
+	// with a token file.
+	session *cipherclient.Client
+	// ctx is what the sends and the control's calls run under: Run's context once it runs.
+	ctx context.Context
+
+	mu sync.Mutex
+	// paths is each path's messages, by index of paths.
+	paths [len(paths)]pathState
+	// paused stops the sends (PauseSends); holdPath holds a path's frames (HoldPaths); holdNext,
+	// when positive, holds the path's next receipt to that age (HoldNextReceipt).
+	paused   bool
+	holdPath [len(paths)]bool
+	holdNext [len(paths)]time.Duration
+	// wantRole is whether the session is to hold its role, which ReleaseRole clears and ClaimRole
+	// sets; claimed whether its claim landed since.
+	wantRole, claimed bool
+	// holderRegistered, senderRegistered and ready say what the registrations have reached;
+	// ready is written once, with the line that says so.
+	holderRegistered, senderRegistered, ready bool
+	// resume is the session's resume point, which its registration carries.
+	resume resumePoint
+	// nextSend is the probe-clock moment of the next send, which sendTimer is armed for, and
+	// nextScan that of the next overdue scan, which scanTimer is armed for; stopped says Run has
+	// ended, so no timer is armed again.
+	nextSend  time.Time
+	sendTimer clock.Timer
+	nextScan  time.Time
+	scanTimer clock.Timer
+	stopped   bool
+}
+
+// New is a probe of settings: it registers its series and readies each session's credential, the
+// token file's bearer or, with none, a broker session credential traded for each session, whose
+// first trade it makes here. It dials nothing and serves nothing until Run.
+func New(settings Settings, deps Deps) (*Probe, error) {
+	heartbeat := contracts.SessionHeartbeat
+	if heartbeatBuild != "" {
+		parsed, err := time.ParseDuration(heartbeatBuild)
+		if err != nil || parsed <= 0 {
+			return nil, fmt.Errorf("probe: heartbeatBuild=%q is no positive duration", heartbeatBuild)
+		}
+		heartbeat = parsed
+	}
+	registry := metrics.New()
+	log := deps.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	p := &Probe{
+		settings: settings, clock: deps.Clock, lookup: deps.Lookup, log: log,
+		out: &output{w: deps.Stdout}, registry: registry, series: newSeries(registry, deps.Clock), heartbeat: heartbeat,
+		instance: id.New(), epoch: id.New(), run: id.New(), wantRole: true, ctx: context.Background(),
+	}
+	for i := range p.paths {
+		p.paths[i].pending = map[uint64]*message{}
+	}
+	if settings.TokenFile != "" {
+		reader := natscred.ServiceFile(settings.TokenFile, TokenFileSetting)
+		if _, err := reader.Read(); err != nil {
+			return nil, err
+		}
+		client := listenerClient(bearer{reader: reader, base: http.DefaultTransport})
+		p.holderHTTP, p.senderHTTP = client, client
+		return p, nil
+	}
+	holder, err := sessionClient(deps.Getenv, settings.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	sender, err := sessionClient(deps.Getenv, settings.SenderID)
+	if err != nil {
+		return nil, err
+	}
+	p.session = holder
+	p.holderHTTP = listenerClient(cipherclient.NewTokenTransport(holder, nil))
+	p.senderHTTP = listenerClient(cipherclient.NewTokenTransport(sender, nil))
+	return p, nil
+}
+
+// listenerClient is the client a session calls the listener's API through, presenting its
+// credential through transport. It follows no redirect: the listener's own answer is the answer,
+// so a send a redirect would carry to another route is never counted accepted on that route's
+// word, and the session's credential goes to no other URL.
+func listenerClient(transport http.RoundTripper) *http.Client {
+	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+// sessionClient is the broker client of session own: this machine's identity (cipherclient's
+// variables) traded under a key made for this run, for the session the trade names, own winning
+// over AGENT_SECRETS_SESSION (cipherclient.TradeSession), its first token traded before it is
+// answered. Its proofs are signed on the real clock.
+func sessionClient(getenv func(string) string, own string) (*cipherclient.Client, error) {
+	subject, err := cipherclient.MachineIdentity(getenv)
+	if err != nil {
+		return nil, err
+	}
+	if subject == nil {
+		return nil, fmt.Errorf("%s is unset and %s names no identity, so neither session has a credential to present the listener: name a bearer file, or the machine identity whose broker tokens both sessions trade", TokenFileSetting, cipherclient.IdentityVar)
+	}
+	projects, err := cipherclient.TradeProjects(getenv)
+	if err != nil {
+		return nil, err
+	}
+	key, err := proof.NewKey()
+	if err != nil {
+		return nil, err
+	}
+	session := cipherclient.TradeSession(getenv, own)
+	client, err := cipherclient.New(cipherclient.Config{
+		BrokerURL: cipheraddr.New(getenv(cipherclient.BrokerURLVar)), Key: key, Subject: subject, Session: session,
+		Projects: projects, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), tradeTimeout)
+	defer cancel()
+	if _, err := client.Token(ctx); err != nil {
+		return nil, fmt.Errorf("trade for session %s: %w", session, err)
+	}
+	return client, nil
+}
+
+// bearer presents the token file's bearer on every request it carries, read again for each, so a
+// rotated file is presented from the next request on.
+type bearer struct {
+	reader natscred.TokenReader
+	base   http.RoundTripper
+}
+
+func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
+	token, err := b.reader.Read()
+	if err != nil {
+		// A RoundTripper closes the body it is given, whether it sends the request or not.
+		if r.Body != nil {
+			r.Body.Close()
+		}
+		return nil, err
+	}
+	presented := r.Clone(r.Context())
+	presented.Header.Set("Authorization", "Bearer "+token)
+	return b.base.RoundTrip(presented)
+}
+
+// Run serves /metrics, dials the hub and subscribes the session's relay subject, registers both
+// sessions and claims the role, then sends each path every interval until ctx ends. The
+// registrations go on every heartbeat on the real clock. A registration or a claim the listener
+// refuses is logged and made again at the next heartbeat; a hub it cannot dial or an address it
+// cannot serve on ends it with the error.
+func (p *Probe) Run(ctx context.Context) error {
+	p.ctx = ctx
+	listener, err := net.Listen("tcp", p.settings.MetricsAddr)
+	if err != nil {
+		return fmt.Errorf("serve /metrics at %s=%s: %w", MetricsAddrSetting, p.settings.MetricsAddr, err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", p.registry.Handler())
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: requestTimeout}
+	go func() { _ = server.Serve(listener) }()
+	defer server.Close()
+	p.out.write(line{Event: "listening", Server: "metrics", Addr: listener.Addr().String()})
+
+	var options []bus.DialOption
+	if p.session != nil {
+		option, keeper := natscred.Session(p.session)
+		options = append(options, bus.WithCredential(option, keeper))
+	}
+	conn, err := bus.Dial("envoy-probe", p.settings.NATSURLs, p.lookup, options...)
+	if err != nil {
+		return fmt.Errorf("dial the hub %s names: %w", NATSURLsSetting, err)
+	}
+	defer conn.Close()
+	subject := bus.DeliverSubject(p.settings.SessionID)
+	if _, err := conn.Subscribe(subject, func(msg *nats.Msg) {
+		p.handleFrame(frame{header: msg.Header, data: msg.Data, reply: func(word string) error { return conn.Publish(msg.Reply, []byte(word)) }})
+	}); err != nil {
+		return fmt.Errorf("subscribe %s: %w", subject, err)
+	}
+	flushCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+	err = conn.FlushWithContext(flushCtx)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("flush the subscription of %s: %w", subject, err)
+	}
+
+	p.registerAll(ctx)
+	go p.keepRegistered(ctx)
+	p.startSending()
+	<-ctx.Done()
+	p.stop()
+	return nil
+}
+
+// keepRegistered registers both sessions again every heartbeat, on the real clock, so a probe
+// clock a test holds still never lets them lapse, until ctx ends.
+func (p *Probe) keepRegistered(ctx context.Context) {
+	ticker := time.NewTicker(p.heartbeat)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			p.registerAll(ctx)
+		}
+	}
+}
+
+// registerAll registers both sessions, claims the role where the session is to hold it and holds
+// no claim yet, and says the probe is ready the first time all three have landed.
+func (p *Probe) registerAll(ctx context.Context) {
+	holder := p.registerSession(ctx, p.holderHTTP, p.settings.SessionID, true)
+	sender := p.registerSession(ctx, p.senderHTTP, p.settings.SenderID, false)
+	p.mu.Lock()
+	p.holderRegistered, p.senderRegistered = holder, sender
+	claim := holder && p.wantRole && !p.claimed
+	p.mu.Unlock()
+	if claim {
+		if err := p.claimRole(ctx); err != nil {
+			p.log.Warn("envoy-probe: the role claim was refused; claiming again at the next heartbeat", "role", p.settings.Role, "error", err)
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.ready && p.holderRegistered && p.senderRegistered && p.claimed {
+		p.ready = true
+		p.out.write(line{Event: "ready", Session: p.settings.SessionID, Sender: p.settings.SenderID, Role: p.settings.Role})
+	}
+}
+
+// registerSession registers sessionID through client in consumer delivery, carrying the session's
+// resume point when holder is set, and keeps what the answer says of the session's consumer. It
+// reports whether the listener stored the registration.
+func (p *Probe) registerSession(ctx context.Context, client *http.Client, sessionID string, holder bool) bool {
+	delivery := &listenerwire.SubscribeDelivery{Consumer: true, Epoch: p.epoch}
+	if holder {
+		p.mu.Lock()
+		delivery.Resume = p.resume.point()
+		p.mu.Unlock()
+	}
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	response, err := p.post(ctx, client, subscribeRoute, listenerwire.SubscribeRequest{
+		SessionID: sessionID, Topics: []string{}, Capabilities: []string{}, Title: "envoy probe",
+		Plugin: "envoy-probe", PluginVersion: buildversion.String(), ClientInstanceID: p.instance, Delivery: delivery,
+	})
+	if err != nil {
+		p.log.Warn("envoy-probe: the registration was not answered; registering again at the next heartbeat", "session", sessionID, "error", err)
+		return false
+	}
+	defer drain(response)
+	if response.StatusCode != http.StatusOK {
+		p.log.Warn("envoy-probe: the registration was refused; registering again at the next heartbeat", "session", sessionID,
+			"status", response.StatusCode, "answer", answerText(response))
+		return false
+	}
+	var answer listenerwire.SubscribeResponse
+	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
+		p.log.Warn("envoy-probe: the registration's answer could not be read", "session", sessionID, "error", err)
+		return false
+	}
+	if holder && answer.Delivery != nil {
+		p.mu.Lock()
+		p.resume.answered(answer.Delivery.StreamID, answer.Delivery.ConsumerStart)
+		p.mu.Unlock()
+	}
+	return true
+}
+
+// claimRole claims the role for the session, as its client instance.
+func (p *Probe) claimRole(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	response, err := p.post(ctx, p.holderHTTP, roleSetRoute, listenerwire.RoleSetRequest{
+		SessionID: p.settings.SessionID, Role: p.settings.Role, ClientInstanceID: p.instance,
+	})
+	if err != nil {
+		return err
+	}
+	defer drain(response)
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("the listener answered %d: %s", response.StatusCode, answerText(response))
+	}
+	p.mu.Lock()
+	p.claimed = true
+	p.mu.Unlock()
+	return nil
+}
+
+// releaseRole hands the role's topic back for the session, as the client instance its claim
+// names, which frees the claim.
+func (p *Probe) releaseRole(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	response, err := p.post(ctx, p.holderHTTP, unsubscribeRoute, listenerwire.UnsubscribeRequest{
+		SessionID: p.settings.SessionID, Topics: []string{contracts.RoleTopicPrefix + p.settings.Role}, ClientInstanceID: p.instance,
+	})
+	if err != nil {
+		return err
+	}
+	defer drain(response)
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("the listener answered %d: %s", response.StatusCode, answerText(response))
+	}
+	return nil
+}
+
+// startSending arms the first send one interval from now, and the first overdue scan a second
+// from now, on the probe's clock.
+func (p *Probe) startSending() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := p.clock.Now()
+	p.nextSend = now.Add(p.settings.Interval)
+	p.sendTimer = p.clock.AfterFunc(p.settings.Interval, p.tick)
+	p.nextScan = now.Add(overdueScan)
+	p.scanTimer = p.clock.AfterFunc(overdueScan, p.scanOverdue)
+}
+
+// stop disarms the probe-clock timers for good.
+func (p *Probe) stop() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.stopped = true
+	if p.sendTimer != nil {
+		p.sendTimer.Stop()
+	}
+	if p.scanTimer != nil {
+		p.scanTimer.Stop()
+	}
+}
+
+// tick is one interval's sends: it arms the next an interval after this one's moment, on the
+// probe's grid, then sends each path at once, unless the sends are paused, and returns once both
+// sends were answered.
+func (p *Probe) tick() {
+	p.mu.Lock()
+	if p.stopped {
+		p.mu.Unlock()
+		return
+	}
+	p.nextSend = p.nextSend.Add(p.settings.Interval)
+	p.sendTimer.ResetAt(p.nextSend)
+	paused := p.paused
+	p.mu.Unlock()
+	if paused {
+		return
+	}
+	var sends sync.WaitGroup
+	for path := range paths {
+		sends.Go(func() { p.send(path) })
+	}
+	sends.Wait()
+}
+
+// send makes one send of path as the sender session: a direct message to the session, or a role
+// message to the role, carrying the message's id, path and send time, and records what the
+// listener answered.
+func (p *Probe) send(path int) {
+	m, text := p.issue(path)
+	ctx, cancel := context.WithTimeout(p.ctx, requestTimeout)
+	defer cancel()
+	body := listenerwire.MessageBody{SourceSession: p.settings.SenderID, Message: text, IdempotencyKey: m.id}
+	var response *http.Response
+	var err error
+	if path == directPath {
+		response, err = p.post(ctx, p.senderHTTP, sendRoute, listenerwire.SendRequest{MessageBody: body, TargetSession: p.settings.SessionID})
+	} else {
+		response, err = p.post(ctx, p.senderHTTP, publishRoute, listenerwire.PublishRequest{MessageBody: body, Topic: contracts.RoleTopicPrefix + p.settings.Role})
+	}
+	result, status, detail := ResultFailed, 0, ""
+	switch {
+	case err != nil:
+		detail = err.Error()
+	case response.StatusCode >= 200 && response.StatusCode < 300:
+		result, status = ResultAccepted, response.StatusCode
+		drain(response)
+	default:
+		status, detail = response.StatusCode, answerText(response)
+		if status >= 400 && status < 500 {
+			result = ResultRefused
+		}
+		drain(response)
+	}
+	p.answered(m, result, status, detail)
+}
+
+// post sends body, a request of listenerwire's, to route on the listener through client, which
+// presents the session's credential, and answers the listener's response.
+func (p *Probe) post(ctx context.Context, client *http.Client, route string, body any) (*http.Response, error) {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, p.settings.ListenerURL+route, bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	return client.Do(request)
+}
+
+// answerTextLimit bounds what a log line quotes of a refusal's body.
+const answerTextLimit = 1 << 10
+
+// answerText is the start of response's body, for a log line or a send line naming a refusal.
+func answerText(response *http.Response) string {
+	text, _ := io.ReadAll(io.LimitReader(response.Body, answerTextLimit))
+	return strings.TrimSpace(string(text))
+}
+
+// drain reads what is left of response's body and closes it, so its connection serves the next
+// request.
+func drain(response *http.Response) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
+	_ = response.Body.Close()
+}
+
+// errUnknownPath refuses a control's path that is neither direct nor role.
+var errUnknownPath = errors.New("the probe's paths are " + PathDirect + " and " + PathRole)
+
+// pathIndex is name's index in paths.
+func pathIndex(name string) (int, error) {
+	for i, path := range paths {
+		if path == name {
+			return i, nil
+		}
+	}
+	return 0, fmt.Errorf("no path %q: %w", name, errUnknownPath)
+}
+
+// line is one line of the probe's standard output, one JSON object (README.md, "Standard output").
+type line struct {
+	Event         string     `json:"event"`
+	Server        string     `json:"server,omitempty"`
+	Addr          string     `json:"addr,omitempty"`
+	Session       string     `json:"session,omitempty"`
+	Sender        string     `json:"sender,omitempty"`
+	Role          string     `json:"role,omitempty"`
+	Path          string     `json:"path,omitempty"`
+	ID            string     `json:"id,omitempty"`
+	Result        string     `json:"result,omitempty"`
+	Status        int        `json:"status,omitempty"`
+	Detail        string     `json:"detail,omitempty"`
+	SentAt        *time.Time `json:"sent_at,omitempty"`
+	At            *time.Time `json:"at,omitempty"`
+	Seconds       *float64   `json:"seconds,omitempty"`
+	Overdue       bool       `json:"overdue,omitempty"`
+	Copies        int        `json:"copies,omitempty"`
+	SourceSession string     `json:"source_session,omitempty"`
+	Topic         string     `json:"topic,omitempty"`
+}
+
+// output writes the probe's standard output a whole line at a time.
+type output struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (o *output) write(l line) {
+	raw, err := json.Marshal(l)
+	if err != nil {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, _ = o.w.Write(append(raw, '\n'))
+}
+
+// ControlListening writes the line that names the observation build's control server's bound
+// address.
+func (p *Probe) ControlListening(addr string) {
+	p.out.write(line{Event: "listening", Server: "control", Addr: addr})
+}

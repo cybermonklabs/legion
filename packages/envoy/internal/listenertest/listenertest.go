@@ -90,6 +90,12 @@ type Options struct {
 	MachineID string
 	// Token is the shared /v1 bearer (ENVOY_API_TOKEN); empty sets none.
 	Token string
+	// PublicURL names the listener's own origin, URL below, as ENVOY_PUBLIC_URL, once the port the
+	// test holds is known: the origin a listener that takes broker access tokens checks each DPoP
+	// proof's target against (cmd/listener's EnvPublicURL), so a client that signs its proofs for
+	// the URL it calls is admitted. The listener refuses to start with it unless Env names the
+	// broker and the listener's own account too.
+	PublicURL bool
 	// Env is added to the listener's environment after the settings above, so a setting named
 	// again there takes the later value.
 	Env []string
@@ -125,6 +131,7 @@ func Start(t testing.TB, options Options) *Listener {
 		binary = Binary(t, Build{})
 	}
 	held := cmdtest.HoldPort(t)
+	url := "http://127.0.0.1:" + strconv.Itoa(held.Port)
 	cmd := exec.Command(binary)
 	cmd.Env = []string{
 		"PORT=" + strconv.Itoa(held.Port),
@@ -134,6 +141,9 @@ func Start(t testing.TB, options Options) *Listener {
 	}
 	if options.Token != "" {
 		cmd.Env = append(cmd.Env, "ENVOY_API_TOKEN="+options.Token)
+	}
+	if options.PublicURL {
+		cmd.Env = append(cmd.Env, "ENVOY_PUBLIC_URL="+url)
 	}
 	if options.Observe {
 		cmd.Env = append(cmd.Env, "ENVOY_OBSERVATION_ADDR="+testport.LoopbackIP().String()+":0")
@@ -146,7 +156,7 @@ func Start(t testing.TB, options Options) *Listener {
 	listener := &Listener{
 		Process: cmdtest.Start(t, "the listener "+options.MachineID, cmd),
 		Port:    held.Port,
-		URL:     "http://127.0.0.1:" + strconv.Itoa(held.Port),
+		URL:     url,
 	}
 	if options.Observe {
 		listener.Control = NewControl(t, controlAddr(t, listener.Process))

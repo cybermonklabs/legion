@@ -5,13 +5,15 @@
 // the test. The introspection stand-in also answers the broker's project-repositories read, which
 // an edge listener makes. Two are a GoogleAccount's: a Compute Engine metadata server, and IAM
 // Service Account Credentials' generateIdToken. The broker's token endpoint (TradeBroker) mints a
-// session's token at each trade and introspects it back. It also reads the golden file of the
+// session's token at each trade and introspects it back, in the test's process and over the
+// broker's introspection route a listener process asks. It also reads the golden file of the
 // answers to a token narrowed to reading (NarrowedAnswers), which the broker's test and every
 // reader's test hold to. It is an ordinary package rather than a _test.go file so the suites that
 // drive each — internal/ciphertoken's own and internal/dispatch/api's for the check, the listener's
 // for the project-repositories read, internal/ciphertoken's own and internal/cipher/judge's for the
-// account, cmd/natsprobe's for the trade, and every reader of a narrowed token for the golden file
-// — read one copy; Go cannot share test-only code across packages.
+// account, cmd/natsprobe's and cmd/envoy-probe's for the trade, internal/listenertest's and
+// cmd/envoy-probe's for a listener process's introspection, and every reader of a narrowed token
+// for the golden file — read one copy; Go cannot share test-only code across packages.
 package ciphertokentest
 
 import (

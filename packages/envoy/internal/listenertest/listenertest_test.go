@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,7 +13,13 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -216,4 +223,69 @@ func TestAListenerStartsOnThePortTheTestHolds(t *testing.T) {
 			t.Fatalf("the listener holds %+v after the release, want none", holds)
 		}
 	})
+}
+
+// A listener Start starts with PublicURL takes a broker access token whose DPoP proof a real
+// client signed for the URL Start hands back: the listener asks the trade broker's introspection
+// route about the token and answers the session's read of a role, here the 404 of a role nobody
+// claimed. The control is a listener whose public URL names another origin, which refuses the
+// same request 401, so the admission is the origin's. Both take broker tokens from the trade
+// broker with an account token of their own.
+func TestAListenerStartedWithItsPublicURLTakesATokenProvedForThatURL(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	broker := ciphertokentest.NewTradeBroker(t, clock.Real())
+	dir := t.TempDir()
+	write := func(name, text string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	brokerEnv := []string{
+		"ENVOY_AGENT_SECRETS_URL=" + broker.Server.URL,
+		"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + write("account-token", "the listener's own account token"),
+	}
+	key, err := proof.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const session = "ses_public_url"
+	client, err := cipherclient.New(cipherclient.Config{
+		BrokerURL: cipheraddr.New(broker.Server.URL), Key: key, Subject: cipherclient.NewProjectedToken(write("pod-token", "pod-token")),
+		Session: session, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	presenting := &http.Client{Transport: cipherclient.NewTokenTransport(client, &http.Transport{})}
+	readRole := func(t *testing.T, listener *listenertest.Listener) int {
+		t.Helper()
+		listener.WaitForOutput(t, `"msg":"envoy-listener ready (NATS connected)"`)
+		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, listener.URL+"/v1/roles/public-url-role", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := presenting.Do(request)
+		if err != nil {
+			t.Fatalf("read the role through %s: %v", listener.URL, err)
+		}
+		_ = response.Body.Close()
+		return response.StatusCode
+	}
+
+	own := listenertest.Start(t, listenertest.Options{NATSURL: url, MachineID: "listenertest-public-url", Token: "listenertest-token", PublicURL: true, Env: brokerEnv})
+	if status := readRole(t, own); status != http.StatusNotFound {
+		t.Fatalf("the read of an unclaimed role on a token proved for %s answered %d, want 404:\n%s", own.URL, status, own.Output.String())
+	}
+	if !slices.ContainsFunc(broker.Presented(), func(answer ciphertoken.Introspection) bool { return answer.Active && answer.Session == session }) {
+		t.Fatalf("the listener asked the trade broker about no live token of %s: %+v", session, broker.Presented())
+	}
+
+	other := listenertest.Start(t, listenertest.Options{NATSURL: url, MachineID: "listenertest-public-url-other", Token: "listenertest-token",
+		Env: append(slices.Clone(brokerEnv), "ENVOY_PUBLIC_URL=http://127.0.0.1:1")})
+	if status := readRole(t, other); status != http.StatusUnauthorized {
+		t.Fatalf("the read on a token proved for %s by a listener whose public URL names another origin answered %d, want 401", other.URL, status)
+	}
 }
