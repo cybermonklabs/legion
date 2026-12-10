@@ -38,13 +38,24 @@ type IssueTreeRead struct {
 	Issue          string                  `json:"issue"`
 	Converted      bool                    `json:"converted"`
 	Documents      *IssueTreeDocuments     `json:"documents"`
-	View           string                  `json:"view,omitempty" enum:"spec,verification,decisions"`
+	View           string                  `json:"view,omitempty" enum:"conversation,graph,spec,verification,decisions"`
+	Counts         *IssueTreeCounts        `json:"counts,omitempty"`
 	Nodes          []IssueTreeNode         `json:"nodes" nullable:"false"`
 	DocumentNodes  []IssueTreeDocumentNode `json:"document_nodes" nullable:"false"`
 	Tuples         []IssueTreeTuple        `json:"tuples" nullable:"false"`
 	Cursor         *string                 `json:"cursor"`
 	Remaining      *int                    `json:"remaining"`
 	CommentsBefore *string                 `json:"comments_before"`
+}
+
+// IssueTreeCounts holds each served filter view's visible main-kind member total for the requested
+// issue, counted over the same narrowed walk and visibility passes as the page's nodes. Plan is
+// present only once view=plan is served.
+type IssueTreeCounts struct {
+	Spec         int  `json:"spec"`
+	Verification int  `json:"verification"`
+	Decisions    int  `json:"decisions"`
+	Plan         *int `json:"plan,omitempty"`
 }
 
 // IssueTreeDocuments is an issue's role documents by artifact id, each null where the issue holds
@@ -132,6 +143,8 @@ type IssueTreeNode struct {
 	Check          *IssueTreeCheck     `json:"check,omitempty"`
 	Result         *CheckResult        `json:"result,omitempty"`
 	Checks         *int                `json:"checks,omitempty"`
+	Status         string              `json:"status,omitempty"`
+	Memo           bool                `json:"memo,omitempty"`
 	Issue          string              `json:"issue,omitempty"`
 	ReadOnly       bool                `json:"read_only,omitempty"`
 	Converted      *bool               `json:"converted,omitempty"`

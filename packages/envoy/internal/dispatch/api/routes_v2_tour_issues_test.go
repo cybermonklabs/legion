@@ -210,6 +210,22 @@ func issuesTourSteps() []tourStep {
 			Setup: onIssue(nil, nil), Missing: issueMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/tree", Status: http.StatusOK,
+			Setup: onIssue(nil, nil), Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/tree", Name: "conversation scope", Status: http.StatusOK,
+			Setup: onIssue(url.Values{"view": {"conversation"}}, nil), Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/tree", Name: "graph scope", Status: http.StatusOK,
+			Setup: onIssue(url.Values{"view": {"graph"}}, nil), Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/tree", Name: "cold spec filter with frame", Status: http.StatusOK,
+			Setup: onIssue(url.Values{"view": {"spec"}, "frame": {"1"}}, nil), Missing: issueMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/decisions", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)

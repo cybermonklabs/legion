@@ -29,8 +29,8 @@ import (
 // issueTreeQuery is GET /api/v1/issues/{key}/tree's query: the cursor of a page past the first of
 // one comment page, and the position the comment page starts after.
 type issueTreeQuery struct {
-	// View selects spec, verification or decisions. Absent, the route reads the whole walk.
-	View string `query:"view" enum:"spec,verification,decisions"`
+	// View selects one fixed scope or filter. Absent, the route reads the retained skeleton.
+	View string `query:"view" enum:"conversation,graph,spec,verification,decisions"`
 	// Kind is a repeated OR-filter over tree candidates, with visible ancestors as context.
 	Kind []string `query:"kind"`
 	// V names a version of a view's query node beside view. The route serves no historical
@@ -44,6 +44,8 @@ type issueTreeQuery struct {
 	// comments_before a read answered: the read answers the next comment page, the newest
 	// comments older than it, and no other node of the tree.
 	CommentsBefore string `query:"comments_before"`
+	// Frame asks a filter for visible totals and the marked memo; 1/0 and true/false are accepted.
+	Frame bool `query:"frame" bool:"numeric"`
 }
 
 const (
@@ -56,6 +58,8 @@ const (
 	treeViewSpec         = "spec"
 	treeViewVerification = "verification"
 	treeViewDecisions    = "decisions"
+	treeViewConversation = "conversation"
+	treeViewGraph        = "graph"
 )
 
 // getIssueTree is GET /api/v1/issues/{key}/tree.
@@ -99,6 +103,7 @@ type issueTreeWalk struct {
 	listed        []model.IssueTreeDocumentNode
 	window        treeCommentWindow
 	first         bool
+	counts        *model.IssueTreeCounts
 }
 
 // issueTreeCandidate is one node of the tree before the walk orders it: the node as the page
@@ -268,7 +273,7 @@ func (s *server) readIssueTree(ctx context.Context, who model.Actor, key string,
 	narrowing := asked.view != "" || len(asked.kinds) != 0
 	// No view keeps a message or a comment, and neither stands above anything but its own kind,
 	// so a view or kind read reads each only where its kinds select it.
-	if b.first && (!narrowing || slices.Contains(asked.kinds, graphstore.KindMessage)) {
+	if b.first && (!narrowing || asked.selectsConversationKind(graphstore.KindMessage)) {
 		messages, err := b.readMessages()
 		if err != nil {
 			return nil, err
@@ -279,7 +284,7 @@ func (s *server) readIssueTree(ctx context.Context, who model.Actor, key string,
 	commentRoles := map[string]string{}
 	if narrowing {
 		// Membership is decided before admitting threads anchored on the returned text.
-		if slices.Contains(asked.kinds, graphstore.KindComment) {
+		if asked.selectsConversationKind(graphstore.KindComment) {
 			items = append(items, b.addComments(conversation)...)
 		}
 		if err := b.resolveItems(items); err != nil {
@@ -288,6 +293,7 @@ func (s *server) readIssueTree(ctx context.Context, who model.Actor, key string,
 		if err := b.readTreeEvidence(); err != nil {
 			return nil, err
 		}
+		b.fillTreeFilterCounts()
 		if err := b.selectTree(); err != nil {
 			return nil, err
 		}
@@ -406,14 +412,13 @@ func (b *issueTreeBuilder) readAsks(artifacts []model.Artifact, asks []treeAsk) 
 	if err != nil {
 		return nil, err
 	}
-	if b.selection.view == treeViewDecisions {
-		// Only the Decisions view selects by them: each entry's node and each of its readings.
-		b.evidence.decisions = make(map[refs.Target]bool, len(entries))
-		for _, entry := range entries {
-			b.evidence.decisions[refs.Target{Kind: entry.Node.Kind, ID: entry.Node.ID}] = true
-			for _, reading := range entry.Readings {
-				b.evidence.decisions[refs.Target{Kind: reading.Node.Kind, ID: reading.Node.ID}] = true
-			}
+	// Entries were already read to load Decisions' named document blocks. Retain their membership
+	// for each filter's total even when this request selects another view.
+	b.evidence.decisions = make(map[refs.Target]bool, len(entries))
+	for _, entry := range entries {
+		b.evidence.decisions[refs.Target{Kind: entry.Node.Kind, ID: entry.Node.ID}] = true
+		for _, reading := range entry.Readings {
+			b.evidence.decisions[refs.Target{Kind: reading.Node.Kind, ID: reading.Node.ID}] = true
 		}
 	}
 	blockAsks := make(map[[2]string]string, len(asks))
@@ -998,7 +1003,7 @@ func (b *issueTreeBuilder) resolveContexts() error {
 		}
 	}
 	seen := map[refs.Target]bool{}
-	for range refs.IssueDepthCap {
+	for len(frontier) != 0 {
 		var targets []refs.Target
 		for _, target := range frontier {
 			_, context := b.contexts[target]
@@ -1119,7 +1124,9 @@ func (b *issueTreeBuilder) resolveReplyBlocks() error {
 // it or the reader may see it as context, else the nearest node above it that is (lift), so
 // nothing of a node the reader may not see is answered.
 func (b *issueTreeBuilder) standing(parent refs.Target) refs.Target {
-	for range refs.IssueDepthCap {
+	visited := map[refs.Target]bool{}
+	for !visited[parent] {
+		visited[parent] = true
 		if _, held := b.nodes[parent]; held {
 			return parent
 		}
@@ -1163,16 +1170,21 @@ func (b *issueTreeBuilder) walk() *issueTreeWalk {
 	}
 	slices.SortFunc(roots, compareTreeSiblings)
 	walk := &issueTreeWalk{
-		key: b.key, documents: b.documents, first: b.first, sources: b.sources,
+		key: b.key, documents: b.documents, first: b.first, sources: b.sources, counts: b.evidence.filterCounts,
 		contexts: map[refs.Target]model.IssueTreeNode{}, contextTuples: map[refs.Target][]model.IssueTreeTuple{},
 		at: make(map[refs.Target]int, len(b.nodes)),
 	}
 	if b.first {
 		walk.listed = b.listed
 	}
+	taken := make(map[refs.Target]bool, len(b.nodes))
 	var take func(candidate *issueTreeCandidate)
 	take = func(candidate *issueTreeCandidate) {
 		target := refs.Target{Kind: candidate.node.Kind, ID: candidate.node.ID}
+		if taken[target] {
+			return
+		}
+		taken[target] = true
 		node := candidate.node
 		if node.Role == "" {
 			node.Role = treeRoleTree

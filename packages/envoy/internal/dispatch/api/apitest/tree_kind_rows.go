@@ -117,9 +117,20 @@ func CheckTreeDescendantScope(t testing.TB, database Database, send TreeSend, pr
 		t.Fatal(err)
 	}
 	hidden := TreeJSON(t, send(http.MethodGet, "/api/v1/issues/"+f.Issue+"/tree?view=verification", nil, ""))
-	TreeSelection(t, hidden, "query", nil, []string{"issue:" + f.Issue, "block:" + f.SpecKey + "#r1"})
-	if err := TreeUnservedRequirementError(hidden, f.SpecKey+"#r1"); err != nil {
-		t.Error(err)
+	TreeSelection(t, hidden, "query", nil, []string{"issue:" + f.Issue, "issue:" + f.Grandchild, "block:" + f.SpecKey + "#r1", "block:" + f.Check})
+	for _, node := range hidden.Nodes {
+		if node.ID == f.Child {
+			t.Errorf("hidden intermediate child must not appear: %+v", node)
+		}
+		if node.ID == f.Grandchild && (node.Parent == nil || node.Parent.ID != f.Issue) {
+			t.Errorf("visible grandchild must lift under root: %+v", node.Parent)
+		}
+		if node.ID == f.SpecKey+"#r1" && (node.Checks == nil || *node.Checks != 1) {
+			t.Errorf("C01 lifted visible grandchild check still serves r1: %+v", node)
+		}
+		if node.ID == f.Check && (node.Issue != f.Grandchild || !node.ReadOnly || node.Parent == nil || node.Parent.ID != f.Grandchild || node.Parent.Issue != f.Grandchild) {
+			t.Errorf("T03 lifted grandchild check keeps canonical parent and owner: %+v", node)
+		}
 	}
 	return f
 }

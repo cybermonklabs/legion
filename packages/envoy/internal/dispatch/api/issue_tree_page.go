@@ -38,6 +38,7 @@ type treeQuery struct {
 	cursor *treeCursor
 	view   string
 	kinds  []string
+	frame  bool
 }
 
 // parseIssueTreeQuery reads GET /api/v1/issues/{key}/tree's query for who, refusing 400
@@ -49,7 +50,7 @@ type treeQuery struct {
 // beside another comments_before.
 func parseIssueTreeQuery(values url.Values, who model.Actor) (treeQuery, error) {
 	asked := treeQuery{reader: treeReaderDigest(who)}
-	for _, name := range []string{"view", "v", "version", "cursor", "comments_before", "session"} {
+	for _, name := range []string{"view", "v", "version", "cursor", "comments_before", "session", "frame"} {
 		if len(values[name]) > 1 {
 			return treeQuery{}, errorf(apicode.InvalidQuery, "%s is given once", name)
 		}
@@ -72,7 +73,7 @@ func parseIssueTreeQuery(values url.Values, who model.Actor) (treeQuery, error) 
 			return treeQuery{}, errorf(apicode.InvalidQuery, "cursor is no cursor a page of the tree answered: read the first page again")
 		case cursor.Reader != asked.reader:
 			return treeQuery{}, errorf(apicode.InvalidQuery, "cursor was answered to another reader: read the first page again")
-		case cursor.View != asked.view || !slices.Equal(cursor.Kinds, asked.kinds):
+		case cursor.View != asked.view || !slices.Equal(cursor.Kinds, asked.kinds) || cursor.Frame != asked.frame:
 			return treeQuery{}, errorf(apicode.InvalidQuery, "cursor was answered for another view or kind filter: read the first page again")
 		case cursor.Before != asked.beforeText():
 			return treeQuery{}, errorf(apicode.InvalidQuery,
@@ -212,6 +213,7 @@ type treeCursor struct {
 	Owed    [][2]string `json:"o,omitempty"`
 	View    string      `json:"view,omitempty"`
 	Kinds   []string    `json:"kinds,omitempty"`
+	Frame   bool        `json:"frame,omitempty"`
 
 	floor, ceiling *treeCommentPosition
 }
@@ -241,7 +243,7 @@ func parseTreeCursor(written string) (treeCursor, bool) {
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
 		return treeCursor{}, false
 	}
-	if !validTreeView(cursor.View) || cursor.View != "" && len(cursor.Kinds) != 0 {
+	if !validTreeView(cursor.View) || cursor.View != "" && len(cursor.Kinds) != 0 || cursor.Frame && (cursor.View == "" || treeScope(cursor.View)) {
 		return treeCursor{}, false
 	}
 	for index, kind := range cursor.Kinds {
@@ -680,6 +682,9 @@ func treeSourceDigest(walk *issueTreeWalk) (string, error) {
 	encode(walk.key)
 	encode(walk.documents)
 	encode(walk.listed)
+	if walk.counts != nil {
+		encode(walk.counts)
+	}
 	// One node at a time, so the digest never holds the walk's JSON at once.
 	for index := range walk.nodes {
 		encode(&walk.nodes[index])

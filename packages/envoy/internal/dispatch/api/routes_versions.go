@@ -437,6 +437,9 @@ type routeRow struct {
 	// List is a list's limit bounds, zero for a list that takes 50 and 200 (listBounds.limits)
 	// and for a route that is no list: a route is a list when its Query takes a limit.
 	List listBounds
+	// TreePaging declares the canonical tree's bounded node/byte pages and opaque continuation,
+	// rather than a collection's limit/offset envelope. Its response is model.IssueTreeRead.
+	TreePaging bool
 
 	// OAuthScopes are the scopes every request to the route needs (gateRouteScopes).
 	OAuthScopes routeScopeSet

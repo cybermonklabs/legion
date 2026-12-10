@@ -10219,10 +10219,9 @@ Each item below names a path with its method and identity, then its purpose.
 
   A requirement is a `requirement` block of the spec, and `requirements` lists them in document order, each with its block reference, its words, its block's node `state` (read from `graph_nodes` in one statement with the predicate bound, `live` where the store holds no row), and how many `check` and `plan_task` blocks name it in `serves`.
 
-  A block counts when it is in any document of the issue or of any descendant issue, at any status;
-  the descendants are one recursive `child_of` walk bounded by `refs.IssueDepthCap` (`refs.IssueDescendants`).
-  A `check` or a `plan_task` block at node `state` `proposed` is a question still open and serves nothing yet, so it is not counted while it stays `proposed`;
-  its state is read in the same statement, through the block kind's predicate for the reader (`queueServingBlockCounts`), so a block the reader may not see is counted as `live`.
+  A block counts when it is in any document of the issue or of any visible descendant issue, at any status;
+  the descendants are one finite recursive `child_of` walk (`refs.IssueDescendants`) that reaches each distinct key once without a read-depth cap and lifts visible descendants past hidden intermediates.
+  A `check` or a `plan_task` block that the reader may not see, or whose node `state` is `proposed`, serves nothing and is not counted (`servingBlockVisibleSQL` in `queueServingBlockCounts`).
 
   `gaps` is one line per gap, `<block id> has no check` and `<block id> has no plan task`, the second only once the issue has a plan document, or the single line `the spec marks no requirements` for a spec that marks none.
   A requirement at `proposed` is a question still open and raises neither gap, here or in an approval request's answer (`missingCheckGaps`); one at `settled` or `live` is counted as every requirement is.
@@ -11149,9 +11148,11 @@ Each field is absent from an event written before it existed.
 
 ## The issue tree read
 
-`GET /api/v1/issues/{key}/tree` (Routes) reads an issue that has not moved to the node store from its existing sources.
-Without `view` or `kind`, the route preserves the original unswitched skeleton and does not read the extra coverage, results, descendant or standing-node selection sources.
-`view=spec`, `view=verification` and `view=decisions` select members with `role: query` and retain required nodes with `role: context`.
+`GET /api/v1/issues/{key}/tree` and its `/api/v2` successor `GET /api/v2/issues/{key}/tree` (Routes) read an issue that has not moved to the node store from its existing sources.
+Without `view` or `kind`, both routes preserve the original unswitched skeleton and do not read the extra coverage, results, descendant or standing-node selection sources.
+`view=conversation` and `view=graph` are fixed scopes over the same builder, preorder, canonical parents and bounded pager, alongside `view=spec`, `view=verification` and `view=decisions`; every view member carries `role: query` and required context carries `role: context`.
+`view=conversation` selects root conversation kinds (asks, the opening memo, own and descendant serving checks, comments, decisions, findings, descendant issues, lenses, messages, prose, readings, requirements, risks, and `criterion` once the block schema declares it) and excludes results, plan nodes and standing constraints (requirements still import `constrained_by` context).
+`view=graph` selects every candidate loaded by the narrowed walk, including non-memo callouts, own checks, every result, visible descendant issues, descendant serving checks and serving plan tasks, and standing lenses, findings, risks and constraints; descendant blocks loaded only as typed ancestors stay `context`.
 Plan is not served.
 Repeated `kind` selects an OR-set through the same builder, order, placement and pager, with unselected visible ancestors as context.
 Kinds are deduplicated and sorted, so reordering an equivalent filter does not invalidate its cursor.
@@ -11165,14 +11166,18 @@ A child's own spec remains its own; ancestor requirements its checks serve are c
 Verification selects own checks and their results, every own requirement as context, other requirements those checks serve, and applicable descendant checks/results serving the requested issue's requirements.
 Unserved requirements are ordinary pageable walk entries with `role: context`, including on an issue with zero checks.
 They count toward both page bounds and `remaining`.
-Foreign evidence carries its owning `issue` and `read_only: true`.
+Foreign evidence carries its owning `issue` and `read_only: true`, and descendant issue rows carry `author: []` and lifecycle `status` (never node `state`).
+Visible descendants below a hidden intermediate issue lift under their nearest visible ancestor with no marker, count or position of the hidden issue, and the shared descendant walk and ancestor climbs terminate on cycles and past 32 links.
+`memo: true` marks the requested issue's opening memo in `view=conversation`, `view=graph`, and on the first page of a filter view asked with `frame=1` (or `frame=true`), as `query` in `spec` and `context` in the other filters.
+`counts` carries each served filter's visible main-kind total (`spec`, `verification`, `decisions`; `plan` once served) on every page of the first comment page for both fixed scopes and for any filter view asked with `frame=1`, and is encoded in the cursor source digest so a change moving a count refuses old cursors with `400 INVALID_QUERY`.
+Unframed filter answers, kind answers, default answers and `comments_before` pages omit `memo` and `counts`.
 Many-to-many coverage retains one check identity and one result node per result.
-Requirement `checks` counts, including present zeros, reuse the existing coverage answer; check comparison, `pass_stands` and complete singular `result` payloads reuse the existing results reader.
+Requirement `checks` counts, including present zeros, reuse the existing coverage answer (applying visibility to serving blocks before counting); check comparison, `pass_stands` and complete singular `result` payloads reuse the existing results reader.
 Decisions selects question asks, decisions and admitted readings, not approval-request asks.
 It preserves question/options/answer bytes, open/answered/declined distinctions, `decided_by` and actual stamped session titles; an unstamped title remains absent.
 
 Validation tests parameter presence, not only a nonempty value.
-Empty or unknown views, Plan, invalid kinds, `kind` beside `view` or `v`, missing-view or invalid `v`, and repeated singleton `view`, `v`, `version`, `cursor`, `comments_before` or `session` are `400 INVALID_QUERY` naming the parameter.
+Empty or unknown views, Plan, invalid kinds, `kind` beside `view` or `v`, missing-view or invalid `v`, `frame` without `view` or beside `kind` or with an invalid value, and repeated singleton `view`, `v`, `version`, `cursor`, `comments_before`, `frame` or `session` are `400 INVALID_QUERY` naming the parameter; `/api/v2` refuses any undeclared query key with `400 QUERY_KEY_UNKNOWN` and a missing issue with `404 ISSUE_NOT_FOUND`.
 Equal repeated singleton values are still refused.
 There is no `version` alias.
 Otherwise-valid historical `v` selection is explicitly refused: this route never returns current content as a historical version.

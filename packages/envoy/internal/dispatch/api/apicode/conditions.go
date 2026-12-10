@@ -841,4 +841,10 @@ var (
 	// ReaderWordsOfAnotherPerson is a person signed in at a browser who reads the recorded words
 	// of another person.
 	ReaderWordsOfAnotherPerson = Condition{"reader words of another person"}
+	// TreeNodeOverByteBound is a tree page whose first node with its required context cannot fit
+	// within the page byte bound.
+	TreeNodeOverByteBound = Condition{"tree node exceeds page byte bound"}
+	// TreeNodeOverNodeBound is a tree page whose first node with its required context exceeds the
+	// page node bound.
+	TreeNodeOverNodeBound = Condition{"tree node and context exceed page node bound"}
 )

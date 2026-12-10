@@ -65,36 +65,120 @@ func IssueAncestors(ctx context.Context, q store.Queryer, key string) ([]string,
 }
 
 // IssueDescendants is every issue below the issue key on `child_of`, at any status, read through
-// q: its children, their children, and so on, bounded by IssueDepthCap like the ancestor walk
-// above, so the query terminates even if a raced reparent ever commits a cycle. The key itself is
-// not in the answer. An issue with no child, an issue no row has, and the empty key answer [].
+// q: its children, their children, and so on, with no read-depth bound and one distinct visit per
+// key so cycles terminate without repeating any key. The key itself is not in the answer. An issue
+// with no child, an issue no row has, and the empty key answer [].
 // This is the server's one recursive descendant walk over whole subtrees that answers a reader:
-// api's coverage read is this query. IssueDescendantRows is the same walk for a rule of a write,
-// which answers no reader and so binds no visibility predicate. api's issueChildrenStatement is a
-// different read — one row per direct child, with a rollup over that child's own subtree — and
-// stays its own.
+// api's coverage read and issue tree read use it. IssueDescendantRows is the same walk for a rule
+// of a write, which answers no reader and so binds no visibility predicate. api's
+// issueChildrenStatement is a different read — one row per direct child, with a rollup over that
+// child's own subtree — and stays its own.
 //
-// It answers for who: an issue who may not see is not in the answer, and the walk does not pass
-// below it, so neither it nor the issues it holds are reached through it (VisibleKind).
+// It answers for who: the walk discovers through issues who may not see and emits only visible
+// ones (VisibleKind), so a visible descendant below a hidden intermediate is still reached without
+// revealing the hidden issue.
 func IssueDescendants(ctx context.Context, q store.Queryer, who model.Actor, key string) ([]string, error) {
-	descendants := []string{}
-	if key == "" {
-		return descendants, nil
+	nodes, err := IssueDescendantTree(ctx, q, who, key)
+	if err != nil {
+		return nil, err
 	}
-	if err := q.QueryRow(ctx, `
-		with recursive descendants as (
-			select c.key, 1 as depth from issues c where c.parent_key = $1
-			  and `+VisibleKind("issue", "c.key", "$3")+`
-			union
-			select c.key, d.depth + 1
-			from issues c join descendants d on c.parent_key = d.key
-			where d.depth < $2 and `+VisibleKind("issue", "c.key", "$3")+`
-		)
-		select coalesce(array_agg(key order by key), '{}') from descendants
-	`, key, IssueDepthCap, VisibilityArg(who)).Scan(&descendants); err != nil {
-		return nil, fmt.Errorf("read the descendants of %s: %w", key, err)
+	descendants := make([]string, len(nodes))
+	for index, node := range nodes {
+		descendants[index] = node.Key
 	}
 	return descendants, nil
+}
+
+// IssueDescendantNode is one visible issue below a root on `child_of` (IssueDescendantTree): its
+// key, its nearest visible ancestor (the root when every intermediate issue is hidden from the
+// reader), and whether at least one hidden intermediate stood between it and the root.
+type IssueDescendantNode struct {
+	Key           string
+	VisibleParent string
+	Lifted        bool
+}
+
+// IssueDescendantTree is every visible issue below key on `child_of`, ordered by key, with each
+// issue's nearest visible ancestor for who and whether a hidden intermediate was lifted past.
+// The SQL walk visits each distinct issue key once with no read-depth cap and leaves out key
+// itself, so cycles through the root or deeper chains terminate with distinct rows.
+func IssueDescendantTree(ctx context.Context, q store.Queryer, who model.Actor, key string) ([]IssueDescendantNode, error) {
+	nodes := []IssueDescendantNode{}
+	if key == "" {
+		return nodes, nil
+	}
+	rows, err := q.Query(ctx, `
+		with recursive walk(key, parent_key) as (
+			select c.key, c.parent_key from issues c where c.parent_key = $1 and c.key <> $1
+			union
+			select c.key, c.parent_key
+			from issues c join walk w on c.parent_key = w.key
+			where c.key <> $1
+		)
+		select w.key, coalesce(w.parent_key, ''), (`+VisibleKind("issue", "w.key", "$2")+`) as visible
+		from walk w
+		order by w.key
+	`, key, VisibilityArg(who))
+	if err != nil {
+		return nil, fmt.Errorf("read the descendants of %s: %w", key, err)
+	}
+	type walked struct {
+		key, parent string
+		visible     bool
+	}
+	all, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (walked, error) {
+		var one walked
+		err := row.Scan(&one.key, &one.parent, &one.visible)
+		return one, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the descendants of %s: %w", key, err)
+	}
+	parentOf := make(map[string]string, len(all))
+	visible := make(map[string]bool, len(all))
+	for _, one := range all {
+		parentOf[one.key] = one.parent
+		visible[one.key] = one.visible
+	}
+	type placement struct {
+		nearest string
+		hidden  bool
+	}
+	known := map[string]placement{key: {nearest: key}, "": {nearest: key}}
+	visited := make(map[string]bool, len(all))
+	// Resolve each parent link once. Hidden paths shared by siblings are not climbed again.
+	for _, one := range all {
+		var path []string
+		current := one.key
+		for {
+			if _, held := known[current]; held {
+				break
+			}
+			if visited[current] {
+				known[current] = placement{nearest: key, hidden: true}
+				break
+			}
+			visited[current] = true
+			path = append(path, current)
+			current = parentOf[current]
+		}
+		for index := len(path) - 1; index >= 0; index-- {
+			current = path[index]
+			above := known[parentOf[current]]
+			here := placement{nearest: above.nearest, hidden: above.hidden || !visible[current]}
+			if visible[current] {
+				here.nearest = current
+			}
+			known[current] = here
+		}
+	}
+	for _, one := range all {
+		if one.visible {
+			above := known[one.parent]
+			nodes = append(nodes, IssueDescendantNode{Key: one.key, VisibleParent: above.nearest, Lifted: above.hidden})
+		}
+	}
+	return nodes, nil
 }
 
 // IssueDescendant is an issue below another one on `child_of`, as IssueDescendantRows reads it:

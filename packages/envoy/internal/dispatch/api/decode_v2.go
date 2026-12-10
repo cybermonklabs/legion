@@ -478,6 +478,9 @@ type queryField struct {
 	// listed row whole, which hold the page of a request that names one to includedPageMax
 	// (holdIncludedPage); empty for every other field.
 	renders []string
+	// numericBool is an explicitly declared compatibility encoding: bool:"numeric" also takes
+	// 1 and 0. Every unmarked boolean keeps its true/false-only contract.
+	numericBool bool
 }
 
 // v2QuerySchema is one query type's keys, sorted, and the type itself; a nil type is a row that
@@ -620,6 +623,12 @@ func compileQueryField(field reflect.StructField, tag string) (queryField, error
 	}
 	if compiled.enum != nil && compiled.scalar.Kind() != reflect.String {
 		return queryField{}, errors.New("an enum holds a string, and its values are no string")
+	}
+	if encoding, named := field.Tag.Lookup("bool"); named {
+		if encoding != "numeric" || compiled.scalar.Kind() != reflect.Bool {
+			return queryField{}, errors.New(`bool:"numeric" declares 1/0 compatibility on a boolean field alone`)
+		}
+		compiled.numericBool = true
 	}
 	for _, bound := range []struct {
 		tag  string
@@ -891,10 +900,17 @@ func (field queryField) parse(raw string, into reflect.Value) error {
 		}
 		into.SetString(raw)
 	case into.Kind() == reflect.Bool:
+		if field.numericBool && (raw == "1" || raw == "0") {
+			into.SetBool(raw == "1")
+			return nil
+		}
 		switch raw {
 		case "true", "false":
 			into.SetBool(raw == "true")
 		default:
+			if field.numericBool {
+				return errorf(apicode.InvalidQuery, "%s takes 1, 0, true or false", field.key)
+			}
 			return errorf(apicode.InvalidQuery, "%s takes true or false", field.key)
 		}
 	default:

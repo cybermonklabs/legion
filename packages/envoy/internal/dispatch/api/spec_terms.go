@@ -159,9 +159,16 @@ func listedWhere(document string, version int, issue string) string {
 // kept as the reason of a request that others read, so an issue reserved for its author, and what
 // is below it, gives no text to it.
 func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string) (approvedSpec, error) {
-	issues, err := refs.IssueDescendants(ctx, q, everyReader, root)
+	descendants, err := refs.IssueDescendantTree(ctx, q, everyReader, root)
 	if err != nil {
 		return approvedSpec{}, fmt.Errorf("read the issues under %s: %w", root, err)
+	}
+	// Keep approvedSpecTexts' documented exclusion of any issue below an author-hidden intermediate.
+	issues := make([]string, 0, len(descendants))
+	for _, node := range descendants {
+		if !node.Lifted {
+			issues = append(issues, node.Key)
+		}
 	}
 	for _, inner := range f.roots {
 		if inner == root || !slices.Contains(issues, inner) {

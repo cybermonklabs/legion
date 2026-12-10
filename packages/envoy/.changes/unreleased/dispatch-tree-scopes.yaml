@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Serve `GET /api/v2/issues/{key}/tree` as the `/api/v2` successor to
+  `GET /api/v1/issues/{key}/tree` and add the `conversation` and `graph` fixed
+  scopes, the `memo` mark, `counts` filter totals, `frame=1` cold-filter frame
+  metadata, descendant serving `plan_task` candidates, empty `author` and
+  lifecycle `status` on descendant issue rows, cycle-safe unbounded descendant
+  walks that lift visible descendants past hidden intermediates, and visible
+  serving-block parity across coverage and tree requirement counts.

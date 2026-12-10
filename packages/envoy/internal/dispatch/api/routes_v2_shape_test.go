@@ -363,7 +363,14 @@ func shapeRules() []shapeRule {
 				case !list && route.Method == http.MethodGet && isListEnvelope(route.Shape.Response):
 					faults = append(faults, "a read of no list answering an envelope")
 				}
+				treePages := route.TreePaging && route.Kind == kindReport && reflect.TypeOf(route.Shape.Response) == reflect.TypeFor[model.IssueTreeRead]()
+				if route.TreePaging && !treePages {
+					faults = append(faults, "declares tree paging without the canonical tree response")
+				}
 				for _, key := range []string{"cursor", "page", "per_page", "page_size"} {
+					if key == "cursor" && treePages {
+						continue
+					}
 					if _, named := fields[key]; named {
 						faults = append(faults, "pages by "+key+", not limit and offset")
 					}

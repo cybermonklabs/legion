@@ -1243,11 +1243,15 @@ func (e *openAPIEmitter) queryParameters(params any) ([]openapi31.ParameterOrRef
 		if err != nil {
 			return nil, fmt.Errorf("render the schema of %s.%s: %w", structure.Name(), field.Name, err)
 		}
-		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: &openapi31.Parameter{
+		parameter := &openapi31.Parameter{
 			Name:   key,
 			In:     openapi31.ParameterInQuery,
 			Schema: schema,
-		}})
+		}
+		if field.Tag.Get("bool") == "numeric" {
+			parameter.WithDescription(numericBooleanDescription(true))
+		}
+		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: parameter})
 	}
 	return parameters, nil
 }
@@ -1275,6 +1279,9 @@ func v2QueryParameters(route apiRoute) ([]openapi31.ParameterOrReference, error)
 			In:     openapi31.ParameterInQuery,
 			Schema: openAPIQueryFieldSchema(field, route.List),
 		}
+		if field.numericBool {
+			parameter.WithDescription(numericBooleanDescription(true))
+		}
 		if field.required {
 			parameter.WithRequired(true)
 		}
@@ -1290,6 +1297,13 @@ func v2QueryParameters(route apiRoute) ([]openapi31.ParameterOrReference, error)
 		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: parameter})
 	}
 	return parameters, nil
+}
+
+func numericBooleanDescription(numeric bool) string {
+	if numeric {
+		return "A boolean; also accepts 1 for true and 0 for false."
+	}
+	return ""
 }
 
 // openAPIQueryFieldSchema is the schema of one key of a query the decoder reads, as it reads it

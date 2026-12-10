@@ -145,13 +145,15 @@ func TreeQueryErrors() []TreeQueryError {
 		{"v-without-view", "v=1", "v"}, {"empty-v-without-view", "v=", "v"},
 		{"empty-v", "view=spec&v=", "v"}, {"noninteger-v", "view=spec&v=no", "v"}, {"zero-v", "view=spec&v=0", "v"},
 		{"negative-v", "view=spec&v=-1", "v"}, {"overflow-v", "view=spec&v=2147483648", "v"},
-		{"historical-spec-unavailable", "view=spec&v=1", "v"}, {"historical-verification-unavailable", "view=verification&v=1", "v"}, {"historical-decisions-unavailable", "view=decisions&v=1", "v"},
+		{"historical-spec-unavailable", "view=spec&v=1", "v"}, {"historical-verification-unavailable", "view=verification&v=1", "v"}, {"historical-decisions-unavailable", "view=decisions&v=1", "v"}, {"historical-conversation-unavailable", "view=conversation&v=1", "v"}, {"historical-graph-unavailable", "view=graph&v=1", "v"},
 		{"empty-version-alias", "version=", "version"}, {"version-alias", "version=1", "version"}, {"version-with-view", "view=spec&version=1", "version"},
 		{"duplicate-view", "view=spec&view=spec", "view"}, {"duplicate-v", "view=spec&v=1&v=1", "v"},
 		{"duplicate-version", "version=1&version=1", "version"}, {"duplicate-cursor", "cursor=x&cursor=x", "cursor"},
 		{"duplicate-comment-window", "comments_before=x&comments_before=x", "comments_before"}, {"duplicate-session", "session=x&session=x", "session"},
 		{"malformed-cursor", "cursor=not-a-cursor", "cursor"}, {"empty-cursor", "cursor=", "cursor"},
 		{"malformed-comment-window", "comments_before=not-a-window", "comments_before"}, {"empty-comment-window", "comments_before=", "comments_before"},
+		{"frame-without-view", "frame=1", "frame"}, {"frame-empty-without-view", "frame=", "frame"}, {"frame-with-kind", "kind=check&frame=1", "frame"},
+		{"frame-empty-with-view", "view=spec&frame=", "frame"}, {"frame-invalid", "view=spec&frame=yes", "frame"}, {"duplicate-frame", "view=spec&frame=1&frame=1", "frame"},
 	}
 }
 
