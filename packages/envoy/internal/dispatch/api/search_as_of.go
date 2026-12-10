@@ -875,7 +875,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                 from public.asks k
                 join `+searchAsOfVersionThen("ask", "k", cut)+`
                   on v.body = k.question || ' ' || ask_search_suffix(k.options, k.answer), q
-               where `+searchAsOfVisibleItem("ask", "k.id::text", seen)+askProject+" and "+searchAsOfOwnedReadable(searchAsOfAskOwned, searchAsOfAskProjectNow, searchAsOfAskSessionNow)+searchAuthorFilter("k.author"),
+               where `+searchAsOfVisibleItem("ask", "k.id::text", seen)+askProject+" and "+searchAsOfOwnedReadable("(v.project_key is not null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author"),
 			searchAsOfAskWindowProject(cut, scope)+searchAsOfPostFilters("asks", cut), searchWindowLimit)) + `,
 ` + searchMeaningAskProjection
 	message := searchAsOfKeptIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`,
@@ -885,7 +885,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                 from public.messages m
                 join `+searchAsOfVersionThen("message", "m", cut)+` on v.body = m.body, q
                where m.deleted_at is null and m.created_at <= `+cut+`
-                 and `+searchAsOfVisibleItem("message", "m.id::text", seen)+messageProject+" and "+searchAsOfReadable(searchAsOfIssueProject("m.issue_key"))+searchAuthorFilter("m.author"),
+                 and `+searchAsOfVisibleItem("message", "m.id::text", seen)+messageProject+" and "+searchAsOfReadable("v.project_key")+searchAuthorFilter("m.author"),
 			searchAsOfEntryIssueAtCut(cut)+searchAsOfPostFilters("messages", cut), searchWindowLimit)) + `,
 ` + searchMeaningMessageProjection
 	return searchAsOfProjects + joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask, message}) +
@@ -1177,14 +1177,6 @@ func searchAsOfIssueProject(key string) string {
 	return "(select present_issue.project_key from public.issues present_issue where present_issue.key = " + key + ")"
 }
 
-// searchAsOfAskProjectNow is the project of the ask whose present row the alias k names, read from
-// present rows alone: its issue's (searchAsOfIssueProject), else the project of its own document or
-// of the document its typed block is in now. No write moves an issue or a document between
-// projects, and the block's document now is of the project the block's document was of at any cut
-// (searchAsOfAskBlockProject), so it is the ask's project at every cut, read with no shadow.
-const searchAsOfAskProjectNow = `coalesce(` + `(select present_issue.project_key from public.issues present_issue where present_issue.key = k.issue_key), ` +
-	`(select present_document.project_key from public.artifacts present_document where present_document.id = coalesce(k.artifact_id, k.block_artifact_id)))`
-
 // searchSeesEveryProject is whether the caller sees every project there is now, read once for the
 // statement (an uncorrelated subquery of the present table, public.projects, since what a caller
 // reads at a cut is what it may read today): no project is one it may not read
@@ -1214,20 +1206,11 @@ func searchAsOfOwnedReadable(owned, project, session string) string {
 		` else ` + access.OwnedRowClause("null::text", session, searchViewer) + ` end)`)
 }
 
-// searchAsOfAskSessionNow is searchAsOfAskProjectNow's session: the session whose conversation
-// file the ask whose present row the alias k names sits on, read from the present document by its
-// primary key, as no write moves a document between a project and a session.
+// searchAsOfAskSessionNow is the session whose conversation file the ask whose present row the
+// alias k names sits on, read from the present document by its primary key, as no write moves a
+// document between a project and a session.
 const searchAsOfAskSessionNow = `(select owned_document.session_id from public.artifacts owned_document
                    where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id))`
-
-// searchAsOfAskOwned is the test that the ask whose present row the alias k names has an owner of
-// a project: an issue, or a document of a project, its own or its block's, read from the present
-// document by its primary key for an ask of no issue alone. Its `exists` ends in `offset 0`, which
-// keeps it a probe of the primary key per ask, as access.HiddenPrivateProjectClause's does: without
-// it Postgres hashes every document of a project once per statement in its place.
-const searchAsOfAskOwned = `(k.issue_key is not null or exists (select from public.artifacts owned_document
-                   where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id) and owned_document.project_key is not null
-                   offset 0))`
 
 // searchAsOfProjectIssues is the key of each issue of the project $2 names, read from the issues'
 // present rows, whose project_key no write changes (searchAsOfIssueProject).
@@ -1411,9 +1394,12 @@ func searchAsOfIssueThen(cut string, columns ...string) string {
 // in the keyword table, under the alias v, whether the post changed after the cut or not
 // (searchAsOfVersionAt). The test compares that body with the present text, so a window whose
 // post's text changed after the cut with no event, which the post's asof test, a read of its
-// events, does not see, is not taken.
+// events, does not see, is not taken. Beside it is the version's project_key, the project its post
+// belongs to (its issue's, else its document's, null for a post on a conversation's file), which
+// the arm's access test reads in place of the post's issue (searchAsOfReadable): no write moves a
+// post between projects, so it is the post's project now as at the cut.
 func searchAsOfVersionThen(kind, post, cut string) string {
-	return searchAsOfVersionAt(kind, post+".id::text", "n.body", cut)
+	return searchAsOfVersionAt(kind, post+".id::text", "n.body, n.project_key", cut)
 }
 
 // searchAsOfVersionAt is the lateral select of columns, over the alias n, of the version in the

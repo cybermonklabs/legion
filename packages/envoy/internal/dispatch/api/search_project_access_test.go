@@ -589,16 +589,21 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	})
 }
 
-// TestASearchReadsARowOfNoProjectByItsOwnersRule: a comment on an agent conversation's file
-// belongs to no project, and a search answers it by its owner's rule (searchOwnedReadable,
-// access.OwnedRowClause): to the conversation's own session whatever project is private, to an open
-// reader while no project is private (nothing then ties the session to a project), and never to a
-// restricted member whom no party of the conversation names. The session reads it through a token
-// the broker proved for that session, before HOME is made private and after.
+// TestASearchReadsARowOfNoProjectByItsOwnersRule: a comment and an ask on an agent conversation's
+// file belong to no project, and a search answers each by its owner's rule (searchOwnedReadable,
+// access.OwnedRowClause; for the present's meaning ask arm, searchMeaningAskOwnerRule above the
+// arm's limit): to the conversation's own session whatever project is private, to an open reader
+// while no project is private (nothing then ties the session to a project), and never to a
+// restricted member whom no party of the conversation names. The comment is found by its words,
+// the ask by its meaning alone (its window is the query's own vector, and no word of the query is
+// in its text). The session reads them through a token the broker proved for that session, before
+// HOME is made private and after.
 func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	rig := newBrokerTokenRigOn(t, testServerOptions{})
+	const meaningQuery = "lodestarmeaning"
+	embedder := &fakeEmbedder{vectors: map[string][]float32{meaningQuery: queryVector()}}
+	rig := newBrokerTokenRigOn(t, testServerOptions{embedder: embedder})
 	handler, database, deps := rig.handler, rig.database, rig.deps
 	createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
 	const carol = "carol@example.com"
@@ -611,14 +616,25 @@ func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 		return err
 	})
 	fileComment := seedConversationFileComment(t, database)
+	var fileAsk string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into asks (artifact_id, author, question)
+		select a.id, '{"kind":"user","id":"alice"}', 'Where is the spare key kept?' from artifacts a where a.session_id = $1
+		returning id::text
+	`, conversationSession).Scan(&fileAsk); err != nil {
+		t.Fatalf("store an ask on the conversation's file: %v", err)
+	}
+	seedExec(t, database, "the ask's window, at the query's own vector", `
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+		values ('ask_part', 'ask/' || $1 || '#b1', 'Where is the spare key kept?', 'spare', 'spare', $2, $3::vector, now(), array['b1'])
+	`, fileAsk, embedder.Identity(), embed.Literal(queryVector()))
 	caller := newBrokerCaller(t)
 	const sessionToken = "a-token-the-broker-proved-for-the-conversations-session"
 	answer := liveNamedToken(caller.jkt)
 	answer.Person, answer.Session = "alice", conversationSession
 	rig.broker.Says(sessionToken, answer)
-	reads := func(reader string) bool {
+	reads := func(reader, target, kind, id string) bool {
 		t.Helper()
-		const target = "/api/v1/search?q=zebraquill&keywords_only=true"
 		response := httptest.NewRecorder()
 		if reader == "the session" {
 			handler.ServeHTTP(response, caller.presenting(t, http.MethodGet, target, sessionToken, nil))
@@ -629,29 +645,35 @@ func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 			t.Fatalf("search as %s: status=%d body=%s", reader, response.Code, response.Body.String())
 		}
 		return slices.ContainsFunc(decodeBody[model.SearchResponse](t, response).Results, func(result model.SearchResult) bool {
-			return result.Kind == "comment" && result.ID == fileComment
+			return result.Kind == kind && result.ID == id
 		})
 	}
-	for _, row := range []struct {
+	check := func(state string, rows []struct {
 		reader string
 		want   bool
-	}{{"the session", true}, {"bob", true}, {carol, false}} {
-		if got := reads(row.reader); got != row.want {
-			t.Errorf("while no project is private, %s reads the comment on the conversation's file: %t, want %t", row.reader, got, row.want)
+	}) {
+		t.Helper()
+		for _, row := range rows {
+			if got := reads(row.reader, "/api/v1/search?q=zebraquill&keywords_only=true", "comment", fileComment); got != row.want {
+				t.Errorf("%s, %s reads the comment on the conversation's file: %t, want %t", state, row.reader, got, row.want)
+			}
+			if got := reads(row.reader, "/api/v1/search?q="+meaningQuery, "ask", fileAsk); got != row.want {
+				t.Errorf("%s, %s reads the ask on the conversation's file by its meaning: %t, want %t", state, row.reader, got, row.want)
+			}
 		}
 	}
+	check("while no project is private", []struct {
+		reader string
+		want   bool
+	}{{"the session", true}, {"bob", true}, {carol, false}})
 	accessWrite(t, database, "make HOME private", func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "HOME", model.ProjectPrivate, by)
 		return err
 	})
-	for _, row := range []struct {
+	check("once HOME is private", []struct {
 		reader string
 		want   bool
-	}{{"the session", true}, {"bob", false}, {carol, false}} {
-		if got := reads(row.reader); got != row.want {
-			t.Errorf("once HOME is private, %s reads the comment on the conversation's file: %t, want %t", row.reader, got, row.want)
-		}
-	}
+	}{{"the session", true}, {"bob", false}, {carol, false}})
 }
 
 // accessWrite commits write, one of the access package's writes, in a transaction of its own.

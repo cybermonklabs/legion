@@ -337,7 +337,8 @@ func equalFoldASCII(word, name string) bool {
 var MachineryTables = map[string]string{
 	"embeddings_project_key_backfill": "It records how far the fill of embeddings.project_key went. " +
 		"That progress selects the statement of a meaning search, at the present and at a cut " +
-		"(api/search.go, meaningStatementFor and meaningStatementAtACut). " +
+		"(api/search.go, meaningStatementFor and meaningStatementAtACut), and whether the present's issue arm " +
+		"reads the issue vectors the fill has not labelled (api/search.go, searchLabelFillDone). " +
 		"It holds no Dispatch content.",
 	"search_text_versions_fill": "It holds the cursor of the keyword table's fill, the time the fill reached and the token its pass's marks carry. " +
 		"That reach decides whether a search at a cut is answered or refused (store.TextVersionsAt), " +

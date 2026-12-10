@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,29 +28,51 @@ var planCorpusGrowingTables = []string{
 }
 
 // seedPlanCorpus grows the project access fixture to a corpus of a few thousand rows of each table
-// that grows with the data, over four projects: 600 issues of each with a comment, an ask and a
-// message each, 600 documents of each with a version, a vector for each of them, and the events and
-// keyword versions each post's history reads at a cut. It is the corpus of the cross-family review
-// of this change (dispatch://INFRA-8757), where a statement's natural plan, priced as the planner
-// prices production's tables, is what is compared, since on the handful of rows of a fixture every
-// plan costs about the same.
+// that grows with the data, over its projects - OPEN, VAULT where the fixture holds it, THIRD and
+// FOURTH: 600 issues of each with a comment, an ask and a message each, 600 documents of each with
+// a version, a vector for each of them, and the events and keyword versions each post's history
+// reads at a cut. It is the corpus of the cross-family review of this change
+// (dispatch://INFRA-8757), where a statement's natural plan, priced as the planner prices
+// production's tables, is what is compared, since on the handful of rows of a fixture every plan
+// costs about the same. Autovacuum is off on its tables and the seed ends in one VACUUM ANALYZE,
+// so the statistics and the visibility map every read of the check plans against are the ones the
+// seed left, whatever else the test binary runs beside it: an autovacuum or auto-analyze landing
+// between two reads of one statement changed which plan the second took.
 func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 	t.Helper()
+	for _, table := range append([]string{"projects", "people"}, planCorpusGrowingTables...) {
+		seedExec(t, f.database, "hold "+table+"'s statistics still",
+			"alter table "+table+" set (autovacuum_enabled = false, toast.autovacuum_enabled = false)")
+	}
+	// The fixture's crowd (seedVaultWalkCrowd) is a hundred and one copies of one vector under keys
+	// no issue holds, which TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead walks against.
+	// Copies of one vector are a degenerate HNSW graph, whose random levels decide from one build
+	// to the next how far a walk reaches before it comes back short, so the corpus holds no copy.
+	seedExec(t, f.database, "drop the fixture's crowd of one vector",
+		`delete from embeddings e where e.kind = 'issue' and not exists (select from issues i where i.key = e.id)`)
 	for _, project := range []string{"THIRD", "FOURTH"} {
 		createInteractionIssue(t, f.handler, project, "Routine seed", "Routine seed")
 	}
+	projects := "array['OPEN', 'THIRD', 'FOURTH']"
+	if _, held := f.items["VAULT"]; held {
+		projects = "array['OPEN', 'VAULT', 'THIRD', 'FOURTH']"
+	}
 	for _, statement := range []string{
 		`insert into issues (key, project_key, number, title, created_by, rank) select p || '-' || n, p, n, 'Routine survey ' || n, '{"kind":"user","id":"alice"}', 'U' || n
-		   from unnest(array['OPEN', 'VAULT', 'THIRD', 'FOURTH']) p cross join generate_series(2, 601) n`,
+		   from unnest(` + projects + `) p cross join generate_series(2, 601) n`,
 		`insert into comments (issue_key, author, body) select key, '{"kind":"user","id":"alice"}', 'Routine remark' from issues where number between 2 and 601`,
 		`insert into asks (issue_key, author, question) select key, '{"kind":"user","id":"alice"}', 'Routine question' from issues where number between 2 and 601`,
 		`insert into messages (issue_key, author, body) select key, '{"kind":"user","id":"alice"}', 'Routine message' from issues where number between 2 and 601`,
 		`insert into artifacts (project_key, slug, name, kind, created_by) select p, 'sheet-' || n, 'Sheet ' || n, 'doc', '{"kind":"user","id":"alice"}'
-		   from unnest(array['OPEN', 'VAULT', 'THIRD', 'FOURTH']) p cross join generate_series(1, 600) n`,
+		   from unnest(` + projects + `) p cross join generate_series(1, 600) n`,
 		`insert into artifact_versions (artifact_id, number, markdown, authors) select id, 1, 'Routine survey notes', '[]' from artifacts where slug like 'sheet-%'`,
 	} {
 		seedExec(t, f.database, "the plan corpus", statement)
 	}
+	// Each window's vector is its own: a similarity to the query of 0.05 to 0.138 on dimension
+	// one, the rest on an axis of its own, numbered by the row. Windows of one vector apiece make a
+	// degenerate HNSW graph, whose random levels decide from one build to the next how far a walk
+	// reaches before it comes back short, and so whether a read sorts its kind a second time.
 	for _, rows := range []string{
 		`select 'issue' as kind, key as id, project_key from issues where number between 2 and 601`,
 		`select 'ask_part' as kind, 'ask/' || k.id || '#b1' as id, i.project_key from asks k join issues i on i.key = k.issue_key where i.number between 2 and 601`,
@@ -59,10 +82,17 @@ func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 	} {
 		seedExec(t, f.database, "the plan corpus' vectors", `
 			insert into embeddings (kind, id, project_key, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
-			select z.kind, z.id, z.project_key, 'Routine', 'routine', 'routine', $1, $2::vector, now(), array['b1'] from (`+rows+`) z
+			select z.kind, z.id, z.project_key, 'Routine', 'routine', 'routine', $1,
+			       (select ('[' || string_agg(case when d = 1 then z.similarity::text
+			                                       when d = 3 + z.n % ($2 - 3) then sqrt(1 - z.similarity * z.similarity)::text
+			                                       else '0' end, ',' order by d) || ']')::vector
+			          from generate_series(1, $2) d),
+			       now(), array['b1']
+			  from (select r.*, row_number() over (order by r.id) as n, 0.05 + (row_number() over (order by r.id) % 89) / 1000.0 as similarity
+			          from (`+rows+`) r) z
 			on conflict (kind, id) do update set project_key = excluded.project_key, model = excluded.model, embedding = excluded.embedding,
 				embedded_at = excluded.embedded_at, embedded_hash = excluded.embedded_hash, covers = excluded.covers`,
-			f.served.deps.Embedder.Identity(), embed.Literal(angledVector(0.1, 10)))
+			f.served.deps.Embedder.Identity(), embed.Dimension)
 	}
 	for _, row := range []struct {
 		table, kind, event string
@@ -82,7 +112,7 @@ func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 			select '%s', %s, %s, i.project_key, e.id, %d, e.created_at, %s, 'row', x.search from %s join events e on e.issue_key = %s and e.seq = %d
 			 where i.number between 2 and 601 on conflict do nothing`, row.kind, id, owner, row.seq, body, from, owner, row.seq))
 	}
-	seedExec(t, f.database, "analyze the plan corpus", "analyze")
+	seedExec(t, f.database, "vacuum and analyze the plan corpus", "vacuum analyze")
 }
 
 // planCorpusStatement is one statement the plan check reads, with the arguments its caller binds.
@@ -93,8 +123,10 @@ type planCorpusStatement struct {
 
 // planCorpusStatements is every statement search, the related-item check and the cross-project
 // question read, in each scope, at the present and at a cut, bound for viewer as their callers bind
-// them for a search of projectAccessWord.
-func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Viewer) []planCorpusStatement {
+// them for a search of projectAccessWord: of OPEN alone where they name one project, of the
+// projects severalProjects lists where they name several, and of every project where they name
+// none.
+func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Viewer, severalProjects []string) []planCorpusStatement {
 	t.Helper()
 	identity := f.served.deps.Embedder.Identity()
 	statements := searchKinds(0).statements()
@@ -111,14 +143,14 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		return planCorpusStatement{name, sql, searchQueryArguments(parameters)}
 	}
 	one := func(p *searchParameters) { p.project = "OPEN" }
-	several := func(p *searchParameters) { p.projects = []string{"OPEN", "VAULT"} }
+	several := func(p *searchParameters) { p.projects = severalProjects }
 	until := func(p *searchParameters) {
 		end := time.Now().UTC().Add(time.Hour)
 		p.project, p.until = "OPEN", &end
 	}
 	severalUntil := func(p *searchParameters) {
 		end := time.Now().UTC().Add(time.Hour)
-		p.projects, p.until = []string{"OPEN", "VAULT"}, &end
+		p.projects, p.until = severalProjects, &end
 	}
 	whole := func(p *searchParameters) { p.status = "triage" }
 	related := func(name, sql, project string, meaning, excluding bool) planCorpusStatement {
@@ -267,6 +299,19 @@ type planCorpusNode struct {
 // planner traded owner reads by primary key for whole reads of issues, artifacts and embeddings:
 // the cross-project question statement read 3,027 shared buffers here where it read 171 without
 // the tests (dispatch://INFRA-8757).
+//
+// bob, who may not read VAULT, pays for nothing but the rows he may read: each statement reads, for
+// him, no more than a quarter more shared buffers, beside 64, than a reader of every project reads
+// running the same search narrowed to the projects bob may read - the same statement and
+// arguments, a search of several projects naming only those of OPEN and VAULT bob may read. A
+// search naming several projects binds only those of them the caller may read (projectArgument),
+// a window arm of the unjoined shapes drops a window of a project he may not read on its own label
+// before it reads the window's owner (searchLabelReadable), and a post's project at a cut is its
+// keyword version's own (searchAsOfVersionThen), not a read of its issue. A walk whose limit the
+// readable rows do not fill still comes back short and sorts them exactly a second time
+// (searchMeaningCandidates), for bob as for any reader whose candidates do not fill it: the
+// joined shapes of a search of OPEN and VAULT read 40,971 shared buffers for bob where a reader of
+// every project reads 24,752.
 func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)
@@ -276,20 +321,39 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve what alice may read: %v", err)
 	}
+	restricted, err := access.Resolve(ctx, f.database.Pool, model.BrowserActor("bob"))
+	if err != nil {
+		t.Fatalf("resolve what bob may read: %v", err)
+	}
 	connection, err := f.database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the plans: %v", err)
 	}
 	defer connection.Release()
-	for _, statement := range planCorpusStatements(t, f, viewer) {
+	named := []string{"OPEN", "VAULT"}
+	bobReads := slices.DeleteFunc(slices.Clone(named), func(project string) bool { return !slices.Contains(restricted.Sees, project) })
+	if len(bobReads) != 1 {
+		t.Fatalf("bob reads %v of %v, want OPEN alone, which the narrowed search names", bobReads, named)
+	}
+	forBob, narrowed := map[string]planCorpusStatement{}, map[string]planCorpusStatement{}
+	for _, statement := range planCorpusStatements(t, f, restricted, named) {
+		forBob[statement.name] = statement
+	}
+	for _, statement := range planCorpusStatements(t, f, viewer, bobReads) {
+		narrowed[statement.name] = statement
+	}
+	for _, statement := range planCorpusStatements(t, f, viewer, named) {
 		t.Run(statement.name, func(t *testing.T) {
 			if !strings.Contains(statement.sql, searchAccessTestMarker) {
 				t.Fatalf("%s binds no access test, so this check reads it beside itself", statement.name)
 			}
 			without := strings.ReplaceAll(statement.sql, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or ")
+			bob, readable := forBob[statement.name], narrowed[statement.name]
 			for _, mode := range []string{"generic", "custom"} {
 				with := readPlanCorpusStatement(t, connection, statement.name, statement, statement.sql, mode)
 				bare := readPlanCorpusStatement(t, connection, statement.name+" without its access tests", statement, without, mode)
+				restrictedReads := readPlanCorpusStatement(t, connection, statement.name+" for bob", bob, bob.sql, mode)
+				readableReads := readPlanCorpusStatement(t, connection, statement.name+" narrowed to bob's projects", readable, readable.sql, mode)
 				for _, table := range planCorpusGrowingTables {
 					if with.table[table] > bare.table[table]*5/4+64 {
 						t.Errorf("%s, %s plan: reads %d shared buffers of %s (%d scans of it whole), and %d (%d) without its access tests",
@@ -299,8 +363,12 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 				if with.buffers > bare.buffers*5/4+64 {
 					t.Errorf("%s, %s plan: reads %d shared buffers, and %d without its access tests", statement.name, mode, with.buffers, bare.buffers)
 				}
-				t.Logf("%s, %s plan: %d shared buffers, %d without its access tests; whole scans %v, %v without", statement.name, mode,
-					with.buffers, bare.buffers, with.whole, bare.whole)
+				if restrictedReads.buffers > readableReads.buffers*5/4+64 {
+					t.Errorf("%s, %s plan: reads %d shared buffers for bob, and %d for the reader of every project narrowed to bob's projects",
+						statement.name, mode, restrictedReads.buffers, readableReads.buffers)
+				}
+				t.Logf("%s, %s plan: %d shared buffers, %d without its access tests, %d for bob, %d narrowed to bob's projects; whole scans %v, %v without",
+					statement.name, mode, with.buffers, bare.buffers, restrictedReads.buffers, readableReads.buffers, with.whole, bare.whole)
 			}
 		})
 	}

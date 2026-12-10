@@ -744,6 +744,14 @@ func searchJoinedReadable(project string) string {
 	return searchPlanNeutral(access.ProjectClause(`(case when e.id is not null then `+project+` end)`, "q.viewer"))
 }
 
+// searchJoinedReadableOrNone is searchJoinedReadable for an arm whose rows can belong to no
+// project: a row of a project passes where the caller may read it, and a row of no project passes
+// here, for its owner rule to test above the arm's limit (searchMeaningAskOwnerRule).
+func searchJoinedReadableOrNone(project string) string {
+	return searchPlanNeutral(`(` + project + ` is null or ` +
+		access.ProjectClause(`(case when e.id is not null then `+project+` end)`, "q.viewer") + `)`)
+}
+
 // searchPlanNeutral writes test, an access test that is true or false and never null, as a null
 // test of the same value: true where test is true, false where it is false. The planner prices a
 // null test of an expression it holds no statistics of as passing nearly every row
@@ -1563,6 +1571,17 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 ),
 ` + searchMeaningDocumentProjection
 	comment := searchMeaningCommentArm(scope, window, seen) + ",\n"
+	// The window arms of the shapes that read the label (every shape but the joined ones) drop a
+	// window of a project the caller may not read on that label before they read its owner. In a
+	// joined shape, whose owner-side estimate is a handful of rows (q's filters), a filter on the
+	// window's scan moved the ask arm's embeddings read to the inner side of a nested loop rescanned
+	// once a candidate (133,761 shared buffers where the shape read 38,100 without the tests,
+	// TestTheProjectAccessTestsKeepEachStatementsPlan); the joined shapes read a named project's
+	// owners first and gain nothing from it.
+	label := ""
+	if !scope.joined() {
+		label = "\n     and " + searchLabelReadable("e.project_key")
+	}
 	ask := searchMeaningCandidates("meaning_ask", `
   select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, `+askBlockNodeSQL+` as block_id, e.id as window_id, e.covers,
          i.title as issue_title, i.status as issue_status,
@@ -1574,10 +1593,10 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key, q
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $11`+scope.candidateProject("coalesce(i.project_key, p.key)")+`
-     and `+searchOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id")+`
+     and `+searchJoinedReadableOrNone("coalesce(i.project_key, p.key)")+label+`
      and `+refs.VisibleKind("ask", "k.id::text", searchParam(seen))+
 		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window),
-		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningAskProjection
+		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningAskProjectionWhere(searchMeaningAskOwnerRule)
 	message := searchMeaningCandidates("meaning_message", `
   select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
          e.embedding <=> $9::vector as distance
@@ -1585,7 +1604,7 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
     join messages m on m.id = `+windowItemUUID+`
     join issues i on i.key = m.issue_key, q
    where e.kind = 'message_block' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
-     and `+searchJoinedReadable("i.project_key")+`
+     and `+searchJoinedReadable("i.project_key")+label+`
      and `+refs.VisibleKind("message", "m.id::text", searchParam(seen))+
 		searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", window),
 		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningMessageProjection
@@ -1658,16 +1677,7 @@ var (
    order by meaning_document_candidates.id, r desc, window_id
 ),
 `
-	searchMeaningAskProjection = `meaning_ask as (
-  select distinct on (meaning_ask_candidates.id) 'ask' as kind, 'meaning' as list, issue_key, case when issue_key is null then coalesce(artifact_id, block_artifact_id) else null::uuid end,
-         coalesce(artifact_id, block_artifact_id, ` + store.CastableUUID(`anchor->>'artifact_id'`) + `), id::text, block_id,
-         window_id, covers,
-         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
-         false, ` + searchMeaningSimilarity + ` as r
-    from meaning_ask_candidates where ` + searchMeaningSimilarity + ` >= $10
-   order by meaning_ask_candidates.id, r desc, window_id
-),
-`
+	searchMeaningAskProjection     = searchMeaningAskProjectionWhere("")
 	searchMeaningMessageProjection = `meaning_message as (
   select distinct on (meaning_message_candidates.id) 'message' as kind, 'meaning' as list, issue_key, null::uuid, null::uuid, id::text, null::text,
          window_id, covers,
@@ -1678,6 +1688,37 @@ var (
 ),
 `
 )
+
+// searchMeaningAskProjectionWhere is searchMeaningAskProjection with extra, a condition beside the
+// floor of its candidates, which the present's ask arm sets to searchMeaningAskOwnerRule and a
+// search at a cut, whose candidates hold the owner rule already, leaves empty.
+func searchMeaningAskProjectionWhere(extra string) string {
+	return `meaning_ask as (
+  select distinct on (meaning_ask_candidates.id) 'ask' as kind, 'meaning' as list, issue_key, case when issue_key is null then coalesce(artifact_id, block_artifact_id) else null::uuid end,
+         coalesce(artifact_id, block_artifact_id, ` + store.CastableUUID(`anchor->>'artifact_id'`) + `), id::text, block_id,
+         window_id, covers,
+         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
+         false, ` + searchMeaningSimilarity + ` as r
+    from meaning_ask_candidates where ` + searchMeaningSimilarity + ` >= $10` + extra + `
+   order by meaning_ask_candidates.id, r desc, window_id
+),
+`
+}
+
+// searchMeaningAskOwnerRule is the present ask arm's owner rule for an ask of no project - one on
+// an agent conversation's file - applied above the arm's candidate limit, over the candidates
+// alone: access.ItemOwnerClause, which reads the ask's document by its id for the conversation's
+// session and holds that session to the party and content rules. Inside the walk the arm tests the
+// project of an ask that has one and lets an ask of no project through
+// (searchJoinedReadableOrNone): the rule's reads - the session's ties, the fill's one-row marker -
+// are no index walk of embeddings, and inside the walk they turned the arm's read of
+// embeddings_cosine_ask_part into one with a whole read in it
+// (TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan). An ask of no project the caller may
+// not read can so take a place in the walk's limit and is never answered; asks of no project are
+// the few left on conversation files from before such files took no asks (ARTIFACT_AGENT_OWNED).
+var searchMeaningAskOwnerRule = `
+     and (owner_project is not null or issue_key is not null or ` +
+	access.ItemOwnerClause("issue_key", "coalesce(artifact_id, block_artifact_id)", searchViewer) + `)`
 
 // searchMeaningRankedPage joins the selected keyword and meaning arms, then ranks and pages
 // their results. seen is the parameter for the acting credential.
@@ -1738,7 +1779,11 @@ totals as (
 // own, meaning_issue_unlabelled, that joins each one's issue and tests the issue's project before
 // its own limit of $7. Those vectors are few - none once the fill is done, and the branch reads
 // them through embeddings_kind_project's `kind = 'issue' and project_key is null` - so it sorts
-// them exactly. The arm keeps the $7 nearest of the two (meaning_issue_nearest), so a vector of a
+// them exactly, and it reads them only where some may exist or the walk may have missed some: the
+// walk came back short, or the fill has not recorded itself done (searchLabelFillDone). Once the
+// fill is done the label trigger (20261110064913) labels every vector a write inserts, so a full
+// walk reads no embeddings row beyond its own (TestPerKindMeaningWalksKeepExactSortReach). The
+// arm keeps the $7 nearest of the two (meaning_issue_nearest), so a vector of a
 // project the caller may not read takes no place in the limit whatever the fill has labelled. A
 // label is its issue's project, written by the database from the issue (migrations 20261109120000
 // and 20261110064913) and kept, as no write moves an issue between projects; the projection above
@@ -1769,6 +1814,7 @@ func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen 
      and ` + searchReadable("i.project_key") + `
      and ` + refs.VisibleKind("issue", "e.id", searchParam(seen)) + `
      and (select ` + unfiltered + ` from q)
+     and (not (select complete from meaning_issue_walk_full) or not ` + searchLabelFillDone + `)
    order by (e.embedding <=> $9::vector) + 0
    limit $7
 ),
@@ -3041,6 +3087,12 @@ const embeddingProjectKeysFilledLockWait = `set local lock_timeout = '200ms'`
 // beside it are the pass's keyset cursor, which the pass alone reads
 // (store.FillEmbeddingProjectKeys).
 const embeddingProjectKeysFilledQuery = `select done from embeddings_project_key_backfill`
+
+// searchLabelFillDone is embeddingProjectKeysFilledQuery as a statement's own read of that one
+// row: whether store.FillEmbeddingProjectKeys has labelled every embeddings row stored before
+// migration 20261109120000. The issue arm reads unlabelled issue vectors only while it is false or
+// its walk came back short (searchMeaningIssueArm).
+const searchLabelFillDone = `(select done from embeddings_project_key_backfill)`
 
 // scanSearchRows reads searchQuery's and searchQueryMeaning's shared column shape - every column
 // through the headline, the text it was cut from and the row's sentinel pair - into a

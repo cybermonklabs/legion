@@ -124,6 +124,11 @@ select count(*) from ` + source
 	}
 
 	t.Run("full walk skips the exact read", func(t *testing.T) {
+		// Every vector of the fixture carries its project, which the label trigger writes on
+		// each insert (20261110064913), as the done of a finished fill records: the issue arm
+		// reads unlabelled vectors beside a full walk only while the fill has not recorded itself
+		// done (searchMeaningIssueArm), and a fixture's database never runs the fill.
+		recordEmbeddingProjectKeyFill(t, fixture.database, true)
 		parameters := searchParameters{text: "unmatchedlexeme", limit: searchDefaultLimit, kinds: searchNoKind &^ 1, viewer: everyProjectViewer}
 		arguments := searchMeaningQueryArguments(parameters, fixture.embedder.vectors["wombat"], fixture.embedder.Identity())
 		arguments[6] = 10 // Below this graph's short walk, so the candidate walk is full.

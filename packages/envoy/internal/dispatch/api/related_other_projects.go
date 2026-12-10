@@ -38,13 +38,18 @@ import (
 // tests sit before the LIMIT, the scan never hands back a row the check must not offer, and such
 // a row never takes the place of a qualifying one.
 //
-// The asks are read in a subquery of their own that keeps the answered questions with text,
-// ended by `offset 0`, so the project and author tests run on the rows that join a window and
-// not on every ask, and both tests are written as searchPlanNeutral writes search's: inside one
-// select, and priced as passing half the rows, the planner ran the author test's probe of
-// graph_nodes for each ask before the answered test that keeps a handful, and read embeddings,
-// artifacts and issues whole beside it - 3,027 shared buffers where the statement without the two
-// tests read 171 (TestTheProjectAccessTestsKeepEachStatementsPlan).
+// The asks are joined as the statement joined them before it read the caller's access, and the
+// answered tests stand beside the window's own in the select; the project and author tests are
+// written as searchPlanNeutral writes search's, and the author test reads the ask's id through the
+// joined window (`case when e.id is not null then k.id end`, which is k.id), so the planner tests
+// it on a joined row and not on each ask its scan reads. Priced as passing half the rows, as they
+// are written plain, the planner ran the author test's probe of graph_nodes for each ask before
+// the answered test that keeps a handful, and read embeddings, artifacts and issues whole beside
+// it - 3,027 shared buffers where the statement without the two tests read 171; written neutral
+// but on the ask alone, it still probed graph_nodes for every ask, 2,588
+// (TestTheProjectAccessTestsKeepEachStatementsPlan); and a subquery of the asks fenced with
+// `offset 0` read asks whole where the vector order needed every table read through an index
+// (TestTheCrossProjectQuestionStatementReadsTheHNSWIndex).
 //
 // The candidate CTE takes searchWindowCandidates windows, as the same-project ask arm does: one
 // ask holds more than one window. The rows at or above searchMeaningFloor are then folded to the
@@ -71,17 +76,16 @@ var relatedOtherProjectsSQL = `with candidates as (
          e.id as window_id,
          1 - (e.embedding <=> $1::vector) as r
     from embeddings e
-    join (select k.* from asks k
-           where k.kind = 'question' and ` + asks.NodeStateOf("k") + ` = '` + asks.StateAnswered + `'
-             and btrim(coalesce(` + asks.NodeAnswerTextOf("k") + `, '')) <> ''
-          offset 0) k on k.id = ` + windowItemUUID + `
+    join asks k on k.id = ` + windowItemUUID + `
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $3
+     and k.kind = 'question' and ` + asks.NodeStateOf("k") + ` = '` + asks.StateAnswered + `'
+     and btrim(coalesce(` + asks.NodeAnswerTextOf("k") + `, '')) <> ''
      and coalesce(i.project_key, a.project_key) is not null
      and coalesce(i.project_key, a.project_key) <> $2
      and ` + searchPlanNeutral(access.ProjectClause("coalesce(i.project_key, a.project_key)", "$6")) + `
-     and ` + searchPlanNeutral(refs.VisibleKind("ask", "k.id::text", "$7")) + `
+     and ` + searchPlanNeutral(refs.VisibleKind("ask", "(case when e.id is not null then k.id end)::text", "$7")) + `
    order by e.embedding <=> $1::vector
    ` + searchWindowLimit + `
 ),

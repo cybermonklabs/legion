@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -109,10 +110,24 @@ func (p searchParameters) projectScope() searchProjectScope {
 }
 
 // projectArgument is what $2 binds: the list of projects a search of several names, and
-// otherwise the one project, empty for every project.
+// otherwise the one project, empty for every project. A list is cut to the projects the caller may
+// read (viewer.Sees, which names every project a viewer that does not see every project may read),
+// where any of them is one: a project the caller may not read answers no row of any arm (the arms'
+// own access tests), so its rows are not read at all - a walk the readable projects alone fill
+// does not come back short and sort them all again. A list naming no project the caller may read
+// is kept as it is, and the arms answer nothing.
 func (p searchParameters) projectArgument() any {
 	if p.projectScope() == searchSeveralProjects {
-		return p.projects
+		if p.viewer.All {
+			return p.projects
+		}
+		readable := slices.DeleteFunc(slices.Clone(p.projects), func(project string) bool {
+			return !slices.Contains(p.viewer.Sees, project)
+		})
+		if len(readable) == 0 {
+			return p.projects
+		}
+		return readable
 	}
 	return p.project
 }
