@@ -1670,16 +1670,14 @@ test("Clear selection hands the focus to the checkbox of the issue marked last u
   expect(moves.scrolled).toEqual([]);
 });
 
-// INFRA-3135, round 29 (the architect's ruling of 2026-11-26 07:53Z): the List's box is at least
-// its head and its first three drawn rows tall (`table-layout.ts`'s `measure`), so rows whose
-// height the action's settle changes change the box. At 390x664 the box went from 434 to 414 px a
-// frame after the bar's going, and a landing shown whole in the old box stood below the new one
-// (builds Jobs `infra-3135-infra-3135-r30q-frames` and `-r30r-frames`). So the List makes its box
-// current right before each landing of the bar's hand-off, through `MarkedList`'s `fit`, which
-// the List gives `model.layout.fitHeight` (`IssuesTable.tsx`). Here the pager stands far below the
-// window, so the box is its floor: 492 px while the action's rows are 150 px tall, 432 once they
-// are 130. The row now at the marked rows' place has its checkbox at 480 to 500 then: partly in
-// the old box, and out of the new one.
+// The List's box is at least its head and its first three drawn rows tall (`table-layout.ts`'s
+// `measure`), so rows whose height the action's settle changes change the box. At 390x664 the box
+// went from 434 to 414 px a frame after the bar's going, and a landing shown whole in the old box
+// stood below the new one. So the List makes its box current right before each landing of the bar's
+// hand-off, through `MarkedList`'s `fit`, which the List gives `model.layout.fitHeight`
+// (`IssuesTable.tsx`). Here the pager stands far below the window, so the box is its floor: 492 px
+// while the action's rows are 150 px tall, 432 once they are 130. The row now at the marked rows'
+// place has its checkbox at 480 to 500 then: partly in the old box, and out of the new one.
 test("Take out of epic lands its focus wholly in the box the List draws once the action settles", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockImplementation(
@@ -1842,8 +1840,7 @@ test("from sm up the List keeps room at its end for its selection bar's whole he
 // property the bar's foot inset writes, which resizes nothing the box's own observer watches; so
 // the box fits its height again each time that property changes, with no window resize. At
 // 640x900 two marked rows wrapped the bar onto two lines, 106 px tall with its top at 778: the
-// room grew from 96 to 122 px while the box kept its height, and its last rows stood under the bar
-// (builds Job `infra-3135-i-room-ftsl4`).
+// room grew from 96 to 122 px while the box kept its height, and its last rows stood under the bar.
 test("the List's box fits its height again each time its selection bar's band changes the room at its end, with no window resize", async () => {
   const user = userEvent.setup();
   restores.push(windowWidth(640));
@@ -2127,13 +2124,12 @@ test("Take out of epic whose issues stay listed keeps the bar held until the lis
   expect(focusedName()).toBe("Select CORE-2");
 });
 
-// INFRA-3135 round 26, the List's twin of `focus-place.test.ts`'s (dr): a Move with only closed
-// issues marked writes nothing - the List answers "Only open issues can change epic." - and
-// Move's own press leaves it held with no epic staged (`issues-table-page.tsx`). A hold that only
-// says there is nothing to do keeps no press live, so a frame and a task on, a live update that
-// takes the marked issues off the list and empties the bar is no doing of the reader's: the bar
-// hands the focus nowhere, and it stays on the page's body, as after a Move whose writes were
-// refused.
+// The List's twin of `focus-place.test.ts`'s (dr): a Move with only closed issues marked writes
+// nothing - the List answers "Only open issues can change epic." - and Move's own press leaves it
+// held with no epic staged (`issues-table-page.tsx`). A hold that only says there is nothing to do
+// keeps no press live, so a frame and a task on, a live update that takes the marked issues off the
+// list and empties the bar is no doing of the reader's: the bar hands the focus nowhere, and it
+// stays on the page's body, as after a Move whose writes were refused.
 test("a Move with only closed issues marked keeps no press live, and a live update that then empties the bar leaves the focus on the body", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockRejectedValue(new Error("A refused Move writes nothing"));
@@ -2170,16 +2166,15 @@ test("a Move with only closed issues marked keeps no press live, and a live upda
  *  waits turn off while they let the page's tasks run. */
 const reactGlobals = globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean };
 
-// INFRA-3135 round 24 (the tester's, measured offline in builds Jobs infra-3135-d-h and -d-b at
-// 1440x900): the action's last step runs outside any event of the reader's - the turn a write's
-// answer takes, or the read's own bound - so React committed the bar's going at normal priority
-// and ran the bar's hand-off, a passive effect, in a later task: the bar went with the focus on
-// the page's body, and the next frame still showed the body. The going and the hand-off are one
-// render instead, committed in the turn the action ends in, so the focus is on the checkbox of
-// the issue marked last the moment the bar goes. Read in that turn alone: the read's answer is
-// let through and only the turns it takes are awaited, with no animation frame and no task of
-// React's scheduler, which is where a commit at normal priority and its passive effects would
-// run. React's own act queue is off for it, so these turns are the page's own.
+// Measured offline at 1440x900: the action's last step runs outside any event of the reader's - the
+// turn a write's answer takes, or the read's own bound - so React committed the bar's going at
+// normal priority and ran the bar's hand-off, a passive effect, in a later task: the bar went with
+// the focus on the page's body, and the next frame still showed the body. The going and the
+// hand-off are one render instead, committed in the turn the action ends in, so the focus is on the
+// checkbox of the issue marked last the moment the bar goes. Read in that turn alone: the read's
+// answer is let through and only the turns it takes are awaited, with no animation frame and no
+// task of React's scheduler, which is where a commit at normal priority and its passive effects
+// would run. React's own act queue is off for it, so these turns are the page's own.
 test("the bar's going and its hand-off are one render when the action ends outside the reader's event", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockImplementation(
@@ -2760,11 +2755,10 @@ test("with the agent registry refused, the header filters draw every count it do
   expect(claims.filter((name) => /, \d+ issues?$/.test(name))).toEqual(["Nobody, 2 issues"]);
 });
 
-// INFRA-3135, round 28 (the tester's red row `f8722500`): the counts the registry does not decide
-// are drawn once its first read has settled on its error, and a later read of that list takes none
-// of them away. The rows are the same while that read is out - every claim counts as held until a
-// read answers - so nothing the counts stand on has changed, and the page goes on saying it could
-// not check which claims have lapsed.
+// The counts the registry does not decide are drawn once its first read has settled on its error,
+// and a later read of that list takes none of them away. The rows are the same while that read is
+// out - every claim counts as held until a read answers - so nothing the counts stand on has
+// changed, and the page goes on saying it could not check which claims have lapsed.
 test("a later read of a refused agent list keeps the counts it does not decide, and the notice", async () => {
   const user = userEvent.setup();
   const refused = Promise.reject(new Error("agent list refused"));
@@ -3667,10 +3661,10 @@ function picks(list: HTMLElement, name: RegExp): HTMLElement[] {
   ];
 }
 
-// INFRA-3135, R3: "Every list of options a reader picks from holds a text box that narrows the
-// options." The List's two lists of epics - the selection bar's Move to epic and an epic's own
-// Merge into another epic - are such lists: opened, each holds a text box of its own, and a word
-// typed into it leaves only the epics that match.
+// Every list of options a reader picks from holds a text box that narrows the options. The List's
+// two lists of epics - the selection bar's Move to epic and an epic's own Merge into another epic -
+// are such lists: opened, each holds a text box of its own, and a word typed into it leaves only
+// the epics that match.
 test("the List's Move to epic and Merge into another epic each hold a text box that narrows the epics", async () => {
   const user = userEvent.setup();
   table(
@@ -4025,13 +4019,12 @@ test("offline, Take out of epic whose list read never settles hands the focus to
   }
 });
 
-// INFRA-3135, round 29 (the architect's red team of 2026-11-26 07:3xZ, F1): the List names the
-// rows its action changed as leaving while the action or the read after it is out
-// (`useIssueTableActions`'s `leaving`), and its bar's hand-off reads that name. Under the Epic
+// The List names the rows its action changed as leaving while the action or the read after it is
+// out (`useIssueTableActions`'s `leaving`), and its bar's hand-off reads that name. Under the Epic
 // filter, offline, the read after Take out of epic outlives its bound, so the bar goes at the
 // request deadline while the issue taken out is still listed: the landing is owed then, and the
-// commit of the read that drops that issue makes it, on the row now at its place. A landing made
-// at the deadline would stand on the issue taken out, and its going would drop the focus onto the
+// commit of the read that drops that issue makes it, on the row now at its place. A landing made at
+// the deadline would stand on the issue taken out, and its going would drop the focus onto the
 // page's body.
 test("offline, Take out of epic under the Epic filter whose list read outlives its bound lands on the row at the issue's place once the read drops it", async () => {
   const online = onlineManager.isOnline();
@@ -4160,9 +4153,9 @@ async function clearSelectionWithMarkUndrawn() {
   return { box, scrolledTo };
 }
 
-// INFRA-3135, round 29 (F3): when the table's landing on a listed, undrawn row is pending
-// (`DataTableModel.focusRow`), a wheel of the reader's own cancels it before the row is drawn,
-// so drawing the row later never pulls the focus back to it.
+// When the table's landing on a listed, undrawn row is pending (`DataTableModel.focusRow`), a wheel
+// of the reader's own cancels it before the row is drawn, so drawing the row later never pulls the
+// focus back to it.
 test("a wheel while the List's table is drawing an undrawn row cancels its pending landing", async () => {
   const { box, scrolledTo } = await clearSelectionWithMarkUndrawn();
 
@@ -4190,11 +4183,10 @@ test("Clear selection lands on the checkbox of the undrawn row marked last once 
   expect(focusedName()).toBe("Select CORE-1");
 });
 
-// INFRA-3135, round 29 (N1): offline, a table action whose list read outlives its bound drops the
-// bar while the changed rows are still named as leaving (state Owed). When the read settles with
-// the row marked last still listed but outside the virtualizer's drawn window, the delayed landing
-// asks the table to draw that row and lands on its checkbox, never staying on the table's stop or
-// dropping to the body.
+// Offline, a table action whose list read outlives its bound drops the bar while the changed rows
+// are still named as leaving (state Owed). When the read settles with the row marked last still
+// listed but outside the virtualizer's drawn window, the delayed landing asks the table to draw
+// that row and lands on its checkbox, never staying on the table's stop or dropping to the body.
 test("offline, Take out of epic whose list read outlives its bound lands on an undrawn marked row once the read settles", async () => {
   sizeVirtualRows();
   const online = onlineManager.isOnline();
@@ -4268,9 +4260,8 @@ test("offline, Take out of epic whose list read outlives its bound lands on an u
   }
 });
 
-// INFRA-3135, round 29 (the architect's ruling of 2026-11-26 07:42Z, and the red team's (iv)): a
-// table action that saved one of its changes and was refused the other keeps its selection, so its
-// bar stays and no hand-off runs then. It changed the list all the same, so the List names the
+// A table action that saved one of its changes and was refused the other keeps its selection, so
+// its bar stays and no hand-off runs then. It changed the list all the same, so the List names the
 // issue it saved as leaving, but only while the action and the read after it are out
 // (`useIssueTableActions`'s `leaving`): the issue is still listed once they are over, outside the
 // epic, and is staying. So when the reader then clears the selection, nothing is leaving: the
@@ -5895,10 +5886,10 @@ test("a listing that names its statuses is read with them alone, never with ever
   expect(screen.queryByText("Loading closed issues…")).toBeNull();
 });
 
-// D12 (INFRA-4731): New epic, Move to epic and Merge keep each parent's status in line with its
-// children's (R24). Moving an issue in work under an epic that is not in work, or any open issue
-// under a done epic, first asks to move the epic into work, listing each change that makes. A yes
-// sends that status change, then the action's own writes. A Cancel writes nothing.
+// D12: New epic, Move to epic and Merge keep each parent's status in line with its children's
+// (R24). Moving an issue in work under an epic that is not in work, or any open issue under a done
+// epic, first asks to move the epic into work, listing each change that makes. A yes sends that
+// status change, then the action's own writes. A Cancel writes nothing.
 
 /** An epic as Dispatch answers it, at `status`. */
 function epicIssue(key: string, title: string, status: string): Issue {
@@ -6683,20 +6674,18 @@ test.each([
 );
 
 /**
- * An epic group's Merge of "Source" into "Target" in the order the browser draws it (the
- * architect's census, dispatch://INFRA-3135/comment/329916e9-0496-4bd9-afcf-63d27d2f8d70, item 2,
- * measured in builds Job infra-3135-m32-p09i-8smhv): the merge's moves land, and the list is read
- * again before the source closes, as the live update a landed write sends reads it. That read
- * draws the source's issue under the target's heading line while the source's line still stands,
- * the source epic's own row under it now that no issue is. The source is CORE-1, whose group the
- * List draws first, before the target CORE-2's; with `drawnLast`, it is CORE-2, whose group the
- * List draws after the target CORE-1's, so the read draws the source's issue above the source's
- * line. The source's close waits until the case lets it go (`letClose`), and the read after it
- * takes the source's line and that row away together, so the line drawn after them, if any, moves
- * up into their place. Answers the source's Epic actions (`trigger`), which hold the focus the
- * confirm handed back, each element the focus lands on from the confirm on (`landed`), the heading
- * line of an epic by its key (`lineOf`), and `letClose`, which ends once the merge is over and the
- * source's line has gone.
+ * An epic group's Merge of "Source" into "Target" in the order the browser draws it: the merge's
+ * moves land, and the list is read again before the source closes, as the live update a landed
+ * write sends reads it. That read draws the source's issue under the target's heading line while
+ * the source's line still stands, the source epic's own row under it now that no issue is. The
+ * source is CORE-1, whose group the List draws first, before the target CORE-2's; with `drawnLast`,
+ * it is CORE-2, whose group the List draws after the target CORE-1's, so the read draws the
+ * source's issue above the source's line. The source's close waits until the case lets it go
+ * (`letClose`), and the read after it takes the source's line and that row away together, so the
+ * line drawn after them, if any, moves up into their place. Answers the source's Epic actions
+ * (`trigger`), which hold the focus the confirm handed back, each element the focus lands on from
+ * the confirm on (`landed`), the heading line of an epic by its key (`lineOf`), and `letClose`,
+ * which ends once the merge is over and the source's line has gone.
  */
 async function mergeDrawnBeforeClose(
   user: UserEvent,
@@ -6815,13 +6804,13 @@ test("merging the last epic group before No epic focuses the No epic heading's t
 // The same Merge with the source's group drawn last, as the browser row draws it at 390x664
 // (`e2e/table-controls-interactions.e2e.ts`). The read before the close draws the source's issue under the
 // target's heading line, above the source's line, and the source epic's own row under the
-// source's line. Measured in builds Jobs infra-3135-m33-p09c-l66gj and infra-3135-m33-p09d-wqwm8,
-// that draw took the source's Epic actions, which hold the focus, 153 px down, from 347..391 px to
-// 500..544 px, below the bottom of the List's box, which stands from -8 to 392 px, with no scroll:
-// the page's `scrollY` stayed 513 and the box's `scrollTop` 20. A move of the page's own draw is
-// no scroll of the reader's (`readSight`), so the close's loss of those actions is handed on, to
-// the Epic actions of the target's heading line, the line before the source's, which is in sight.
-// Read as a scroll of the reader's, the loss left the focus on the body.
+// source's line. Measured in the browser, that draw took the source's Epic actions, which hold the
+// focus, 153 px down, from 347..391 px to 500..544 px, below the bottom of the List's box, which
+// stands from -8 to 392 px, with no scroll: the page's `scrollY` stayed 513 and the box's
+// `scrollTop` 20. A move of the page's own draw is no scroll of the reader's (`readSight`), so the
+// close's loss of those actions is handed on, to the Epic actions of the target's heading line, the
+// line before the source's, which is in sight. Read as a scroll of the reader's, the loss left the
+// focus on the body.
 test("an epic group's Merge, its group drawn last, whose draw of the moves takes its Epic actions out of sight with no scroll, hands the focus to the Epic actions of the target's heading line before it, in sight, never to the body", async () => {
   const user = userEvent.setup();
   // The List's box scrolls (`overflow-auto`) and clips the rows it holds, but happy-dom loads none
@@ -7148,7 +7137,7 @@ const ticked = (name: string) =>
 // A fault list of the priorities page opens with R6's columns alone (the backlog-or-icebox list's
 // set here: the issue, its project, its status, who holds it, how long it has stood, and the move),
 // so it fits a desktop window. Every other column is one tick away under Columns, and no table
-// offers a Reason column until a reason is recorded (dispatch://INFRA-2934).
+// offers a Reason column until a reason is recorded.
 test("a table given the columns it opens with shows those alone, with the row's checkbox, and offers every other one unticked", async () => {
   const user = userEvent.setup();
   table(

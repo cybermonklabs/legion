@@ -559,14 +559,10 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
   const drawLast = useCallback(
     (live: MarkedList, id: string): boolean => {
       if (live.drawRow === undefined) return false;
-      // The stop takes the focus before the table's landing starts: that landing ends at the first
-      // focus that leaves the one it started from (`useRowKeymap`), and this hold is the bar's own.
-      holdOnStop(live);
-      waitDrawn(live, {
-        abandon: live.drawRow(id, (mark) => refitAfterLand(latest.current, mark)),
-        id,
-        kind: "own",
-      });
+      let abandon: (() => void) | undefined;
+      // Waiting first puts the focus on the stop: the table's landing ends once the focus moves.
+      waitDrawn(live, { abandon: () => abandon?.(), id, kind: "own" });
+      abandon = live.drawRow(id, (mark) => refitAfterLand(latest.current, mark));
       return true;
     },
     [waitDrawn]

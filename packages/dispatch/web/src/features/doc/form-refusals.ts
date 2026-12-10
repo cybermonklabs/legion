@@ -35,8 +35,9 @@ import { focusIsLoose, watchFocusLeaving } from "../shell/roving";
 interface FormRefusal {
   readonly error: ApiError;
   readonly press: FormRefusalPress;
-  /** Whether the press it answers still owes the focus to a surface that shows it: true until
-   *  one takes it (`takeFormRefusalFocus`). */
+  /** Whether the press it answers still owes the focus to a surface that shows it: the press's
+   *  `byReader` when the refusal is kept (`setFormRefusal`), and false once a surface answers it
+   *  (`takeFormRefusalFocus`). */
   focusOwed: boolean;
   /** Whether the reason it carries is still to go in the request's draft: true until an ask body
    *  puts it there (`takeFormRefusalReason`). */
@@ -121,6 +122,10 @@ export function approvalDocuments(
 export interface FormRefusalPress {
   readonly surface: number;
   readonly at: number;
+  /** Whether the press grants the focus, read once: when the press is made (`pressOn`), true, or
+   *  when it is read back (`pressOfKeptRetry`), true only while the watch of the reader's captured
+   *  Retry has not seen the reader move away, and false with no captured Retry. Whether the focus
+   *  is still free when a surface gives it is read apart from this, then (`focusIsFreeFor`). */
   readonly byReader: boolean;
   readonly versions: string | undefined;
 }
@@ -198,9 +203,10 @@ export function pressOn(
 }
 
 /** The reader's captured Retry of this store's kept write, with the versions the refusal now
- *  judges. It survives a surface remount, but never revives a watch ended by another press or a
- *  move away. With no captured Retry, the refusal still has a surface and versions to show under,
- *  but owes no focus; reading it starts no watch. */
+ *  judges. It survives a surface remount, and grants the focus (`byReader`) only while its watch
+ *  has not seen the reader move away; it never revives a watch another press ended. With no
+ *  captured Retry, the refusal still has a surface and versions to show under, but owes no focus
+ *  (`byReader` false); reading it starts no watch. */
 export function pressOfKeptRetry(
   queryClient: QueryClient,
   id: number,
@@ -224,7 +230,8 @@ export function settlePress(press: FormRefusalPress | undefined): void {
   if (press !== undefined && watched?.press.at === press.at) endPressWatch();
 }
 
-/** Keeps `error` as the refusal of `key` that answers `press`, or lets the refusal of `key` go. */
+/** Keeps `error` as the refusal of `key` that answers `press`, owing the focus only where the press
+ *  grants it (`FormRefusalPress.byReader`), or lets the refusal of `key` go. */
 export function setFormRefusal(
   key: string,
   refusal: { readonly error: ApiError; readonly press: FormRefusalPress } | undefined
