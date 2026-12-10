@@ -474,7 +474,14 @@ and does not register.
 
 `tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a
 stand-in model; it skips without one, and nothing in CI installs Codex.
-Run it with the package's `test` script (`bun run test tests/codex-real.test.ts`): its waits end at the deadline that script's `--timeout` and row-deadline preload set.
+Run it from the repository root with the package's `test` script; `/path/to/codex` is the native Codex binary:
+
+```bash
+cd packages/claude-envoy
+LEGION_TEST_CODEX=/path/to/codex bun run test tests/codex-real.test.ts
+```
+
+The first row's session-record and readiness `until` waits end at the deadline that script's `--timeout` and row-deadline preload set.
 Its first row proves that the `SessionStart` hook records the session where the MCP server reads it, and that a line waiting in the session's inbox reaches the model through the `PostToolUse` hook in the request after the next tool call, beside that call's output.
 Once it has read that record, the MCP server removes every line waiting in the session's inbox.
 So the row puts its line there only after the server has answered the stand-in's `envoy_whoami` call that Envoy is off, an answer it gives only once that removal has ended.

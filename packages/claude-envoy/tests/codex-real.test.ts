@@ -7,7 +7,7 @@
 // question runs in an ephemeral fork with the plugin off.
 //
 // `LEGION_TEST_CODEX` names the binary (`~/.local/bin/codex` on a dev box); without it the file
-// skips, and nothing in CI installs Codex. Measured on Codex CLI 0.154.0.
+// skips, and nothing in CI installs Codex. Measured on Codex CLI 0.154.0 and 0.171.0.
 
 import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "bun:test"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
