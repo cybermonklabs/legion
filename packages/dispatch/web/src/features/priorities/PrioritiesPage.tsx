@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useMemo, useRef } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { prioritiesQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { focusLost, landWhole } from "../../components/focus-place";
@@ -22,7 +22,7 @@ import { runningIssueStatuses } from "../project/issues-table-model";
 import { useKeymapScope } from "../shell/keymap";
 import { NewPriority, newPriorityActionIn } from "./NewPriority";
 import { PrioritiesTable } from "./PrioritiesTable";
-import { BACKLOG_STATUSES } from "./priorities-model";
+import { BACKLOG_STATUSES, usePriorityTitles } from "./priorities-model";
 
 /** The page's three tabs, as the address names each (`?tab=`): the order itself, which is the
  *  tab an address naming none opens, and the two faults. */
@@ -189,15 +189,8 @@ export function PrioritiesPage(): ReactNode {
   // own page, which turns the scope on for that table alone.
   useKeymapScope("project");
   // Each priority's title by its id, which the backlog-or-icebox list's Advances column names a
-  // priority by, with its place in the order: the map holds them in the order the read answers
-  // them, which is the one order (`useIssueTableColumns`). Built once that read answers rather
-  // than once a render, since that list's columns are declared over it, and a map built afresh
-  // would rebuild them on every refetch. A title is what a person wrote; the id is a slug of it
-  // and no name at all to a reader.
-  const titles = useMemo(
-    () => new Map((priorities.data?.priorities ?? []).map((row) => [row.id, row.title])),
-    [priorities.data]
-  );
+  // priority by, with its place in the order.
+  const titles = usePriorityTitles(priorities.data?.priorities);
   // Whether this reader may write the first priority, which the empty tab then offers.
   const canWrite = useIsHuman();
   // The landings the reader's own Adds of the first priority from the empty state still owe, one
