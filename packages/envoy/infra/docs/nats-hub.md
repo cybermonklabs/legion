@@ -2006,3 +2006,256 @@ A pod that is down, a hub pod (`<n>-0` to `<n>-2`, container `nats`), a tailnet 
 `kubernetes.io/container/restart_count` rising. GKE reports them itself, so they hold for a pod
 whose exporter is gone with it.
 
+## Recovering the clustered hub
+
+These runbooks recover the clustered hub after the loss of one server, of quorum, of the store or of the region.
+Production's hub runs in `us-central1`, since its move (dispatch://INFRA-4465), in namespace `envoy`, as the StatefulSet `envoy-nats` with the pods `envoy-nats-0` to `envoy-nats-2`.
+Each runbook gives its commands, what each prints, and the recovery point and recovery time it must meet.
+The recovery point is the count of acknowledged messages lost.
+The recovery time runs from the fault to the first delivery and to three current copies of every stream; for a restore, it runs to the last first full read the fresh watcher processes log.
+
+| Loss | Recovery point | Recovery time | Writer hold | Holder-generation advance | New stream id |
+| --- | --- | --- | --- | --- | --- |
+| One server | none lost | accepting again within 2 minutes | no | no | no |
+| Quorum, two servers keeping their disks | none lost | accepting again within 1 hour | no | no | no |
+| Quorum, two servers losing their stores | at most 5 minutes | accepting again within 1 hour | recovery mode | yes | `store new-epoch` |
+| The store | at most 1 hour | serving again within 2 hours | recovery mode | yes | `store restore` |
+| The region | at most 1 hour, from the copy outside the region | serving again within 2 hours | recovery mode, on a new hub | yes | `store restore` |
+
+No step of these runbooks copies a stream by a source or a mirror: the role service's read positions need each kept message at its own sequence.
+
+### What every recovery uses
+
+**The recovery id.**
+A recovery that takes a hold, a start-gate release or an advance names itself with one recovery id, `storage-<fault>-<UTC start time in ISO 8601's basic form>`, such as `storage-store-20261208T004612Z`.
+The fault slug is at most 21 characters, so the id is at most 46.
+The id is chosen when the recovery starts and used again whenever a step runs again, so a repeated step changes nothing.
+It never starts `lease-marker:` or `lease-bucket:`, the role service's own prefixes.
+The same id is the start gate's release.
+
+**The start gate.**
+Each hub pod runs the start gate before nats-server.
+A server whose store is empty waits there, logging `nats-server waits at the start gate`, until its pod carries the release annotation, so an empty server never votes a lagging copy into the lead.
+A server is released with:
+
+```sh
+kubectl -n envoy annotate pod envoy-nats-<n> envoy-start-gate-release=<recovery id> --overwrite
+```
+
+The kubelet writes the annotation into the pod's downward API file within a minute, and nats-server starts.
+
+**The stack config's holds.**
+Each is false by default and unset outside a recovery, which `storage-v-production` reads.
+
+| Setting | Program | While it is true |
+| --- | --- | --- |
+| `servingHold` | `envoy-cluster`, Dispatch's program (`dispatch/`), intake's (dispatch://INFRA-8422) and the role service's (dispatch://INFRA-8539) | each serving Deployment the program renders has 0 replicas; `listener-pods-down` fires, which is expected until the hold is cleared |
+| `storeBackupSuspend` | `envoy-cluster` | the backup CronJob is suspended (`spec.suspend`), so no archive of an empty or partly restored hub is written |
+| `topologyJobHold` | `envoy-cluster` | no provisioning Job is rendered, for a new hub's first apply in a region's restore |
+| `startGateBootstrapRelease` | `envoy-cluster` | every server's start gate is released with this value, `bootstrap-<UTC time, RFC 3339>`, for a new hub's first start |
+
+Each is set in the program's stack config of the deployment repository, theorem-labs/agent-infra, and takes effect when that program applies.
+
+**Three current copies.**
+A stream has its three copies again when the query of [Metrics and alerts](#metrics-and-alerts) for the streams with fewer than three current copies, scoped with `{stream_name=~"ENVOY_.+|KV_.+|OBJ_.+"}` on both selectors, returns no series.
+
+**The upload receipts.**
+The backup CronJob runs `envoy-infra store backup` every 30 minutes as the backup service (`natsgrant.Backup()`, the auth service's kind `backup`).
+It snapshots every store the topology table marks for backup and writes each store's archive to both buckets of production's pair, one in the hub's region and its copy outside it, each in one create under a new name.
+For each upload Cloud Storage accepted it prints one JSON line, the upload receipt:
+
+```json
+{"event":"envoy_store_backup_upload","store":"ENVOY_NOTIFICATIONS","bucket":"<bucket>","object":"<prefix>/<UTC time>-<run id>/ENVOY_NOTIFICATIONS.tar.gz","generation":"1796886923481029"}
+```
+
+A refused upload prints no receipt, and the Job ends with status 1.
+A restore takes each archive by the bucket, object and generation its receipt names, never the newest object.
+Read the receipts of the last backup whose Job succeeded from Cloud Logging, which keeps them after the Job's pods are gone:
+
+```sh
+gcloud logging read 'resource.type="k8s_container" AND resource.labels.namespace_name="envoy" AND jsonPayload.event="envoy_store_backup_upload"' \
+  --project theorem-agent-infra --freshness 2h --format json
+```
+
+Take one receipt for each store, all from one run (the object's `<UTC time>-<run id>`), from the bucket the runbook names.
+
+**The connection to the hub.**
+The store commands reach the hub through a port-forward, as `envoy-infra hold` does, and connect as the hold's operator (`--as operator`, inbox prefix `_INBOX_envoy._operator`) with the operator's token file:
+
+```sh
+kubectl -n envoy port-forward pod/envoy-nats-0 4222:4222
+```
+
+**The provisioning step's apply and check.**
+Pulumi runs the hub's provisioning Job once and does not run it again while its inputs stay the same, so a recovery runs `envoy-infra topology apply` and then `envoy-infra topology check` as one-off Jobs copied from the rendered provisioning Job.
+`envoy-operator@` creates them in `envoy` after the writer hold has ended, and they run as the topology service, since the hold refuses every client but the operator:
+
+```sh
+id=<recovery id>
+lower=$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')
+for action in apply check; do
+  kubectl -n envoy get job <provisioning job> -o json | jq --arg name "topology-$action-$lower" --arg action "$action" '
+    del(.status, .metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .spec.selector)
+    | del(.metadata.labels["controller-uid", "batch.kubernetes.io/controller-uid", "job-name", "batch.kubernetes.io/job-name"])
+    | del(.spec.template.metadata.labels["controller-uid", "batch.kubernetes.io/controller-uid", "job-name", "batch.kubernetes.io/job-name"])
+    | .metadata.name = $name
+    | .spec.template.spec.containers[0].args |= map(if . == "apply" then $action else . end)' >"topology-$action-$lower.json"
+done
+kubectl create --dry-run=server -f "topology-apply-$lower.json"
+kubectl create -f "topology-apply-$lower.json"
+kubectl -n envoy wait --for=condition=complete "job/topology-apply-$lower" --timeout=15m
+kubectl -n envoy logs "job/topology-apply-$lower"
+kubectl create --dry-run=server -f "topology-check-$lower.json"
+kubectl create -f "topology-check-$lower.json"
+kubectl -n envoy wait --for=condition=complete "job/topology-check-$lower" --timeout=15m
+kubectl -n envoy logs "job/topology-check-$lower"
+```
+
+The four labels come off the pod template too, since the API server would validate a kept one against the new Job's own uid and name.
+The copy keeps the image, the ServiceAccount and every other argument, `--session-max-age` among them.
+The apply prints one line for each change, `made stream <name>`, `made consumer <durable> on stream <name>` or `stream <name>: set <field> from <old> to <new>`, and the check prints nothing and exits 0 when the hub holds the table.
+A rerun with the same recovery id meets `AlreadyExists`: read that Job's log instead.
+
+**The holder-generation advance.**
+A recovery that may roll back an acknowledged write raises the role service's holder generation, so no role holder acts on a lease the recovery went back past.
+Production's object is `gs://theorem-agent-infra-envoy-role-generation/role-generation.json`.
+Each read and the advance run as one-off Jobs that `envoy-operator@` creates in the role service's namespace from dispatch://INFRA-8539's templates, running as the role service's ServiceAccount, so nobody's own Google credential writes the object:
+
+```sh
+envoy-infra roles generation show --object gs://theorem-agent-infra-envoy-role-generation/role-generation.json
+envoy-infra roles generation advance --object gs://theorem-agent-infra-envoy-role-generation/role-generation.json --recovery-id <recovery id>
+envoy-infra roles generation show --object gs://theorem-agent-infra-envoy-role-generation/role-generation.json
+```
+
+Read each Job's output with `kubectl -n <role service namespace> logs job/<name>`.
+`show` prints a body whose `generation` and `recovery_id` the runbook records: the generation before, the one `advance` prints, and the body after, whose `generation` is higher and whose `recovery_id` is the recovery's.
+An advance repeated with the same recovery id leaves the generation as it is.
+When the first `show` finds no object, the role service has not deployed and holds no lease: record that output and take no advance, since an advance on a missing object is refused and these runbooks never create it.
+
+**The processes that watch a restored store.**
+A restore can bring a key-value bucket back under its old identity, so a watcher cannot tell that the bucket went back.
+Before a restore the runbook lists every process that watches a restored store: the listener Deployments and Dispatch's of `envoy-cluster` and Dispatch's program, intake's Deployments, the role service's, and each VM or edge listener.
+It stops each, the Deployments by `servingHold` and each VM or edge listener by its supervisor, and waits until each old process has exited.
+It keeps them stopped until the restored state is confirmed, then starts fresh ones.
+The recovery is complete only once each new process has a new process identity and has logged its first full read of each bucket it watches.
+
+### The loss of one server
+
+A hub pod that stops is started again by the StatefulSet on its own disk, and its server catches up from the other two: nothing is run, no hold is set and no advance is taken.
+While it is down, every stream keeps a quorum of two and accepts writes.
+
+1. Watch the pod come back: `kubectl -n envoy get pod envoy-nats-<n> -w` shows it `Running` and `2/2` ready.
+2. When the pod's store was lost with its disk, its start gate holds it, logging `nats-server waits at the start gate`.
+   Release it at once, with the role service running and no hold, with a recovery id of its own: `kubectl -n envoy annotate pod envoy-nats-<n> envoy-start-gate-release=storage-server-<UTC time> --overwrite`.
+   Its copies come back from the other two servers, and it takes no advance, since a quorum of two that kept its stores rolled back no acknowledged write.
+3. Wait for three current copies.
+
+The recovery point is zero, and the stream accepts writes again within 2 minutes of the fault.
+
+### The loss of quorum, two servers keeping their disks
+
+With two hub pods down, every stream has lost its quorum and refuses writes: a listener answers a send 503, and no message is lost, since each acknowledged write is on at least two stores.
+The two servers come back on their disks and their groups elect again: no hold is set and no advance is taken.
+
+1. Find why the pods are down: `kubectl -n envoy get pods -o wide` and `kubectl -n envoy describe pod envoy-nats-<n>`.
+2. Bring them back on their own claims: a pod whose node is gone is scheduled again with its claim; a claim that is still bound to a lost node is not deleted, since that would lose the store.
+3. Wait for three current copies.
+
+The recovery point is zero, and the stream accepts writes again within 1 hour of the fault.
+
+### The loss of quorum, two servers losing their stores
+
+When two servers come back with empty stores, the copy that leads afterwards is the survivor's, which may lack the last acknowledged writes.
+The start gate holds both empty servers, so neither votes the survivor's copy in before the operator decides.
+New writes after a lossy recovery take the lost sequence numbers again, so a resume whose cursor they pass would read no gap from its sequence alone: `envoy-infra store new-epoch` stamps a new stream id on `ENVOY_NOTIFICATIONS`, and every listener answers a resume naming the old id as a gap.
+
+1. Choose the recovery id, such as `storage-quorum-20261208T004612Z`.
+2. Stop every role-service replica: set `servingHold` in the role service's program and apply it.
+   The other serving processes keep running: no store goes missing, and they reconnect when the hold ends.
+3. Set the writer hold's recovery mode:
+
+   ```sh
+   envoy-infra hold set --recovery <recovery id> --reason "two servers lost their stores" <the hold's flags>
+   ```
+
+   It refuses every client but the operator, restarts each running server by a pod delete, records each server that waits at the start gate as `gated`, and reads the connection list until no connection but the operator's and the auth service's remains.
+4. Release each gated server with the recovery id (`kubectl -n envoy annotate pod envoy-nats-<n> envoy-start-gate-release=<recovery id> --overwrite`), and wait for three current copies.
+5. Through the port-forward, stamp the new stream id:
+
+   ```sh
+   envoy-infra store new-epoch --servers nats://127.0.0.1:4222 --token-file <operator token file> --as operator
+   ```
+
+   It prints one line, `{"event":"envoy_store_new_epoch","store":"ENVOY_NOTIFICATIONS","previous_stream_id":"<old id>","stream_id":"<new id>"}`, keeping every other setting of the stream; record both ids.
+6. Take the holder-generation advance with the recovery id, and record `show` before and after.
+7. End the hold: `envoy-infra hold release --hold <hold id> --reason "quorum recovered"`.
+   The serving processes reconnect.
+8. Run the provisioning step's apply and then its check, which here only confirm the table, since no store is missing.
+9. Start the role service: clear `servingHold` in its program and apply it.
+
+The recovery loses at most 5 minutes of acknowledged messages, the stream accepts writes again within 1 hour of the fault, and every recipient whose resume names the old stream id is answered `gap: true`.
+
+### The loss of the store
+
+When every server's store is lost, the stores marked for backup come back from the last backup, and every other declared store and consumer from the provisioning step.
+
+1. Choose the recovery id, such as `storage-store-20261208T004612Z`.
+2. Suspend the backup: set `storeBackupSuspend` in `envoy-cluster`'s stack config and apply it.
+3. Stop every process that watches a restored store, as [What every recovery uses](#what-every-recovery-uses) lists them: set `servingHold` in `envoy-cluster`, Dispatch's program, intake's and the role service's, and apply each; stop each VM and edge listener by its supervisor; and wait until `kubectl get pods` in each namespace shows none of the old pods and each supervisor reports its process stopped.
+4. Set the writer hold's recovery mode, `envoy-infra hold set --recovery <recovery id> --reason "the store is lost" <the hold's flags>`.
+   The servers start empty, wait at the start gate, and the recovery mode releases them.
+5. Read the receipts of the last successful backup, one for each store.
+6. Through the port-forward, restore each store from its receipt:
+
+   ```sh
+   envoy-infra store restore --servers nats://127.0.0.1:4222 --token-file <operator token file> --as operator \
+     --bucket <receipt's bucket> --object <receipt's object> --generation <receipt's generation>
+   ```
+
+   Each prints one line, `{"event":"envoy_store_restore","store":"<store>","bucket":…,"object":…,"generation":…,"previous_stream_id":"<archive's id>","stream_id":"<new id>","messages":<n>,"last_seq":<n>}`: the restored stream holds the archive's messages to its last sequence, each at its own sequence, under a new stream id.
+   A restore refuses a store that exists.
+   A restore JetStream cannot place yet, as for a while after the hold's restart, is sent again for up to 10 minutes, printing `restore <store>: JetStream could not place it yet (attempt <n>)` before each try.
+   A restore that stops part way can leave an empty stream: run it again with `--replace-empty`, which deletes a store that holds no message and no consumer first, and still refuses one that holds either.
+7. Take the holder-generation advance with the recovery id, and record `show` before and after.
+8. End the hold: `envoy-infra hold release --hold <hold id> --reason "the store is restored"`.
+9. Run the provisioning step's apply and then its check, which make each declared store no backup holds and each declared consumer still missing, and move the restored settings toward the table.
+10. Start fresh processes: clear `servingHold` in each program and apply it, and start each VM and edge listener by its supervisor.
+    The recovery is complete once each fresh process has a new process identity and has logged its first full read of each bucket it watches.
+11. Resume the backup: clear `storeBackupSuspend` and apply `envoy-cluster`; the next backup runs on the restored hub.
+
+The recovery loses at most 1 hour of acknowledged messages, since the backup runs every 30 minutes, and the hub serves again within 2 hours of the fault.
+Every recipient whose resume names the stream id from before the restore is answered `gap: true`.
+
+### The loss of the region
+
+When `us-central1` is lost, a new hub in another region takes the stores from the backup's copy outside the lost region alone, and restores them before the provisioning step makes any store.
+The order is fixed: the provisioning step makes `dispatch-ci-revisions` and intake's durables, so a store it made first would hold a consumer, and a restore refuses a store that holds one, `--replace-empty` included.
+
+1. Choose the recovery id, such as `storage-region-20261208T004612Z`, and read the receipts of the last successful backup whose bucket is the copy outside `us-central1`.
+2. Apply the new hub with `startGateBootstrapRelease` set to `bootstrap-<UTC time, RFC 3339>`, and `storeBackupSuspend`, `servingHold` and `topologyJobHold` set.
+   Set `servingHold` in the stack config of every other program that renders a serving Deployment before that program's first apply there, `dispatch/` among them, since it declares the cluster `envoy-cluster` runs in.
+   So the first apply renders no provisioning Job and each serving Deployment at 0 replicas, and waits on no Deployment that cannot become ready; each VM and edge listener stays stopped by its supervisor.
+3. Once the three servers have formed, remove `startGateBootstrapRelease` and apply, then set the writer hold's recovery mode, `envoy-infra hold set --recovery <recovery id> --reason "the region is lost" <the hold's flags>`, which takes a formed hub whose protected streams are all absent.
+4. Through the port-forward to the new hub, restore each store from its receipt in the copy outside the lost region, as step 6 of [The loss of the store](#the-loss-of-the-store) runs `envoy-infra store restore`.
+5. Take the holder-generation advance with the recovery id, and record `show` before and after.
+6. End the hold, clear `topologyJobHold` and apply: the apply runs the provisioning Job's `topology apply`.
+   Then run the provisioning step's check as its own step; together they make each store and declared consumer still missing, `dispatch-ci-revisions` and intake's durables among them, and move the restored settings toward the table.
+7. Once the apply and the check have passed, clear `servingHold` in each program and apply it, which starts a fresh pod of each serving Deployment, and start each VM and edge listener by its supervisor.
+   The recovery is complete once each fresh process has a new process identity and has logged its first full read of each bucket it watches.
+8. Only then clear `storeBackupSuspend`, so the next backup runs on the restored hub.
+
+The recovery loses at most 1 hour of acknowledged messages and the hub serves again within 2 hours of the fault, with every recipient whose resume names a stream id from before the restore answered `gap: true`.
+
+### A full store
+
+A store at its byte limit refuses each new write and keeps every stored message: a listener answers the sender that the store is full and when to try again, and each refusal is counted by store (`envoy_listener_store_full_refusals_total{store}` and its kin).
+A full bucket refuses a delete too.
+Free room by raising the store's byte limit:
+
+1. Raise the row's byte limit in the topology table (`packages/envoy/topology/rows_<owner>.go`) and the table's `topology.Version`, in one change, with the row's source naming why.
+2. Read the file store each hub member then needs, `envoy-infra topology list --json`'s `fileStore`, and raise the hub's file store first where it is below it.
+3. Release the change, and run `envoy-infra topology apply` with that release, as the provisioning Job runs it.
+   It prints `stream <name>: set max_bytes from <old> to <new>` for the raised store.
+4. Run `envoy-infra topology check`, which prints nothing and exits 0 once the hub holds the table.
+
+`topology apply` never lowers a byte limit below the bytes a store holds, so a raise is the only change that frees room without deleting a message.

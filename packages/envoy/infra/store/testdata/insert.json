@@ -1,0 +1,20 @@
+{
+  "kind": "storage#object",
+  "id": "envoy-store-backup-us-east4/envoy-store/20261210T065523Z-QnVJ8rS0f2tYk1hW3xZ9aB/ENVOY_NOTIFICATIONS.tar.gz/1796886923481029",
+  "selfLink": "https://www.googleapis.com/storage/v1/b/envoy-store-backup-us-east4/o/envoy-store%2F20261210T065523Z-QnVJ8rS0f2tYk1hW3xZ9aB%2FENVOY_NOTIFICATIONS.tar.gz",
+  "mediaLink": "https://storage.googleapis.com/download/storage/v1/b/envoy-store-backup-us-east4/o/envoy-store%2F20261210T065523Z-QnVJ8rS0f2tYk1hW3xZ9aB%2FENVOY_NOTIFICATIONS.tar.gz?generation=1796886923481029&alt=media",
+  "name": "envoy-store/20261210T065523Z-QnVJ8rS0f2tYk1hW3xZ9aB/ENVOY_NOTIFICATIONS.tar.gz",
+  "bucket": "envoy-store-backup-us-east4",
+  "generation": "1796886923481029",
+  "metageneration": "1",
+  "contentType": "application/octet-stream",
+  "storageClass": "STANDARD",
+  "size": "4096",
+  "md5Hash": "Ts8Ubm2zLmnTtyLDzQaQyw==",
+  "crc32c": "AAAAAA==",
+  "etag": "CMWrzu+Hu5EDEAE=",
+  "timeCreated": "2026-12-10T06:55:23.512Z",
+  "updated": "2026-12-10T06:55:23.512Z",
+  "timeStorageClassUpdated": "2026-12-10T06:55:23.512Z",
+  "timeFinalized": "2026-12-10T06:55:23.512Z"
+}

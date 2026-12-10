@@ -1,0 +1,47 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "store",
+    srcs = [
+        "backup.go",
+        "command.go",
+        "epoch.go",
+        "gcs.go",
+        "restore.go",
+        "store.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/store",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/infra/internal/flagerr",
+        "//packages/envoy/infra/writerhold",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_jsm_go//:jsm_go",
+        "@com_github_nats_io_jsm_go//api",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nuid//:nuid",
+        "@org_golang_x_oauth2//google",
+    ],
+)
+
+go_test(
+    name = "store_test",
+    srcs = ["store_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":store"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_jsm_go//:jsm_go",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nuid//:nuid",
+        "@com_github_stretchr_testify//require",
+    ],
+)

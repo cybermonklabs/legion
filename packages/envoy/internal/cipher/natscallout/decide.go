@@ -212,6 +212,9 @@ func credentialKind(req Request) string {
 // scopeGrant passes it whole. The topology service's is natsgrant.Topology, which creates and
 // updates only the streams and consumers the public topology table declares, and is held to no project:
 // config.ParseNATSServices takes a topology entry only with *, so scopeGrant passes it whole. The
+// backup service's is natsgrant.Backup, which reads the info of each stream the table marks for
+// backup and snapshots it, and changes no stream; it is held to no project:
+// config.ParseNATSServices takes a backup entry only with *, so scopeGrant passes it whole. The
 // operator's is the hold row's phase's, which decideOperator reads, and is none of this
 // function's.
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
@@ -239,6 +242,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.OSSVFindConsumers()
 	case config.NATSTopology:
 		return natsgrant.Topology()
+	case config.NATSBackup:
+		return natsgrant.Backup()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}

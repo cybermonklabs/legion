@@ -1069,16 +1069,20 @@ const TopologyInbox = ReplyRoot + "._topology"
 // lists are built from that table (topology.Declared), so a store reaches the grant only through a
 // row of it. Publish, in order: JetStream's account info; then, for each declared store, the info,
 // create and update of its stream by the stream's exact name, a bucket's stream being KV_<bucket>
-// and an object store's OBJ_<store> (topology.Store.Name); and, after each store, for each of its
-// declared consumers, the durable's info and create by its exact name, and the create with a
-// filter token after the name ($JS.API.CONSUMER.CREATE.<stream>.<durable>.>), since nats.go
-// v1.55.0 sends the create of a consumer of one filter subject other than > on the subject that
-// ends in that filter subject (jsm.go:515-525). It names no wildcard over a stream or a consumer.
-// The table holds the notification stream, so the grant holds its info, create and update, and no
-// consumer of it.
+// and an object store's OBJ_<store> (topology.Store.Name), and the restore of that stream with its
+// chunks ($JS.API.STREAM.RESTORE.<stream> and $JS.SNAPSHOT.RESTORE.<stream>.*, the subject
+// nats-server names for a restore's chunks), which envoy-infra store restore sends in the
+// recovery rehearsal, whose hub runs no auth service and no writer hold and admits the synthetic
+// topology user in place of the hold's operator; and, after each store, for each of its declared
+// consumers, the durable's info and create by its exact name, and the create with a filter token
+// after the name ($JS.API.CONSUMER.CREATE.<stream>.<durable>.>), since nats.go v1.55.0 sends the
+// create of a consumer of one filter subject other than > on the subject that ends in that filter
+// subject (jsm.go:515-525). It names no wildcard over a stream or a consumer. The table holds the
+// notification stream, so the grant holds its info, create, update and restore, and no consumer
+// of it.
 //
-// What its names do not hold back. A stream create or update carries a configuration of the
-// caller's choosing, and a source or a republish in it can read any stream of the account (the
+// What its names do not hold back. A stream create, update or restore carries a configuration of
+// the caller's choosing, and a source or a republish in it can read any stream of the account (the
 // comment on Measure). A consumer create carries one too, so while a declared durable
 // (topology.DispatchCIRevisionsDurable) is absent, a holder can create it as a push consumer that
 // delivers each message of its stream that a filter the holder names admits to a subject of its
@@ -1088,10 +1092,11 @@ const TopologyInbox = ReplyRoot + "._topology"
 // keeps that reach, and only the provisioning Job's service account holds the kind: its token
 // reaches no serving process. It holds no pull (CONSUMER.MSG.NEXT), no acknowledgement, no delete
 // of a stream or a consumer, no stored-message get (STREAM.MSG.GET) and no direct get
-// (DIRECT.GET), and publishes nothing outside the JetStream API. As every grant that holds a
-// JetStream API request, it can have the server publish a JetStream answer on a reply subject of
-// its choosing; operatorReleased's comment says what that reaches. Subscribe: its own inbox prefix
-// alone (TopologyInbox), never _INBOX.>, where other clients' replies arrive. It has no deny list.
+// (DIRECT.GET), and publishes nothing outside the JetStream API but a restore's chunks. As every
+// grant that holds a JetStream API request, it can have the server publish a JetStream answer on a
+// reply subject of its choosing; operatorReleased's comment says what that reaches. Subscribe: its
+// own inbox prefix alone (TopologyInbox), never _INBOX.>, where other clients' replies arrive. It
+// has no deny list.
 func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
@@ -1100,6 +1105,8 @@ func Topology() Permissions {
 			jsAPI+"STREAM.INFO."+stream,
 			jsAPI+"STREAM.CREATE."+stream,
 			jsAPI+"STREAM.UPDATE."+stream,
+			jsAPI+"STREAM.RESTORE."+stream,
+			"$JS.SNAPSHOT.RESTORE."+stream+".*",
 		)
 		for _, consumer := range store.Consumers {
 			durable := stream + "." + consumer.Config.Durable
@@ -1111,6 +1118,47 @@ func Topology() Permissions {
 		}
 	}
 	return Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}}
+}
+
+// BackupInbox is the backup service's inbox prefix (nats.CustomInboxPrefix), the one subscribe of
+// its grant (Backup), which envoy-infra store backup connects with. It sits under ReplyRoot.
+const BackupInbox = ReplyRoot + "._backup"
+
+// Backup is the grant of the backup service, a BROKER_NATS_SERVICES entry of kind backup: the
+// scheduled Job that snapshots every store the table marks for backup (envoy-infra store backup,
+// topology.Store.BackedUp) and writes each archive to Cloud Storage. Its lists are built from that
+// table, so a store reaches the grant only through a row marked for backup. Publish, in order:
+// JetStream's account info; then, for each row marked for backup, by its stream's exact name
+// (topology.Store.Name), the stream's info, its snapshot, and the flow-control answers a snapshot's
+// chunks ask for ($JS.SNAPSHOT.ACK.<stream>.>, the reply nats-server puts on each chunk). It holds
+// no create, update, delete, purge or restore of any stream, no consumer call, no stored-message
+// get (STREAM.MSG.GET), no direct get (DIRECT.GET) and no key write, and publishes nothing outside
+// those subjects, so it changes no stream and reads no message but through a snapshot of a row
+// marked for backup.
+//
+// What its names do not hold back. A snapshot sends every chunk of the stream to the deliver
+// subject its request names, which nats-server checks for its syntax alone (jetstream_api.go,
+// jsStreamSnapshotRequest), so a holder can have a backed-up stream's whole content published on a
+// subject of its choosing, as operatorReleased's comment says of the held operator's snapshots:
+// only the backup Job's service account holds the kind, and its token reaches no serving process.
+// As every grant that holds a JetStream API request, it can have the server publish a JetStream
+// answer on a reply subject of its choosing; operatorReleased's comment says what that reaches.
+// Subscribe: its own inbox prefix alone (BackupInbox), never _INBOX.>, where other clients'
+// replies arrive. It has no deny list.
+func Backup() Permissions {
+	publish := []string{jsAPI + "INFO"}
+	for _, store := range topology.Declared() {
+		if !store.BackedUp {
+			continue
+		}
+		stream := store.Name()
+		publish = append(publish,
+			jsAPI+"STREAM.INFO."+stream,
+			jsAPI+"STREAM.SNAPSHOT."+stream,
+			"$JS.SNAPSHOT.ACK."+stream+".>",
+		)
+	}
+	return Permissions{Publish: publish, Subscribe: []string{BackupInbox + ".>"}}
 }
 
 // ReplyRoot is the subject token Envoy's reply prefixes move under, so that a render that moves

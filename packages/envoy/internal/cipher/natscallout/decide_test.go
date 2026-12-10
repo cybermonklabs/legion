@@ -585,6 +585,33 @@ func TestATopologyServiceIsAnsweredWithTheTopologyGrant(t *testing.T) {
 	require.Equal(t, Decision{Name: "topology/" + topologyAccount, Grant: natsgrant.Topology(), Expires: now.Add(50 * time.Minute)}, decision)
 }
 
+// The backup service's platform token, from the account its backup entry lists, sent with the
+// CONNECT user service (natscred.ServiceUser), is answered with exactly natsgrant.Backup(), named
+// backup/<account>, expiring with its token. The entry is listed beside exampleServices' own, as
+// config.ParseNATSServices reads backup/-/*=<account>: no machine id, every project. A broker
+// whose BROKER_NATS_STREAMS_OPERATOR_MADE is true answers the same grant, since it holds no stream
+// create, update, delete or restore for natsgrant.ForCallout to remove.
+func TestTheBackupKindIsAnsweredWithTheBackupGrant(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const backupAccount = "system:serviceaccount:envoy:envoy-store-backup"
+	services := append(slices.Clone(exampleServices),
+		config.NATSService{Kind: config.NATSBackup, Account: inCluster(backupAccount), AllProjects: true},
+	)
+	tokens := serviceTokens(map[string]platformToken{
+		"backup-token": {account: backupAccount, issued: now, expiry: now.Add(40 * time.Minute)},
+	})
+	want := Decision{Name: "backup/" + backupAccount, Grant: natsgrant.Backup(), Expires: now.Add(40 * time.Minute)}
+	for _, operatorMade := range []bool{false, true} {
+		t.Run(fmt.Sprintf("streams operator made %t", operatorMade), func(t *testing.T) {
+			deps := Deps{ServiceToken: tokens, StreamsOperatorMade: operatorMade}
+			decision, err := Decide(t.Context(), deps, services, serviceRequest("backup-token"))
+			require.NoError(t, err)
+			require.Equal(t, want, decision)
+		})
+	}
+}
+
 // One account named in a jsread entry and in a stepdown entry, as the deployment names each
 // account its Legion pods run under, is answered by the CONNECT user its connection sends, one
 // entry's grant on each connection: the user stepdown with natsgrant.StepDown as

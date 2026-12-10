@@ -110,7 +110,7 @@ func TestVersionStandsAlone(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Errorf("stdout %q, want none", stdout.String())
 	}
-	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render, routes, streams, buckets, hold or topology, or --version alone\n") {
+	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render, routes, streams, buckets, hold, topology or store, or --version alone\n") {
 		t.Errorf("stderr %q does not say what the command takes", stderr.String())
 	}
 	if strings.Contains(stderr.String(), canary) {
@@ -119,7 +119,7 @@ func TestVersionStandsAlone(t *testing.T) {
 }
 
 // TestHelpNamesVersion: the usage names --version beside the seed, render, routes, streams (check,
-// and the writer hold's update and census), buckets and hold commands' own usage.
+// and the writer hold's update and census), buckets, hold and store commands' own usage.
 func TestHelpNamesVersion(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, noStore(t), noHub(t)); code != 0 {
@@ -136,6 +136,9 @@ func TestHelpNamesVersion(t *testing.T) {
 		"usage: envoy-infra hold status|prepare|set|abort|release|restore|prove|keygen",
 		"usage: envoy-infra routes record --namespace <ns> --statefulset <name> --out <file>",
 		"       envoy-infra routes check --namespace <ns> --statefulset <name> --record <file>",
+		"usage: envoy-infra store backup --servers <urls>",
+		"       envoy-infra store restore --servers <urls>",
+		"       envoy-infra store new-epoch --servers <urls>",
 	} {
 		if !strings.Contains(stderr.String(), line) {
 			t.Errorf("the usage lacks %q: %q", line, stderr.String())
