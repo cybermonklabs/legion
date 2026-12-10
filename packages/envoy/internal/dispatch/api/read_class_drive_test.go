@@ -48,6 +48,13 @@ type rowDrive struct {
 	volatile []volatileMember
 	// credential marks a row whose answer describes the credential that asked.
 	credential *credentialAnswer
+	// expiredLink, for a read a person reads at a browser under the GitHub account they linked (the
+	// snippet rows, snippetReader), has driveRead send the row once more after its pairs: as P at a
+	// browser holding a verified principal (drivePrincipals) whose linked account's access token
+	// has expired (expireLinkedAccount), in a window of its own. The read refreshes that token, so
+	// the window must hold the refresh's claim and the pair GitHub rotated (refreshClaim,
+	// refreshedPair) beside the row's statement, and no write a read may not make.
+	expiredLink bool
 	// stored, for a GET that writes, counts the rows its write stores: none before the drive and
 	// one after it. Its $names are filled as the target's are.
 	stored string
@@ -128,10 +135,12 @@ var readRowDrives = map[string]rowDrive{
 	// The drive project's default repository is driveRepo, so the caller sees a project that names
 	// it: on every request the handler reads whether one does (projectsNameRepositoryQuery), and
 	// the first request reads the file at the link's commit through driveGitHub, which the process
-	// keeps for every later one.
+	// keeps for every later one. P at a browser reads it once more under P's linked GitHub account,
+	// whose expired token the read refreshes (expiredLink).
 	"GET /api/v1/repositories/{owner}/{repo}/snippet": {
-		target:    "/api/v1/repositories/" + driveRepo + "/snippet?blob=" + shaOne + "/" + driveSnippetPath + "&from=1&to=2",
-		statement: statementOf(`\bfrom\s+projects\s+p\s+where\s+p\.key\s*=\s*any\(\$1::text\[\]\)\s+and\s+p\.default_repo\s*=\s*any\(\$2::text\[\]\)`),
+		target:      "/api/v1/repositories/" + driveRepo + "/snippet?blob=" + shaOne + "/" + driveSnippetPath + "&from=1&to=2",
+		statement:   statementOf(`\bfrom\s+projects\s+p\s+where\s+p\.key\s*=\s*any\(\$1::text\[\]\)\s+and\s+p\.default_repo\s*=\s*any\(\$2::text\[\]\)`),
+		expiredLink: true,
 	},
 	"GET /api/v1/settings/architecture-sources":       {target: "/api/v1/settings/architecture-sources", statement: statementOf(`\bfrom\s+architecture_sources\b`)},
 	"GET /api/v1/projects/{key}/architecture-sources": {target: "/api/v1/projects/$project/architecture-sources", statement: statementOf(`\bfrom\s+architecture_sources\b`)},
@@ -585,6 +594,14 @@ type driveTally struct {
 // proofInsert is the insert that spends a broker token's proof.
 var proofInsert = statementOf(`^\s*insert\s+into\s+dpop_proofs\b`)
 
+// refreshClaim and refreshedPair are the writes of the refresh of a linked GitHub account's
+// expired access token that GitHub answers with a rotated pair (store.GitHubConnections.Refresh):
+// the claim of the connection, and the write of that pair under the next token generation.
+var (
+	refreshClaim  = statementOf(`^\s*update\s+github_connections\s+set\s+refresh_claimant\s*=\s*\$\d+::uuid`)
+	refreshedPair = statementOf(`^\s*update\s+github_connections\s+set\s+access_token\s*=\s*\$\d+\s*,\s*refresh_token\s*=`)
+)
+
 // History refuses the read-only credential the general drive traces. Trace a person-scoped
 // request too, so the successful path that receives the host's page cannot write to Postgres.
 func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
@@ -645,6 +662,14 @@ func TestAgentStreamHistoryWritesNothingToPostgres(t *testing.T) {
 // row's drive lists as volatile, each with its reason, and but for a row whose answer describes
 // the credential (whoami), whose credential's members are held to the read-only credential's own
 // answer.
+//
+// A row whose drive names expiredLink, each snippet row, is sent once more after its pairs, in a
+// window of its own: by P at a browser holding a verified principal (drivePrincipals) whose linked
+// GitHub account's access token has expired (expireLinkedAccount), which the read refreshes
+// through the stand-in's token endpoint. No read-only token reaches that refresh, so the answer is
+// held to its status alone; the window must hold no write a read may not make, the statement the
+// row's drive names, and the refresh's claim of the connection and the rotated pair it writes
+// (refreshClaim, refreshedPair), so a refresh that wrote nothing fails the row.
 //
 // The rows are dealt, in the table's order, to two worlds (driveWorlds says why two), each a
 // seeded store, a server and a tracer of its own (newDriveWorld). The worlds run at once and each
@@ -784,7 +809,8 @@ func (w *driveWorld) precheck(t *testing.T) {
 }
 
 // driveRead sends one read row with each pair (pairs), the read-only credential first, each in a
-// window, and holds each window and each answer to what the test's comment says.
+// window, and, where its drive names expiredLink, once more as P at a browser (driveExpiredLink);
+// it holds each window and each answer to what the test's comment says.
 func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally *driveTally) {
 	t.Helper()
 	target := w.fill(t, drive.target)
@@ -852,7 +878,33 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 			t.Errorf("%s: %s", what, difference)
 		}
 	}
+	if drive.expiredLink {
+		w.driveExpiredLink(t, target, drive, status)
+	}
 	tally.rows++
+}
+
+// driveExpiredLink sends target as P at a browser whose linked GitHub account's access token has
+// expired (expireLinkedAccount), in a window of its own, and holds the window and the answer to
+// what the test's comment says of them. The window is no read-only credential's, so the world's
+// tally of read-only windows leaves it out.
+func (w *driveWorld) driveExpiredLink(t *testing.T, target string, drive rowDrive, status int) {
+	t.Helper()
+	what := "P at a browser whose linked GitHub account's token has expired, on " + target
+	w.tracer.settle(t, "before "+what)
+	w.expireLinkedAccount(t)
+	request := drivenRequest(newDispatchRequest(t, http.MethodGet, target, nil, drivePerson))
+	var answer *httptest.ResponseRecorder
+	statements := w.tracer.window(t, what, 0, func() { answer = w.rig.serve(request) })
+	requireReadsWrites(t, what, statements)
+	for _, want := range []*regexp.Regexp{drive.statement, refreshClaim, refreshedPair} {
+		if want != nil && !holdsStatement(statements, want) {
+			t.Errorf("%s: the window holds no statement matching %s among %d:\n%s", what, want, len(statements), statementList(statements))
+		}
+	}
+	if answer.Code != status {
+		t.Errorf("%s: answered %d %s, want %d", what, answer.Code, cutBody(answer.Body.String()), status)
+	}
 }
 
 // statementList is statements, one a line, for a failure to show.

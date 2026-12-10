@@ -11,7 +11,10 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/snippet", Auth: authAny,
 		Read: readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory,
-			WriteNote: "Writes only GitHub file/ref caches, visibility decisions, reader proofs and finite read claims. These records cache GitHub state and change no Dispatch project or document."},
+			WriteNote: "Writes only GitHub file/ref caches, visibility decisions, reader proofs and finite read claims, which cache GitHub state and change no Dispatch project or document, " +
+				"and, for a verified browser person whose linked GitHub account's access token has expired, that token's refresh in github_connections (store.GitHubConnections.Refresh): " +
+				"the claim of the connection, then the rotated sealed token pair, reconnect_required with both tokens removed, or the claim's release where GitHub spent nothing. " +
+				"No read-only token reaches the refresh: snippetReader links a verified browser person's account alone."},
 		Description: "Read the lines of a GitHub file link as snippet {commit, path, lines}, or snippet null. " +
 			"blob contains the ref and path. A full 40-digit hexadecimal ref names a commit. Other refs use the shortest " +
 			"split that resolves to a commit containing the file, including branch names with slashes. " +

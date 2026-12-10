@@ -3,8 +3,8 @@ package api
 // read_class_drive_rig_test.go holds what the drives of read_class_drive_test.go run on: a tracer
 // on the whole pool the server and the broker-token verifier share, the window each drive reads
 // the pool's statements in, the writes a read may make, the comparison of a read-only answer with
-// its writer's, and the stand-ins of GitHub and the Envoy listener the seeded store is read
-// through.
+// its writer's, and the stand-ins of GitHub, the Envoy listener and a browser's verified sign-in
+// the seeded store is read through.
 
 import (
 	"cmp"
@@ -24,6 +24,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -194,6 +196,20 @@ var (
 	driveUpdateColumn = regexp.MustCompile(`(?i)\bset\s+update\s*=`)
 	// lastUsedUpdate is the one write of a personal token a read may make: its last use.
 	lastUsedUpdate = regexp.MustCompile(`(?is)^\s*update\s+agent_(read_)?tokens\s+set\s+last_used_at\s*=`)
+	// refreshUpdate is the one kind of write of github_connections a read may make: a statement of
+	// the refresh of a linked GitHub account's expired access token (store.GitHubConnections.Refresh),
+	// which only a verified browser person's read starts (snippetReader). Each names the refresh's
+	// own claimant, a uuid: the claim sets refresh_claimant to it, and each outcome is written only
+	// where refresh_claimant still holds it: the rotated sealed pair, reconnect_required with both
+	// tokens removed, or the claim's release. No other write of a connection names a claimant: a
+	// link and an unlink clear the claim, and an App event's revocation, whose set clause begins as
+	// reconnect_required's does, leaves it alone.
+	refreshUpdate = regexp.MustCompile(`(?is)^\s*update\s+github_connections\s+set\s+(` +
+		`refresh_claimant\s*=\s*\$\d+::uuid\s*,\s*refresh_claim_until\s*=` +
+		`|(access_token\s*=\s*\$\d+\s*,\s*refresh_token\s*=\s*\$\d+` +
+		`|state\s*=\s*'reconnect_required'\s*,\s*access_token\s*=\s*null\s*,\s*refresh_token\s*=\s*null` +
+		`|refresh_claimant\s*=\s*null\s*,\s*refresh_claim_until\s*=\s*null)` +
+		`\b.*\bwhere\b.*\brefresh_claimant\s*=\s*\$\d+::uuid)`)
 )
 
 // driveWritesOf is writesOf (read_only_token_test.go) over statement with a compaction's set
@@ -244,17 +260,21 @@ func TestTheDriveReadsOnlyACompactionsUpdateColumnAsNoVerb(t *testing.T) {
 }
 
 // readMayWrite is whether a read may write table with verb, statement being the whole statement.
-// A read writes nothing but the spec's closed list, wherever the write runs: the insert that
-// spends a broker token's proof, a personal token's last use, the inserts of the display trees,
-// the route roster and the event horizon (writesOf reads an upsert as the insert it is), a
-// project's term statistics, GitHub's rate limits, a compaction's rewrite and delete of a
-// document's updates, and a search's record.
+// A read writes nothing but the spec's closed list (readWritesNothing), wherever the write runs:
+// the insert that spends a broker token's proof, a personal token's last use, the inserts of the
+// display trees, the route roster and the event horizon (writesOf reads an upsert as the insert it
+// is), a project's term statistics, GitHub's rate limits, GitHub snippet caches, proofs and read
+// claims, the statements of a linked GitHub account's token refresh and no other write of
+// github_connections (refreshUpdate), a compaction's rewrite and delete of a document's updates,
+// and a search's record.
 func readMayWrite(verb, table, statement string) bool {
 	switch table {
 	case "dpop_proofs", "text_trees", "route_roster", "event_horizon", "search_records":
 		return verb == "insert"
 	case "agent_tokens", "agent_read_tokens":
 		return verb == "update" && lastUsedUpdate.MatchString(statement)
+	case "github_connections":
+		return verb == "update" && refreshUpdate.MatchString(statement)
 	case "search_term_stats", "search_term_totals", "search_term_queue", "github_rate_limits":
 		return true
 	case "github_repository_generations", "github_repository_visibility", "github_reader_proofs",
@@ -489,13 +509,24 @@ const (
 	driveSnippetText = "package widgets\n\nfunc Widget() {}\n"
 )
 
+// driveAppClientID is the client id of the GitHub App the drive server reads GitHub as, which is
+// also its OAuth client's of the account link (Deps.GitHubOAuth), and driveAppClientSecret that
+// client's secret. driveRefreshToken is the refresh token of P's linked GitHub account
+// (expireLinkedAccount), the one grant driveGitHub's token endpoint refreshes.
+const (
+	driveAppClientID     = "Iv1.test"
+	driveAppClientSecret = "replaced-client-secret-not-a-secret"
+	driveRefreshToken    = "replaced-refresh-token-not-a-secret"
+)
+
 // driveGitHub is the GitHub the seeded store is read through. The App is installed on
 // acme/widgets, the repository the drive project's issues name, and legion/arch, its
 // architecture source. acme/widgets's default branch is main and it holds every commit asked
 // about; a commit's pull requests are what pulls answers, an empty list where it is nil, and a
 // compare answers what compare does, diverged where it is nil. A snippet's GraphQL read of
 // acme/widgets finds driveSnippetPath at shaOne. legion/arch's commits, refs, trees and blobs are
-// architecture_source_test.go's fake repository.
+// architecture_source_test.go's fake repository. The token endpoint of the account link rotates
+// driveRefreshToken for the App's OAuth client, and refuses every other grant.
 type driveGitHub struct {
 	mu      sync.Mutex
 	pulls   func(repo, sha string) string
@@ -538,6 +569,21 @@ func (g *driveGitHub) serve(t *testing.T) string {
 		// The installation token expires past any run (pastTheRun), staged state: the App client
 		// keeps it for the whole drive, and no row reads its expiry.
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
+	})
+	// The account link's token endpoint (githuboauth.Client.Refresh), in the shapes GitHub answers
+	// (refresh-rotated and refresh-invalid-bad-refresh-token, under
+	// packages/dispatch/e2e/testdata/github-provider/oauth/): the App's OAuth client's refresh of
+	// driveRefreshToken answers a rotated pair, and every other request is refused as a spent
+	// refresh token is: a refresh that sent any token but the one the link sealed ends the link
+	// (reconnect_required) rather than rotating its pair.
+	mux.HandleFunc("POST /login/oauth/access_token", func(w http.ResponseWriter, r *http.Request) {
+		if r.ParseForm() != nil || r.PostForm.Get("client_id") != driveAppClientID || r.PostForm.Get("client_secret") != driveAppClientSecret ||
+			r.PostForm.Get("grant_type") != "refresh_token" || r.PostForm.Get("refresh_token") != driveRefreshToken {
+			fmt.Fprint(w, `{"error":"bad_refresh_token"}`)
+			return
+		}
+		fmt.Fprint(w, `{"access_token":"replaced-rotated-access-token-not-a-secret","expires_in":28800,`+
+			`"refresh_token":"replaced-rotated-refresh-token-not-a-secret","refresh_token_expires_in":15897600,"scope":"","token_type":"bearer"}`)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
 		if !installed[repoOf(r)] {
@@ -659,3 +705,29 @@ func driveListener(t *testing.T, sessionsJSON string, interests map[string][]str
 	t.Cleanup(server.Close)
 	return server.URL
 }
+
+// drivePrincipal is the verified principal P's browser holds (drivePrincipals), to which P's GitHub
+// account is linked (expireLinkedAccount).
+var drivePrincipal = auth.Principal{Issuer: "https://issuer.drive.example", Subject: "drive-subject-ada"}
+
+// drivePrincipals is the drive server's sign-in: the package's header identity (headerIdentity),
+// on the untraced store, so the record of the person each sign-in names is no statement of a
+// window, since it is the sign-in's and no read's; and, through the interface production's cookie
+// and IAP identities answer (identity.PrincipalIdentity), the verified principal drivePrincipal
+// for P, as a browser P signed in to holds, and none for any other person.
+type drivePrincipals struct {
+	header identity.HeaderIdentity
+}
+
+func (i drivePrincipals) Login(r *http.Request) (string, error) {
+	return i.header.Login(r)
+}
+
+func (i drivePrincipals) Principal(_ *http.Request, email string) (auth.Principal, bool, error) {
+	if email != drivePerson {
+		return auth.Principal{}, false, nil
+	}
+	return drivePrincipal, true, nil
+}
+
+var _ identity.PrincipalIdentity = drivePrincipals{}

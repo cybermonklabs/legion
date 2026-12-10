@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -116,7 +117,9 @@ func newDriveWorld(t *testing.T) *driveWorld {
 }
 
 // newDriveRig builds the server on a store of its own, traced whole, with a GitHub, a listener,
-// a merge window and the test hooks, and mints the four tokens; it seeds nothing else.
+// a merge window and the test hooks, a sign-in that holds a verified principal for P at a browser
+// (drivePrincipals) and the App's OAuth client of the account link, at the stand-in GitHub, and
+// mints the four tokens; it seeds nothing else.
 func newDriveRig(t *testing.T) *driveWorld {
 	t.Helper()
 	raw := storetest.Open(t)
@@ -126,12 +129,14 @@ func newDriveRig(t *testing.T) *driveWorld {
 		t.Fatalf("generate the GitHub App's key: %v", err)
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	githubBase := world.github.serve(t)
 	world.rig = newBrokerTokenRigOn(t, testServerOptions{
 		store:         raw,
 		tracer:        world.tracer,
 		testHooks:     true,
-		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase: world.github.serve(t),
+		app:           &auth.AppConfig{ClientID: driveAppClientID, PEM: pemText},
+		githubAPIBase: githubBase,
+		identity:      drivePrincipals{header: headerIdentity(raw)},
 		envoyURL: driveListener(t, driveSessionsJSON, map[string][]string{
 			driveSession: {"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"},
 		}),
@@ -139,6 +144,9 @@ func newDriveRig(t *testing.T) *driveWorld {
 		mergeWindowQueueCaps: mergewindow.QueueCaps{driveWindowRepo: driveWindowCap},
 		dashboardAssets:      holdingSourceMap(driveSourceMap),
 	})
+	// testServerOptions sets no OAuth client, and a server with none refreshes no linked account's
+	// token (snippetReader). It is set before the server serves its first request.
+	world.rig.served.deps.GitHubOAuth = githuboauth.New(driveAppClientID, driveAppClientSecret, githubBase, githubBase)
 	world.rig.served.readWorkers = &backgroundWork{}
 	world.tracer.waitWork = world.waitReadWork
 	world.caller = newBrokerCaller(t)
@@ -278,6 +286,38 @@ func (w *driveWorld) startPersonalPair(t *testing.T) {
 		if _, err := w.raw.Pool.Exec(context.Background(), statement.text, statement.args...); err != nil {
 			t.Fatalf("set the last use of %s's personal tokens (%s): %v", drivePerson, statement.text, err)
 		}
+	}
+}
+
+// expireLinkedAccount links P's verified principal (drivePrincipal) to a GitHub account through
+// the store's own link flow (StartLink, ClaimLink and CompleteLink, which seal the pair for that
+// principal and account), holding driveRefreshToken, which driveGitHub's token endpoint rotates,
+// and then moves the access token's expiry into the past, so P's next read at a browser refreshes
+// it (snippetReader). It links again each time it runs, so every window starts from the same
+// expired pair whatever an earlier refresh left. It writes through the untraced store, before the
+// window opens.
+func (w *driveWorld) expireLinkedAccount(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	connections := store.NewGitHubConnections(w.raw.Pool, testSigningKey)
+	nonce := uuid.NewString()
+	if err := connections.StartLink(ctx, nonce, drivePerson, drivePrincipal, time.Hour); err != nil {
+		t.Fatalf("start the link of %s's GitHub account: %v", drivePerson, err)
+	}
+	claim, err := connections.ClaimLink(ctx, nonce, drivePerson, drivePrincipal, time.Hour)
+	if err != nil {
+		t.Fatalf("claim the link of %s's GitHub account: %v", drivePerson, err)
+	}
+	// The refresh token expires past the run (pastTheRun), staged state: one that lapsed before the
+	// read would end the link rather than refresh it.
+	tokens := githuboauth.Tokens{AccessToken: "replaced-access-token-not-a-secret", RefreshToken: driveRefreshToken, AccessExpiresIn: time.Hour, RefreshExpiresIn: pastTheRun}
+	if err := connections.CompleteLink(ctx, claim, githuboauth.User{ID: 7001, Login: "ada-on-github"}, tokens); err != nil {
+		t.Fatalf("complete the link of %s's GitHub account: %v", drivePerson, err)
+	}
+	expired, err := w.raw.Pool.Exec(ctx, `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'
+		where issuer = $1 and subject = $2`, drivePrincipal.Issuer, drivePrincipal.Subject)
+	if err != nil || expired.RowsAffected() != 1 {
+		t.Fatalf("expire the access token of %s's linked GitHub account: %d rows (%v)", drivePerson, expired.RowsAffected(), err)
 	}
 }
 
