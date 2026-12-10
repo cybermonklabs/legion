@@ -7,9 +7,7 @@
 package main
 
 import (
-	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -247,17 +245,12 @@ func TestAPersonsPodNamesItsProjectsThroughTheBinaries(t *testing.T) {
 		tokenPath := filepath.Join(t.TempDir(), podUID+"-token")
 		writeWhole(t, tokenPath, mintPodToken(t, issuer, clusterKey, personPodAdaAccount, personPodAudience, podUID))
 		session := requesterSession{name: podUID, runtimeID: podUID, person: personPodPerson, keyDir: filepath.Join(t.TempDir(), podUID)}
-		cmd := exec.Command(cli, "enroll", "--pod", "--service", personPodAdaService, "--pod-token-file", tokenPath, "--out", session.keyDir)
-		cmd.Env = append(agentSecretsEnv(base, session.keyDir), env...)
-		var out, errs strings.Builder
-		cmd.Stdout, cmd.Stderr = &out, &errs
-		var exit *exec.ExitError
-		if err := cmd.Run(); err != nil && !errors.As(err, &exit) {
-			t.Fatalf("agent-secrets enroll --pod as %s's pod %s: %v", personPodPerson, podUID, err)
-		}
-		t.Logf("$ %s agent-secrets %s\n< exit %d\n< stdout: %s\n< stderr: %s", strings.Join(env, " "), strings.Join(cmd.Args[1:], " "), cmd.ProcessState.ExitCode(), out.String(), errs.String())
-		session.enrollmentID = strings.TrimSpace(out.String())
-		return session, cmd.ProcessState.ExitCode(), errs.String()
+		args := []string{"enroll", "--pod", "--service", personPodAdaService, "--pod-token-file", tokenPath, "--out", session.keyDir}
+		ran := runAtStart(t, "agent-secrets enroll --pod as "+personPodPerson+"'s pod "+podUID, cli,
+			append(agentSecretsEnv(base, session.keyDir), env...), args...)
+		t.Logf("$ %s agent-secrets %s\n< exit %d\n< stdout: %s\n< stderr: %s", strings.Join(env, " "), strings.Join(args, " "), ran.exit, ran.stdout, ran.stderr)
+		session.enrollmentID = strings.TrimSpace(ran.stdout)
+		return session, ran.exit, ran.stderr
 	}
 
 	t.Log("--- ada's pod with AGENT_SECRETS_PROJECTS=PRIV enrols naming PRIV")

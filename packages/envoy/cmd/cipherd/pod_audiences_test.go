@@ -258,7 +258,7 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 		if launcher.CredentialID == "" {
 			t.Fatal("no launcher credential: M1's token logins with a token of a listed audience were refused, so no enrolment reaches the pod's token")
 		}
-		status, code := podclient.Pods{T: t, Base: base, Token: token}.EnrollRefused(launcher, next("example-pod-uid-"), podAccount)
+		status, code := testPods(t, base, token).EnrollRefused(launcher, next("example-pod-uid-"), podAccount)
 		return readerRefusal{status: status, code: code}
 	}
 	const releasePath = "/v1/oauth/exchange/pod-sessions/release"
@@ -274,7 +274,7 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 	m1 := podTokenReader{
 		name: "M1 enrolment",
 		take: func(t *testing.T, kind podTokenKind) {
-			pods := podclient.Pods{T: t, Base: base, Token: podclient.IssuerTokens(t, rig.cluster, rig.key, kind.audience)}
+			pods := testPods(t, base, podclient.IssuerTokens(t, rig.cluster, rig.key, kind.audience))
 			launcher = pods.LogIn(registrarService, registrarAccount)
 			enrolled[kind.audience] = pods.Enroll(launcher, next("example-pod-uid-"), podAccount)
 		},
