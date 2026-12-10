@@ -29,6 +29,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -342,10 +343,8 @@ func newPaneListener(t *testing.T) string {
 	return server.URL
 }
 
-// paneListenerHandler is newPaneListener's answer to every call, for a proof whose panes and
-// daemon are told one Envoy URL, as the tmux runtime tells every pane the daemon's own envoy_url:
-// stale_plugin_background_live_test.go serves it to the panes and the noticeListener to the
-// daemon behind that one URL.
+// paneListenerHandler is newPaneListener's answer to every call, and envoyFront's to every call of
+// a session.
 func paneListenerHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		var sent struct {
@@ -373,6 +372,39 @@ func paneListenerHandler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(answer)
 	})
+}
+
+// envoyFront is Envoy's listener at the one envoy_url a deployment tells its daemon and its
+// sessions alike, as the tmux runtime tells every pane and the Sandbox runtime every pod the
+// daemon's own: the daemon's publishes (POST /v1/messages/publish) and every read of a role's
+// holder (GET /v1/roles/<role>) are answered as the noticeListener answers them, and every other
+// call, a session's, as paneListenerHandler answers a pane, after the role a session sets (POST
+// /v1/roles/set) is recorded on the noticeListener, so a read of that role names its holder. It
+// routes by path, the listener's own contract, so a client that names itself differently is
+// routed alike. stale_plugin_background_live_test.go and stale_plugin_no_install_kind_live_test.go
+// each serve one.
+type envoyFront struct {
+	notices *noticeListener
+}
+
+func (e envoyFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if (req.Method == http.MethodPost && req.URL.Path == "/v1/messages/publish") ||
+		(req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/v1/roles/")) {
+		e.notices.ServeHTTP(w, req)
+		return
+	}
+	body, _ := io.ReadAll(req.Body)
+	if req.Method == http.MethodPost && req.URL.Path == "/v1/roles/set" {
+		var set struct {
+			SessionID string `json:"session_id"`
+			Role      string `json:"role"`
+		}
+		if json.Unmarshal(body, &set) == nil && set.Role != "" && set.SessionID != "" {
+			e.notices.holds(set.Role, set.SessionID)
+		}
+	}
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	paneListenerHandler().ServeHTTP(w, req)
 }
 
 // paneListenerDelivery is the `delivery` the pane listener answers a registration with: the

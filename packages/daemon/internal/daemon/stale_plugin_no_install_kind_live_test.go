@@ -45,13 +45,13 @@
 // What the driver stands in for lies outside that policy: the store and NATS are real servers of
 // the script's, Dispatch is the package's board (liveDispatch), Envoy's listener answers the
 // daemon's publishes as noticeListener does and the pod's session as the plugins' pane harness
-// does (noInstallEnvoy), GitHub's REST root answers the proof's public repository alone, the App
-// tokens are workflowTokenRecorder's placeholders, the shared public leak check is the kind
-// proofs' stand-in (serveLiveLeakCheck), and Claude Code's model endpoint is a stand-in that
-// answers every turn with one WAITING line. Every address a pod is handed is on the driver
-// container's own address on the kind network (LEGION_E2E_STREAM_HOST), which pods reach. The
-// daemon's API is reached by the pod through a recorder (noInstallAnswers) that passes each call
-// on and keeps the status the daemon answered, which is what the first two checks read.
+// does (envoyFront, live_agent_proof_test.go), GitHub's REST root answers the proof's public
+// repository alone, the App tokens are workflowTokenRecorder's placeholders, the shared public
+// leak check is the kind proofs' stand-in (serveLiveLeakCheck), and Claude Code's model endpoint
+// is a stand-in that answers every turn with one WAITING line. Every address a pod is handed is on
+// the driver container's own address on the kind network (LEGION_E2E_STREAM_HOST), which pods
+// reach. The daemon's API is reached by the pod through a recorder (noInstallAnswers) that passes
+// each call on and keeps the status the daemon answered, which is what the first two checks read.
 package daemon
 
 import (
@@ -259,7 +259,7 @@ func newNoInstallKind(t *testing.T) *noInstallKind {
 		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}}
 	r.board.url = noInstallServe(t, r.host, r.board)
 	r.notices = newNoticeListener()
-	r.envoyURL = noInstallServe(t, r.host, noInstallEnvoy{notices: r.notices})
+	r.envoyURL = noInstallServe(t, r.host, envoyFront{notices: r.notices})
 	r.model = &modelStandin{name: noInstallProvider}
 	r.model.url = noInstallServe(t, r.host, noInstallModel{r.model})
 	r.answers = newNoInstallAnswers(t, "http://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(noInstallAPIPort)))
@@ -606,7 +606,7 @@ func (r *noInstallKind) keptOverTheUpgrade() (string, error) {
 	prefix := "sandbox runtime: " + sandboxName + " runs image "
 	var drifts []loggedRecord
 	swept := testwait.Holds(noInstallSweeps, noInstallPoll, func() bool {
-		drifts = recordsSince(r.logs, from, func(l loggedRecord) bool {
+		drifts = r.logs.matchingFrom(from, func(l loggedRecord) bool {
 			return strings.HasPrefix(l.Message, prefix) && l.Attrs["sandbox"] == sandboxName
 		})
 		return len(drifts) >= 2
@@ -703,20 +703,6 @@ func (r *noInstallKind) rolesImage(held api.OperatorClaim) (string, error) {
 	return "", fmt.Errorf("pod %s has no container %s", name, held.Locator.Sandbox.Container)
 }
 
-// recordsSince is each record the log kept from its from-th on that want takes: what a boot wrote,
-// read from the count taken before it began.
-func recordsSince(logs *recordingLog, from int, want func(loggedRecord) bool) []loggedRecord {
-	logs.mu.Lock()
-	defer logs.mu.Unlock()
-	var matched []loggedRecord
-	for _, kept := range logs.records[from:] {
-		if want(kept) {
-			matched = append(matched, kept)
-		}
-	}
-	return matched
-}
-
 // noInstallServe serves handler on host at a port the kernel picks, until the test ends, and
 // answers its URL: httptest's server on a listener of the driver's own address on the kind
 // network, which pods reach, where httptest's own would listen on loopback.
@@ -732,44 +718,6 @@ func noInstallServe(t *testing.T, host string, handler http.Handler) string {
 	server.Start()
 	t.Cleanup(server.Close)
 	return server.URL
-}
-
-// noInstallEnvoy is Envoy's listener as both sides of the run reach it at the one envoy_url a
-// deployment has: the daemon's publishes and its role reads answered as noticeListener answers
-// them, and the pod's session answered as the pane listener answers a pane (newPaneListener: the
-// session, a machine and no topics for every path, the consumer delivery on a subscribe), with
-// each role the session claims recorded, so a read of that role names its holder.
-type noInstallEnvoy struct {
-	notices *noticeListener
-}
-
-func (e noInstallEnvoy) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if (req.Method == http.MethodPost && req.URL.Path == "/v1/messages/publish") ||
-		(req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/v1/roles/")) {
-		e.notices.ServeHTTP(w, req)
-		return
-	}
-	var sent struct {
-		SessionID string `json:"session_id"`
-		Dir       string `json:"dir"`
-		Role      string `json:"role"`
-	}
-	if body, err := io.ReadAll(req.Body); err == nil {
-		_ = json.Unmarshal(body, &sent)
-	}
-	if req.Method == http.MethodPost && req.URL.Path == "/v1/roles/set" && sent.Role != "" && sent.SessionID != "" {
-		e.notices.holds(sent.Role, sent.SessionID)
-	}
-	dir := sent.Dir
-	if dir == "" {
-		dir = "/"
-	}
-	answer := map[string]any{"session_id": sent.SessionID, "machine_id": "stale-plugin-no-install", "dir": dir, "topics": []string{}}
-	if req.URL.Path == "/v1/interests/subscribe" {
-		answer["delivery"] = paneListenerDelivery(sent.SessionID)
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(answer)
 }
 
 // noInstallModel is Claude Code's model endpoint: every Messages request is a turn, answered with
