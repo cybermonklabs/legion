@@ -83,6 +83,10 @@ type listenerSession struct {
 	written    uint64
 	lastAnswer time.Time
 	gaps       GapTracker
+	// disconnected retains the resume state between a connection's close and
+	// its replacement. The serial event driver owns connection transitions.
+	disconnected bool
+	frameReads   sync.WaitGroup
 }
 
 // NewListenerSessions returns a driver with no session running. It refuses a config with no
@@ -112,7 +116,9 @@ func (s *ListenerSessions) StartSession(ctx context.Context, spec SessionSpec) e
 	if _, ok := bus.SessionConsumerName(spec.ID); !ok {
 		return fmt.Errorf("sessions: %q is no id a session's consumer can be named after", spec.ID)
 	}
+	s.mu.Lock()
 	client := s.cfg.Listeners[spec.Listener]
+	s.mu.Unlock()
 	if client == nil {
 		return fmt.Errorf("sessions: %s is assigned to %q, which is no listener of the run", spec.ID, spec.Listener)
 	}
@@ -276,6 +282,12 @@ func (s *ListenerSessions) frameHandler(sess *listenerSession) nats.MsgHandler {
 		}
 		frame := listenerclient.ReadRelayFrame(m)
 		sess.mu.Lock()
+		if sess.disconnected {
+			sess.mu.Unlock()
+			return
+		}
+		sess.frameReads.Add(1)
+		defer sess.frameReads.Done()
 		policy := sess.policy
 		if policy.Absent {
 			sess.mu.Unlock()
@@ -345,6 +357,99 @@ func replyInbox(reply string) string {
 		return ""
 	}
 	return reply[:i]
+}
+
+// RegisterListener makes a new process generation available for session moves.
+// It inherits the previous generation's HTTP client and authorization.
+func (s *ListenerSessions) RegisterListener(instanceID, address, previousInstanceID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if instanceID == "" || address == "" || s.closed || s.cfg.Listeners[instanceID] != nil {
+		return fmt.Errorf("sessions: invalid or duplicate listener %q", instanceID)
+	}
+	previous := s.cfg.Listeners[previousInstanceID]
+	if previous == nil {
+		return fmt.Errorf("sessions: no listener configuration for %q", previousInstanceID)
+	}
+	s.cfg.Listeners[instanceID] = &listenerclient.Client{URL: address, Token: previous.Token, HTTP: previous.HTTP}
+	return nil
+}
+
+// DisconnectSession closes only the connection. The old listener can be dead;
+// no unsubscribe is sent, and the durable's resume point remains intact.
+func (s *ListenerSessions) DisconnectSession(ctx context.Context, sessionID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	sess, err := s.running(sessionID)
+	if err != nil {
+		return err
+	}
+	sess.mu.Lock()
+	if sess.disconnected {
+		sess.mu.Unlock()
+		return nil
+	}
+	sess.disconnected = true
+	sess.mu.Unlock()
+	sess.cancel()
+	<-sess.done
+	sess.conn.Close()
+	sess.frameReads.Wait()
+	return nil
+}
+
+func (s *ListenerSessions) ReconnectSession(ctx context.Context, sessionID string) error {
+	sess, err := s.running(sessionID)
+	if err != nil {
+		return err
+	}
+	return s.MoveSession(ctx, sessionID, sess.listener)
+}
+
+// MoveSession registers a replacement connection with the same epoch and resume
+// point, without asking the previous process to deregister the durable.
+func (s *ListenerSessions) MoveSession(ctx context.Context, sessionID, listener string) error {
+	s.mu.Lock()
+	client := s.cfg.Listeners[listener]
+	s.mu.Unlock()
+	if client == nil {
+		return fmt.Errorf("sessions: unknown listener %q", listener)
+	}
+	if err := s.DisconnectSession(ctx, sessionID); err != nil {
+		return err
+	}
+	old, err := s.running(sessionID)
+	if err != nil {
+		return err
+	}
+	runCtx, cancel := context.WithCancel(s.base)
+	old.mu.Lock()
+	next := &listenerSession{
+		id: old.id, listener: listener, client: client, epoch: old.epoch,
+		interval: old.interval, cancel: cancel, ended: runCtx.Done(), done: make(chan struct{}),
+		rng: old.rng, policy: old.policy, topics: slices.Clone(old.topics),
+		streamID: old.streamID, written: old.written, lastAnswer: old.lastAnswer, gaps: old.gaps,
+	}
+	old.mu.Unlock()
+	if err := s.open(ctx, next); err != nil {
+		cancel()
+		if next.conn != nil {
+			next.conn.Close()
+		}
+		return err
+	}
+	s.mu.Lock()
+	if s.closed || s.sessions[sessionID] != old {
+		s.mu.Unlock()
+		cancel()
+		next.conn.Close()
+		return errors.New("sessions: driver or session closed during move")
+	}
+	s.sessions[sessionID] = next
+	s.mu.Unlock()
+	go s.registerEvery(runCtx, next)
+	return nil
 }
 
 // StopSession stops a running session: it ends its registrations, deregisters it (an unsubscribe

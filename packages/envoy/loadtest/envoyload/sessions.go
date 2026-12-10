@@ -202,6 +202,17 @@ type Sessions interface {
 	Close() error
 }
 
+// SessionConnections changes a connection without deregistering its durable
+// session or discarding its resume point. DisconnectSession is idempotent and
+// lets reconnect_all close every connection before opening any of them.
+// Drivers that support move events implement this optional extension.
+type SessionConnections interface {
+	DisconnectSession(context.Context, string) error
+	ReconnectSession(context.Context, string) error
+	MoveSession(context.Context, string, string) error
+	RegisterListener(instanceID, address, previousInstanceID string) error
+}
+
 // LatencySummary is a set of times in milliseconds: their count and their p50, p99 and max by
 // nearest rank, each nil with no sample (results-v1.schema.json, latency_summary).
 type LatencySummary struct {
