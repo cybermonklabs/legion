@@ -669,7 +669,7 @@ func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow 
 	var issuePhase, status, rootPhase, rootStatus, retroAgent string
 	var lingering, rootLingering, retroHolds, checkOpen bool
 	err := tx.QueryRow(ctx, `select i.tree, i.generation, i.tree_generation, i.phase, i.status, i.linger_until is not null,
-		root.phase, root.status, root.linger_until is not null, `+retroHoldsPod+`, `+checkHoldsPod+`,
+		root.phase, root.status, root.linger_until is not null, `+string(retroHoldsPod)+`, `+checkHoldsPod+`,
 		coalesce(open_retro.generation, 0), coalesce(open_retro.agent, '')
 		from issues i join issues root on root.key = i.tree
 		left join lateral (select generation, agent from run_retros

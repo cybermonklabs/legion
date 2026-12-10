@@ -241,8 +241,8 @@ func (s *Store) PausePodHoldOf(ctx context.Context, project, issue string) (Paus
 		var unused, rolesOnlySince *time.Time
 		var rolesOnly []string
 		var err error
-		h, err = scanPausePodHold(tx.QueryRow(ctx, `select `+pausePodHoldColumns+`, `+holdUnusedSince+`,
-				`+holdRolesOnlySince+`, ro.roles_only
+		h, err = scanPausePodHold(tx.QueryRow(ctx, `select `+pausePodHoldColumns+`, `+string(holdUnusedSince)+`,
+				`+string(holdRolesOnlySince)+`, ro.roles_only
 			from project_pause_pod_holds h
 			join project_pauses p on p.id = h.pause_id
 			cross join lateral (select `+pausePodRolesNeeded("lower(h.project)", "h.issue")+` as roles_only) ro
@@ -410,13 +410,24 @@ func pauseOwesLaunchWhere(project, issue string) string {
 //
 // floorWaits names issues whose reviewer awaits the live pod's round at the contract floor.
 // Only ClaimsOnlySince uses it. UnusedSince still counts every queued held row.
-func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, now time.Time, floorWaits []string) ([]PausePodHold, error) {
+//
+// issues, when it names any, keeps the read to the holds of those issues, so it probes the claims
+// of those issues alone: a decision of one issue's pod (internal/daemon's clockWithHoldsNow, the
+// controller's pod update request) reads that issue's holds and no other's. Named none, it reads
+// every hold of the project, as the minute sweep does.
+func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, now time.Time, floorWaits, issues []string) ([]PausePodHold, error) {
 	var holds []PausePodHold
+	args := []any{project, since, now, floorWaits}
+	ofIssues := ""
+	if len(issues) > 0 {
+		ofIssues = " and h.issue = any($5::text[])"
+		args = append(args, issues)
+	}
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `select `+pausePodHoldColumns+`,
 				o.owed_roles, l.let_out,
-				`+holdUnusedSince+`,
-				`+holdRolesOnlySince+`, ro.roles_only,
+				`+string(holdUnusedSince)+`,
+				`+string(holdRolesOnlySince)+`, ro.roles_only,
 				case when h.ended_at is null and p.ended_at is not null and k.kept is not null
 					and `+pausePodNeededOnlyByClaims("lower(h.project)", "h.issue", "h.issue = any($4::text[])")+`
 					then `+holdEnded+` end,
@@ -438,8 +449,8 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 					and (`+claimMayRun+` or exists (`+pauseOwesLaunch("lower(h.project)", "h.issue")+` and owed.role = c.role))) k on true
 			left join idle_release_declines d on d.project = lower(h.project) and d.issue = h.issue
 				and h.ended_at is null and k.kept is not null
-			where h.project = $1 and (h.ended_at is null or h.ended_at > $2 or l.let_out > $2 or cardinality(o.owed_roles) > 0)
-			order by h.issue, h.held_at`, project, since, now, floorWaits)
+			where h.project = $1`+ofIssues+` and (h.ended_at is null or h.ended_at > $2 or l.let_out > $2 or cardinality(o.owed_roles) > 0)
+			order by h.issue, h.held_at`, args...)
 		if err != nil {
 			return err
 		}
@@ -496,19 +507,19 @@ const holdEnded = `(select max(latest.ended_at) from project_pauses latest where
 // the moment from which nothing needs the hold's pod any more (PausePodHold.UnusedSince): the
 // latest pause's end (holdEnded) where the hold stands, its pause ended and the pod is unused
 // (unusedPausePod), and null otherwise.
-var holdUnusedSince = `case when h.ended_at is null and p.ended_at is not null
+var holdUnusedSince = builtSQL(`case when h.ended_at is null and p.ended_at is not null
 		and ` + unusedPausePod("lower(h.project)", "h.issue") + `
-		then ` + holdEnded + ` end`
+		then ` + holdEnded + ` end`)
 
 // holdRolesOnlySince is, over a hold `h`, its own pause `p` and the lateral `ro.roles_only`
 // (pausePodRolesNeeded), the moment from which only roles without a recorded process still need
 // the hold's pod (PausePodHold.RolesOnlySince): the latest pause's end (holdEnded) where the hold
 // stands, its pause ended, at least one role still needs it, and nothing else does
 // (pausePodNeededOnlyByRoles), and null otherwise.
-var holdRolesOnlySince = `case when h.ended_at is null and p.ended_at is not null
+var holdRolesOnlySince = builtSQL(`case when h.ended_at is null and p.ended_at is not null
 		and cardinality(ro.roles_only) > 0
 		and ` + pausePodNeededOnlyByRoles("lower(h.project)", "h.issue") + `
-		then ` + holdEnded + ` end`
+		then ` + holdEnded + ` end`)
 
 // EndLivePausePodHold ends, at at for the reason end, the hold that stands on issue's pod where a
 // role of the pod is live, in a transaction of its own, and answers whether it ended one: the
