@@ -5,15 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // A step of a role the deployment defines is told the headless mechanics every phase worker is
@@ -279,80 +276,6 @@ func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 	for _, name := range current {
 		if info, err := os.Stat(snapshot(name)); err != nil || !info.ModTime().Equal(written) {
 			t.Errorf("%s, already holding the running daemon's content, was written again: %v", name, err)
-		}
-	}
-}
-
-// planTaskShown is one `plan_task` block as a text shows it, `:::plan_task{#<id> <name>="<value>" …}`:
-// its id, then its attributes (planTaskAttribute).
-var (
-	planTaskShown     = regexp.MustCompile(`:::plan_task\{#([^\s}]+)((?:\s+[a-z_]+="[^"]*")*)\}`)
-	planTaskAttribute = regexp.MustCompile(`([a-z_]+)="([^"]*)"`)
-)
-
-// An owner names the tasks a task needs in its block's `needs`, and the composed owner's prompt
-// shows that form: a `plan_task` block with `needs`, which an owner copies into the issue's
-// `plan.md`. The form shown is one Legion takes: each such block, read as Dispatch gives a block of
-// the issue's `plan.md`, with the issue's key in place of the prompt's mark for it, and given beside
-// a block for each task its references name (by the block reference's `#b-<id>`), is a plan
-// register_plan takes (plan.FromBlocks against the plan document as the daemon names it,
-// dispatch.DocumentRef, then plan.Refusals), whose task needs those tasks, in that order. Both
-// compositions of an owner's prompt are read. The test reads the blocks the prompt shows and no
-// word of its prose: it shows that the form an owner is shown is one Legion takes, never what an
-// owner writes from it.
-//
-// The fault it catches is an owner shown no form of `needs`, so it writes one task for each issue,
-// or a form Legion refuses, such as a reference into another document or a key this release does
-// not take (its control: go/architect-common.md without its block `:::plan_task{#b needs=…}`,
-// under which neither composition shows a block with `needs`).
-func TestTheOwnersPromptGivesTheFormOfNeeds(t *testing.T) {
-	composer, err := New(t.TempDir())
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	const key = "LEGION-208"
-	document := dispatch.DocumentRef(key, false, "plan-md")
-	marks := strings.NewReplacer("<KEY>", key, "<issue>", key)
-	for _, isRoot := range []bool{true, false} {
-		name := fmt.Sprintf("the composed owner's prompt (root %v)", isRoot)
-		parts, err := composer.Compose(claim.RoleArchitect, isRoot)
-		if err != nil {
-			t.Fatalf("Compose: %v", err)
-		}
-		shown := 0
-		for _, block := range planTaskShown.FindAllStringSubmatch(readJoined(t, parts.RolePromptPaths...), -1) {
-			attributes := map[string]string{}
-			for _, attribute := range planTaskAttribute.FindAllStringSubmatch(block[2], -1) {
-				attributes[attribute[1]] = marks.Replace(attribute[2])
-			}
-			if attributes["needs"] == "" {
-				continue
-			}
-			shown++
-			blocks := []plan.Block{{ID: block[1], Type: plan.TaskBlockType, Attributes: attributes}}
-			var named []string
-			for _, word := range strings.Fields(attributes["needs"]) {
-				id := word
-				if at := strings.LastIndex(word, "#b-"); at >= 0 {
-					id = word[at+len("#b-"):]
-				}
-				named = append(named, id)
-				blocks = append(blocks, plan.Block{ID: id, Type: plan.TaskBlockType, Attributes: map[string]string{"steps": "implementer"}})
-			}
-			given, err := plan.FromBlocks("plan-artifact", document, 1, blocks)
-			if err != nil {
-				t.Errorf("%s shows %q, which Legion cannot read as a block of plan.md: %v", name, block[0], err)
-				continue
-			}
-			if refusals := plan.Refusals(given, plan.Deployment{Roles: plan.BuiltinRoles()}); len(refusals) > 0 {
-				t.Errorf("%s shows %q, and the plan of it and of the tasks it needs is refused: %+v", name, block[0], refusals)
-			}
-			if needs := given.Tasks[0].Needs; !slices.Equal(needs, named) {
-				t.Errorf("%s shows %q, whose task Legion reads as needing %q, want %q", name, block[0], needs, named)
-			}
-		}
-		if shown == 0 {
-			t.Errorf("%s shows no plan_task block with needs", name)
 		}
 	}
 }

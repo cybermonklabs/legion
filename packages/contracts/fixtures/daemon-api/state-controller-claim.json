@@ -260,7 +260,24 @@
         "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 2nd of 2 issues with no priority that have not started, in Dispatch's delivery rank."
       },
       "treeMovedAt": "2126-10-06T17:12:11Z",
-      "quietHours": 0.85
+      "quietHours": 0.85,
+      "tasks": [
+        {
+          "id": "default",
+          "state": "running",
+          "needs": [],
+          "kind": "step",
+          "phase": "implementing",
+          "branch": "legion/LEGION-211",
+          "position": 2,
+          "role": "implementer",
+          "agent": "implementer",
+          "counts": {
+            "pass": 0,
+            "rounds": 0
+          }
+        }
+      ]
     }
   },
   "pendingStatusWrites": [],

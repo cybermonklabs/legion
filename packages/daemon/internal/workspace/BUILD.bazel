@@ -90,6 +90,7 @@ go_test(
         "workspace_test.go",
     ],
     data = [
+        "//packages/contracts:daemon_api_fixtures",  # keep
         "//packages/daemon:docker/git",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
     ],
