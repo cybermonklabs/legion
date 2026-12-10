@@ -796,6 +796,7 @@ go_test(
         "slots_reading_on_its_way_test.go",
         "specs_review_test.go",
         "specs_test.go",
+        "stale_plugin_background_live_test.go",
         "stale_plugin_hold_test.go",
         "stale_plugin_no_install_kind_live_test.go",
         "stallbackstop_test.go",

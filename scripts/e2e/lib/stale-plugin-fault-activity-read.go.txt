@@ -1,0 +1,37 @@
+// This file is scripts/e2e/stale-plugin-background.sh's: its failed-read run writes it beside
+// daemon.go, as stale_plugin_fault_activity_read.go, into a scratch copy of the fixed side's tree,
+// and rewrites daemon.go's one wiring of the machine's activity read,
+// `ClaimActivity: st.ClaimActivity` in supervise.Deps, to `faultActivityRead(st.ClaimActivity)`.
+// The read then answers an error while the file named by LEGION_E2E_ACTIVITY_READ_FAULT_FILE
+// exists, and reads the store as before otherwise. Nothing else changes: supervisor.Claims, which
+// the sweep reads first (supervision.reconcileOrphans), every store write, and the activity route
+// keep the code of the tree. TestStalePluginActivityReadFaultLive sets the variable in the fixed
+// daemon's environment to the file activity-read-fails in its run's own directory, and creates and
+// deletes that file between its checks.
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"os"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+// activityReadFaultVariable names the fault file in the daemon's environment.
+const activityReadFaultVariable = "LEGION_E2E_ACTIVITY_READ_FAULT_FILE"
+
+// faultActivityRead is read while the fault file is absent, and an error naming that file while it
+// exists. The variable is read once, at the wiring; a daemon started without it reads as read does.
+func faultActivityRead(read func(context.Context, claim.Token, uint64) (supervise.ActivityReport, bool, error)) func(context.Context, claim.Token, uint64) (supervise.ActivityReport, bool, error) {
+	path := os.Getenv(activityReadFaultVariable)
+	return func(ctx context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error) {
+		if path != "" {
+			if _, err := os.Stat(path); err == nil {
+				return supervise.ActivityReport{}, false, fmt.Errorf("the failed-read run's fault: %s exists, so this read of claim %s's activity fails", path, token)
+			}
+		}
+		return read(ctx, token, generation)
+	}
+}

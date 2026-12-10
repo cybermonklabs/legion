@@ -103,6 +103,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [busy-relaunch-delivery.sh](docs/busy-relaunch-delivery.md)
 
+## [stale-plugin-background.sh](docs/stale-plugin-background.md)
+
 ## [stale-plugin-no-install-kind.sh](docs/stale-plugin-no-install-kind.md)
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)

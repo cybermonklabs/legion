@@ -337,7 +337,17 @@ func installProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 // fixture's and another server.
 func newPaneListener(t *testing.T) string {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	server := httptest.NewServer(paneListenerHandler())
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+// paneListenerHandler is newPaneListener's answer to every call, for a proof whose panes and
+// daemon are told one Envoy URL, as the tmux runtime tells every pane the daemon's own envoy_url:
+// stale_plugin_background_live_test.go serves it to the panes and the noticeListener to the
+// daemon behind that one URL.
+func paneListenerHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		var sent struct {
 			SessionID string `json:"session_id"`
 			Dir       string `json:"dir"`
@@ -362,9 +372,7 @@ func newPaneListener(t *testing.T) string {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(answer)
-	}))
-	t.Cleanup(server.Close)
-	return server.URL
+	})
 }
 
 // paneListenerDelivery is the `delivery` the pane listener answers a registration with: the
@@ -702,4 +710,27 @@ func (l *recordingLog) firstAfter(from int, want func(loggedRecord) bool) *logge
 		}
 	}
 	return nil
+}
+
+// matchingFrom is every record written from the mark from on that matches want, oldest first: a
+// count of what the daemon wrote after a step's own act.
+func (l *recordingLog) matchingFrom(from int, want func(loggedRecord) bool) []loggedRecord {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var matched []loggedRecord
+	for i := from; i < len(l.records); i++ {
+		if want(l.records[i]) {
+			matched = append(matched, l.records[i])
+		}
+	}
+	return matched
+}
+
+// keep appends one record its caller decoded itself: a line of a daemon that runs as a process of
+// its own, whose log reaches the proof as text rather than through this handler
+// (stale_plugin_background_live_test.go's daemonLogTap).
+func (l *recordingLog) keep(record loggedRecord) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.records = append(l.records, record)
 }

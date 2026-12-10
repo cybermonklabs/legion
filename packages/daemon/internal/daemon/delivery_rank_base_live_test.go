@@ -161,7 +161,7 @@ exec `+shellQuote(p.baseStandin)+` "$@" 2>>`+shellQuote(standinLog)+`
 	git := fixturegit.Isolated(t, home).With("GIT_ALLOW_PROTOCOL=file")
 	git.Run(home, fixturegit.InitBare(local, "main")...)
 	git.Run(local, "git", "fetch", "--depth=1", p.seedRepo, "refs/heads/main:refs/heads/main")
-	proxy, ca := p.baseGitHub(gitRoot, p.seedSHA)
+	proxy, ca := loopbackGitHub(t, gitRoot, p.seedSHA)
 	ln, err := testnats.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
@@ -264,10 +264,14 @@ github_apps:
 	return stop
 }
 
-// baseGitHub gives the archived binary's normal api.github.com client a loopback HTTPS stand-in.
-// The fixture trusts only its ephemeral certificate and never forwards a CONNECT to the network.
-func (p *deliveryRankProof) baseGitHub(gitRoot, head string) (string, string) {
-	t := p.t
+// loopbackGitHub gives an external `legion start`'s normal api.github.com client a loopback HTTPS
+// stand-in: the GitHub App reads its boot makes, the repository acme/widgets at head, the issue
+// branch its start creates, and a clone of the bare repositories under gitRoot through `git
+// http-backend`. It answers the proxy URL and the CA file a daemon's environment names. The
+// fixture trusts only its ephemeral certificate and never forwards a CONNECT to the network.
+// startBase runs the archived binary against it, and stale_plugin_background_live_test.go runs
+// both of its builds against it.
+func loopbackGitHub(t *testing.T, gitRoot, head string) (string, string) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)

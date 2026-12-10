@@ -158,12 +158,14 @@ bun_script_test(
 )
 
 # The modules the e2e drivers' typecheck compiles (scripts/e2e/dispatch-broker-clients.ts and
-# scripts/e2e/lib/dispatch-live-stop.ts import them), for //scripts/e2e/lib:typecheck.
+# scripts/e2e/lib/dispatch-live-stop.ts import the two under src/, and
+# scripts/e2e/stale-plugin-background-host.ts the stand-in host), for //scripts/e2e/lib:typecheck.
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
         "src/dispatch-session.ts",
         "src/stop-withdrawn.ts",
+        "test/stand-in-host.ts",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )

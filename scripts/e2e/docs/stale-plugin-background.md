@@ -1,0 +1,124 @@
+# stale-plugin-background.sh
+
+- `stale-plugin-background.sh`
+
+  an automatic plugin-contract refresh waits for the background work a worker's process reported, refreshes that worker once the work ends, keeps the project controller's immediate refresh, and serves an old plugin its re-registration, its ready and its activity reports while its refresh waits, driven through two builds of the daemon run one after the other as external `legion start` processes under the tmux runtime, over one store, one state directory, one tmux server and one held API socket, with real Oh My Pi panes on each build's own plugins and the old build's packed plugins under a stand-in host:
+  a second run of the driver builds the fixed side with a fault overlay, so the machine's activity read fails while a file exists, and holds that a failed read replaces nothing.
+  Needs an Oh My Pi (`LEGION_OMP_PATH`), a loopback PostgreSQL (`LEGION_TEST_PG_DSN`), `go`, `git`, `jj` 0.38 or later, `bun` with this checkout's `node_modules`, `tmux`, `tar`, `jq`, `awk`, `python3` and `sha256sum`; with published releases, `curl` and `npm` too
+
+```sh
+LEGION_OMP_PATH=/opt/omp/bin/omp \
+  LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  bash scripts/e2e/stale-plugin-background.sh     # → "stale plugin background e2e: PASS (main pass read-fault pass) in <n>s", exit 0
+bash scripts/e2e/stale-plugin-background.sh --part main          # the main run alone
+bash scripts/e2e/stale-plugin-background.sh --part read-fault    # the failed-read run alone
+bash scripts/e2e/stale-plugin-background.sh --old-commit <rev>   # another old side than the merge base
+bash scripts/e2e/stale-plugin-background.sh --old-release legion-v<x.y.z> --fixed-release legion-v<x.y.z>
+```
+
+## The two sides
+
+The old side is the merge base of `HEAD` with `origin/main`, or the commit `--old-commit` names, and the fixed side is `HEAD`.
+The script first fetches the history of `HEAD` and of `main` with no blobs, as [`owner-steps-client.sh`](./owner-steps-client.md#owner-steps-clientsh) does, since each side's stamp reads both.
+Each side's tree is a `git archive` of its commit in the run's own directory.
+`.github/scripts/release-build-legion.sh` builds each side's `legion` there, with that commit's stamp (`scripts/daemon-contract-order.sh --stamp`), which is the build the release makes.
+In that copy the build's target list, `.github/go-release-targets.json`, is narrowed to this host's linux target, the one binary the run executes.
+Each side's two plugins are packed with [`lib/pack-plugin.sh`](./lib/pack-plugin.md#libpack-pluginsh) of that side's tree; the fixed side's are packed from the checkout itself, whose plugins no Go overlay changes.
+Each pair is installed into an Oh My Pi profile, `old` or `new`, as [`lib/install-plugin-profile.sh`](./lib/install-plugin-profile.md#libinstall-plugin-profilesh) installs one: unpacked, `omp plugin install`, and `omp plugin list` showing it enabled.
+Both profiles live under one home made by [`lib/omp-home.sh`](./lib/omp-home.md#libomp-homesh)'s `make_omp_home`, and each run of the driver takes a copy of that home, which its driver removes at its end.
+
+`--old-release <tag> --fixed-release <tag>` take both sides from published releases instead, each tag `legion-v<version>`.
+Each side is the release's `legion-linux-<arch>.tar.gz`, held to the release's `SHA256SUMS`, and the `@sjawhar/pi-legion` and `@sjawhar/pi-envoy` versions that binary's `legion version` names on its second line, packed from npm and held to the integrity npm records.
+A published release takes no overlay, so those flags make the main run alone and print `read-fault: not run on a published build`.
+
+## Preflight
+
+The preflight refuses the run with exit 2, naming the fact, unless all of these hold:
+
+- the two contracts differ;
+
+- each side's `legion version --contracts` opens with `contract <n>`, and that `<n>` is the `legion.daemonApiVersion` its profile's `pi-legion` manifest declares;
+
+- the failed-read run's build speaks the fixed side's contract;
+
+- the old contract is 48 or above, the contract the activity route arrived at.
+
+`bindings.txt` keeps each side's commit or release, each binary's sha256, each `legion version` and its first contract line, and each plugin's version and integrity (npm's form, `sha512-<base64>`).
+
+## The driver
+
+`TestStalePluginBackgroundLive` and `TestStalePluginActivityReadFaultLive` (`internal/daemon/stale_plugin_background_live_test.go`, `-tags e2e`) are built once, with `HEAD`'s stamp, and each runs through [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh), with a `nats-server`, a store database, a state directory and an evidence subdirectory of its own.
+The driver seeds each worker through the store as a claim mid-launch holding its start task, as [`busy-relaunch-delivery.sh`](./busy-relaunch-delivery.md#busy-relaunch-deliverysh)'s driver seeds its panes, and boots the old daemon, which launches them and the daemon-launched controller.
+It stops the old daemon with `legion stop` under the same `XDG_STATE_HOME`; the stop keeps every pane, and the fixed daemon then boots on the same socket.
+Each daemon gets its own `LEGION_OMP_PATH`, a wrapper that runs the real Oh My Pi under that side's profile, because the tmux server the old daemon forks keeps the old daemon's environment, `OMP_PROFILE` among it, for every later pane.
+The old side's wrapper also holds the Oh My Pi start of worker I until the driver creates I's flag.
+
+Each pane's model is a scripted stand-in of `busy_relaunch_live_test.go` (`scriptedStandin`), one for the workers and one for the controller.
+Its `async` bash calls start the children: each child is `bash -c` that writes its own pid, waits for a flag file the driver creates, and then writes a marker that holds its finish time.
+The pacing is one wake a minute and one refresh credit (`worker_wakes_per_minute: 1`, `worker_wake_burst: 1`), which is what makes R's refresh park behind D's.
+The registration deadline is thirty boot timeouts, so I's held start is still adopted, not relaunched, when its step lets it go.
+
+Each check prints one line `check <name>: pass|fail <detail>`, in the order of the tables below, and a run stops at its first failed check.
+After each run the script prints `stale plugin background <run>: first failed check: <line>` where one failed, which a control arm reads.
+A race the pacing did not give prints `check <name>: void <detail>`, which the script answers with exit 2.
+Every wait is on a fact — a store row, a log line, a file, a field of the daemon's state or of its claim listing — under the wait's own bound, and no sleep decides an order.
+From each child's flag on, the driver reads the claim's row and the processes bound to that child (its claim's Oh My Pi and the child itself, at `/proc/<pid>`) every 200 ms, so the first read that finds a process gone or a generation moved comes within 200 ms of the change.
+A relaunch is bound to a child's marker when that first read of the old Oh My Pi gone and the first read of the row at the next generation both come after the marker's time.
+
+## The main run
+
+| check | driven by | read back as |
+| :--- | :--- | :--- |
+| `boot-hold` | the old daemon's stop and the fixed daemon's boot, with W, R, D and H each running a child and M's report cleared | the hold lines of W, R, D and H with `trigger=boot` and `hold=background` and M's with `hold=unreported`, at their generations; none of them in `wakesWaiting`; every child running; a fail names the claims with no `trigger=boot` hold line |
+| `controller-relaunch` | the controller in its turn, held at its model request | the controller relaunched at once, with no wake waiting and no hold line, and its new process registered at the fixed contract |
+| `missing-report` | two pass lines of the stale-plugin lane | M kept its generation |
+| `paced-take` | D0's flag | D relaunched once, bound to D0's marker |
+| `paced-park` | R0's flag, once D's new process registered at the fixed contract | R's `plugin-refresh` wake waiting with its due time, R not relaunched |
+| `race` | an Envoy message on R's session's consumer subject whose turn starts child R, its next model request held | child R running and R's wake still waiting |
+| `race-report` | the plugin's own 5 s report, then the held request let go | the report naming child R at R's generation and after its last turn start, and R idle, both before R's due time, or the run is void |
+| `race-child-alive` | R's wake's turn | child R running, R not relaunched, and R's hold line with `trigger=wake` and `hold=background` |
+| `sweep-hold` | two pass lines after `boot-hold` | W kept its generation and has the boot's hold line alone |
+| `w-refresh-once` | W's flag | one relaunch bound to child W's marker, the same session, the fixed contract, `launch_failures` unchanged, and no further relaunch over two more pass lines |
+| `r-refresh-once` | child R's flag | the same for R |
+| `initial-registration` | I's flag | I's first registration at the old contract, its relaunch uncharged, and its replacement registered at the fixed contract |
+| `host-register` | the host's `session_start` with H's launch environment, session id and session file | the old bundles' re-registration answered 200 and their ready 204, and the host still running 10 s later |
+| `host-activity` | the bundle's own report naming child H2, a process the host started | 204, and H's row reading running |
+| `host-fences` | reports with a wrong secret, another session and a malformed body | 403, 403 and 400, and H's row unchanged |
+| `host-read-record` | the bundle's `legion` tool `read_record` | 200 with H's issue record |
+| `host-grant-refused` | the bundle's `legion` tool `request_backward_move` to `planning` | `POST /legion/v1/grants` answered 409 `STALE_PLUGIN_CONTRACT` in the host's request log, and no backward-move request |
+| `host-refresh-once` | H1's flag, then H2's once the turn H1's result started in H's pane has ended, then the host's settled report | the pane's own report from that turn, made with its replaced secret, changing nothing, and one relaunch of H bound to both markers |
+| `host-old-generation` | a task delivered to H's new process whose bash call starts child H3, then one turn the host emits | the old bundle's zero-work turn-end report, made with the old generation's secret, answered 403, and the new generation's row still reading running with its report time unchanged |
+| `no-refusal` | the fixed daemon's whole log | no stale refusal of `claims/ready` or `claims/activity` for W, R, D or H |
+
+The host is [`stale-plugin-background-host.ts`](../stale-plugin-background-host.ts), run with `bun --preload lib/stale-plugin-background-host-stub.ts` and the environment H's Oh My Pi was launched with, read from that process's `/proc/<pid>/environ`.
+It loads the old side's unpacked `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` unmodified, and the driver speaks to it in JSON lines, one request on stdin and one answer on stdout matched by `id`: `start`, `child`, `report`, `raw-activity`, `tool`, `turn` and `alive`, and its stdin closed ends it.
+
+## The failed-read run
+
+Its fixed side is `HEAD` with [`lib/stale-plugin-fault-activity-read.go.txt`](../lib/stale-plugin-fault-activity-read.go.txt) written beside `internal/daemon/daemon.go`.
+The script points daemon.go's one wiring of the machine's activity read, `ClaimActivity: st.ClaimActivity` in `supervise.Deps`, at that file's `faultActivityRead`, and refuses a tree that holds no such wiring or more than one.
+That read then fails while the file `LEGION_E2E_ACTIVITY_READ_FAULT_FILE` names exists; the driver names `activity-read-fails` in its run's own directory.
+The sweep's own claim read and every store write keep the tree's code.
+
+| check | driven by | read back as |
+| :--- | :--- | :--- |
+| `fault-boot-hold` | worker F's task turn starting child F1 under the old daemon, then the faulted fixed daemon's boot | F's hold line with `trigger=boot` and `hold=background` |
+| `read-failed-hold` | the fault file | within two pass lines, F's hold line with `hold=read-failed` and the overlay's error, F not relaunched, child F1 running, and a pass line, which shows the sweep still read the claims |
+| `read-failed-marker` | F1's flag | F's settled report recorded, F not relaunched over two pass lines after its turn's end, and every hold line of F since the fault file naming `read-failed` |
+| `read-recovered` | the fault file deleted | one relaunch of F bound to F1's marker, and its new process registered at the fixed contract |
+
+## For the control arms
+
+`scripts/e2e/stale-plugin-background-controls.sh` makes the main run once per arm, each with `--part main` and one of two flags.
+`--overlay <file.go.txt>` builds the fixed side from a `git archive` of `HEAD` with that file laid at the path its first line names: `// stale-plugin overlay of <repository path of a Go file>`.
+`--fixed-tree <dir>` builds and packs a prepared tree as the fixed side, with `HEAD`'s stamp, so the tree holds `HEAD`'s contract entries; the build writes `out/`, `assets/` and, where the tree has none, `node_modules` into it.
+
+## What stands in, and the evidence
+
+The broker is a native `nats-server`, Dispatch is the daemon package's board for the daemon's own calls, and a pane's own Dispatch call is answered 404 and logged.
+Envoy's listener is one server: the daemon's calls reach the package's `noticeListener`, and a pane's reach the stand-in that answers its registration with the session's own consumer subject.
+GitHub is the loopback HTTPS stand-in `delivery_rank_base_live_test.go` gives an external `legion start`, over a bare `acme/widgets` holding `main` and each issue's branch, and the two Apps' tokens are placeholders.
+The daemons, their tmux runtime, the panes, the plugins and their clients, the store and the children are real.
+
+`STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps `stale-plugin-background.log`, `bindings.txt`, each build's log and one subdirectory per run, which the run empties first.
+Each run's subdirectory keeps its transcript, `proof.log`, `checks.txt`, `bindings.txt`, `old-daemon.log` and `fixed-daemon.log`, `daemon-lines.jsonl` (each hold, pass, wake and relaunch line), `lifecycle.jsonl` (each 200 ms read), `rows.jsonl` (each row a check read), `markers/` (each child's pid file, flag and marker), `host-requests.jsonl` and `host.log`, and `dispatch-pane-requests.log`.
