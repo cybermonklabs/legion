@@ -66,6 +66,19 @@ func ScanMetaOnly() ScanOption {
 	return func(opts *scanOptions) { opts.metaOnly = true }
 }
 
+// scanWatchOptions is the watch options opts set: jetstream.MetaOnly where ScanMetaOnly is given,
+// else none (nil).
+func scanWatchOptions(opts []ScanOption) []jetstream.WatchOpt {
+	var options scanOptions
+	for _, opt := range opts {
+		opt(&options)
+	}
+	if !options.metaOnly {
+		return nil
+	}
+	return []jetstream.WatchOpt{jetstream.MetaOnly()}
+}
+
 // ScanExistingKeys hands visitLive each live key kv holds under the key pattern keys
 // (jetstream.AllKeys for every key), with its value and revision, and returns what it read. The
 // keys come from the bucket's stream: its state (bus.KeyValue.ReadStreamState), then the list of
@@ -191,14 +204,7 @@ func ScanWritesSince(ctx context.Context, kv bus.KeyValue, keys, what string, fr
 // test moves (internal/store). A nil idleClock is the real clock. A caller that needs no value
 // passes ScanMetaOnly: the role copy's check compares revisions alone (internal/store).
 func ScanExistingRecords(ctx context.Context, kv bus.KeyValue, keys, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visit func(Entry) error, opts ...ScanOption) (KeyScan, error) {
-	var options scanOptions
-	for _, opt := range opts {
-		opt(&options)
-	}
-	var watchOpts []jetstream.WatchOpt
-	if options.metaOnly {
-		watchOpts = append(watchOpts, jetstream.MetaOnly())
-	}
+	watchOpts := scanWatchOptions(opts)
 	watchCtx, cancel := context.WithCancel(ctx)
 	watcher, err := kv.WatchKeys(watchCtx, keys, watchOpts...)
 	if err != nil {
@@ -246,14 +252,7 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 		settled = make(map[string]bool)
 	}
 
-	var options scanOptions
-	for _, opt := range opts {
-		opt(&options)
-	}
-	var watchOpts []jetstream.WatchOpt
-	if options.metaOnly {
-		watchOpts = append(watchOpts, jetstream.MetaOnly())
-	}
+	watchOpts := scanWatchOptions(opts)
 	watchCtx, cancel := context.WithCancel(ctx)
 	var watcher jetstream.KeyWatcher
 	if filtered {

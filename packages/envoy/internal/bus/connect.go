@@ -567,8 +567,10 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 			// does; a replaced connection binds the same durable again without that check.
 			level = slog.LevelWarn
 		}
-		if subject, refused := RefusedPublishSubject(err); refused && errors.Is(err, nats.ErrPermissionViolation) && !refusals.first(subject) {
-			level = slog.LevelDebug
+		if errors.Is(err, nats.ErrPermissionViolation) {
+			if subject, refused := RefusedPublishSubject(err); refused && !refusals.first(subject) {
+				level = slog.LevelDebug
+			}
 		}
 		// The error by its class (natsconn.ConnectionClass), as every bus line names one: nats.go's
 		// own fixed words and a server's refusal print as they are, and an error nats.go formatted

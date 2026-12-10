@@ -167,7 +167,7 @@ func TestTheMarkerCollectorWaitsForItsScansHeldStopBeforeItEnds(t *testing.T) {
 // collector's reason above: the listener drains NATS once it closes. A loop's done waits for the
 // pass in flight (everyInterval, TestALoopEndsWithItsContextOnlyAfterItsPassInFlight), and the
 // reaper's pass (ReapRoleClaims) lists the role bucket through a scan that stops its watch from
-// its retirement, as the collector's does (roleClaimsUntil), so that wait covers the Stop only
+// its retirement, as the collector's does (roleRecordsUntil), so that wait covers the Stop only
 // where something waits for the Stop.
 //
 // The reaper lists a role bucket with no claim whose every read is answered in memory

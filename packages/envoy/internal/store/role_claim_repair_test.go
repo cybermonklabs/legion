@@ -187,6 +187,19 @@ func (rig *repairRig) repair() RoleClaimRepairReport {
 	return rig.reg.RoleClaimRepair()
 }
 
+// rewatchRoles stops the registry's role claim watcher and starts one in its place over cache,
+// with its waits kept for the test to fire (the rig's Waits, not counted in arms), the registry's
+// clock (kvwatch.WithNow) and the rig's logger. It returns once the new watcher's view can be
+// served and the watcher follows the bucket.
+func (rig *repairRig) rewatchRoles(cache kvwatch.Cache) {
+	rig.t.Helper()
+	rig.reg.roleWatcher.Stop()
+	rig.reg.roleWatcher = kvwatch.New("role claims", rig.reg.roles(), cache,
+		kvwatch.WithAfterFunc(rig.waits.After), kvwatch.WithNow(rig.reg.now), kvwatch.WithLogger(rig.reg.Logger()))
+	rig.reg.roleWatcher.Start()
+	waitFor(rig.t, func() bool { return servableView(rig.reg) && rig.reg.roleWatcher.Following() })
+}
+
 // register is one registration of sessionID by the process instance, as POST
 // /v1/interests/subscribe makes it (cmd/listener's subscribeHandler), at the registry clock's
 // current moment: the interest row planned and written for topics (PlanInterest, UpsertPlanned),
@@ -1058,11 +1071,7 @@ func TestARepairMidScanKeepsAClaimGrantedWhileTheReadRuns(t *testing.T) {
 			}
 		},
 	}
-	rig.reg.roleWatcher.Stop()
-	rig.reg.roleWatcher = kvwatch.New("role claims", rig.reg.roles(), cache,
-		kvwatch.WithAfterFunc(rig.waits.After), kvwatch.WithNow(rig.reg.now), kvwatch.WithLogger(rig.reg.Logger()))
-	rig.reg.roleWatcher.Start()
-	waitFor(t, func() bool { return servableView(rig.reg) && rig.reg.roleWatcher.Following() })
+	rig.rewatchRoles(cache)
 
 	asked.Store(true)
 	report := rig.reg.RoleClaimRepair()
@@ -1168,11 +1177,7 @@ func TestARepairCountsADeleteItDeliversOnceAndAReleaseNotAtAll(t *testing.T) {
 			return true
 		},
 	}
-	rig.reg.roleWatcher.Stop()
-	rig.reg.roleWatcher = kvwatch.New("role claims", rig.reg.roles(), cache,
-		kvwatch.WithAfterFunc(rig.waits.After), kvwatch.WithNow(rig.reg.now), kvwatch.WithLogger(rig.reg.Logger()))
-	rig.reg.roleWatcher.Start()
-	waitFor(t, func() bool { return servableView(rig.reg) && rig.reg.roleWatcher.Following() })
+	rig.rewatchRoles(cache)
 
 	missing.Store(true)
 	if err := rig.roles.Delete(deleted); err != nil {

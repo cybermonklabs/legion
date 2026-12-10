@@ -541,25 +541,12 @@ func (r *Registry) StartRoleClaimReaper(ctx context.Context, isAlive func(string
 		}
 		cycle("role claim reaper cycle", slog.Int("reaped", sweep.Reaped), slog.Int("skipped", sweep.Skipped))
 	}
+	loop := everyInterval(ctx, r.timerClock(), interval, pass)
 	done := make(chan struct{})
 	go func() {
-		defer close(done)
-		defer collector.waitForBatch()
-		ticker := clock.NewTicker(r.timerClock(), interval, false)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C():
-				ticker.Took()
-			}
-			if ctx.Err() != nil {
-				return
-			}
-			pass()
-			ticker.Next()
-		}
+		<-loop
+		collector.waitForBatch()
+		close(done)
 	}()
 	return done
 }

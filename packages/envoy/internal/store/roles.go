@@ -689,9 +689,8 @@ type scannedRoleClaim struct {
 // scan, which returns while its retirement stops and drains its watcher on a goroutine of its own
 // (kvwatch.scanFirstDelivery, through drainScan). No claim is processed after the scan returns.
 // Retirement still discards updates while Stop runs and through the bounded tail after it.
-// A caller that must outlast that stop owns it through ctx (kvwatch.ScanStops), as the role claim
-// reaper's pass does (ReapRoleClaims). The request fallbacks, which answer under bus.Bounded, own
-// none and do not wait for it.
+// A caller that must outlast that stop owns it through ctx (kvwatch.ScanStops). Its callers, the
+// request fallbacks, answer under bus.Bounded and do not wait for the stop.
 //
 // The claims are collected into a map keyed by the stored key, the higher revision winning, and
 // only then sorted into a slice. The map is what makes a key delivered twice one claim: an ordered

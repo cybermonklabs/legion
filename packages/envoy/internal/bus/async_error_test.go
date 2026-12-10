@@ -47,6 +47,10 @@ func TestAConsumerNotActiveReportIsAWarning(t *testing.T) {
 	}
 }
 
+// violation is a server's permissions violation of text, built as nats.go builds the one it hands
+// the async error callback for a server's -ERR (processErr).
+func violation(text string) error { return fmt.Errorf("%w: %s", nats.ErrPermissionViolation, text) }
+
 // The server refuses each publish a grant leaves out, and a caller that retries one on its own
 // interval meets the same refusal each time. A connection logs a subject's first refusal at ERROR
 // and a repeat of it at DEBUG (publishRefusalLines), so a retry adds no ERROR line, while a
@@ -56,19 +60,19 @@ func TestAConsumerNotActiveReportIsAWarning(t *testing.T) {
 // so its repeat is an ERROR too: the bound hides no refusal.
 func TestARepeatedPublishRefusalIsAnErrorOncePerConnection(t *testing.T) {
 	t.Parallel()
-	logs := captureLogs()
-	logs.logger = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	lines := newCallbackLines(logs.logger, "refusal-test")
+	logs := &capturedLogs{}
+	lines := newCallbackLines(slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})), "refusal-test")
 	opts := options(lines, "refusal-test", nil, connectCallbacks{}, nil)
 	refused := func(subject string) error {
-		return fmt.Errorf("%w: %s", nats.ErrPermissionViolation, fmt.Sprintf("Permissions Violation for Publish to %q", subject))
+		return fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject)
 	}
 	purge := "$JS.API.STREAM.PURGE.KV_envoy_roles"
 	opts.AsyncErrorCB(nil, nil, refused(purge))
 	opts.AsyncErrorCB(nil, nil, refused(purge))
 	opts.AsyncErrorCB(nil, nil, refused("$JS.API.STREAM.INFO.KV_envoy_known_sessions"))
-	opts.AsyncErrorCB(nil, nil, fmt.Errorf("%w: %s", nats.ErrPermissionViolation, `Permissions Violation for Subscription to "notifications.>"`))
-	opts.AsyncErrorCB(nil, nil, fmt.Errorf("%w: %s", nats.ErrPermissionViolation, `Permissions Violation for Subscription to "notifications.>"`))
+	subscription := violation(`Permissions Violation for Subscription to "notifications.>"`)
+	opts.AsyncErrorCB(nil, nil, subscription)
+	opts.AsyncErrorCB(nil, nil, subscription)
 	opts.ConnectedCB(nil)
 	opts.AsyncErrorCB(nil, nil, refused(purge))
 	for i := range publishRefusalSubjects {
@@ -277,7 +281,6 @@ func TestAHandshakeReadFailsTheWaysARealReadFails(t *testing.T) {
 // server's -ERR (processErr).
 func TestOnlyTheServersRefusalOfTheCoreSubscriptionMarksItRefused(t *testing.T) {
 	t.Parallel()
-	violation := func(text string) error { return fmt.Errorf("%w: %s", nats.ErrPermissionViolation, text) }
 	own := violation(`Permissions Violation for Subscription to "notifications.>" using queue "live"`)
 	current := &nats.Conn{}
 	for _, tc := range []struct {
