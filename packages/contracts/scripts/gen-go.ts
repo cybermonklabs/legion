@@ -97,6 +97,7 @@ import {
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_OR,
   SEARCH_OPERATOR_PHRASE,
+  SESSION_WRITES_SINCE_HUMAN_MAX,
   SPEC_CHECK_OBSERVED_CUT_NOTE,
   SPEC_CHECK_OBSERVED_END,
   SPEC_CHECK_OBSERVED_MAX,
@@ -674,6 +675,13 @@ const SpecCheckObservedEnd = ${SPEC_CHECK_OBSERVED_END}
 // packages/contracts, so a Go program that runs the command reads the command's own bound from the
 // one source, whatever that bound becomes.
 const SpecCheckResultBound = ${SPEC_CHECK_RESULT_BOUND_MS} * time.Millisecond
+
+// SessionWritesSinceHumanMax is the most writes a write's advice counts in
+// session_writes_since_human: the read stops at it and answers it for any count at or above it,
+// so it means that many writes or more. Generated from SESSION_WRITES_SINCE_HUMAN_MAX in
+// packages/contracts, so Dispatch's read and the \`dispatch\` command's "or more" stop at one
+// number.
+const SessionWritesSinceHumanMax = ${SESSION_WRITES_SINCE_HUMAN_MAX}
 
 // MaxThreadPageLimit is the most threads one page of an issue's threads holds, and
 // DefaultThreadPageLimit the page size when a caller names no limit: GET

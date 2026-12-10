@@ -2319,7 +2319,7 @@ A release is an exception to it only where this document says so, and each excep
 Each crossing before this rule is named where it happened rather than counted here:
 the migrations the Database migrations section below marks as deployed with no server of the earlier release running, which a deployment still on a release before them crosses with Dispatch stopped;
 the release that introduced the process registry (`server.started`, below), deployed with no process of the release before it serving beside it;
-and the release that moves live updates to `/ws/live` and keys every write (INFRA-258, immediately below), which deploys with no server of the earlier release running because of its API.
+and the release that moves live updates to `/ws/live` and adds keyed writes (INFRA-258, immediately below), which deploys with no server of the earlier release running because of its API.
 An exception still to come rather than past is named where it belongs too: an upgrade of ygo that changes its update encoding (Two builds at once, Stored documents, below), which no build can roll through because the build that cannot read the new encoding is already serving when it arrives.
 Turning `DISPATCH_PARENT_STATUS_RULE` on is a crossing of its own, which a setting makes rather than a release (below).
 
@@ -2328,7 +2328,7 @@ A route either build serves answers a body either build sends: a member one buil
 A route is added freely and removed only in the release after the one that stops calling it, and a page or command that reaches a build without a route it wants is answered `404 NOT_FOUND` with `no route for <METHOD> <path>`, which it retries so that the next attempt can reach the other build.
 So the two surfaces a client crosses a roll on, the body it sends and the route it sends it to, are the earlier build's as much as this one's for the length of the roll.
 
-**The release that moves live updates to `/ws/live` and keys every write (INFRA-258) deploys with no server of the earlier release running**, because of its API rather than its schema.
+**The release that moves live updates to `/ws/live` and adds keyed writes (INFRA-258) deploys with no server of the earlier release running**, because of its API rather than its schema.
 An earlier server ignores the `Idempotency-Key` header and keeps no key, so while both serve one database a write can run twice:
 one an earlier server ran whose answer was lost is run again by its retry on a new server, which holds no key for it, and a retry of one a new server ran runs again on an earlier one.
 The page and the `dispatch` command both retry a write whose answer was lost, under its key, and ask nothing first.
@@ -4339,6 +4339,18 @@ Through the index the lateral reads the issue's moves backwards from the newest 
 It is built `concurrently` too, after `20261125125703`, and a start applies it before it serves, so its build adds to the time the server is down at the deploy that carries it.
 Its census answers `0`.
 
+Migration `20261210003351_events_issue_person_events` creates `events_issue_person_events` on `events (issue_key, id)`, partial on a person's events on an issue (`actor->>'kind' = 'user' and issue_key is not null`), and `20261210003352_events_issue_session_writes` creates `events_issue_session_writes` on `events (issue_key, (actor->>'id'), id)`, partial on a session's messages, comments and asks on an issue (`actor->>'kind' = 'session'`, `type in ('message.created', 'comment.created', 'ask.opened')` and `issue_key is not null`).
+A session's write on an issue answers `session_writes_since_human`, the session's writes since the issue's newest event by a person (`sessionWritesSinceHumanQuery` in `internal/dispatch/api/write_advice.go`), and the count reads through the two: the first finds that event with one walk back from the issue's newest entry, and the second walks the session's writes after it back from the newest and stops after 100 live writes, the count's cap (`SESSION_WRITES_SINCE_HUMAN_MAX` in `packages/contracts`).
+So the rows the count answers do not grow with the events the issue holds, and the count keeps the 500 ms `statement_timeout` of the advice's savepoint, past which the write commits without its advice.
+The walk can still pass index entries and row versions that are dead or that its snapshot does not see, such as the version an event's publish update leaves until vacuum removes it, so the cap is no bound on the entries it reads.
+Without the indexes the person's newest event was read by walking `events_pkey` back from the newest event of the table, which on an issue no person had written on read every event of the table, and the count read every event of the issue.
+The count writes its type list, `sessionWriteTypes`, into its text, so the planner proves each predicate under the generic plan too; a change to that list needs a new index whose predicate holds the new list.
+On a local Postgres 18 with 1,523,420 events, the concurrent builds took 3.6 s and 1.9 s and the indexes hold 12 MB and 28 MB; 10,000 single-row inserts of a mix of session comments, person messages and session document versions took 0.218 ms each with them and 0.204 ms without (the medians of five rounds, with `synchronous_commit` off).
+Production's `events` held 2,870,703 live rows in a 2,773 MB heap (6,314 MB with its indexes) when read on 2026-12-10 at 01:49Z, so each build reads about twice the local table, twice over.
+Both are built `concurrently`, outside the runner's transaction, and a start applies them before it serves.
+A `dispatch` command released before this change prints a capped count as it is, "You've sent 100 messages", where the session may have sent more; its thresholds at 3 and 6 do not change, and the command released with this change says "100 or more".
+Each census answers `0`.
+
 Migration `20261125143901_issues_last_event_at` adds two nullable columns to `issues`, `last_event_at` (`timestamptz`) and `last_event_at_seq` (`bigint`), with no default and no check: the time and the seq of the issue's newest event.
 An event append writes both in the `update issues` that advances `last_seq` (`QueueAppendWithLogins` in `internal/dispatch/events/broker.go`), and `GET /api/v1/priorities` takes each member issue's newest event from them where `last_event_at_seq` equals `last_seq` (`priorityReadQuery` in `internal/dispatch/api/priority_queries.go`), reading no event.
 Where the two differ or the pair is null, the read probes the event of `last_seq` through `events_issue_key_seq_key`, so its answer is the same before the fill, in a roll and after a rollback.
@@ -4456,11 +4468,28 @@ The concurrent drop takes SHARE UPDATE EXCLUSIVE on `issues`, which no read or w
 Its `IF EXISTS` makes a repeat after a failed version record drop nothing, and a retry finishes a drop that failed part-way.
 The drop reads no row, and each census answers `0`.
 
+Migrations `20261206095642_priority_members_order`, `20261206095643_priority_members_rank_trigger`, `20261206095644_priority_members_order_fill` and `20261206095645_priority_members_order_index` store on each row of `priority_members` the two values of its issue that the listing orders by beyond the status: `rank`, `collate "C"` as `issues.rank`, and `created_at`, the same on every row of one issue.
+`20261206095642` adds the two as nullable columns, which writes the catalog alone and holds `priority_members` `ACCESS EXCLUSIVE` for that write under a 500 ms `lock_timeout`, replaces `priority_members_recompute` so every row it writes takes the two from its issue, and creates the function of the rank's trigger.
+`20261206095643` creates `issues_priority_members_rank`, a deferred constraint trigger on `issues` after an update that changes `rank`, under `SHARE ROW EXCLUSIVE` on `issues` alone: it writes the new rank onto the issue's rows in place, taking the lock shared as the fields trigger does, so it needs no twin.
+It is a trigger of its own rather than a column of `issues_priority_members_fields`, whose columns change only by a drop, which takes `ACCESS EXCLUSIVE` on `issues`; `created_at` is written when an issue is made and never again, so the recompute writes it and no trigger keeps it.
+`20261206095644` creates `priority_members_order_fill`, the progress row of the fill, `store.FillPriorityMembersOrder`, run from boot in the background by `api.RunPriorityMembersOrderFill` with no lease, as the fields' fill runs: it waits past its `migration_xid`, then updates every issue's rows in place where they hold another rank or creation time than the issue's.
+It logs `dispatch: the priority_members order fill began`, `… is filling`, `… finished`, `… is waiting for transactions older than the migration` and `… has nothing to do: every row stored before this release has its issue's rank and creation time`.
+`20261206095645` builds `priority_members_order` on `priority_members (priority_id, <status order>, rank, created_at, issue_key) include (closed_at)` `concurrently`, outside the runner's transaction, where `<status order>` is the listing's CASE over the status (`issueStatusOrderSQL`), so a change to `model.IssueStatuses` needs a new index (`TestThePriorityPageIndexBuildHoldsOffNoWriteOfPriorityMembers` holds the build to waiting for an open write of `priority_members` and holding off no new one).
+There a status outside the lifecycle, which only a direct write of the database leaves, has the place 10 (`else 10`, `issueStatusOutsidePlace`), where the listing's own CASE leaves it null: both sort it after every status of the lifecycle, so the two orders agree, and the place lets a cursor's row comparison order that row, which a null place would compare as unknown and drop.
+Once the fills of the membership, of the fields and of the order read `done`, a page of one priority's issues and nothing else (`GET /api/v1/issues?advances=<id>` with no key but `open`, `limit`, `offset` and `after`, "Routes") reads that priority's entries of the index in the listing's order with no sort, from the first entry at an offset or from the row after its cursor, stops once it holds `limit` and one more, joins `issues` for the page's keys alone, and counts its `total` as an index-only scan of the same entries (`priorityPageQuery` in `internal/dispatch/api/priority_page.go`).
+At an offset it still reads the entries before the page, and a page of open issues reads the closed entries it skips, so a page near the end of a priority's open issues can read every closed entry after them.
+On the corpus of production's counts, the first and the next page of 200 of the largest priority's open issues each read 201 rows of the index with no sort, under a custom and a generic plan alike, and the count fetched no row of the table's heap (`TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex`).
+It answers what the listing's text answers, which every other listing still sends (`TestAPriorityPageAnswersAsTheGeneralListing`), and until the server has read the three fills done the page sends the listing's text too.
+Only the page's own statement answers `next_after`, so until then a page that more rows follow carries none, and a caller pages it by `total`, `limit` and `offset` ("Routes").
+A page read from a cursor answers `offset` 0: its issues are the rows after the cursor's row, not those at `[offset, offset+limit)`.
+`graphcensus.CensusPriorityMembers` compares the two values of each row with its issue's beside the seven.
+Each census answers `0`; a rollback leaves the columns, the functions, the trigger and the index, which the triggers keep right whichever build writes.
+
 The lock of `priority_members`: every writer of the table takes the advisory transaction lock that `priority_members_lock` spells (`hashtext('dispatch-priority-members'), 0`) before it reads a source row, and holds it to the end of its transaction.
-`priority_members_recompute` and `issue_resolved_recompute`, whichever trigger calls them, and each batch of the three fills (the membership's, the fields' and `issue_resolved`'s) take it exclusive: two recomputes each read what the other may write, so they run one after the other, and a recompute deletes and inserts the rows of every issue it reaches, which no other writer may update beside it.
-The three triggers of `20261206010101` take it shared (`priority_members_lock_shared`): each writes only the rows of the one issue whose `issues` row the write that fired it holds, so two of them over one issue already run one after the other on that row, and two over two issues write no row in common.
+`priority_members_recompute` and `issue_resolved_recompute`, whichever trigger calls them, and each batch of the four fills (the membership's, the fields', the order's and `issue_resolved`'s) take it exclusive: two recomputes each read what the other may write, so they run one after the other, and a recompute deletes and inserts the rows of every issue it reaches, which no other writer may update beside it.
+The three triggers of `20261206010101` and the rank's of `20261206095643` take it shared (`priority_members_lock_shared`): each writes only the rows of the one issue whose `issues` row the write that fired it holds, so two of them over one issue already run one after the other on that row, and two over two issues write no row in common.
 So appends that commit at once do not wait for each other, and each waits only for a recompute or a fill batch: a recompute that read the issue before the write committed has committed before the trigger updates the issue's rows, and one that runs after it reads the write.
-The four take it through `priority_members_trigger_lock`, which first refuses any isolation but READ COMMITTED, whose fresh snapshot after the wait shows them the rows a writer committed while they waited; every write of the server runs under it.
+Those four triggers and `priority_members_recompute` take it through `priority_members_trigger_lock`, which first refuses any isolation but READ COMMITTED, whose fresh snapshot after the wait shows them the rows a writer committed while they waited; every write of the server runs under it.
 `events_session_title` takes the lock too, as `priority_members_lock_shared` takes it, before it upserts the session's row of `session_titles` (`20261206010101`; the paragraphs below say why).
 Its trigger's `WHEN` (`20261117100015`) reads the actor alone, not the event's owner, so every event a session appends with a title in its origin takes the lock at its commit, whatever its owner: an issue, a document, a project, or none (a message to a session, a priority's write; `eventOwnerKey` in `internal/dispatch/events/broker.go`).
 So a message, a document's event or a project's event of an agent waits at its commit, as an append to an issue does, for each recompute and each batch of the fills that holds the lock or asked for it first, the fields fill's last batch included, which reads all of `priority_members` to delete the rows whose issue is gone; in a transaction a twin marked, the title takes the lock exclusive and waits for every holder.
@@ -4484,13 +4513,14 @@ The rows of `issue_resolved` and that lock make one cycle, which needs a delete 
 No server path deletes an issue: no statement of this module runs `delete from issues` (`20261205103100_issue_resolved.up.sql`, lines 36-44).
 `projects_made_private_reached` (`20261121173500`) inserts rows of `session_reached_projects` at the commit of a project's move to private, a write that queues no recompute, so its transaction never holds the lock exclusive: a shared request never waits for a shared hold, and one queued behind a waiting recompute is let ahead of it by Postgres's deadlock check, which reorders a wait queue to break such a cycle once `deadlock_timeout` has passed.
 
-Every stop of the deploy keeps that order.
-The runner commits each migration in its own transaction while the release before serves, so writes run on the schema after each of `20261206010000` to `20261206010103`, the concurrent build of `issues_in_flight` included.
+Every stop of the deploys keeps that order.
+The runner commits each migration in its own transaction while the release before serves, so writes run on the schema after each of `20261206010000` to `20261206010103`, the concurrent build of `issues_in_flight` included, and after each of `20261206095642` to `20261206095645`, the concurrent build of `priority_members_order` included.
+The order's stops add a trigger that takes the lock shared, after every twin exists, and add none that takes it exclusive, so none of them lets a commit raise a shared hold; the embeddings' index builds between the two deploys (`20261206023335` to `20261206023337`) take no lock of `priority_members` and fire no trigger, so they are no stops of either.
 Before `20261206010101` commits, no trigger takes the lock shared and `events_session_title` takes no lock, as before this release; the triggers of `issue_resolved` (`20261205103100`, `20261205103101`), which the release before deploys, take it exclusive at every stop.
 That commit creates, at once, the triggers that take the lock shared, the twins on `issues` and the title that takes the lock before the session's row; the twins on `priority_tuples` and on `issue_components` exist already (`20261206010000`, `20261206010001`).
 Shared triggers beside the title of `20261117100015` would let a commit hold the session's title row while it waits for the lock, beside a holder of the lock that waits for that row.
 A shared trigger, or the new title, before the twin of a trigger that takes the lock exclusive would let a commit raise a shared hold to exclusive: a status move that asserts a priority, a status move and then an attachment (an insert of an `issue_components` row), or an append and then a child made under a member.
-`TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy` migrates a database through each stop in turn and commits two transactions of one session at once there, in five forms: a child made under a member beside a comment, two status moves that each assert a priority, a status move that asserts beside a status patch, an append and then a child made under a member beside a comment, and two status moves that each then attach another issue (an insert of its `issue_components` row).
+`TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy` migrates a database through each stop in turn, eleven of them (the version before `20261206010000` and each migration of the two deploys), and commits two transactions of one session at once there, in five forms: a child made under a member beside a comment, two status moves that each assert a priority, a status move that asserts beside a status patch, an append and then a child made under a member beside a comment, and two status moves that each then attach another issue (an insert of its `issue_components` row).
 
 Migration `0147_message_deliveries_session_created` created `message_deliveries_session_created` on `message_deliveries (session_id, created_at desc) include (message_id)` where `state` is `sent`, for the same route's read of the session's sent message deliveries created since an hour before its window, and `20261114081436_drop_message_deliveries_session_created` drops it:
 the route reads queued deliveries too now and takes that window through `message_deliveries_session_taken` (`20261114081435`, below) instead.
@@ -7014,12 +7044,16 @@ A number alone is the one form that costs a read of its own (`searchOwnIssueKeys
 Each leg keeps its best `contracts.SearchKindDepth` (100) hits:
 the answer's `total` counts every match of every kind, and `reachable` the hits the pages can return, so an `offset` at or past `reachable` answers no hits with both counts.
 Meaning search can walk a vector index for each kind.
-For issues, asks and messages, a walk that stops before its candidate limit is replaced by an exact sort of the same qualifying rows.
+For issues, asks and messages, a walk that stops before its candidate limit checks whether more rows qualify.
+If the walk already covers the qualifying rows, its scored rows are reused; otherwise an exact sort replaces it.
+The scope check reads at most one more qualifying row than the walk returned, without scoring the vectors.
+The exact sort computes each row's vector distance once.
 The candidate limit is 100 issues or 1,000 ask or message windows, before each window arm keeps an item's nearest window.
 A short walk does not reduce those arms' candidate count below the exact sort's count.
 Meaning statements inline the one-row query-parameter CTE and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
 Window arms that join an owner before the candidate limit use a primary-key lookup, so a join does not compare every window with every owner.
 This changes no candidate limit or ranking; keyword-only statements keep their existing query-parameter evaluation and plan-cache policy.
+The related-item check's cross-project ask read uses the same fallback.
 `?kind=`, repeated once per kind wanted (`issue`, `document`, `comment`, `ask`, `message`), ranks, counts and pages those kinds alone, so `results`, `total`, `reachable`, `limit` and `offset` are the named kinds' rows, in the keyword path and in the meaning one alike;
 a request naming no kind searches every kind, as the route always has.
 The filter runs in the one CTE both statements open with, before anything is ranked, counted or paged, so a kind left out takes no place in a page and is in no count.
@@ -7210,7 +7244,7 @@ Where the server generates text is one setting, `DISPATCH_ANSWERER` (Required co
 
 `POST /api/v1/going/requests` takes a question and the project to ask it of, records the run and answers `201` with it;
 the answer itself arrives on `GET /api/v1/going/requests/{id}/stream` as server-sent events, each frame carrying `id:` its sequence, `event:` its name (`text`, `item`, `cut`, `changed`, `none`, `end`, `error`) and `data:` that frame's own JSON (`packages/contracts/src/going.ts` declares the vocabulary once, for this server and for the page that reads it).
-The two are separate requests because the server wraps every `POST` in its idempotency layer and that layer holds a whole answer rather than streaming it (Keyed writes, below), and because a deployment of more than one pod spreads two requests across pods:
+The two are separate requests because the server wraps this keyed `POST` in its idempotency layer and that layer holds a whole answer rather than streaming it (Keyed writes, below), and because a deployment of more than one pod spreads two requests across pods:
 the run's frames are rows of `going_events`, so any pod serves any reader, and a reader that drops resumes with `Last-Event-ID` after the last sequence it saw.
 A repeat of the `POST` under one `Idempotency-Key` answers the first run's id, and its stream replays the same stored frames.
 A run belongs to the credential that asked it, which the stream compares its reader with, so the `POST` refuses a credential that names nobody
@@ -7381,12 +7415,14 @@ A request that names a model the list does not hold is refused `400 TEST_MODEL_R
 
 ## Keyed writes
 
-Every `POST` and `PATCH` route, and on `/api/v2` `PUT` and `DELETE` routes too, takes an optional `Idempotency-Key` request header naming the intent behind the write, the same on every retry of it and new for every new one (the IETF `Idempotency-Key` draft; Google AIP-155).
+A keyed write takes an optional `Idempotency-Key` request header naming the intent behind the write, the same on every retry of it and new for every new one (the IETF `Idempotency-Key` draft; Google AIP-155).
+A route declared with `NoRequestKey` bypasses the keyed layer (`keyedMethod`, `internal/dispatch/api/request_keys.go`).
 The dashboard mints one per press and the `dispatch` CLI one per command's write, and both retry under it by one rule (`retriesUnderKey` in `@legion/contracts`):
 a failed fetch, an attempt silent too long, a 5xx, a 408, a 429 and a `409 KEY_IN_FLIGHT`.
 No route requires the header: a write without one runs as it always did, unkeyed, so a script or the Legion daemon's outbox keeps working.
 On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already;
-on `/api/v2` they are keyed, so a repeated `PUT` or `DELETE` is answered as its first was, and the routes of the INFRA-979 tree (`/api/v2/delivery/…`, `/api/v2/settings/delivery`, `/api/v2/projects/{key}/legion/…`), which keep their `/api/v1` shape, and the test hooks keep `/api/v1`'s rule.
+on `/api/v2` they are keyed unless declared with `NoRequestKey`, so a repeated keyed `PUT` or `DELETE` is answered as its first was.
+The routes of the INFRA-979 tree (`/api/v2/delivery/…`, `/api/v2/settings/delivery`, `/api/v2/projects/{key}/legion/…`), which keep their `/api/v1` shape, and the test hooks keep `/api/v1`'s rule.
 A `/api/v2` `PUT` whose whole body equals the object's present state and fields, sent by the caller the object records as having set them (anyone, for an object that records no setter; for a credential request, a caller the broker would let decide it, `record.MayDecide`), answers `200` with the object and writes nothing (`putChangesNothing`), and it is held first to the scopes and authorities the write it stands in for needs, so a caller the write would not let write is refused as the write refuses it;
 a `/api/v2` `PUT` answers `200` with the object, the follower `PUT` included, which `/api/v1` answers `204`.
 The fingerprint holds the route's pattern, so one key sent to a `/api/v1` route and then to its `/api/v2` route is two requests under one key, `422 KEY_REUSED`.
@@ -7501,7 +7537,7 @@ one Dispatch cannot spool to its temporary directory is Dispatch's own failure, 
 
 Every answer the layer judged echoes the key back (`Idempotency-Key: <key>`) - not the `400 KEY_INVALID`, the refusal of a caller it could not resolve, or the `413` of a body past its route's limit, each of which it answers before it judges the key and none of which runs the handler - and `/healthz` answers `idempotency_keys: true` on every build that judges the header - a fact of the binary, so it is true whatever the database or NATS answer, on a `503` too.
 A check tells a Dispatch that runs this layer from one that ignores the header, and would run a retried write a second time, by one or the other: the deploy check reads `/healthz` (`scripts/e2e/lib/dispatch-keyed-comment.ts`).
-The agents' client reads no `/healthz`: every Dispatch that carries `b1c42d1d7d` runs this layer on every write route, so it sends a failed write again under its key and asks nothing first, whatever the echo says.
+The agents' client reads no `/healthz`: every Dispatch that carries `b1c42d1d7d` runs this layer on keyed routes, so it sends a failed keyed write again under its key and asks nothing first, whatever the echo says.
 It reads the echo to settle a refusal: a fresh 4xx, or a `422 KEY_REUSED`, that echoes exactly its key is final (`answerEvent`, `packages/envoy-client/README.md`), so a change that drops or moves the echo turns such a refusal back into an unsettled write.
 It also reads the echo to judge a 2xx: a 2xx without exactly the write's key is something in Dispatch's place, so a change that drops the echo from a 2xx turns every write's success into an unsettled write.
 
@@ -8161,7 +8197,8 @@ Each item below names a rule, then what a caller meets.
 
 - Writes
 
-  Every `POST`, `PATCH`, `PUT` and `DELETE` takes an `Idempotency-Key`, and a `PUT` that changes nothing answers `200` and writes nothing (Keyed writes, above).
+  A keyed write takes an optional `Idempotency-Key` (Keyed writes, above).
+  A `PUT` that changes nothing answers `200` and writes nothing.
 
 - Objects a path names
 
@@ -9052,7 +9089,7 @@ Each item below names a path with its method and identity, then its purpose.
   `503 SOURCE_MAPS_BUSY` with `Retry-After: 1` for a read that cannot start within 3 seconds while the process runs 4 map reads at once, which hold at most 32 MiB, half of what the static handler holds for another build's assets, and for one whose read of the database does not end within 3 seconds while its caller waits, the bound the static handler sets on its own read of an asset there.
   `/api/v1` serves no map, and no static path does (above).
 
-- `/api/v1/issues?project=&status=&parent=&priority=&advances=&own=&updated_since=&closed_since=&closed_before=&route_status=&moved=&limit=&offset=` (GET; cookie, trusted header, or bearer)
+- `/api/v1/issues?project=&status=&parent=&priority=&advances=&own=&updated_since=&closed_since=&closed_before=&route_status=&moved=&limit=&offset=&after=` (GET; cookie, trusted header, or bearer)
 
   List issue summaries: every matching issue as an array, or, with `limit` (1–250) or `offset` (0 or more;
   alone it pages 50), one page `{issues, total, limit, offset}` cut after every filter, `total` counting the issues they match.
@@ -9060,6 +9097,14 @@ Each item below names a path with its method and identity, then its purpose.
   The order is status, rank, creation time and key, so consecutive offsets cover the listing once while it does not change between reads;
   an issue that enters or leaves what the filters match, or whose status or rank changes, between two reads shifts rows across a page boundary, so one issue is served twice and another never.
   Only the unpaged array is an exact set in one read.
+
+  - A page of one priority's issues and nothing else, one `advances` id with no key but `open`, `limit`, `offset` and `after`, also answers `next_after`, the cursor of its last row, when more rows follow it, but only once the server sends that page's own statement: once it has read the fills of the membership, of the fields and of the order done ("Database migrations").
+    Until then such a page carries no `next_after`, even where more rows follow it, so a caller that gets none pages on by `total`, `limit` and `offset`; the last page carries none either way.
+    `after=<next_after>` reads the page after that row, in place of an offset, so a row that enters or leaves the list before the cursor shifts no row of the pages after it.
+    A page read by `after` answers `offset` 0: its issues are the `limit` rows after the cursor's row, not the rows at `[offset, offset+limit)`.
+    `after` beside an `offset` other than 0, on any other listing, at a past time (`as_of` or a token's cut), or that is no cursor such a page answered, is `400 INVALID_QUERY`, and so is `after` on such a page while the server still sends the listing's text for it, before it has read the three fills done.
+    No other page carries `next_after`, and a release before this one ignores `after` and answers the first page.
+
   Filters are optional; `updated_since` is RFC3339 and inclusive, matching issue changes and later issue events.
   `closed_since` and `closed_before` are RFC3339 bounds on the time an issue was closed, `closed_since` inclusive and `closed_before` exclusive, so `closed_since=2026-11-03T00:00:00Z&closed_before=2026-11-04T00:00:00Z` keeps an issue closed at midnight on the 3rd and not one closed at midnight on the 4th, and an open issue matches neither bound.
   A malformed `updated_since`, `closed_since` or `closed_before` is `400 INVALID_UPDATED_SINCE`, `400 INVALID_CLOSED_SINCE` or `400 INVALID_CLOSED_BEFORE`, and a `closed_before` at or before `closed_since` is `400 INVALID_CLOSED_WINDOW`.
