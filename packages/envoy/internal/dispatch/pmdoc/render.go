@@ -26,6 +26,8 @@ import (
 // the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
 // reads back as moves what the renderer writes of it, and raises this number too.
 //
+// Version 7 writes a hard break before inline HTML in a setext heading as in a paragraph.
+//
 // Version 6 writes a paragraph line with its colon escaped where the browser editor's reading
 // would refuse it as a directive after whitespace it trims, such as a no-break space.
 //
@@ -48,7 +50,7 @@ import (
 // release's 100-stamped versions again rather than serving them as its own. A read-only build
 // keeps this number below MathRendererVersion.
 // TestRendererVersionPassesMathRendererVersionExactlyWhereTheBuildCreatesMath holds that rule.
-const RendererVersion = 6
+const RendererVersion = 7
 
 // MathRendererVersion is the fixed first stamp for the math grammar: a stored rendering stamped
 // at or above it reads with its formulas as math nodes, and one stamped below it with every dollar
@@ -84,9 +86,9 @@ type renderer struct {
 	// 0 before any such line.
 	htmlLine int
 	// breakLineHTML is each html node of the tree being written that stands on the line a hard
-	// break node opens, in a paragraph outside a table cell, in the tree as the caller gave it
-	// (htmlOnBreakLines): indentHTMLLine judges the line of those alone, and writeInlineHTML
-	// their later lines.
+	// break node opens, in a paragraph outside a table cell or in a heading of level 1 or 2, in the
+	// tree as the caller gave it (htmlOnBreakLines): indentHTMLLine judges the line of those alone,
+	// and writeInlineHTML their later lines.
 	breakLineHTML map[*Node]bool
 	// openers is each text `<` the inline run being written wrote as it is (angleOpener), and
 	// escapedOpeners those of them its writing again escapes (writeInlineRun).

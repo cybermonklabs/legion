@@ -6,24 +6,16 @@
 -- attribute check/ci_repo, move from creatable_since 16 to 17 and keep their since.
 -- decision, reading, decision's eight attributes and ask/shaped keep the
 -- creatable_since 15 that 20261201193844_graph_supertags_version_15 left on them.
--- These primary-key updates and literal inserts follow the bounded-write rule.
+-- Updates address primary keys, and inserts contain literal rows.
 -- It follows 20261201193844_graph_supertags_version_15 and writes on each node it
 -- changes the whole attributes that migration left on it, but the values it moves.
 -- On ask it follows 20261203111020_graph_supertags_ask_waits_on_person too, and keeps
 -- the waits_on_person that migration added.
--- Apply legion-envoy-v35.108.0 first: it is the first release containing
--- 20261202010918_pull_request_link_reads, whose CREATE SEQUENCE takes bounded-write
--- admission from every later migration while it is pending in the same census.
--- This migration follows it over a store where it is already applied, as
--- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema proves.
--- It is numbered below 20261203165018_question_map_revisions on purpose, as
--- 20261125125701 is below 20261125125703_btree_gin: when both are pending in one
--- census, this one comes first, so no earlier pending migration touches graph_nodes
--- or graph_tuples with more than bounded writes.
--- A store that applied the question map first has graph_tuples triggers. The census
--- admits this order because every inserted row gives kind and to_kind as bare string
--- constants, with no copied_from tuple to an ask, so none can fire those triggers
--- (TestTheMathTypeMigrationAfterTheQuestionMapIsAdmittedBesideItsTupleTriggers).
+-- This migration is numbered below 20261203165018_question_map_revisions.
+-- The runner applies every unrecorded version, so the question map may already be
+-- applied when these type rows change. Its graph_tuples triggers run only for a
+-- copied_from tuple to an ask. These inserts use version or creatable_since with
+-- to_kind value, so none of those triggers runs for them.
 -- Roll back the image alone; leave the store and its recorded migration intact.
 update graph_nodes set attributes = '{"block_type":true,"content":"block+","render":"host","version":16,"position":0}'::jsonb where kind = 'supertag' and id = 'callout';
 update graph_nodes set attributes = '{"block_type":true,"content":"paragraph+ bullet_list?","render":"host","version":16,"position":1,"waits_on_person":true}'::jsonb where kind = 'supertag' and id = 'ask';
