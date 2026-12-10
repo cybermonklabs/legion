@@ -201,10 +201,10 @@ func wantEventID(t *testing.T, apply owedPassApply, boot string, count uint64, e
 // The daemon's one timer for the owed admission pass (wakeForOwedPasses), one subtest per row of
 // its state table: a fact the pass rule owes a pass for runs none (admit's Admission.Apply), and the
 // timer applies intake.OwedPass once the owed count stands above the count paid and the rest since
-// the last pass of any kind ended has passed, the larger of owedPassRest and that pass's duration.
-// Admission's side of each row is played by the test, through the reports admission's commit hooks
-// send (admit.OwedPassTimer), on internal/clock's fake, with a counting fact applier in place of
-// intake.ApplyFact.
+// the last pass of any kind ended has passed, the larger of owedPassRest and twice the summed
+// duration of the passes of its cycle (owedPassTimer.Passed). Admission's side of each row is
+// played by the test, through the reports admission's commit hooks send (admit.OwedPassTimer), on
+// internal/clock's fake, with a counting fact applier in place of intake.ApplyFact.
 func TestTheOwedPassTimer(t *testing.T) {
 	t.Parallel()
 	const tick = "intake.ControllerTick"
@@ -246,13 +246,13 @@ func TestTheOwedPassTimer(t *testing.T) {
 		r.appliedAt("the owed pass after the 2 s floor", owedPassStart.Add(owedPassRest), last)
 	})
 
-	t.Run("4: an owe 0.1 s after a pass of 3 s ended applies 3 s after that end, not before", func(t *testing.T) {
+	t.Run("4: an owe 0.1 s after a pass of 3 s ended applies 6 s after that end, twice the pass, not before", func(t *testing.T) {
 		t.Parallel()
 		r := newOwedPassRig(t, "boot-a")
 		last := r.passed(tick, 3*time.Second, 0)
 		r.clock.Advance(100 * time.Millisecond)
 		r.owe(1)
-		r.appliedAt("the owed pass after a rest as long as the last pass", owedPassStart.Add(3*time.Second), last)
+		r.appliedAt("the owed pass after a rest twice the last pass", owedPassStart.Add(6*time.Second), last)
 	})
 
 	t.Run("5: a failed apply stays owed, warns with its count of failures in a row, and applies again after the rest", func(t *testing.T) {
@@ -314,10 +314,11 @@ func TestTheOwedPassTimer(t *testing.T) {
 		}
 		late := admit.PassReport{Fact: "intake.OwedPass", Owed: true, Began: duplicate.at, Ended: r.clock.Now(), Paid: 1}
 		r.timer.Passed(late)
-		// A later owe applies under the next count, after the rest from the late report, as long as
-		// the pass it reports, which ran to its late hook: the count the duplicate stood for is paid.
+		// A later owe applies under the next count, after the rest from the late report, twice as
+		// long as the pass it reports, which ran to its late hook and is the one pass of its cycle:
+		// the count the duplicate stood for is paid.
 		r.owe(2)
-		next := r.appliedAt("the owed pass of the next owe", late.Ended.Add(late.Ended.Sub(late.Began)), late)
+		next := r.appliedAt("the owed pass of the next owe", late.Ended.Add(2*late.Ended.Sub(late.Began)), late)
 		wantEventID(t, next, "boot-a", 2, late.Ended)
 	})
 
@@ -461,15 +462,140 @@ func TestTheOwedPassTimer(t *testing.T) {
 		wantEventID(t, stale, "boot-a", 1, owedPassStart)
 		wantEventID(t, next, "boot-a", 2, rank.Ended)
 	})
+
+	t.Run("14: an owed pass of 2.3 s alone rests 4.6 s from its end, twice its duration, before the next owed pass", func(t *testing.T) {
+		t.Parallel()
+		r := newOwedPassRig(t, "boot-a")
+		r.passed(tick, 0, 0)
+		r.clock.Advance(time.Hour)
+		r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+			if n == 1 {
+				r.clock.Advance(2300 * time.Millisecond)
+			}
+			return r.ran(apply)
+		})
+		r.owe(1)
+		first := r.next("the owed pass of 2.3 s")
+		paidAt := first.at.Add(2300 * time.Millisecond)
+		r.owe(2)
+		next := r.appliedAt("the owed pass 4.6 s after the first one's end", paidAt.Add(4600*time.Millisecond),
+			admit.PassReport{Fact: "intake.OwedPass", Began: first.at})
+		wantEventID(t, next, "boot-a", 2, paidAt)
+	})
+
+	t.Run("15: after an owed pass of 2.1 s, a rank read's pass of 2.5 s begun within its rest moves the next owed pass to 9.2 s after the rank read's end, twice their sum", func(t *testing.T) {
+		t.Parallel()
+		r := newOwedPassRig(t, "boot-a")
+		r.passed(tick, 0, 0)
+		r.clock.Advance(time.Hour)
+		r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+			if n == 1 {
+				r.clock.Advance(2100 * time.Millisecond)
+			}
+			return r.ran(apply)
+		})
+		r.owe(1)
+		first := r.next("the owed pass of 2.1 s")
+		paidAt := first.at.Add(2100 * time.Millisecond)
+		r.owe(2)
+		r.armedAt("the next owed pass 4.2 s after the first one's end", paidAt.Add(4200*time.Millisecond))
+		// A rank read's pass begins 1 s after the owed pass ended, within its rest, reads the owed
+		// count 2 and takes 2.5 s.
+		r.clock.Advance(3500 * time.Millisecond)
+		rank := r.passed("intake.RankDecisionRead", 2500*time.Millisecond, 2)
+		r.unarmed("the timer once the rank read paid the count")
+		r.owe(3)
+		next := r.appliedAt("the owed pass 9.2 s after the rank read's end", rank.Ended.Add(9200*time.Millisecond), rank)
+		wantEventID(t, next, "boot-a", 3, rank.Ended)
+	})
+
+	t.Run("16: a pass of 0.5 s rests the 2 s floor, and a pass begun within that floor counts in its cycle", func(t *testing.T) {
+		t.Parallel()
+		r := newOwedPassRig(t, "boot-a")
+		r.passed(tick, 500*time.Millisecond, 0)
+		r.clock.Advance(100 * time.Millisecond)
+		r.owe(1)
+		r.armedAt("the owed pass after the 2 s floor, not twice the 0.5 s pass", owedPassStart.Add(owedPassRest))
+		// A controller tick begins 1.2 s after the first pass ended, within the floor though past
+		// twice that pass, reads the owed count 1 and takes 0.6 s.
+		r.clock.Advance(1700 * time.Millisecond)
+		listed := r.passed(tick, 600*time.Millisecond, 1)
+		r.unarmed("the timer once the tick paid the count")
+		r.owe(2)
+		apply := r.appliedAt("the owed pass 2.2 s after the second tick's end, twice the cycle's 1.1 s", listed.Ended.Add(2200*time.Millisecond), listed)
+		wantEventID(t, apply, "boot-a", 2, listed.Ended)
+	})
+
+	t.Run("17: after a quiet longer than the rest an owe applies at once, and the passes before the quiet count for nothing", func(t *testing.T) {
+		t.Parallel()
+		r := newOwedPassRig(t, "boot-a")
+		r.passed(tick, 3*time.Second, 0)
+		r.clock.Advance(time.Hour)
+		r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+			if n == 1 {
+				r.clock.Advance(1500 * time.Millisecond)
+			}
+			return r.ran(apply)
+		})
+		r.owe(1)
+		first := r.next("the owed pass an owe after an hour's quiet applies")
+		if !first.at.Equal(owedPassStart.Add(time.Hour)) {
+			t.Fatalf("applied at %s, want at once, at %s", first.at, owedPassStart.Add(time.Hour))
+		}
+		// The owed pass of 1.5 s opens a cycle of its own: the next rest is twice it, 3 s, neither
+		// twice the 4.5 s of both passes nor the 2 s floor.
+		paidAt := first.at.Add(1500 * time.Millisecond)
+		r.owe(2)
+		next := r.appliedAt("the owed pass 3 s after the first one's end", paidAt.Add(3*time.Second),
+			admit.PassReport{Fact: "intake.OwedPass", Began: first.at})
+		wantEventID(t, next, "boot-a", 2, paidAt)
+	})
+
+	t.Run("18: a pass whose own hook reports late, after a later pass's report, counts once where an owed pass bounded its end", func(t *testing.T) {
+		t.Parallel()
+		r := newOwedPassRig(t, "boot-a")
+		r.passed(tick, 0, 0)
+		r.clock.Advance(time.Hour)
+		// A rank read's pass begins now, and its commit's outcome is unknown: its hooks, its report
+		// among them, wait for the store's answer.
+		began := r.clock.Now()
+		r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+			if n > 1 {
+				return r.ran(apply)
+			}
+			// Under the fact lock the owed fact finds the rank read's pass unsettled and begun
+			// after its Since, so it runs no pass, and its commit reports that pass with the owed
+			// fact's start as its end, paying nothing (admit's bounded): a pass of 1.5 s.
+			r.timer.Passed(admit.PassReport{Fact: "intake.RankDecisionRead", Began: began, Ended: apply.at})
+			return intake.Result{}, nil
+		})
+		r.clock.Advance(1500 * time.Millisecond)
+		r.owe(1)
+		r.next("the owed fact that bounds the rank read's pass")
+		r.armedAt("the owed pass 3 s after the bound, twice the bounded pass", began.Add(4500*time.Millisecond))
+		// A controller tick begins 0.5 s after the bound, within the rest, reads the owed count 1
+		// and takes 0.5 s.
+		r.clock.Advance(time.Second)
+		listed := r.passed(tick, 500*time.Millisecond, 1)
+		r.unarmed("the timer once the tick paid the count")
+		// The rank read's own hook runs once the store answers, after the tick's report: it reports
+		// the same pass, begun before the tick, ending at the hook and paying the count 0 it read.
+		r.clock.Advance(500 * time.Millisecond)
+		r.timer.Passed(admit.PassReport{Fact: "intake.RankDecisionRead", Began: began, Ended: r.clock.Now()})
+		r.owe(2)
+		next := r.appliedAt("the owed pass 4 s after the tick's end, twice the cycle's 2 s", listed.Ended.Add(4*time.Second), listed)
+		wantEventID(t, next, "boot-a", 2, listed.Ended)
+	})
 }
 
 // The owed pass on the daemon's own handlers, its timer running at the production rest: a Dispatch
 // event of a recorded root owes the pass its records ask for and runs none, and the timer's pass,
-// intake.OwedPass applied through intake.ApplyFact once owedPassRest has passed since the last pass
-// ended, admits the root to the free slot. Each pass's `admission: pass` line names its fact: the
-// controller tick's before the event, and the owed pass's after it, which paid the event's owe and
-// admitted the root, so the event ran no pass of its own. The owed pass is the one `owed-pass` row
-// of processed_events.
+// intake.OwedPass applied through intake.ApplyFact once the rest has passed since the last pass
+// ended, the larger of owedPassRest and twice the tick's pass, the one pass of its cycle, admits the
+// root to the free slot. Each pass's `admission: pass` line names its fact: the controller tick's
+// before the event, and the owed pass's after it, which paid the event's owe and admitted the root,
+// so the event ran no pass of its own. The owed pass is the one `owed-pass` row of
+// processed_events.
 //
 // The rest is real time, which the test waits out, in the form of
 // TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline; it bounds the owed pass
@@ -553,10 +679,12 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 		t.Fatalf("the owed pass's line names no start: %v", err)
 	}
 	tickEnded := tickBegan.Add(time.Duration(tickTook))
-	if rest := owedBegan.Sub(tickEnded); rest < owedPassRest {
-		t.Fatalf("the owed pass began %s after the tick's pass ended, want at least the rest %s", rest, owedPassRest)
+	want := max(owedPassRest, 2*time.Duration(tickTook))
+	if rest := owedBegan.Sub(tickEnded); rest < want {
+		t.Fatalf("the owed pass began %s after the tick's pass ended, want at least the rest %s, the larger of %s and twice the tick's pass of %s",
+			rest, want, owedPassRest, time.Duration(tickTook))
 	} else {
-		t.Logf("the owed pass began %s after the tick's pass ended", rest)
+		t.Logf("the owed pass began %s after the tick's pass ended, the rest being %s", rest, want)
 	}
 	if owedCount, paid, _ := r.admission.OwedPasses(); owedCount != 1 || paid != 1 {
 		t.Fatalf("admission owes %d passes and paid %d, want the event's one owed and paid", owedCount, paid)

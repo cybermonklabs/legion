@@ -1383,8 +1383,9 @@ type daemon struct {
 }
 
 // testOwedPassRest is the floor of the rest the owed admission pass keeps in a test's daemon
-// (overrides.owedRest), in place of owedPassRest's two seconds: the rest stays at least the last
-// pass's duration, so the passes still leave the fact lock free half the time.
+// (overrides.owedRest), in place of owedPassRest's two seconds: the rest stays at least twice the
+// summed duration of the passes of its cycle, so the owed passes still hold the fact lock at most a
+// third of the time.
 const testOwedPassRest = 10 * time.Millisecond
 
 // startDaemon runs the daemon until the test stops it, and returns once it answers /healthz.

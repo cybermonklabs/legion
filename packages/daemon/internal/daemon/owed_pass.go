@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -12,9 +13,11 @@ import (
 )
 
 // owedPassRest is the floor of the rest the owed admission pass keeps after the last pass of any
-// kind ended: the next owed pass begins no sooner than the larger of it and that pass's duration
-// after that end, so the owed passes leave the fact lock free at least as long as the last pass
-// held it, whatever the project's size. A test lowers it (workflowRuntime.owedRest).
+// kind ended: the next owed pass begins no sooner than the larger of it and twice the summed
+// duration of the passes of the rest's cycle after that end (owedPassTimer.Passed), so the owed
+// passes hold the fact lock at most a third of the time, whatever the project's size, and the
+// timer waits longer after the synchronous passes that fell in its rest. A test lowers it
+// (workflowRuntime.owedRest).
 const owedPassRest = 2 * time.Second
 
 // owedPassSource is the source of the owed pass's facts in processed_events.
@@ -46,19 +49,27 @@ type owedPassTimer struct {
 
 	mu         sync.Mutex
 	owed, paid uint64
+	// floor is the rest's floor: owedPassRest until the loop starts (wakeForOwedPasses), which sets
+	// the lower floor a test gives it (workflowRuntime.owedRest).
+	floor time.Duration
 	// last is the pass that began last among those reported, and ended is when its report reached
 	// the timer, zero before the first. The rest is measured from ended, on the timer's own clock:
 	// the pass's commit sends the report as it commits (admit's passed), and the report's own times
 	// are on the daemon's one clock, which a test may hold still or move on, so only the pass's
-	// duration is read from them.
+	// duration is read from them, and its start names the pass (cycle).
 	last  admit.PassReport
 	ended time.Time
+	// cycle is the starts of the passes of the rest's cycle, each counted once (Passed): the first
+	// pass that began once the last rest had run out, then every pass reported since that began
+	// after it, before the next rest ran out. sum is their summed duration (rest).
+	cycle []time.Time
+	sum   time.Duration
 	// moved wakes the loop to read the counts again, one wake waiting at most.
 	moved chan struct{}
 }
 
 func newOwedPassTimer() *owedPassTimer {
-	return &owedPassTimer{clock: clocks.Real(), moved: make(chan struct{}, 1)}
+	return &owedPassTimer{clock: clocks.Real(), floor: owedPassRest, moved: make(chan struct{}, 1)}
 }
 
 // Owe is a fact's owe or a catch-up release's, with the owed count after it.
@@ -70,15 +81,36 @@ func (o *owedPassTimer) Owe(owed uint64) {
 }
 
 // Passed is a committed pass's report: it paid the owed count it read when it began, and the rest
-// runs from its end where it began after every pass reported before it.
+// runs from its end where it began after every pass reported before it. It counts the pass once in
+// the rest's cycle, by its start on the timer's clock (its report's arrival less its duration): a
+// pass that began once the rest had run out opens a new cycle with its own duration alone, and one
+// that began before adds its duration to the cycle's. A pass the cycle counted already adds
+// nothing: the late hook of a commit whose outcome was unknown reports its pass again after an
+// owed pass bounded that pass's end (admit's bounded). Nor does a pass that began before the
+// cycle's first, which the cycle does not hold.
 func (o *owedPassTimer) Passed(report admit.PassReport) {
+	now := o.clock.Now()
+	took := report.Ended.Sub(report.Began)
 	o.mu.Lock()
 	o.paid = max(o.paid, report.Paid)
+	switch {
+	case len(o.cycle) > 0 && (report.Began.Before(o.cycle[0]) || slices.Contains(o.cycle, report.Began)):
+	case !now.Add(-took).Before(o.ended.Add(o.rest())):
+		o.cycle, o.sum = append(o.cycle[:0], report.Began), took
+	default:
+		o.cycle, o.sum = append(o.cycle, report.Began), o.sum+took
+	}
 	if !report.Began.Before(o.last.Began) {
-		o.last, o.ended = report, o.clock.Now()
+		o.last, o.ended = report, now
 	}
 	o.mu.Unlock()
 	o.wake()
+}
+
+// rest is the rest after the last pass: twice the summed duration of the cycle's passes, and never
+// less than the floor. The caller holds the mutex.
+func (o *owedPassTimer) rest() time.Duration {
+	return max(o.floor, 2*o.sum)
 }
 
 func (o *owedPassTimer) wake() {
@@ -90,7 +122,8 @@ func (o *owedPassTimer) wake() {
 
 // owedPassDue is the owed pass the loop applies next: the owed count it pays, the start of the pass
 // the rest runs from (intake.OwedPass's Since), when that pass ended as the timer heard it (zero
-// where it heard of none), and the rest, the larger of the floor and that pass's duration.
+// where it heard of none), and the rest, the larger of the floor and twice the summed duration of
+// the passes of that pass's cycle.
 type owedPassDue struct {
 	count uint64
 	since time.Time
@@ -98,15 +131,15 @@ type owedPassDue struct {
 	rest  time.Duration
 }
 
-// due is the owed pass the counts stand for, and false where none is owed: the owed count is not
-// above the count paid.
-func (o *owedPassTimer) due(floor time.Duration) (owedPassDue, bool) {
+// due is the owed pass the counts stand for, with the rest the cycle's passes call for, and false
+// where none is owed: the owed count is not above the count paid.
+func (o *owedPassTimer) due() (owedPassDue, bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.owed <= o.paid {
 		return owedPassDue{}, false
 	}
-	return owedPassDue{count: o.owed, since: o.last.Began, ended: o.ended, rest: max(floor, o.last.Ended.Sub(o.last.Began))}, true
+	return owedPassDue{count: o.owed, since: o.last.Began, ended: o.ended, rest: o.rest()}, true
 }
 
 // eventID is the owed pass's event id: the project, the boot, the owed count it pays and the end of
@@ -127,12 +160,14 @@ func (d owedPassDue) eventID(project, boot string) string {
 // the pass rule owes a pass for runs none (admit's Admission.Apply), and this applies the pass it
 // owes, intake.OwedPass, once the owed count stands above the count paid and the rest since the last
 // pass of any kind ended has passed: the larger of owedPassRest (owedRest, which a test lowers) and
-// that pass's duration. An owe after a longer quiet applies at once. The fact names the start of the
-// pass the rest ran from (Since), and admission reads the rest again under the fact lock: where
-// another pass, a rank read's or a tick's, took the lock between the timer's firing and the fact, the
-// fact runs no pass and pays nothing, and the timer waits its rest from that pass's end. Every pass
-// that commits pays the owed count it read and reports itself before the next fact can take its
-// turn, so the counts the loop reads after an apply hold every pass before it.
+// twice the summed duration of the passes of its cycle, the first pass that began once the last rest
+// had run out and every pass of any kind that began after it (owedPassTimer.Passed). An owe after a
+// longer quiet applies at once, and the passes before the quiet count for nothing. The fact names
+// the start of the pass the rest ran from (Since), and admission reads the rest again under the fact
+// lock: where another pass, a rank read's or a tick's, took the lock between the timer's firing and
+// the fact, the fact runs no pass and pays nothing, and the timer waits its rest from that pass's
+// end. Every pass that commits pays the owed count it read and reports itself before the next fact
+// can take its turn, so the counts the loop reads after an apply hold every pass before it.
 //
 // An apply that fails leaves the pass owed: the loop writes one warning with the error and the count
 // of failures in a row, and applies again once the rest after the failure has passed. An apply that
@@ -146,9 +181,10 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 	if o == nil {
 		return
 	}
-	floor := w.owedRest
-	if floor <= 0 {
-		floor = owedPassRest
+	if w.owedRest > 0 {
+		o.mu.Lock()
+		o.floor = w.owedRest
+		o.mu.Unlock()
 	}
 	apply := o.apply
 	if apply == nil {
@@ -166,7 +202,7 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 	)
 	for {
 		var at time.Time
-		if due, owed := o.due(floor); owed {
+		if due, owed := o.due(); owed {
 			eventID := due.eventID(w.dispatchProject, w.bootID)
 			if eventID != answered {
 				at = due.ended.Add(due.rest)
