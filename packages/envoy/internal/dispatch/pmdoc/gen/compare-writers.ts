@@ -6,12 +6,15 @@
 // Run it from pmdoc. Each checkout is the root of a checkout of this repository with its
 // dependencies installed (`bun install`); Go must be on PATH.
 //
-// What it compares. The fixtures are the head's testdata/fixtures.json, or the file --fixtures
-// names, in the same shape (only each entry's name and pm_json are read), and after them the
-// entries of `unparsedFixtures` below, trees that no Markdown reads back as. Each top-level block
-// of each entry's pm_json is put in a document of its own, and each of those documents, and each
-// entry's whole document, is written by three writers, once with the base checkout's code and once
-// with the head's:
+// What it compares. The fixtures are the head's testdata/fixtures.json and, after them, the
+// `comparisonFixtures` of the head's testdata/span-escape.json: text under each mark the Proof
+// editor writes as a span, holding each character its writer escapes, and three controls: marked
+// text that holds no such character, a code span under each mark, and an ask inside a comment.
+// --fixtures names one file to compare in their place: a list in fixtures.json's shape, or an
+// object whose `comparisonFixtures` is one. Only each entry's name and pm_json are read. Each
+// top-level block of each entry's pm_json is put in a document of its own, and each of those
+// documents, and each entry's whole document, is written by three writers, once with the base
+// checkout's code and once with the head's:
 //   go        pmdoc.Render, through render_blocks_test.go's TestRenderBlocks, which runs with
 //             `go test` in the checkout's pmdoc;
 //   headless  the Proof editor's headless engine (createHeadlessProof, src/lib-headless.ts), which
@@ -20,26 +23,26 @@
 //             what a person's browser stores.
 // Each checkout's Proof editor is imported by absolute path, so it resolves its own dependencies.
 //
-// How it classifies. The head may change how one shape is written, in one of two ways, and make
-// no other edit. The shape is a list item's paragraph that holds words, followed by a sublist whose
-// first item is not a task and holds an empty paragraph and then a block other than a paragraph or
-// a list: a code block, a footnote definition, a quote, a heading, a rule, a table or a typed
-// block. In a tight sublist the head writes that first item's marker alone on its line, after a
-// blank line (`nonInterruptingSublistJoin`, src/empty-list-paragraph.ts); in a spread one it
-// writes the block's first line on the marker's line (`withSpreadSubItemsOnMarkerLine`). A block
+// How it classifies. The head may change how one shape is written, in one way, and make no other
+// edit. The shape is a text under one of the six marks the Proof editor writes as a `<span>`
+// around their words (SPAN_MARKS: Proof's authorship, flag, approval, comment and suggestion, and
+// Dispatch's ask), not in a code span, that holds a character other than an ASCII letter, a digit
+// or a space. The base writes such words as they are; the head writes them with the escapes the
+// same words take without the mark, and doubles a backslash that ends them so that it does not
+// escape the closing tag (writeSpanMark, packages/proof-editor/src/proof-mark-writer.ts). A block
 // whose writing differs between base and head is, for each writer:
-//   sublist-opening-with-a-block  when the block holds that shape anywhere inside it, the head's
-//                                 writing is the base's with those two edits and nothing else
-//                                 (editsOnlyTheShape): a blank line added between a line of an
-//                                 item's words and the bare marker of a sub-item whose block
-//                                 follows on deeper lines (isAddedBlank), or such a bare marker,
-//                                 the blank line after it and the block's first line written as
-//                                 one line, its bullet maybe another (movesBlockOntoMarker); and
-//                                 a copy of the block with each such sub-item's empty paragraph
-//                                 given the word `neutral` (neutralized) is written alike at base
-//                                 and head, so that nothing else in the block changed;
-//   other                         for anything else, which is what the comparison is there to
-//                                 catch.
+//   span-escape  when the block holds that shape anywhere inside it, the head's writing is the
+//                base's with escapes added inside those spans and nothing else
+//                (editsOnlyTheShape): outside each `<span data-proof=…>` and
+//                `<span data-dispatch=…>`, and in each such tag and each `</span>`, the two
+//                writings are the same bytes, and inside them, outside the head's code spans,
+//                each change puts a backslash before an ASCII punctuation character or writes a
+//                tab or a space as `&#x9;` or `&#x20;` (addsOnlyEscapes); and a copy of the block
+//                with those six marks taken off (neutralized) is written alike at base and head,
+//                so that nothing else in the block changed;
+//   other        for anything else, which is what the comparison is there to catch: an escape
+//                inside a code span, a change to marked words that hold no character the writer
+//                escapes, a span tag added, dropped or changed, as of an ask inside a comment.
 // A block written alone does not show a writer's choice that rests on the block before it (the
 // marker of a list after a list, the lines between two blocks), so each entry's whole document is
 // compared too, by the same rules, through a neutralized copy of the whole document when it holds
@@ -81,14 +84,14 @@ const checkouts = { base: resolve(values.base), head: resolve(values.head) };
 
 type Rendering = { markdown: string } | { error: string };
 type Writer = "go" | "headless" | "live";
-type Class = "sublist-opening-with-a-block" | "other";
+type Class = "span-escape" | "other";
 const writers: Writer[] = ["go", "headless", "live"];
-const classes: Class[] = ["sublist-opening-with-a-block", "other"];
+const classes: Class[] = ["span-escape", "other"];
 /** The shape whose writing the head may change, and how, as the run's closing lines name them. */
 const shape =
-  "an item's words followed by a sublist whose first item, not a task, holds an empty paragraph and then a block other than a paragraph or a list";
+  "a text under a mark written as a span (Proof's five marks and Dispatch's ask), not in a code span, that holds a character other than an ASCII letter, a digit or a space";
 const shapeEdits =
-  "a blank line between those words and that sub-item's bare marker, or, where the sub-item is spread, its block's first line moved onto its marker's line";
+  "an escape added to the words inside a span (a backslash before an ASCII punctuation character, or a tab or a space written as &#x9; or &#x20;)";
 
 const pmdocPath = (checkout: string, ...path: string[]) =>
   join(checkout, "packages", "envoy", "internal", "dispatch", "pmdoc", ...path);
@@ -173,9 +176,8 @@ async function renderWithGo(checkout: string, documents: DocumentJSON[]): Promis
 }
 
 /**
- * The two Proof editor writers of one checkout, and its headless engine's reader, which builds
- * `unparsedFixtures`. Its modules are imported by a path known only at run time, so the imports
- * cannot be static; the types are the head's.
+ * The two Proof editor writers of one checkout. Its modules are imported by a path known only at
+ * run time, so the imports cannot be static; the types are the head's.
  *
  * Both writers take a fixture's JSON as the headless engine's parse built it, through
  * `documentFromJSON`: `Schema.nodeFromJSON` refuses an attribute that parse writes (an image's
@@ -202,7 +204,6 @@ async function proofWriters(checkout: string, window: Window) {
   );
   const engine = await createHeadlessProof({ blockSchema });
   return {
-    read: (markdown: string) => engine.parseMarkdown(markdown).toJSON() as DocumentJSON,
     headless: (documents: DocumentJSON[]) =>
       renderEach(documents, (doc) =>
         engine.serializeMarkdown(documentFromJSON(engine.schema, doc))
@@ -240,164 +241,141 @@ async function proofWriters(checkout: string, window: Window) {
   };
 }
 
-const isList = (node: DocumentJSON | undefined) =>
-  node?.type === "bullet_list" || node?.type === "ordered_list";
+/** The marks the Proof editor writes as a `<span>` around their words: Proof's authorship, flag,
+ *  approval, comment and suggestion, and Dispatch's ask. */
+const SPAN_MARKS = new Set([
+  "proofAuthored",
+  "proofFlagged",
+  "proofApproved",
+  "proofComment",
+  "proofSuggestion",
+  "dispatchAsk",
+]);
 
-/** Whether `item`, a sublist's first item, is written as a bare marker with its block on the lines
- *  after it: it is not a task, and it holds an empty paragraph and then a block other than a
- *  paragraph or a list. */
-function opensWithABlock(item: DocumentJSON | undefined): boolean {
-  const [first, second] = item?.content ?? [];
+/** Whether `node` holds the shape: a text under a span mark, not in a code span, that holds a
+ *  character other than an ASCII letter, a digit or a space. Marked words of letters, digits and
+ *  spaces alone, and the words of a code span, are to be written as at the base. */
+function holdsShape(node: DocumentJSON): boolean {
+  if (node.content !== undefined) return node.content.some(holdsShape);
+  const marks = node.marks ?? [];
   return (
-    item?.type === "list_item" &&
-    typeof item.attrs?.checked !== "boolean" &&
-    first?.type === "paragraph" &&
-    !first.content?.length &&
-    second !== undefined &&
-    second.type !== "paragraph" &&
-    !isList(second)
+    node.text !== undefined &&
+    marks.some((mark) => SPAN_MARKS.has(mark.type)) &&
+    !marks.some((mark) => mark.type === "inlineCode") &&
+    /[^A-Za-z0-9 ]/.test(node.text)
   );
 }
 
-/** The index of each child of list item `node` that is the shape's sublist: a list right after a
- *  paragraph holding words, whose first item opens with a block. */
-function shapeSublists(node: DocumentJSON): number[] {
-  if (node.type !== "list_item") return [];
-  const content = node.content ?? [];
-  return content.flatMap((child, index) => {
-    const previous = content[index - 1];
-    const afterWords = previous?.type === "paragraph" && Boolean(previous.content?.length);
-    return afterWords && isList(child) && opensWithABlock(child.content?.[0]) ? [index] : [];
-  });
-}
-
-function holdsShape(node: DocumentJSON): boolean {
-  return shapeSublists(node).length > 0 || (node.content ?? []).some(holdsShape);
-}
-
 /**
- * `node` with the shape taken out: the first item of each of the shape's sublists has the word
- * `neutral` in its empty paragraph, so it opens with words and takes no blank line before it. The
- * head may change how the shape is written and nothing else, so the rest of the block, written in
- * this copy, must not change: a block whose copy changes is other, though it holds the shape.
+ * `node` with the span marks taken off each node that carries one, and every other mark kept. The
+ * head may change how the words under those marks are written and nothing else, so this copy,
+ * which writes no span, must be written alike at base and head: a block whose copy changes is
+ * other, though it holds the shape.
  */
 function neutralized(node: DocumentJSON): DocumentJSON {
-  if (node.content === undefined) return node;
-  const content = node.content.map(neutralized);
-  for (const index of shapeSublists(node)) {
-    const [item, ...items] = content[index].content ?? [];
-    const [empty, ...blocks] = item.content ?? [];
-    const words = { ...empty, content: [{ type: "text", text: "neutral" }] };
-    content[index] = {
-      ...content[index],
-      content: [{ ...item, content: [words, ...blocks] }, ...items],
-    };
+  const { marks, content, ...rest } = node;
+  const kept = marks?.filter((mark) => !SPAN_MARKS.has(mark.type)) ?? [];
+  return {
+    ...rest,
+    ...(kept.length > 0 ? { marks: kept } : {}),
+    ...(content === undefined ? {} : { content: content.map(neutralized) }),
+  };
+}
+
+// A tag the writers write around a span mark's words: a Proof mark's or an ask's opening tag, or
+// `</span>`.
+const spanTag = /<span data-(?:proof|dispatch)="[^"]*"(?: [a-z-]+="[^"]*")*>|<\/span>/g;
+
+/**
+ * `markdown` cut at each span tag: a run of other bytes, then each tag and the run after it. A
+ * run is inside a span when more opening tags than closing ones stand before it; a tag is never.
+ */
+function spanPieces(markdown: string): { text: string; inside: boolean }[] {
+  const pieces: { text: string; inside: boolean }[] = [];
+  let depth = 0;
+  let from = 0;
+  for (const tag of markdown.matchAll(spanTag)) {
+    pieces.push({ text: markdown.slice(from, tag.index), inside: depth > 0 });
+    pieces.push({ text: tag[0], inside: false });
+    depth = tag[0] === "</span>" ? Math.max(depth - 1, 0) : depth + 1;
+    from = tag.index + tag[0].length;
   }
-  return { ...node, content };
+  pieces.push({ text: markdown.slice(from), inside: depth > 0 });
+  return pieces;
 }
 
-// A line may open with the containers around a list: an indent, a blockquote's `>`, a footnote
-// definition's label (`[^a]: * a`).
-const containers = String.raw`(?:[>\s]|\[\^[^\]]+\]:)*`;
-const marker = String.raw`(?:[*+-]|\d{1,9}[.)])`;
-const bareMarkerLine = new RegExp(`^${containers}${marker}$`);
-const listMarkerLine = new RegExp(`^${containers}${marker}(?: |$)`);
-const leadingContainers = new RegExp(`^${containers}`);
-const blankLine = /^[>\s]*$/;
-
-/** How far in a line's own content starts: the width of the containers and indent before it. */
-const depth = (line: string) => leadingContainers.exec(line)?.[0].length ?? 0;
-
-/** Whether `line` stands deeper than the nearest list marker line above `lines[at]`, so it opens
- *  a sublist of that line's item; false where no list marker line stands above. */
-function deeperThanItemAbove(lines: string[], at: number, line: string): boolean {
-  let item = at - 1;
-  while (item >= 0 && !listMarkerLine.test(lines[item])) item--;
-  return item >= 0 && depth(line) > depth(lines[item]);
-}
+/** The characters a backslash escapes: CommonMark's ASCII punctuation. */
+const asciiPunctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+/** The character reference the writer writes for a tab or a space it may not write as it is. */
+const characterReferences: Partial<Record<string, string>> = { "\t": "&#x9;", " ": "&#x20;" };
 
 /**
- * Whether the blank line `lines[at]` is one the head's join rule adds before the shape's sub-item
- * (`nonInterruptingSublistJoin`, src/empty-list-paragraph.ts): it follows a line of an item's
- * words; the line after it is a bare marker, deeper than the nearest list marker line above it, so
- * it opens that item's sublist; and the line immediately after that marker is not blank and
- * stands deeper than the marker, so the sub-item holds a block after its empty paragraph.
+ * For each index of `words`, whether it stands inside a code span: after a run of backticks that
+ * no backslash escapes, and before the next run of as many backticks. A backslash there is a
+ * character of the code, not an escape.
  */
-function isAddedBlank(lines: string[], at: number): boolean {
-  const before = lines[at - 1];
-  const after = lines[at + 1];
-  if (
-    !blankLine.test(lines[at]) ||
-    before === undefined ||
-    blankLine.test(before) ||
-    bareMarkerLine.test(before) ||
-    after === undefined ||
-    !bareMarkerLine.test(after)
-  )
-    return false;
-  if (!deeperThanItemAbove(lines, at, after)) return false;
-  const block = lines[at + 2];
-  return block !== undefined && !blankLine.test(block) && depth(block) > depth(after);
-}
-
-/**
- * Whether base's lines `lines[at]` to `lines[at + 2]` are a spread sub-item that the head writes as
- * the one line `head` (`withSpreadSubItemsOnMarkerLine`, src/empty-list-paragraph.ts): a bare
- * marker under a line of an item's words (a blank line between them where the item is spread),
- * deeper than the nearest list marker line above it; the blank line remark writes after its empty
- * paragraph; and its block's first line, deeper than the marker. `head` is the marker, a space and
- * that line's own content, where a bullet may be another bullet: remark writes a list whose item
- * opens with a rule with its other bullet.
- */
-function movesBlockOntoMarker(lines: string[], at: number, head: string): boolean {
-  let above = at - 1;
-  while (above >= 0 && blankLine.test(lines[above])) above--;
-  const before = lines[above];
-  const [bare, blank, block] = lines.slice(at, at + 3);
-  if (
-    before === undefined ||
-    bareMarkerLine.test(before) ||
-    bare === undefined ||
-    !bareMarkerLine.test(bare) ||
-    blank === undefined ||
-    !blankLine.test(blank) ||
-    block === undefined ||
-    depth(block) <= depth(bare) ||
-    !blankLine.test(block.slice(0, bare.length + 1))
-  )
-    return false;
-  if (!deeperThanItemAbove(lines, at, bare)) return false;
-  const want = `${bare} ${block.slice(bare.length + 1)}`;
-  const bullet = bare.length - 1;
-  return (
-    head.length === want.length &&
-    head.slice(0, bullet) === want.slice(0, bullet) &&
-    head.slice(bullet + 1) === want.slice(bullet + 1) &&
-    (head[bullet] === want[bullet] || (/[*+-]/.test(head[bullet]) && /[*+-]/.test(want[bullet])))
-  );
-}
-
-/** Whether head's writing is base's with one or more of the shape's edits, each one isAddedBlank
- *  or movesBlockOntoMarker allows, and no other change. */
-function editsOnlyTheShape(base: Rendering, head: Rendering): boolean {
-  if (!("markdown" in base && "markdown" in head)) return false;
-  const want = base.markdown.split("\n");
-  const got = head.markdown.split("\n");
-  let next = 0;
-  let edits = 0;
-  for (let index = 0; index < got.length; index++) {
-    if (got[index] === want[next]) {
-      next++;
-    } else if (isAddedBlank(got, index) && got[index + 1] === want[next]) {
-      edits++;
-    } else if (movesBlockOntoMarker(want, next, got[index])) {
-      next += 3;
-      edits++;
+function insideCodeSpans(words: string): boolean[] {
+  const inside = new Array<boolean>(words.length + 1).fill(false);
+  let at = 0;
+  while (at < words.length) {
+    if (words[at] === "\\") {
+      at += 2;
+    } else if (words[at] !== "`") {
+      at++;
     } else {
-      return false;
+      let end = at;
+      while (words[end] === "`") end++;
+      const closing = new RegExp(`(?<!\`)\`{${end - at}}(?!\`)`, "g");
+      closing.lastIndex = end;
+      const close = closing.exec(words);
+      if (close !== null) inside.fill(true, end, close.index);
+      at = close === null ? end : close.index + end - at;
     }
   }
-  return next === want.length && edits > 0;
+  return inside;
+}
+
+/**
+ * Whether `head`, a run of a span's words as the head writes it, is `base`, the same run as the
+ * base writes it, with escapes added and no other change. Each character of base is written as it
+ * is or, outside a code span of head's, as an ASCII punctuation character with a backslash before
+ * it, or a tab or a space as its character reference. Where more than one fits (a backslash before
+ * a backslash), each is followed.
+ */
+function addsOnlyEscapes(base: string, head: string): boolean {
+  const inCode = insideCodeSpans(head);
+  let reached = new Set([0]);
+  for (const character of base) {
+    const next = new Set<number>();
+    for (const at of reached) {
+      if (head.startsWith(character, at)) next.add(at + character.length);
+      if (inCode[at]) continue;
+      if (asciiPunctuation.includes(character) && head.startsWith(`\\${character}`, at))
+        next.add(at + 2);
+      const reference = characterReferences[character];
+      if (reference !== undefined && head.startsWith(reference, at))
+        next.add(at + reference.length);
+    }
+    if (next.size === 0) return false;
+    reached = next;
+  }
+  return reached.has(head.length);
+}
+
+/** Whether head's writing is base's with escapes added inside spans, each run of words as
+ *  addsOnlyEscapes allows, and no other change: the same span tags in the same places, and the
+ *  same bytes outside them. The writings differ, so at least one escape is added. */
+function editsOnlyTheShape(base: Rendering, head: Rendering): boolean {
+  if (!("markdown" in base && "markdown" in head) || base.markdown === head.markdown) return false;
+  const want = spanPieces(base.markdown);
+  const got = spanPieces(head.markdown);
+  return (
+    want.length === got.length &&
+    want.every(
+      ({ text, inside }, index) =>
+        text === got[index].text || (inside && addsOnlyEscapes(text, got[index].text))
+    )
+  );
 }
 
 const show = (rendering: Rendering) =>
@@ -415,7 +393,7 @@ function classify(
   neutral: { base: Rendering; head: Rendering } | undefined
 ): Class {
   const neutralAlike = neutral !== undefined && show(neutral.base) === show(neutral.head);
-  return neutralAlike && editsOnlyTheShape(base, head) ? "sublist-opening-with-a-block" : "other";
+  return neutralAlike && editsOnlyTheShape(base, head) ? "span-escape" : "other";
 }
 
 // One happy-dom window serves every editor of both checkouts; it is the global one, as
@@ -427,55 +405,31 @@ const proof = {
   head: await proofWriters(checkouts.head, window),
 };
 
-const fixturesPath = values.fixtures
-  ? resolve(values.fixtures)
-  : pmdocPath(checkouts.head, "testdata", "fixtures.json");
 type Fixture = { name: string; pm_json: DocumentJSON };
-const fixtures: Fixture[] = JSON.parse(readFileSync(fixturesPath, "utf8"));
-
-// The editor's Enter and Tab make tight lists.
-const tight = (node: DocumentJSON): DocumentJSON => ({
-  ...node,
-  ...(node.attrs !== undefined && "spread" in node.attrs
-    ? { attrs: { ...node.attrs, spread: false } }
-    : {}),
-  ...(node.content === undefined ? {} : { content: node.content.map(tight) }),
-});
-
-/** `node` with each text `X` taken out of its paragraph. */
-function emptied(node: DocumentJSON): DocumentJSON {
-  if (node.content === undefined) return node;
-  const { content: _, ...rest } = node;
-  const content = node.content.filter((child) => child.text !== "X").map(emptied);
-  return content.length > 0 ? { ...rest, content } : rest;
+/** The entries of the fixture file `path`: a list of them, or an object whose
+ *  `comparisonFixtures` is one. */
+function readFixtures(path: string): Fixture[] {
+  const file: Fixture[] | { comparisonFixtures?: Fixture[] } = JSON.parse(
+    readFileSync(path, "utf8")
+  );
+  const entries = Array.isArray(file) ? file : file.comparisonFixtures;
+  if (!Array.isArray(entries))
+    throw new Error(
+      `${path} is neither a list of fixtures nor an object whose comparisonFixtures is one`
+    );
+  return entries;
 }
-
-// Entries no Markdown reads back as, compared after the fixtures. The head's engine reads each one
-// and makes its lists tight, and each text `X` is then taken out, so the task it opens is emptied,
-// as when a person deletes a task's words: no Markdown reads an empty task back as a task. Each
-// emptied task holds a code block, a quote or a footnote definition after its empty paragraph,
-// first as a task list's second item and then as the first item of a sublist under words. None is
-// the shape (a task is not), so no writer may change how any of them is written.
-const unparsedFixtures: { name: string; markdown: string }[] = [
-  {
-    name: "emptied-task-items-before-a-block",
-    markdown: [
-      "- [ ] A\n- [ ] X\n  ```\n  x\n  ```\n",
-      "- [ ] B\n- [ ] X\n  > q\n",
-      "- [ ] C[^n]\n- [ ] X\n  [^n]: note\n",
-      "- P\n  - [ ] X\n    ```\n    x\n    ```\n",
-      "- P\n  - [ ] X\n    > q\n",
-      "- P[^m]\n  - [ ] X\n    [^m]: note\n",
-    ].join("\nNext.\n\n"),
-  },
-];
-for (const { name, markdown } of unparsedFixtures)
-  fixtures.push({ name, pm_json: emptied(tight(proof.head.read(markdown))) });
+const fixtures = values.fixtures
+  ? readFixtures(resolve(values.fixtures))
+  : [
+      ...readFixtures(pmdocPath(checkouts.head, "testdata", "fixtures.json")),
+      ...readFixtures(pmdocPath(checkouts.head, "testdata", "span-escape.json")),
+    ];
 
 // Every document written, in one list each writer takes whole: per entry its whole document, then
 // each of its blocks alone, and after them all the neutralized copy of each whole document and
 // each block holding the shape (`neutral`, its index in that list). Every block of every entry is
-// written, not only the blocks of an entry whose whole writing differs: a run writes about 2,200
+// written, not only the blocks of an entry whose whole writing differs: a run writes about 2,700
 // documents per checkout in under a minute, most of it in the live editor (a fresh editor for
 // each), and each checkout's `go test` takes 1.5 s with its build cached (9 s without).
 type Unit = { entry: string; block: number | "whole"; doc: DocumentJSON; neutral?: number };
