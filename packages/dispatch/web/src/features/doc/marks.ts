@@ -1,4 +1,5 @@
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
+import { foldAnchor, OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 
 import type { MarkPlacement } from "../margin/useMarginItems";
 import { BLOCK_ID_SELECTOR } from "./block-id";
@@ -35,14 +36,31 @@ export function markPlacements(
   return placements;
 }
 
+/** The top of each block under `root`, by its block ID, from `root`'s top. A block inside a fold
+ *  takes its fold's place, the top of the outermost hidden block that holds it (`foldAnchor`),
+ *  and each fold's box is read once: reading the box of a block the fold hides would make the
+ *  browser lay out the hidden content, and would place the block over the visible blocks below
+ *  the fold. */
 export function blockOffsets(root: HTMLElement): Map<string, number> {
   const offsets = new Map<string, number>();
+  const foldTops = new Map<Element, number>();
   const rootTop = root.getBoundingClientRect().top;
   for (const block of root.querySelectorAll<HTMLElement>(BLOCK_ID_SELECTOR)) {
     const blockId = block.dataset.blockId;
-    if (blockId !== undefined && !offsets.has(blockId)) {
-      offsets.set(blockId, block.getBoundingClientRect().top - rootTop);
+    if (blockId === undefined || offsets.has(blockId)) {
+      continue;
     }
+    const anchor = foldAnchor(block);
+    if (!anchor.hasAttribute(OUTLINE_HIDDEN_ATTR)) {
+      offsets.set(blockId, block.getBoundingClientRect().top - rootTop);
+      continue;
+    }
+    let top = foldTops.get(anchor);
+    if (top === undefined) {
+      top = anchor.getBoundingClientRect().top - rootTop;
+      foldTops.set(anchor, top);
+    }
+    offsets.set(blockId, top);
   }
   return offsets;
 }

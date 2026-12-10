@@ -84,7 +84,7 @@ function forEachInSpans(
  * one replace whose step map is of no finer grain than the region it covers, so the documents'
  * own content diff names the spans instead.
  */
-function diffSpans(before: ProseMirrorNode, after: ProseMirrorNode): ChangedSpans {
+export function diffSpans(before: ProseMirrorNode, after: ProseMirrorNode): ChangedSpans {
   const diff = fragmentDiff(before.content, after.content);
   if (diff === null) return { before: [], after: [] };
   return {

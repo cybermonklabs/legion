@@ -36,15 +36,17 @@
    innerHTML = "";
    parentElement: FakeElement | null = null;
    readonly children: FakeElement[] = [];
-@@ -133,6 +120,7 @@ function createActionBarView(document: FakeDocument) {
+@@ -133,7 +120,9 @@ function createActionBarView(document: FakeDocument) {
    const view = {
      dom,
      state,
 +    editable: true,
      coordsAtPos: () => selection,
++    domAtPos: () => ({ node: { nodeType: 1, closest: () => null }, offset: 0 }),
      hasFocus: () => true,
    } as unknown as EditorView;
-@@ -143,6 +131,9 @@ function createActionBarView(document: FakeDocument) {
+ 
+@@ -143,6 +132,9 @@ function createActionBarView(document: FakeDocument) {
      setSelection: (from: number, to: number) => {
        state.selection = { from, to };
      },
@@ -54,7 +56,7 @@
    };
  }
  
-@@ -155,6 +146,9 @@ function installActionBarDom(coarse: boolean) {
+@@ -155,6 +147,9 @@ function installActionBarDom(coarse: boolean) {
    const timers = new Map<number, () => void>();
    let lastTimer: (() => void) | null = null;
    let nextTimer = 1;
@@ -64,7 +66,7 @@
  
    const windowLike = {
      innerWidth: 1_600,
-@@ -162,14 +156,23 @@ function installActionBarDom(coarse: boolean) {
+@@ -162,14 +157,23 @@ function installActionBarDom(coarse: boolean) {
      matchMedia: () => ({ matches: coarse }),
      addEventListener: () => undefined,
      removeEventListener: () => undefined,
@@ -90,7 +92,7 @@
      return timer;
    }) as unknown as typeof setTimeout;
    globalThis.clearTimeout = ((timer: number) => {
-@@ -187,7 +190,17 @@ function installActionBarDom(coarse: boolean) {
+@@ -187,7 +191,17 @@ function installActionBarDom(coarse: boolean) {
      actionBars: () =>
        document.body.children.filter((child) => child.className === "dispatch-action-bar"),
      setSelection: primary.setSelection,
@@ -108,7 +110,15 @@
      runTimers: () => {
        const pending = [...timers.values()];
        timers.clear();
-@@ -343,12 +356,122 @@ await test("never rises above the editor: a first-line selection puts the bar be
+@@ -243,6 +257,7 @@ function makeView(
+   return {
+     dom: { getBoundingClientRect: () => editor },
+     coordsAtPos: (pos: number) => (pos === 0 ? coords.from : coords.to),
++    domAtPos: () => ({ node: { nodeType: 1, closest: () => null }, offset: 0 }),
+   } as unknown as EditorView;
+ }
+ 
+@@ -343,12 +358,122 @@ await test("never rises above the editor: a first-line selection puts the bar be
    );
  });
  
@@ -232,7 +242,7 @@
      assert(bar !== undefined, "Expected action bar element to be attached");
      assert(
        bar.style.display === "none",
-@@ -384,18 +507,19 @@ await test("coarse-pointer selections dock after the selection settles", async (
+@@ -384,18 +509,19 @@ await test("coarse-pointer selections dock after the selection settles", async (
    }
  });
  
@@ -254,7 +264,7 @@
      assert(
        Number.parseFloat(bar.style.top) + 40 <= 200,
        `Expected fine-pointer selection bar above the selection, got top=${bar.style.top}`
-@@ -418,6 +542,7 @@ await test("fine-pointer selectionchange leaves two action bars to their editor
+@@ -418,6 +544,7 @@ await test("fine-pointer selectionchange leaves two action bars to their editor
        firstBar !== undefined && secondBar !== undefined,
        "Expected both editor views to have action bars"
      );
@@ -262,7 +272,7 @@
      const firstTop = firstBar.style.top;
      const secondTop = secondBar.style.top;
  
-@@ -453,12 +578,14 @@ await test("hides the selection bar when focus leaves the editor", async () => {
+@@ -453,12 +580,14 @@ await test("hides the selection bar when focus leaves the editor", async () => {
      const controller = await createActionBarController(fixture.view);
      controller.update(fixture.view);
      fixture.runTimers();
@@ -279,7 +289,7 @@
      assert(
        bar.style.display === "none",
        "Expected selection bar to hide when the editor loses focus"
-@@ -473,11 +600,13 @@ await test("fine-pointer focus loss leaves the action bar visible until its edit
+@@ -473,11 +602,13 @@ await test("fine-pointer focus loss leaves the action bar visible until its edit
    try {
      const controller = await createActionBarController(fixture.view);
      controller.update(fixture.view);
@@ -295,7 +305,7 @@
      assert(
        bar.style.display === "flex",
        "Expected fine-pointer focus loss to leave the action bar unchanged"
-@@ -487,13 +616,63 @@ await test("fine-pointer focus loss leaves the action bar visible until its edit
+@@ -487,13 +618,63 @@ await test("fine-pointer focus loss leaves the action bar visible until its edit
      fixture.restore();
    }
  });
@@ -360,7 +370,7 @@
      assert(bar !== undefined, "Expected action bar element to be attached");
  
      const editorDom = fixture.view.dom as unknown as FakeElement;
-@@ -506,6 +685,7 @@ await test("a mouse selection overrides a coarse-pointer media query", async ()
+@@ -506,6 +687,7 @@ await test("a mouse selection overrides a coarse-pointer media query", async ()
        "Expected a known mouse selection bar to appear immediately"
      );
      assert(bar.dataset.touch === undefined, "Expected a known mouse selection to clear data-touch");
@@ -368,7 +378,7 @@
      assert(
        Number.parseFloat(bar.style.top) + 40 <= 200,
        "Expected a known mouse selection bar above the text"
-@@ -521,7 +701,7 @@ await test("a cancelled touch debounce cannot show a destroyed action bar", asyn
+@@ -521,7 +703,7 @@ await test("a cancelled touch debounce cannot show a destroyed action bar", asyn
    try {
      const controller = await createActionBarController(fixture.view);
      controller.update(fixture.view);
@@ -377,7 +387,7 @@
      assert(bar !== undefined, "Expected action bar element to be attached");
  
      controller.destroy();
-@@ -531,6 +711,3 @@ await test("a cancelled touch debounce cannot show a destroyed action bar", asyn
+@@ -531,6 +713,3 @@ await test("a cancelled touch debounce cannot show a destroyed action bar", asyn
      fixture.restore();
    }
  });

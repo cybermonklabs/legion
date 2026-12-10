@@ -53,7 +53,7 @@ import {
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { createHeadlessProof } from "../src/lib-headless.js";
-import { closeSharedUndoStep } from "../src/shared-undo";
+import { EditorUndoManager } from "../src/shared-undo";
 import { pressKey, typeText, withMarksEditor } from "./marks-editor";
 import { placeCaret } from "./paste";
 
@@ -768,7 +768,7 @@ test("shared Undo and Redo, and Undo of a tracked origin of its own, put back th
     // its own undo step; the step keeps the caret its dispatch took.
     const custom = { name: "a tracked origin of the reader's own" };
     manager.addTrackedOrigin(custom);
-    closeSharedUndoStep(view);
+    if (manager instanceof EditorUndoManager) manager.closeStep();
     placeCaret(view, at(view.state.doc, CLOSING, 2));
     doc.transact(
       () => textOf(doc.getXmlFragment("prosemirror"), OPENING).insert(0, "Own "),
