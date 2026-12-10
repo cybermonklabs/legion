@@ -216,3 +216,62 @@ func TestAWaitTimeWithoutIdleReleaseQueuesTheWorkersOriginalBranchAndText(t *tes
 		t.Fatalf("time wake lost its branch or wait text: branch %q, task %q, run %+v", branch, text, run)
 	}
 }
+
+// requireWaitOnMergeRun fails t unless view, what reader answers of a wait, names the wait id on
+// run, the merge run the merger works: its issue, generation, task, the merge kind, its position
+// and attempt, and its claim.
+func requireWaitOnMergeRun(t *testing.T, reader string, view *WaitView, id string, run record.Run) {
+	t.Helper()
+	want := WaitView{ID: id, Issue: run.Ref.Issue(), Generation: run.Ref.Generation(), Task: run.Ref.Task().String(),
+		Kind: record.PlaceMerge, Position: run.Ref.Position(), Attempt: run.Ref.Starts(), Claim: run.Claim}
+	if view == nil {
+		t.Fatalf("%s names no wait, want %+v", reader, want)
+	}
+	got := WaitView{ID: view.ID, Issue: view.Issue, Generation: view.Generation, Task: view.Task, Kind: view.Kind,
+		Position: view.Position, Attempt: view.Attempt, Claim: view.Claim}
+	if got != want {
+		t.Fatalf("%s names the wait %+v, want %+v", reader, got, want)
+	}
+}
+
+// A merger in merging whose merge waits on a hold it cannot move, such as the merge window,
+// declares its wait, and the wait is recorded on the run the merger works: the merge run of the
+// task that merges, which is the claim's stored run (record.Store.RunOfClaim) as a step's run is
+// its worker's. The owed answer, which the plugin reads before it sends a reminder, carries that
+// wait. The issue and its task stand unheld in merging with the pull request open, so the merger
+// owes its merge before and after the declaration: the hold is the wait's text, not a hold the
+// daemon records.
+func TestAMergersDeclaredWaitIsOnItsMergeRunAndInItsOwedAnswer(t *testing.T) {
+	h, _, _ := newEntryHarness(t)
+	seedIssueAt(t, h, "LEGION-208", phase.Merging)
+	recordPullRequest(t, h, record.PullRequestOpen)
+	merger := newLiveClaim(t, h, "LEGION-208", claim.RoleMerger)
+	run := storedWorkerRun(t, merger)
+	if run.Ref.Kind() != record.PlaceMerge || run.Role != claim.RoleMerger || run.Claim != merger.token ||
+		run.Mark != record.RunOpen || run.Wait != nil {
+		t.Fatalf("the merger works %+v, want its own open merge run with no wait", run)
+	}
+	const owes = "the merging phase of LEGION-208"
+	if before := merger.owed(t); !before.Owes || before.Work != owes || before.Wait != nil {
+		t.Fatalf("the merger is told %+v before it declares, want its merge owed and no wait", before)
+	}
+
+	wait := declareWorkerWait(t, merger, "the merge window opens at 09:00 UTC")
+
+	requireWaitOnMergeRun(t, "the declaration's answer", wait, wait.ID, run)
+	if wait.WaitingOn != "the merge window opens at 09:00 UTC" || wait.TakenDelivery == "" ||
+		wait.TakenDelivery != merger.claimNow(t).Pending.ID {
+		t.Fatalf("the declaration's answer %+v lost its text or the merger's confirmed work", wait)
+	}
+	stored := storedWorkerRun(t, merger)
+	if stored.Ref != run.Ref || stored.Claim != merger.token || stored.Wait == nil || stored.Wait.ID != wait.ID ||
+		stored.Wait.Session != merger.session || stored.Wait.EndedAt != nil {
+		t.Fatalf("the merge run after the declaration is %+v, want the standing wait %s of session %s on %v",
+			stored, wait.ID, merger.session, run.Ref)
+	}
+	owed := merger.owed(t)
+	if !owed.Owes || owed.Work != owes {
+		t.Fatalf("the waiting merger is told %+v, want its merge still owed", owed)
+	}
+	requireWaitOnMergeRun(t, "the owed answer", owed.Wait, wait.ID, run)
+}
