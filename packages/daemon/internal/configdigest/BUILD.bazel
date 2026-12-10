@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "configdigest",
+    srcs = [
+        "bundle.go",
+        "digest.go",
+        "records.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/configdigest",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/config",
+        "@io_k8s_api//core/v1:core",
+    ],
+)
+
+go_test(
+    name = "configdigest_test",
+    srcs = [
+        "bundle_test.go",
+        "digest_test.go",
+        "parallel_rule_test.go",
+        "records_test.go",
+    ],
+    embed = [":configdigest"],
+    deps = [
+        "//packages/daemon/internal/config",
+        "//packages/envoy/testparallel",
+        "@io_k8s_api//core/v1:core",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+    ],
+)

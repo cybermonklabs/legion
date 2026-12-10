@@ -1655,16 +1655,17 @@ func TestNatsURLsThatLoad(t *testing.T) {
 // message, which can quote the file's text: in an unquoted flow item, a credential holding a comma
 // and then a `*` reads as an alias, and yaml.v3 quotes the letters, digits, `_` and `-` after the
 // `*` as the name of an anchor it does not know. Every loader that parses YAML refuses so: the boot
-// load, `legion config check`'s, the controller's and a pod file's. A message that names a line
-// keeps that line alone.
+// load, `legion config check`'s, the controller's, a pod file's and a legion.yaml's kubernetes
+// block's. A message that names a line keeps that line alone.
 func TestAFileWhoseYAMLDoesNotParsePrintsNoneOfIt(t *testing.T) {
 	const password = "madeUpNatsHead,*madeUpAliasRun0123456789,madeUpNatsTail"
 	aliased := "nats_urls: [nats://legion:" + password + "@127.0.0.1:4222]\n"
 	loaders := map[string]func(path string) error{
-		"Load":              func(path string) error { _, err := Load(path, noEnv); return err },
-		"LoadForValidation": func(path string) error { _, err := LoadForValidation(path, noEnv); return err },
-		"LoadController":    func(path string) error { _, err := LoadController(path, ""); return err },
-		"ReadPodFile":       func(path string) error { _, err := ReadPodFile(path); return err },
+		"Load":               func(path string) error { _, err := Load(path, noEnv); return err },
+		"LoadForValidation":  func(path string) error { _, err := LoadForValidation(path, noEnv); return err },
+		"LoadController":     func(path string) error { _, err := LoadController(path, ""); return err },
+		"ReadPodFile":        func(path string) error { _, err := ReadPodFile(path); return err },
+		"ReadKubernetesFile": func(path string) error { _, err := ReadKubernetesFile(path); return err },
 	}
 	for name, load := range loaders {
 		t.Run(name, func(t *testing.T) {
@@ -3014,9 +3015,9 @@ func TestAnUnknownKeyOfNoKeyShapeIsNamedByItsLine(t *testing.T) {
 	}
 }
 
-// A legion.yaml, a controller.yaml and a pod file that yaml.v3 cannot decode are refused in fixed
-// words (yamlerr.Reason), never in yaml.v3's: a value written after a "*", here a made-up
-// password, is an anchor yaml.v3's own error names.
+// A legion.yaml, a controller.yaml, a pod file and a legion.yaml read for its kubernetes block that
+// yaml.v3 cannot decode are refused in fixed words (yamlerr.Reason), never in yaml.v3's: a value
+// written after a "*", here a made-up password, is an anchor yaml.v3's own error names.
 func TestAFileYAMLCannotDecodeIsRefusedQuotingNothingOfIt(t *testing.T) {
 	const credential = "madeUpYamlPassword0123"
 	for name, tc := range map[string]struct {
@@ -3028,6 +3029,8 @@ func TestAFileYAMLCannotDecodeIsRefusedQuotingNothingOfIt(t *testing.T) {
 		"controller.yaml": {func(path string) error { _, err := LoadController(path, ""); return err },
 			func(string) string { return "Invalid controller configuration: the YAML does not parse" }},
 		"a pod file": {func(path string) error { _, err := ReadPodFile(path); return err },
+			func(path string) string { return "parse " + path + ": the YAML does not parse" }},
+		"a kubernetes block": {func(path string) error { _, err := ReadKubernetesFile(path); return err },
 			func(path string) string { return "parse " + path + ": the YAML does not parse" }},
 	} {
 		t.Run(name, func(t *testing.T) {

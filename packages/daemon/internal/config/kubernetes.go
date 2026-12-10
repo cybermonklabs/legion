@@ -1686,6 +1686,43 @@ func ReadPodFile(path string) (PodConfig, error) {
 	return pod, nil
 }
 
+// ReadKubernetesFile reads the runtime.kubernetes block of the legion.yaml at path with every check
+// the loader makes of the block (readRuntime), and none of those that read a key outside it, the
+// environment or a file the configuration names: a deployment's rendered legion.yaml can leave
+// postgres_dsn to its daemon's environment and name files only the daemon's pod holds, which a
+// reader of the pods' volumes has neither of. A file whose runtime is not kubernetes is refused.
+// A file that writes `runtime` twice is read as readKeys reads it: each value is read, and the
+// later one stands.
+func ReadKubernetesFile(path string) (*Kubernetes, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	// yamlerr: the file holds postgres_dsn, URL userinfo and the Apps' private keys, and yaml.v3's
+	// text quotes the document.
+	var document yaml.Node
+	if err := yaml.Unmarshal(raw, &document); err != nil {
+		return nil, fmt.Errorf("parse %s: %s", path, yamlerr.Reason(err))
+	}
+	root, err := rootMapping(&document)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	var block *Kubernetes
+	for i := 0; root != nil && i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value != "runtime" {
+			continue
+		}
+		if block, _, err = readRuntime(root.Content[i+1]); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	if block == nil {
+		return nil, fmt.Errorf("%s holds no %s block", path, kubernetesKey)
+	}
+	return block, nil
+}
+
 // readPod reads `runtime.kubernetes.pod`, refusing a shape no pod could carry, and a
 // ServiceAccount, the pods' or the controller's, still holding a ${…} placeholder: nothing in
 // Legion expands one, as the token projection says, so the API server would refuse every pod for

@@ -268,6 +268,59 @@ func TestThePodsConfigDigestIsSixtyFourLowercaseHexDigits(t *testing.T) {
 	}
 }
 
+// ReadKubernetesFile reads a legion.yaml's runtime.kubernetes block as the load does: its namespace
+// and its pod block, volumes and mounts as a load settles them. It reads no key outside the block,
+// so a rendered file that leaves postgres_dsn to the daemon's environment, which the load refuses
+// without it, is read. A file with no kubernetes block is refused, and so is a block the load
+// refuses.
+func TestReadKubernetesFileReadsTheBlockTheLoadReads(t *testing.T) {
+	t.Parallel()
+	const pod = `    pod:
+      config_digest: ` + testConfigDigest + `
+      volumes:
+        - name: route
+          config_map: {name: legion-operator, items: [{key: models.yml, path: models.yml}]}
+        - name: kube-api
+          projected:
+            sources:
+              - service_account_token: {path: token}
+              - config_map: {name: legion-kube-namespace, items: [{key: namespace, path: namespace}]}
+        - {name: team-share, persistent_volume_claim: {name: team-share}}
+      volume_mounts:
+        - {volume: route, mount_path: /etc/legion-operator/models.yml, sub_path: models.yml}
+        - {volume: kube-api, mount_path: /var/run/secrets/kubernetes.io/serviceaccount}
+        - {volume: team-share, mount_path: /mnt/team}
+`
+	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+pod), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	rendered := writeConfigFile(t, kubernetesWith("postgres_dsn: postgres://legion@127.0.0.1:5432/legion\n", "")+pod)
+	if _, err := LoadForValidation(rendered, noEnv); err == nil || !strings.Contains(err.Error(), "postgres_dsn is required") {
+		t.Fatalf("LoadForValidation of a file with no postgres_dsn = %v, want it refused", err)
+	}
+	block, err := ReadKubernetesFile(rendered)
+	if err != nil {
+		t.Fatalf("ReadKubernetesFile: %v", err)
+	}
+	if block.Namespace != cfg.Runtime.Kubernetes.Namespace || !reflect.DeepEqual(block.Pod, cfg.Runtime.Kubernetes.Pod) {
+		t.Errorf("ReadKubernetesFile read namespace %q and pod\n%+v\nwant %q and\n%+v",
+			block.Namespace, block.Pod, cfg.Runtime.Kubernetes.Namespace, cfg.Runtime.Kubernetes.Pod)
+	}
+	for name, tc := range map[string]struct{ body, want string }{
+		"no runtime":               {"project: LEGSMOKE\n", "holds no runtime.kubernetes block"},
+		"runtime tmux":             {"project: LEGSMOKE\nruntime: tmux\n", "holds no runtime.kubernetes block"},
+		"a later runtime tmux":     {kubernetesFile + pod + "runtime: tmux\n", "holds no runtime.kubernetes block"},
+		"a block the load refuses": {kubernetesFile + "    pod: {config_digest: " + strings.ToUpper(testConfigDigest) + "}\n", "runtime.kubernetes.pod.config_digest must be the digest"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ReadKubernetesFile(writeConfigFile(t, tc.body)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ReadKubernetesFile = %v, want a refusal naming %q", err, tc.want)
+			}
+		})
+	}
+}
+
 // A share's source is read-only exactly when no volume_mounts entry mounts it writable, for a claim
 // and an NFS export alike, and for a share mounted twice, once of each kind: the kubelet changes
 // ownership on, and the node mounts `-o ro`, only by the source's readOnly. A ConfigMap's source is
