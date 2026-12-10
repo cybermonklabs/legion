@@ -709,11 +709,6 @@ jobs:
           else
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
-      - name: Read the service's counters after the tests
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 1
-        run: .github/scripts/pg-service-readings.py after
       - name: Fetch history for HEAD's contract entries in main's merge order
         timeout-minutes: 3
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['merge-order'] != null
@@ -730,6 +725,12 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: merge-order
           flags: --stamp --workspace_status_command=bazel/go/contract-order-status.sh --test_timeout=60
+          go-cpu-exec: .github/scripts/go-cpu-exec.py
+      - name: Read the service's counters after the tests
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: .github/scripts/pg-service-readings.py after
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: See whether the job kept go test events
         id: go-test-events
