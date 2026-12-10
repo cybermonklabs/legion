@@ -533,16 +533,16 @@ func (s *failCauseOnce) QueueReadHolding(ctx context.Context, repo, groupSHA str
 	return mergebot.QueueRead{}, false, errors.ErrUnsupported
 }
 
-func (s *failGroupOnce) PassedStagingFor(context.Context, string, []mergebot.Member) (mergebot.Staging, mergebot.Staging, bool, bool, error) {
+func (s *failGroupOnce) PassedStagingFor(context.Context, string, []mergebot.Member, time.Time) (mergebot.Staging, mergebot.Staging, bool, bool, error) {
 	return mergebot.Staging{}, mergebot.Staging{}, false, false, errors.ErrUnsupported
 }
-func (s *outcomeWriteFailure) PassedStagingFor(context.Context, string, []mergebot.Member) (mergebot.Staging, mergebot.Staging, bool, bool, error) {
+func (s *outcomeWriteFailure) PassedStagingFor(context.Context, string, []mergebot.Member, time.Time) (mergebot.Staging, mergebot.Staging, bool, bool, error) {
 	return mergebot.Staging{}, mergebot.Staging{}, false, false, errors.ErrUnsupported
 }
-func (s failGroupRecords) PassedStagingFor(context.Context, string, []mergebot.Member) (mergebot.Staging, mergebot.Staging, bool, bool, error) {
+func (s failGroupRecords) PassedStagingFor(context.Context, string, []mergebot.Member, time.Time) (mergebot.Staging, mergebot.Staging, bool, bool, error) {
 	return mergebot.Staging{}, mergebot.Staging{}, false, false, errors.ErrUnsupported
 }
-func (s *failCauseOnce) PassedStagingFor(context.Context, string, []mergebot.Member) (mergebot.Staging, mergebot.Staging, bool, bool, error) {
+func (s *failCauseOnce) PassedStagingFor(context.Context, string, []mergebot.Member, time.Time) (mergebot.Staging, mergebot.Staging, bool, bool, error) {
 	return mergebot.Staging{}, mergebot.Staging{}, false, false, errors.ErrUnsupported
 }
 

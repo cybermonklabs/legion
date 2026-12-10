@@ -456,3 +456,109 @@ func TestMergeBotGroupCheckUnfinishedBatchRotates(t *testing.T) {
 		seen[rows[0].ID] = true
 	}
 }
+
+func TestMergeBotGroupCheckHistoricalPrefixCannotOverrideCurrentQueueStay(t *testing.T) {
+	t.Run("control_differing_final_tree_runs_ci", TestMergeBotGroupCheckRunsCIForALastGroupWhoseTreeDiffersInOneFile)
+	for _, suffixQueued := range []bool{false, true} {
+		t.Run(fmt.Sprintf("older_larger_group_does_not_override_newer_final_group_suffix_%t", suffixQueued), func(t *testing.T) {
+			h := newTreeHarness(t)
+			suffix := mergebot.Member{Number: 9000, Head: "old-second-head"}
+			old := h.staging(append(treeMembers(), suffix), "old-large-tree", "passed")
+			h.exec(`update merge_bot_stagings set started_at=now()-interval '4 hours',ended_at=now()-interval '3 hours' where id=$1`, old)
+			h.staging(treeMembers(), "current-tested-tree", "passed")
+			h.gh.tree = "current-final-tree-differs"
+			if suffixQueued {
+				h.group(treeQueueWithSuffix(suffix))
+			} else {
+				h.group(treeQueue())
+			}
+			h.step()
+			h.assertVerdict("runs_ci", 1)
+		})
+	}
+	t.Run("reentered_unchanged_head_has_a_new_queue_stay", func(t *testing.T) {
+		h := newTreeHarness(t)
+		old := h.staging(append(treeMembers(), mergebot.Member{Number: 9000, Head: "old-second-head"}), "old-large-tree", "passed")
+		h.exec(`update merge_bot_stagings set started_at=now()-interval '4 hours',ended_at=now()-interval '3 hours' where id=$1`, old)
+		oldRead := fmt.Sprintf(`[{"group_sha":"old-stay","entries":[{"number":8338,"head":%q}]}]`, memberHead)
+		h.exec(`insert into merge_bot_queue_reads(repo,read_at,groups) values($1,now()-interval '2 hours',$2)`, treeRepo, oldRead)
+		h.exec(`insert into merge_bot_queue_reads(repo,read_at,groups) values($1,now()-interval '1 hour','[]')`, treeRepo)
+		h.gh.tree = "current-final-tree-differs"
+		h.group(treeQueueWithSuffix(mergebot.Member{Number: 9000, Head: "old-second-head"}))
+		h.step()
+		h.assertVerdict("runs_ci", 1)
+	})
+}
+
+func TestMergeBotGroupCheckCandidatesBelongToTheKnownMembershipSnapshot(t *testing.T) {
+	for _, scenario := range []string{"fresh_after_reentry", "ambiguous_stay", "after_snapshot"} {
+		t.Run(scenario, func(t *testing.T) {
+			h := newTreeHarness(t)
+			if scenario != "after_snapshot" {
+				oldRead := fmt.Sprintf(`[{"group_sha":"old-stay","entries":[{"number":8338,"head":%q}]}]`, memberHead)
+				h.exec(`insert into merge_bot_queue_reads(repo,read_at,groups) values($1,now()-interval '2 hours',$2)`, treeRepo, oldRead)
+				h.exec(`insert into merge_bot_queue_reads(repo,read_at,groups) values($1,now()-interval '1 hour','[]')`, treeRepo)
+			}
+			members := append(treeMembers(), mergebot.Member{Number: 9000, Head: "later-head"})
+			if scenario == "after_snapshot" {
+				members = treeMembers()
+			}
+			h.staging(members, "tree", "passed")
+			if scenario == "ambiguous_stay" {
+				h.exec(`insert into merge_bot_queue_reads(repo,read_at,groups) values($1,now()-interval '30 minutes','[{"entries":[{"position":1}]}]')`, treeRepo)
+			}
+			if scenario == "after_snapshot" {
+				h.group(treeQueue())
+			} else {
+				h.group(treeQueueWithSuffix(members[1]))
+			}
+			if scenario == "after_snapshot" {
+				h.exec(`update merge_bot_queue_reads set read_at=now()-interval '10 minutes'`)
+			}
+			h.step()
+			if scenario == "fresh_after_reentry" {
+				h.assertVerdict("earlier_part", 0)
+			} else {
+				h.assertVerdict("runs_ci", 1)
+			}
+		})
+	}
+}
+
+func TestMergeBotGroupCheckEarlierPartRequiresTheSuffixCurrentStay(t *testing.T) {
+	for _, scenario := range []string{"still_queued", "left", "different_head", "wrong_order", "unnamed", "queued_before_staging"} {
+		t.Run(scenario, func(t *testing.T) {
+			h := newTreeHarness(t)
+			b := mergebot.Member{Number: 9000, Head: "tested-b"}
+			c := mergebot.Member{Number: 9001, Head: "tested-c"}
+			if scenario == "queued_before_staging" {
+				oldRead := fmt.Sprintf(`[{"entries":[{"number":8338,"head":%q},{"number":9000,"head":"tested-b"}]}]`, memberHead)
+				h.exec(`insert into merge_bot_queue_reads(repo,read_at,groups) values($1,now()-interval '1 hour',$2)`, treeRepo, oldRead)
+			}
+			members := append(treeMembers(), b)
+			if scenario == "wrong_order" {
+				members = append(members, c)
+			}
+			h.staging(members, "larger-tree", "passed")
+			groups := treeQueueWithSuffix(b)
+			switch scenario {
+			case "left":
+				h.queue(groups)
+				groups = treeQueue()
+			case "different_head":
+				groups[1].Entries[0].Head = "moved-b"
+			case "wrong_order":
+				groups = treeQueueWithSuffix(c, b)
+			case "unnamed":
+				groups[1].Entries = []mergebot.QueueEntry{{Position: 2}}
+			}
+			h.group(groups)
+			h.step()
+			if scenario == "still_queued" {
+				h.assertVerdict("earlier_part", 0)
+			} else {
+				h.assertVerdict("runs_ci", 1)
+			}
+		})
+	}
+}
