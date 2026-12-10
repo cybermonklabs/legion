@@ -961,9 +961,9 @@ func (l listedIssue) putListed(view *api.Issue, views map[claim.Token]api.ClaimV
 // architect as `architect`, and each worker with the counts of the phases row it was found through,
 // its handoff, its pass, its rounds and its counts of the moves back. Those counts ride with the
 // claim: a role whose claim has gone shows none of them, and the record keeps them for the role's
-// next claim. The architect's own row is read all the same by Project, for the entry of a root at
-// admitted (phase.RoleFor, record.PhaseRowOf). view's `workers` is made here where it is nil and a
-// worker is shown.
+// next claim. The architect's own row is read all the same by Project, for the entry of an issue
+// whose phase the architect works, at admitted and at its acceptance (record.Issue.RunWorkerAt,
+// record.ArchitectRow). view's `workers` is made here where it is nil and a worker is shown.
 func (l listedIssue) putClaims(view *api.Issue, views map[claim.Token]api.ClaimView) {
 	if l.architect != nil {
 		architect := views[l.architect.Token]

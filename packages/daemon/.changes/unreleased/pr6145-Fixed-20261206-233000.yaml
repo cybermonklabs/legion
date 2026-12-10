@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
   On an issue whose plan holds several tasks, four reads take their own task's record.
-  The idle view judges each claim of the issue's pod by the phases row of the step that claim runs, and by its role's row now only where it runs none (`record.FillIdleClaimsFrom`), so of two claims of one role on two tasks neither is judged by the other task's entry; it read the role's row now for every claim of the role.
+  The idle view judges each claim by its own stored run and that run's step report (`record.FillIdleClaimsAt`): its entry comes from the run, and its completion from `record.StepRowOf` at the run's task and place. It reads an architect's entry from `record.ArchitectRow` and borrows no role-row entry for a worker with no run, so two claims of one role on different tasks are not judged by each other's entry.
   `POST /legion/v1/claims/owed` answers the issue's own architect what it owes for the retro it does as the owner of a task that merges with no step of the type implementation, so the end-of-turn reminder reaches that retro; it answered every architect that nothing was owed. Any other ask of an architect still owes nothing, and an architect's answer names no architect above it.
   The removal of a task's working copy tells the claims of its own issue by what each claim last published, and reads only those claims whole, so a decision another issue's claim has in flight no longer holds the removal.
   The working copy a remedy's `jj -R` names, in a refused completion, in a notice of a pull request at another head and in the repair of a join of a task's needs, is written as one shell word, as the daemon writes a command's argument (`shellprefix.Word`), so a directory whose path holds a space, a quote or `$` reads as written.

@@ -90,7 +90,7 @@ func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 }
 
 // A promotion brings back the worker of each running step of a member (workflow.OpenStepWorkers,
-// whose roles OpenWorkers lists): a member with task a at the implementer's
+// over readSteps' plan, report rows and open runs): a member with task a at the implementer's
 // step and task b at the reviewer's, read as the store reads it, has the implementer and the
 // reviewer as owners while it stands in implementing, and task c stopped at the tester's step adds
 // none. A member on the task default standing in testing, which its seed writes as its first step
@@ -127,7 +127,22 @@ func TestAPromotionStartsEachRunningStepOfAMember(t *testing.T) {
 		"LEGION-703": nil,
 		"LEGION-704": nil,
 	} {
-		if got := workflow.OpenWorkers(issue(t, pool, key)); !slices.Equal(got, want) {
+		member := issue(t, pool, key)
+		var got []claim.Role
+		inTx(t, pool, func(tx pgx.Tx) {
+			steps, err := (&Admission{store: records}).readSteps(ctx, tx, []record.Issue{member})
+			if err != nil {
+				t.Fatal(err)
+			}
+			owners, err := workflow.OpenStepWorkers(member, steps.plans[key], steps.rows[key], steps.runs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, owner := range owners {
+				got = append(got, owner.Step.Role)
+			}
+		})
+		if !slices.Equal(got, want) {
 			t.Errorf("the promotion's owners of %s = %v, want %v", key, got, want)
 		}
 	}
@@ -137,7 +152,7 @@ func TestAPromotionStartsEachRunningStepOfAMember(t *testing.T) {
 // of the running tree in implementing with task a at the implementer's step and task b at the
 // reviewer's (putThreeTasks), each worker's claim suspended by the daemon, has both owners started
 // by startMidPhaseMembers, the implementer and then the reviewer, in task id order, each on the
-// scope of its own task (workflow.Engine.PromotedScope, over the whole plan as the store reads it):
+// scope of its own task (workflow.OpenStepWorkers, over readSteps' plan, report rows and open runs):
 // the implementer's start raises its entry on the run of task a's step 1, and the reviewer's on the
 // run of task b's step 2.
 //

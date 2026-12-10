@@ -234,9 +234,8 @@ func owAdmitted(t *testing.T, rule record.SlotRule) (*pgxpool.Pool, *Admission, 
 // slot flipped (flippingSlotIn), so the slot each standing holds is the rule's.
 //
 // The faults it catches: the whole issue classified as slotless awaiting_children while its free
-// tasks need admission (control 5(c)); the owner's wait cleared on a free sibling's leave or
-// completion (control 8(c)); and the owned waiter ignored when the last free task ends (control
-// 8(d)).
+// tasks need admission; the owner's wait cleared on a free sibling's leave or completion; and the
+// owned waiter ignored when the last free task ends.
 func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing.T) {
 	t.Parallel()
 	for _, rule := range []record.SlotRule{record.MainRule, flippingSlotIn(phase.AwaitingChildren)} {
@@ -374,7 +373,7 @@ func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing
 // workflow's moves that open a generation are held in internal/workflow's test of this name.
 //
 // The fault it catches is a re-admission that keeps the old wait and owner, which the store refuses,
-// or names the new generation's task a as its owner (control 8(b)).
+// or names the new generation's task a as its owner.
 func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 	t.Parallel()
 	t.Run("re-admission of a carried hand-over", func(t *testing.T) {

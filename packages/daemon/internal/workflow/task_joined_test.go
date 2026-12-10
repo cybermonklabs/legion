@@ -194,9 +194,8 @@ func ownerAndAddedTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, apply f
 //   - the owner's start waits for the return: once the child is done, the return starts a's
 //     reviewer once, and neither queues f's join again nor starts f a second time.
 //
-// The fault it catches is a blanket gate of an unbound child over a plan of several tasks
-// (control 5(b)), under which f's start is held and its join never queued while the child is
-// open.
+// The fault it catches is a blanket gate of an unbound child over a plan of several tasks,
+// under which f's start is held and its join never queued while the child is open.
 func TestTheEndOfAJoinForATaskHeldByChildrenStartsNothingUntilReturn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -249,9 +248,9 @@ func TestTheEndOfAJoinForATaskHeldByChildrenStartsNothingUntilReturn(t *testing.
 //   - no wait carries to the new generation: the return out of awaiting_children finds no wait,
 //     starts no reviewer of a, and starts f no second time.
 //
-// The faults it catches: a blanket gate of an unbound child (control 5(b)), under which f's join
-// is never queued at generation 2, and a generation advance that carries the wait to a's
-// same-named task (control 8(b)), under which a stands in awaiting_children at generation 2.
+// The faults it catches: a blanket gate of an unbound child, under which f's join is never queued
+// at generation 2, and a generation advance that carries the wait to a's same-named task,
+// under which a stands in awaiting_children at generation 2.
 func TestAStartHeldByChildrenQueuesNoJoinAtANewGenerationUntilReturnFromChildren(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -34,7 +34,7 @@ func (noPhaseRows) OpenRuns(context.Context, pgx.Tx, []string) ([]Run, error) {
 }
 
 // A phase worker holds a member's phase, and only a phase worker does (PhaseHolder): admitted,
-// which phase.RoleFor answers the tree's architect for since #3711, has no phase holder, since a
+// which Issue.RunWorkerAt reads as the architect's phase, has no phase holder, since a
 // member there has not started its work and its first phase's start carries its news; accepting,
 // which the owning architect holds, is named through NewsClaims.HolderOf and not here; a phase no
 // role works names none. A member in reviewing names its reviewer's claim, the worker of its role
@@ -122,12 +122,11 @@ func TestPhaseHoldersOfTwoAgentsReadTheirMembersPhasesRowsOnce(t *testing.T) {
 
 // On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
 // impl-b), while the implementer's phases row now names a's impl-a, PhaseHolder answers impl-b's
-// claim for impl-b's step (StepWorkerOfRunning) and impl-a's claim for impl-a's step, never the role's
-// row's claim for impl-b.
+// claim for impl-b's step (RunOfStep) and impl-a's claim for impl-a's step, never the role's first run.
 //
-// The fault it catches is PhaseHolder finding the step by its agent and then answering WorkerClaim
-// from the role's phases row (its control: PhaseHolder reading WorkerClaim in place of
-// StepWorkerOfRunning, under which impl-b is answered a's impl-a).
+// The fault it catches is PhaseHolder selecting one run per role. Its control is replacing
+// RunOfStep(runs, member.Key, step) with RunOfRole(runs, member.Key, step.Role), so impl-b's
+// lookup sees a's impl-a run; newsAgent then rejects it and no holder is found for impl-b.
 func TestPhaseHolderAnswersEachTasksStepsAgentClaim(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)
@@ -187,16 +186,16 @@ func (owedHoldersStore) RoleRuns(context.Context, pgx.Tx, []RoleRunKey) (map[cla
 
 // On a plan of two tasks whose implementer steps both run, a's under the implementer's own claim
 // and b's under implementer-2, the second agent of the role, b's entry came last, so the
-// implementer's row now is b's. Each holder of an agent's news is read with its own step's row
+// implementer's latest entry is b's. Each holder of an agent's news is read with its own stored run
 // (ReadOwedHolders): the implementer's entry 1 and plan task a, implementer-2's entry 2 and plan
 // task b. The plan task is the one the news-only start of that holder names, whose branch the start
 // carries (the daemon's design_changes, the workflow's nameStartBranch), and the entry is the one
 // the holder's claim is weighed against (RecordedClaimTakesNews, the daemon's holderTold).
 //
-// The fault it catches is a holder read off the role's row now (its control: ReadOwedHolders'
-// `row, task := holder.ownRow(rows)` read as `row := PhaseRowOf(rows, holder.Role); task :=
-// row.StepTask`, under which the implementer's holder reads entry 2 and plan task b, so a's agent's
-// news start names b's task and its branch).
+// The fault it catches is a holder read from another claim's run of the role. The control is
+// ReadOwedHolders dropping run.Claim == holder.Token from its entry selection while keeping the
+// role and highest-entry checks: the implementer's holder then reads entry 2 and plan task b,
+// so a's agent's news start names b's task and branch.
 func TestEachOwedHolderReadsItsOwnStepsRowWhereClaimsGoByTask(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)
@@ -237,9 +236,10 @@ func TestEachOwedHolderReadsItsOwnStepsRowWhereClaimsGoByTask(t *testing.T) {
 	}
 }
 
-// Without plan rows, the holder's claim, entry and task all come from the role's row now, even
-// beside an older row matching RunningOf's synthetic default step. Reading StepRowOf in either
-// StepWorkerOfRunning or ownRow would select the older claim or entry.
+// Without plan rows, the holder's claim, entry and task still come from its stored run, beside an
+// older report matching RunningOf's synthetic default step. The control is ReadOwedHolders
+// taking the entry and task from StepRowOf(rows, holder.Role, "default", 2) instead of the holder's
+// selected run: it returns the old entry 1 and task default instead of entry 7 and task a.
 func TestAnOwedHolderKeepsTheRecordedWorkerAndEntryWithoutPlanRows(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)

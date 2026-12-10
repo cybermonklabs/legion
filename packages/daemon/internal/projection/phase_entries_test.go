@@ -521,11 +521,11 @@ func TestAnIssueShowsTheEntryItsStepsWorkerWasGiven(t *testing.T) {
 // On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
 // impl-b), while the implementer's phases row now names a's impl-a and task b is the running step
 // at implementing (task a having moved to testing), Project reads the given entry and handshake
-// off task b's agent impl-b (record.StepWorkerOfRunning) and never off a's impl-a on the role's row.
+// off task b's agent impl-b (record.RunOfRole over the issue's open runs), never a's ended run.
 //
-// The fault it catches is Project reading record.WorkerClaim over rows alone (its control:
-// Project's workerEntry reading record.WorkerClaim in place of record.StepWorkerOfRunning, under which
-// LEGION-20 shows impl-a's given entry 2 and handshake times instead of impl-b's 5).
+// The fault it catches is reading the role's latest report instead of its open run. The control is
+// Project's workerEntry selecting the Claim of the highest-entry row of the requested role in
+// rows instead of RunOfRole: LEGION-20 shows impl-a's given entry 2 and handshake instead of impl-b's 5.
 func TestProjectReadsEachTasksStepsAgent(t *testing.T) {
 	const project = "LEGION"
 	oldQueued, oldConfirmed := projectedAt.Add(-20*time.Minute), projectedAt.Add(-19*time.Minute)
@@ -584,13 +584,12 @@ func TestProjectReadsEachTasksStepsAgent(t *testing.T) {
 // On a plan of two tasks whose implementer steps both run, a's under the implementer's own claim
 // and b's under implementer-2, the second agent of the role, b's entry came last, so the
 // implementer's row now is b's (entry 2). The issue's view carries the entry and the given entry of
-// its first running step, a's: the entry of a's own step row (record.StepRowOf), 1, which is what
-// admission weighs a's claim against (admit's owedOf), beside a's claim's given 1, level.
+// its first running step, a's: the entry of a's stored run (record.RunOfRole), 1, which admission
+// weighs a's claim against (admit's owedOf), beside a's claim's given 1, level.
 //
-// The fault it catches is the entry read off the role's row now beside the given entry of the
-// step's agent (its control: Project reading record.PhaseRowOf(rows, role) instead of
-// record.StepRowOf for a planned running step, under which LEGION-20 shows entry 2 given 1,
-// a's claim one entry behind on b's entry).
+// The fault it catches is another task's higher entry shown beside the selected agent's given
+// entry. The control is Project replacing RunOfRole with RoleEntryRun when selecting PhaseEntry,
+// leaving workerEntry unchanged: LEGION-20 shows entry 2 given 1, a's claim behind on b's entry.
 func TestProjectReadsTheEntryOfTheStepsOwnRowWhereClaimsGoByTask(t *testing.T) {
 	const project = "LEGION"
 	second, err := claim.AgentToken("legion", "LEGION-20", "implementer-2")
@@ -703,8 +702,9 @@ func TestProjectKeepsAnUnplannedDefaultStepDistinctFromAPlannedDefaultStep(t *te
 	}
 }
 
-// A wait names the plan's agent even when that agent's step runs on a different claim. Looking
-// it up through StepOfClaimAgent would select the unrelated step whose claim has that name.
+// A wait names the plan's agent even when that agent's step runs on a different claim. The control
+// is taskView matching RunningStep.RunsAsAgent instead of Agent for its waitsFor lookup:
+// it selects the unrelated step whose claim has that name.
 func TestATasksAgentWaitFindsThePlanIdentityNotTheClaim(t *testing.T) {
 	t.Parallel()
 	place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}

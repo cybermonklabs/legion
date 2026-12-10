@@ -140,8 +140,8 @@ func declineView(issue, pod string, group []supervise.Claim) pods.IdleView {
 // controller was told of the same pod and the same result already, whatever any role was told
 // (store's recordDecline); and the sweep opens no other round over the pod while that read stands
 // (podHolds.keptForWaitingLaunch), so a person decides what becomes of the work. Otherwise the
-// live worker of an open step (openPhaseWorker: the claim the record gives the role of one of the
-// issue's steps that take work, workflow.OpenWorkers of where keep stands, where that claim has a
+// live worker of an open step (openPhaseWorker: workflow.StepWorker reads the claim of each step's
+// stored run, over workflow.OpenStepsOf where keep stands, and selects the first whose claim has a
 // process in the pod and is not gone) is told by a role message when the read succeeds; the
 // architect receives a workspace-kept notice in every other case. The store deduplicates each
 // message by the work or pod it names.

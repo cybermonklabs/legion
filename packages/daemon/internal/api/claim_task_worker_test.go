@@ -81,9 +81,9 @@ func implementersOfTwoTasks(t *testing.T, h *harness, aRuns bool) {
 // impl-b. Where b alone runs a step of the implementer, the spawn that names no task launches
 // impl-b, the agent of that one step.
 //
-// The fault it catches is a request by role read from the role's phases row (its control:
-// workerToken reading record.WorkerClaim instead of StepWorkerOfRunning or StepWorkerAt,
-// under which each request reaches the implementer's own claim, which works no step of the plan).
+// The fault it catches is resolving the role without its selected task or run. The control is
+// workerToken returning claim.NewToken(s.project, issue, role) before its run selection:
+// each request reaches the implementer's own claim, which works no step of the plan.
 func TestARequestByRoleOfAnIssueOfSeveralTasksReachesTheAgentOfItsTask(t *testing.T) {
 	implB, err := claim.AgentToken(testProject, "LEGION-209", "impl-b")
 	if err != nil {
@@ -135,10 +135,12 @@ func TestARequestByRoleOfAnIssueOfSeveralTasksReachesTheAgentOfItsTask(t *testin
 	}
 }
 
-// A planned step reads its own row even when a sibling or an earlier step of its role has a
-// higher entry. With no own row yet, its worker is the claim its entry will record, not that
-// other row's claim. This covers both running-step and before-entry lookups, with one task and
-// several. The control is workerToken using record.WorkerClaim for the planned task.
+// A planned step reads its own run even when a sibling or an earlier step of its role has a
+// higher entry. With no own run yet, its worker is the claim its start will record, not that
+// other run's claim. This covers running-step and before-entry lookups, with one task and several.
+// The control is workerToken replacing its LatestRun place lookup with EntryRuns followed by
+// record.RoleEntryRun for the role. That selects the stale entry 50 instead of task a's own run
+// or its pre-run claim.
 func TestAWorkerLookupReadsTheSelectedStepsOwnRow(t *testing.T) {
 	for _, several := range []bool{false, true} {
 		for _, running := range []bool{false, true} {

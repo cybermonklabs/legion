@@ -1097,21 +1097,6 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	return true, e.enqueue(ctx, tx, issue.Key, row)
 }
 
-// OpenWorkers is the role of the worker of each of issue's steps that take work (OpenStepsOf),
-// each role once, in the order of its first such step, and none where no step takes work. It
-// answers which roles a pause's stop, a release and a cancel of a release while the project is
-// paused arm a backstop for — an architect gets none, because nothing of its own is due and a
-// sub-architect woken for nothing would hold a pod open for the backstop period.
-func OpenWorkers(issue record.Issue) []claim.Role {
-	var workers []claim.Role
-	for _, step := range OpenStepsOf(issue) {
-		if !slices.Contains(workers, step.Role) {
-			workers = append(workers, step.Role)
-		}
-	}
-	return workers
-}
-
 // OpenStepsOf is each running step of issue that takes work (record.Issue.Running), in task id
 // order. An issue that stands at no step has none (record.RunningOf: admitted, awaiting_person,
 // awaiting_children, verifying and done), a stopped task's step is no running step, and a held
@@ -1126,22 +1111,6 @@ func OpenStepsOf(issue record.Issue) []record.RunningStep {
 		}
 	}
 	return open
-}
-
-// OpenRoleSteps is the first open step of each role, in task order.
-func OpenRoleSteps(issue record.Issue) []record.RunningStep {
-	var steps []record.RunningStep
-	for _, step := range OpenStepsOf(issue) {
-		if _, seen := openStepIn(steps, step.Role); !seen {
-			steps = append(steps, step)
-		}
-	}
-	return steps
-}
-
-// PromotedOwners lists the roles whose steps take work on this member.
-func PromotedOwners(member record.Issue) []claim.Role {
-	return OpenWorkers(member)
 }
 
 // RetroWakeOf is the retro after a close that a wake of issue's claim token is for, at now: run is

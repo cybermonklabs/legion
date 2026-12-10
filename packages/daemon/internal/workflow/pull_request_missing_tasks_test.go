@@ -13,8 +13,8 @@ import (
 )
 
 // Of a plan of several tasks, the notice that a task's pull request is missing names the topic of
-// the agent that works that task's implementer step (rowWorker), not the agent the role's
-// phases row now names. LEGION-208's tasks a and b stand at their implementer's steps under two
+// the agent of that task's open implementer run (taskWorkerOf), not the role's first run.
+// LEGION-208's tasks a and b stand at their implementer's steps under two
 // agents (impl-a and impl-b); b's implementer completed at head-b, and a's started since, so the
 // implementer's row now is a's, which names impl-a. Where GitHub shows no open pull request on b's
 // branch (intake.PullRequestMissing), and where b's pull request opens at another head than b's
@@ -22,12 +22,11 @@ import (
 // in the notice kind pull-request-missing, to tell the implementer on impl-b's topic, and the
 // notice names impl-a's nowhere.
 //
-// The faults it catches are the notices naming the claim of the implementer's row now. In
-// pullRequestMissing, replace `rowWorker(issue, claim.RoleImplementer, row)` with a read of
-// `e.store.Phases(ctx, tx, issue.Key)` followed by
-// `rowWorker(issue, claim.RoleImplementer, record.PhaseRowOf(rows, claim.RoleImplementer))`,
-// returning any read error. The first subtest then names impl-a. The same mutation in
-// tellPullRequestAtAnotherHead makes the second subtest name impl-a.
+// The faults it catches are the notices naming another task's worker. In pullRequestMissing,
+// replace e.taskWorkerOf(ctx, tx, s, claim.RoleImplementer) with
+// issueRoleWorker(ctx, e.store, tx, s.issue, claim.RoleImplementer), keeping its error handling.
+// The first subtest then names impl-a. The same mutation in tellPullRequestAtAnotherHead makes
+// the second subtest name impl-a.
 func TestAMissingPullRequestNamesTheTopicOfItsOwnTasksImplementer(t *testing.T) {
 	t.Parallel()
 	const repo, branch = "sjawhar/legion", "legion/LEGION-208.b"

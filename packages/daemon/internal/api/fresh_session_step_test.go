@@ -127,10 +127,11 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 			}
 			move := func(ctx context.Context, tx pgx.Tx) error {
 				records := record.NewStore()
-				run, found, err := records.OpenRunOfRole(ctx, tx, "LEGION-209", claim.RoleTester)
+				runs, err := records.OpenRuns(ctx, tx, []string{"LEGION-209"})
 				if err != nil {
 					return err
 				}
+				run, found := record.RunOfRole(runs, "LEGION-209", claim.RoleTester)
 				if !found {
 					return fmt.Errorf("the tester of LEGION-209 has no open run to replace")
 				}

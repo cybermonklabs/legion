@@ -4620,35 +4620,6 @@ func standingRunPhase(open []record.Run, member record.Issue, token claim.Token,
 	return ""
 }
 
-// promotedWorker is the claim the promotion's start of role on member names (startMidPhaseMembers):
-// the claim of the agent that works role's first open step of member in task id order
-// (workflow.OpenStepsOf, the step whose task workflow's PromotedScope gives the start), read from
-// runs, member's open runs: the claim of the step's open run (record.RunOfStep), where it is a
-// claim of project (record.Run.ClaimOf), else the role's own claim; and where no run of the step
-// is open, the claim the step's start will run it on, by the start's own rule (record.PlaceAgents,
-// whose claimAgent the step carries as record.RunningStep.RunsAsAgent): that agent's token, a
-// second agent of a role on its own numbered claim among them, and the role's own where the step
-// names none. A role with no open step, whose start is on the plan's task that merges, starts on
-// its own claim (claim.NewToken).
-func promotedWorker(project string, member record.Issue, role claim.Role, runs []record.Run) (claim.Token, error) {
-	open := workflow.OpenStepsOf(member)
-	at := slices.IndexFunc(open, func(step record.RunningStep) bool { return step.Role == role })
-	if at < 0 {
-		return claim.NewToken(project, member.Key, role)
-	}
-	step := open[at]
-	if run, ok := record.RunOfStep(runs, member.Key, step); ok {
-		if token, ours := run.ClaimOf(project); ours {
-			return token, nil
-		}
-		return claim.NewToken(project, member.Key, role)
-	}
-	if step.RunsAsAgent != "" {
-		return claim.AgentToken(project, member.Key, step.RunsAsAgent)
-	}
-	return claim.NewToken(project, member.Key, role)
-}
-
 // owedEntryRole is one role the entry work is owed to: the issue whose current phase it is the
 // role of, or the root whose own architect it is, the entry the work is of (Entry), what the work
 // and the entry are read from — for a phase worker the open run of its step (Run, record.Run.Entry),

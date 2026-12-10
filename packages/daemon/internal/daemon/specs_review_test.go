@@ -199,9 +199,10 @@ func TestAReviewersLaunchReadsTheHeadOfItsOwnTask(t *testing.T) {
 // request recorded, though a's #42 is the merge's, and b's head once b's #43 is recorded: the head a held
 // message or a resume relaunches it at (supervise's reviewHeadHolds, specs.workerSpawnSpec).
 //
-// The fault it catches is the reviewer of one task relaunched in a clone at the head of the task
-// that merges (its control: reviewedTask answering "" for an agent that runs no reviewer step,
-// today's fallback to the merge pull request, under which reviewer-2 reads a's head-a both times).
+// The fault it catches is the reviewer of one task relaunched at the merging task's head.
+// The control is reviewedPullRequest taking its MergePullRequestRow fallback when RunOfClaim
+// found an ended run (gate its run branch on run.Mark == record.RunOpen):
+// reviewer-2 then reads a's head-a both times instead of b's missing pull request and head-b.
 func TestAReviewerThatRunsNoStepReviewsTheTaskOfTheStepItRanLast(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

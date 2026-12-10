@@ -110,16 +110,6 @@ func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, s TaskScope) (claim.
 	return role, agent, err
 }
 
-// retroRowOf is the merging task's own retro report. With no task it reads only the role's
-// no-step report. Worker and entry reads use the stored run, never this report row.
-func retroRowOf(rows []record.PhaseRow, rs TaskScope, role claim.Role) record.PhaseRow {
-	if !rs.walk.Stored {
-		return record.RoleRowOfNoStep(rows, role)
-	}
-	row, _ := record.StepRowOf(rows, role, rs.Task(), 0)
-	return row
-}
-
 // retroCloseKind is what a close owes the retro of the issue's newest run (retroAtClose).
 type retroCloseKind int
 

@@ -65,8 +65,8 @@ func openBackstops(t *testing.T, pool *store.Pool, key string) []string {
 	return armed
 }
 
-// The release of an issue's pod arms the backstop of the worker of the issue's open phase, and at
-// step that worker is the role of the running step, read with the issue (workflow.OpenWorkers):
+// The release of an issue's pod arms the backstop of each open step's worker. At step, getsBackstop
+// reads the role from the claim's stored run (record.Run.Role), not the issue's phase alone:
 // the released checker of an issue at step 2 of `implementer checker` gets the backstop, and the
 // released implementer of the step before it gets none. The checker's claim must serve the
 // issue's current run, as a phase worker's must: one serving an earlier run gets none. The issue
@@ -120,10 +120,10 @@ func TestTheReleaseOfAPodAtStepArmsTheDeploymentRolesBackstop(t *testing.T) {
 	}
 }
 
-// A pause's stop arms the backstop of the worker of the issue's open phase, and at step that
-// worker is the role of the running step, read with the issue (workflow.OpenWorkers), which the
-// phase alone does not name. With the task of `implementer checker` at the checker's step 2, the
-// stopped checker gets the backstop and the stopped implementer gets none.
+// A pause's stop arms the backstop of an open step's worker. At step, getsBackstop reads the
+// worker's role from its stored run (record.Run.Role), which the phase alone does not name.
+// With the task of `implementer checker` at the checker's step 2, the stopped checker gets the
+// backstop and the stopped implementer gets none.
 func TestAPauseStopAtStepArmsTheBackstopOfTheRoleOfTheStep(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t)

@@ -1582,9 +1582,10 @@ const putArchitectPhaseSQL = putWorkerPhaseSQL + `, entry = excluded.entry, entr
 // PhasesOf is every phases row of each of issues, by issue, in one statement whatever the number
 // of issues: each issue's rows are the rows Phases answers for it, in the same order (by role, task
 // and place), every column among them, for a caller that must read the rows of many issues and may
-// make no read for each (admit's phaseWorkers and readSlotHolders). An issue with no row has no
-// entry, which reads as the empty list Phases answers for it, and no issues reads nothing: the
-// query is not made. An error names how many issues the read was of and the first of them.
+// make no read for each (admit's readSteps, the promotion's read of its members' steps). An issue
+// with no row has no entry, which reads as the empty list Phases answers for it, and no issues
+// reads nothing: the query is not made. An error names how many issues the read was of and the
+// first of them.
 func (s *Postgres) PhasesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PhaseRow, error) {
 	phases := make(map[string][]PhaseRow, len(issues))
 	if len(issues) == 0 {

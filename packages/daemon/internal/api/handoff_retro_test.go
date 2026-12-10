@@ -203,8 +203,8 @@ func TestACompletionOfADoneIssuesRetroAfterItsCloseIsTakenWithItsRating(t *testi
 // kept for it (INFRA-5602's P4, servedRetroRun's second rule). The claim took the task of the
 // retro phase before the close, which carries no retro after a close, so ServingRetro answers none,
 // and the record of that retro names the phase entry of the turn it kept (record.RunRetro.Entry).
-// A completion from the retro's agent serving that run and that entry of the retro's role
-// (phase.RoleFor) is the retro's report: answered 200, with the one fact of that report applied.
+// A completion from the retro's agent serving that run and that entry of the retro's stored role
+// (record.Run.Role) is the retro's report: answered 200, with the one fact of that report applied.
 // The control: the same turn on an earlier entry of the retro, which the record does not name, is
 // no report of that retro, and the done issue refuses it, CHECK_LOOK_NOT_SERVED, with nothing
 // recorded.

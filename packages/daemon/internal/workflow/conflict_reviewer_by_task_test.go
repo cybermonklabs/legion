@@ -25,11 +25,11 @@ import (
 // later version took off a's line and holds the conflicting head. A run with no plan rows weighs
 // the reviewer's row now at the issue's phase, as before.
 //
-// The fault it catches is the head weighed against the reviewer's row now (its control:
-// taskReviewer's `phaseRowIn(rows, s.issue, s.walk, claim.RoleReviewer)` read as
-// `record.PhaseRowOf(rows, claim.RoleReviewer)`, under which b's pull request needs no whole answer
-// while a's reviewer entered last, and a's one task needs it, weighed against the removed step's
-// row).
+// The fault it catches is the head weighed against another task's or removed step's report.
+// The control is taskReviewer selecting the reviewer row with the highest Entry in rows instead
+// of phaseRowIn(rows, s.issue, s.walk, claim.RoleReviewer), leaving s.at() unchanged.
+// b's pull request then needs no whole answer while a's reviewer entered last, and a's one task
+// needs it when the removed step's row holds the higher entry.
 func TestAConflictingHeadIsWeighedAgainstTheReviewerOfItsOwnTask(t *testing.T) {
 	t.Parallel()
 	reviewed := func(task string, place int, entry int64, head string) record.PhaseRow {

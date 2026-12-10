@@ -97,18 +97,16 @@ func TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews(t *testing.T) {
 }
 
 // A news-only start of an agent of a plan of several tasks is weighed, when it runs, against the
-// entry of the phases row of its own task's step, as the reconcile that queued it weighed it
-// (record.ReadOwedHolders), and not against its role's row now. Agents p and q each work a
-// checker's step, p task a's at entry 1 and q task b's at entry 2, so the checker's row now is
-// b's. Each agent's claim was given its own step's entry, and each agent is owed the spec from 4
-// to 5. The reconcile queues a news-only start for each, and each start, run, hands its agent a
-// task telling the spec from 4 to 5 on that agent's record: p's too, whose entry is below the
-// role's row now.
+// entry of its own stored run, as the reconcile that queued it weighed it (record.ReadOwedHolders),
+// not another task's later entry of the role. Agents p and q each work a checker's step, p task a's
+// at entry 1 and q task b's at entry 2. Each claim was given its own run's entry and is owed the
+// spec from 4 to 5. The reconcile queues a news-only start for each, and each start hands its
+// agent a task telling the spec from 4 to 5 on that agent's record, including p at the lower entry.
 //
-// The fault it catches is a news-only start weighed against its role's row now, under which p's
-// start finishes without acting, since p was given entry 1 and that row names entry 2, and p's
-// claim is handed no task (its control: startPhaseRow returning record.PhaseRowOf(rows, start.Role)
-// instead of step.RowOf(rows), under which p is weighed against task b's entry).
+// The fault it catches is a news-only start weighed against another task's entry. The control is
+// startEntry taking roleEntryTx for a phase worker as it does for the architect, rather than
+// RunOfClaim. roleEntryTx selects record.RoleEntryRun from EntryRuns, so p is weighed against
+// b's entry 2, its start finishes without acting and its claim receives no task.
 func TestANewsOnlyStartIsWeighedAgainstTheEntryOfItsOwnStep(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)

@@ -45,11 +45,11 @@ func readyPlanAgent(t *testing.T, h *harness, agent claim.Agent) claim.Token {
 // the implementer. Each refusal launches nothing and leaves both claims as they were, impl-a's
 // among them, which the role's row names.
 //
-// The fault it catches is a `planTask` the plan does not answer for read from the role's phases
-// row, which names whichever task's agent completed last (its control: workerToken, in
-// internal/api/stepworker.go, falling back to record.ReadWorkerClaim for it, as it did before: its
-// `else if err := planTaskOfRole(...); err != nil` read as `else if err := planTaskOfRole(...);
-// false && err != nil`, under which each request reaches impl-a and none is refused).
+// The fault it catches is an invalid explicit selector reaching another task's worker. The
+// control is workerToken replacing its explicit-task branch with OpenRuns, record.RunOfRole and
+// record.RunWorker, propagating the read error but skipping planTaskOfRole and ambiguity
+// selection. The first implementer run is impl-a's, so an unclaimed invalid request reaches it
+// instead of being refused, and a named request is judged against that wrong selection.
 func TestAPlanTaskThatStandsForNoStepOfTheRoleIsRefused(t *testing.T) {
 	const key = "LEGION-209"
 	for _, tc := range []struct {

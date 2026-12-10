@@ -18,10 +18,10 @@ type RoleEntry struct {
 }
 
 // RoleEntries is a claim's RoleEntry of each role other than its own whose step it was queued a
-// task of, by that role (Claim.RoleEntries). Phase entries are numbered per role: the workflow
-// raises a step's entry one above the highest of its own role's rows (the workflow's enter), so an
-// entry of one role says nothing of another's. A claim works steps of two roles where a key of the
-// plan names steps of two roles, all of which its agent works in that one claim (record.PlaceClaim),
+// task of, by that role (Claim.RoleEntries). Phase entries are numbered per role: the workflow's
+// enter raises a step's entry above every entry that role holds in its runs or legacy phase rows.
+// An entry of one role says nothing of another's. A claim works steps of two roles where a stored run
+// of a step of another role names it (a run keeps the claim its start wrote, record.StepRunClaim),
 // and where a step of another role runs on a role's own claim, as the owner's steps run on the
 // issue's own architect's. Its copies share the map, so every change makes a new one (with), and
 // nothing writes into it in place.

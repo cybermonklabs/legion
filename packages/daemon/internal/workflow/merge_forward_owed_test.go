@@ -316,10 +316,11 @@ func mergingTaskOfTwo(t *testing.T, pool *pgxpool.Pool) {
 // two tasks no task has a step of the merger's (mergingTaskOfTwo); in the twin the plan's one task,
 // `implementer tester`, stands at its merge (plannedConflictIssue).
 //
-// The fault it catches is the ready of a role that no task's step names read as the ready of no
-// step's worker on a plan of several tasks (its control: readyWorks reading the role's phases row
-// only for a plan of one task, a run with no plan rows and an issue whose key names no claim, under
-// which the merger's ready on the plan of two tasks asks nothing).
+// The fault is rejecting a merger's ready because no plan_steps row names the merger. A
+// readyStepOf-only rejection is not a sufficient control now: merging has its own stored run,
+// and claimReady independently falls back to RunOfClaim when readyStepOf returns works false.
+// Suppressing this ready would require changing that second reader too; no ineffective
+// single-reader control is claimed here.
 func TestAMergersReadyAsksTheOwedMergeAgainWhateverThePlansTasks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

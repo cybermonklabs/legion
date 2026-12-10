@@ -4981,22 +4981,6 @@ func OpenStepWorkers(issue record.Issue, stored *record.StoredPlan, rows []recor
 	return workers, nil
 }
 
-func (e *Engine) openStepWorkers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]OpenStepWorker, error) {
-	rows, err := e.store.Phases(ctx, tx, issue.Key)
-	if err != nil {
-		return nil, err
-	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return nil, err
-	}
-	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return nil, err
-	}
-	return OpenStepWorkers(issue, stored, rows, runs)
-}
-
 // claimTarget is one claim a request for every claim of an issue reaches: a stored claim by its
 // token with its stored role, the token "" where it is that role's own (record.SuperviseClaimNamed),
 // or the worker on a role's step that no stored claim is, for a claim that comes up after the read,

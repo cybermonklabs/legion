@@ -182,9 +182,9 @@ func TestEachOpenStepSettlesTheOpeningOfItsOwnAgent(t *testing.T) {
 // keep their own versions and record their different obligations. The next close tells both
 // claims and clears both obligations.
 //
-// Negative control: append the gate recipients without the StepWorkerOfRunning lookup or claim field.
-// addressRoles then resolves both steps to b's claim, sends a's opening message to b and leaves
-// b's opening record at number 0.
+// Negative control: build each gate recipient without the StepWorker lookup or its worker field.
+// addressRoles then resolves both steps through the role's first stored run, so one claim loses
+// its own opening message and its opening record stays at number 0.
 func TestTwoTasksOfOneRoleAreEachToldTheOpeningOnTheirOwnClaim(t *testing.T) {
 	t.Parallel()
 	const implementerA, implementerB = claim.Agent("implementer-a"), claim.Agent("implementer-b")
@@ -356,8 +356,8 @@ func TestOneKeyOnTwoRolesKeepsEachStepsNewsOnTheRecordOfItsOwnClaim(t *testing.T
 // fresh (Engine.baselineTold): the step's start leaves that session behind for one of its agent's
 // own, so a record kept for it is what the other agent took. Key a's record implementer was
 // written for session ses-a while the tree's gate stood approved at 2. The gate stands approved at
-// 3 when the owner's plan names key b at the implementer's step 1, which runs in the implementer's
-// claim (record.PlaceClaim). Only then does that claim record ses-a as the session of key a
+// 3 when the owner's plan names key b at the implementer's step 1, which starts on the implementer's
+// claim (record.StepRunClaim). Only then does that claim record ses-a as the session of key a
 // (claims.session_agent, supervise.Claim.SessionAgent): a claim that holds key a's session when the
 // plan is named keeps the name implementer for key a (record.NameAgents), so the claim's session
 // moves to key a after the naming, as a resume of key a would move it. The move into implementing

@@ -243,13 +243,12 @@ func (r *rangeRig) decides(task, state, head string) {
 // A start for news of the reviewer of each task names the round its start's task names
 // (ReviewerTask), as every reader of the round reads the reviewer's row where the task stands.
 //
-// The faults it catches are the commit of the last review read and written for the issue, not for
-// the task (its control: stepRunRow's
-// `row.ReviewedHead = record.PhaseRowOf(record.RowsOfTask(rows, w.Task), role).ReviewedHead` with
-// `rows` in place of `record.RowsOfTask(rows, w.Task)`, under which the second review of a in (a)
-// names Xb); and the commit read for the place of the step, not for the task (its control: that
-// line's right side read as `phaseRowIn(rows, issue, w, role).ReviewedHead`, under which the first
-// run of the review of a at place 4 in (b) names none).
+// The first control is stepRunRow dropping run.Ref.Task().String() == w.Task from its latest
+// reviewer-run selection and reading the previous report with latest.Ref.Task().String()
+// instead of w.Task. That reads the last review of the issue instead of this task, so the second
+// review of a in (a) names Xb. The second control keeps task selection but assigns
+// row.ReviewedHead = phaseRowIn(rows, issue, w, role).ReviewedHead instead of the report of the
+// selected latest run. That reads only the current place, so a's first review at place 4 in (b) names none.
 func TestEachTasksReviewGetsTheCommitOfItsOwnLastReview(t *testing.T) {
 	t.Parallel()
 	xa, xb, x, y, z := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40),

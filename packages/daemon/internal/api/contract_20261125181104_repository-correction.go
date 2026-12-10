@@ -35,8 +35,9 @@ package api
 // `packages/contracts/src/legion-api.ts` mirrors the two bodies as `LegionOwedRequest` and
 // `LegionOwedResponse`, and `packages/contracts/fixtures/daemon-api/owed.json` is the answer's
 // golden. The answer is the row `AnswerOwed` this entry adds to answers.go's Answers, which
-// arrives with its route at this entry and is the identity at every contract that records it,
-// and the request is a row this entry's test file adds to the request gate's table
+// arrives with its route at this entry. shapeAnswer removes its later `wait` field for a caller
+// below entry `20261209015059` (`step-run-waits`); the fields this entry adds stay unchanged.
+// The request is a row this entry's test file adds to the request gate's table
 // (pluginRequests), so this entry's fixture holds its three fields and a later type that stops
 // reading one of them is red.
 //

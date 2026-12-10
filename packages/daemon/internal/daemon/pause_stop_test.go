@@ -327,9 +327,9 @@ func TestAPauseStopMadeAgainWritesItsRecordsOnce(t *testing.T) {
 	}
 }
 
-// The pause's stop arms a backstop only for the step's worker (store.OwnsBackstop). Where a numbered
-// agent works the implementer's step, stopping the role's own claim arms none. Backstops are
-// keyed by claim, so neither stopping nor waking that non-worker can take the worker's row.
+// The pause's stop arms a backstop only for the step's worker (getsBackstop's RunOfClaim and
+// StepStands). Where a numbered agent works the implementer's step, stopping the role's own claim
+// arms none. Backstops are keyed by claim, so stopping or waking that non-worker cannot take the worker's row.
 // The control is arming every released claim of an open role without the worker check.
 func TestAPauseStopOfANonWorkerClaimOfTheRoleArmsNoBackstop(t *testing.T) {
 	t.Parallel()

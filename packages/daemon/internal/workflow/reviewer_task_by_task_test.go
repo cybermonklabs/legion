@@ -93,10 +93,9 @@ func roundSteps(task string, n int) []record.PlanStep {
 
 // roundIssue is roundKey with a plan of three tasks (roundSteps): a, whose steps are each role's
 // first agent's, running at the step at place aAt, b, whose steps are each role's second agent's,
-// at the step at place bAt, each on a branch of its own, and c, which needs both and waits, so
-// claims go by task, which the record says with the issue too (record.Issue.ClaimsByTask, as the
-// store reads it for a plan of several tasks). The record stands at the phase its tasks derive
-// (issuePhaseOfTasks), with a's and b's steps as its running steps (record.RunningOf).
+// at the step at place bAt, each on a branch of its own, and c, which needs both and waits.
+// The record stands at the phase its tasks derive (issuePhaseOfTasks), with a's and b's steps as
+// its running steps (record.RunningOf).
 func roundIssue(t *testing.T, aAt, bAt int) (record.Issue, *record.StoredPlan) {
 	t.Helper()
 	stored := &record.StoredPlan{
@@ -134,10 +133,10 @@ func roundIssue(t *testing.T, aAt, bAt int) (record.Issue, *record.StoredPlan) {
 // plan rows name the round of the reviewer's row now at the issue's phase, as before: here a's
 // one task, whose reviewer's row now is the row of a step a later version took off a's line.
 //
-// The fault it catches is the round read off the reviewer's row now at the issue's phase (its
-// control: reviewerTaskOnPlan's `if record.ClaimsByTask(stored) {` read as `if false {`, under
-// which a's wake and a's start for news name head-b and entry 2, and a's wake while b tests names
-// none).
+// The fault it catches is a round selected for the role across tasks at the issue's phase.
+// The control is reviewerTaskOnPlan selecting record.RoleEntryRun from EntryRuns instead of its
+// RunOfEntry/RunOfClaim/task selector, then using standing.Phase instead of the selected scope's
+// phase: a's starts name b's head-b and entry 2, and a's wake while b tests names no round.
 func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 	t.Parallel()
 	reviewer2 := agentClaim(t, roundKey, "reviewer-2")

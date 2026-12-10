@@ -32,9 +32,9 @@ func servingReleasedClaim(t *testing.T, st *Store, role claim.Role) {
 	}
 }
 
-// implementingWorkers is the claims of the open steps' workers as workflow.OpenWorkers and
-// record.WorkerClaim name them for the phases these tests use, read from the issue in tx: the
-// implementer's own claim while the issue implements, and nobody otherwise.
+// implementingWorkers is the test's ReleaseCancelPause.OpenWorkers rule, read from the issue in
+// tx: the implementer's own claim while the issue implements, and nobody otherwise. The daemon's
+// pausedCancel builds that rule from workflow.OpenStepsOf and workflow.StepWorker over OpenRuns.
 func implementingWorkers(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
 	var stands string
 	if err := tx.QueryRow(ctx, `select phase from issues where key = $1`, issue).Scan(&stands); err != nil {
@@ -274,9 +274,9 @@ func TestACancelWhileThePausedProjectHoldsItRecordsTheStopsAndQueuesNoResume(t *
 // A paused cancel asks the rule of whether the open phase's worker gets a backstop
 // (ReleaseCancelPause.GetsBackstop) at the run that role's start serves (stopReleasedForPause,
 // IssueRun.StartOf). For a tree root's architect that is the tree's run, which a next change of the
-// root leaves behind the root's own generation. The workflow's rule names no architect as a worker
-// of an open step (workflow.OpenWorkers), so each row gives the store a rule that names its role's
-// own claim as that worker (ReleaseCancelPause.OpenWorkers), and a backstop rule that answers
+// root leaves behind the root's own generation. The workflow's OpenStepsOf names no architect as
+// a worker of an open step, so each row gives the store a rule that names its role's own claim as
+// that worker (ReleaseCancelPause.OpenWorkers), and a backstop rule that answers
 // whether the claim serves the run it is asked at: the store reads the rules it is given, and
 // restates none. The control is the implementer, whose start serves the root's own generation.
 func TestAPausedCancelArmsTheBackstopOfAWorkerServingTheRunItsStartServes(t *testing.T) {

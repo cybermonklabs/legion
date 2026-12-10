@@ -25,13 +25,13 @@ import (
 // ask of the merge forward of its head, made at step and not landed, and a has no pull request.
 // Of the released claims of check-a and crit-b, check-a owes its step and is armed, and crit-b,
 // held, owes nothing and is armed none (getsBackstop, which reads the hold on the claim's own task
-// as the owed route and the workflow read it: record.FillIdleClaimsFrom). The rows are written
+// as the owed route and the workflow read it: record.FillIdleClaimsAt). The rows are written
 // through the record directly, so the release reads two tasks already standing at their steps.
 //
-// The fault it catches is the hold read for no task of the claim's (its control: getsBackstop's
-// facts built as `[]pods.IdleClaim{{Role: c.Role}}`, with no token, under which the hold is read on
-// the issue itself and the pull request of the task that merges, which this plan has none of, so
-// crit-b is armed too).
+// The fault it catches is borrowing the merging task's hold for every claim. The control is
+// FillIdleClaimsAt keeping pr = merge in its found-run branch instead of selecting the task pull
+// request whose Branch equals run.Branch. This plan has no merging task, so crit-b's hold is lost
+// and its backstop is armed too.
 func TestAReleaseArmsNoBackstopForTheWorkerAMergeForwardOfItsOwnTaskHolds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

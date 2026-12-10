@@ -341,18 +341,24 @@ func TestTheOpenRunsAndTheLatestRunOfEachPlace(t *testing.T) {
 	})
 }
 
-// A request that names a claim by its issue and its role names the role's open run: the merger's
-// merge, the implementer's retro, the issue's own architect's acceptance of the key owner, and the
-// plan step's role elsewhere, which the run answers as its Role. A role that works no open run
-// names none, and a role that works two, of two tasks, is refused with both named, so the caller
-// names the run another way.
+// The open run of a role is the one of an issue's open runs (OpenRuns) that the role works
+// (RunOfRole), by the role the run stores: the merger's merge, the issue's own architect's
+// acceptance of the key owner, and the plan step's role elsewhere, which the run answers as its
+// Role. A role that works no open run names none. A request by role on an issue where the role
+// works two open runs, of two tasks, is refused naming both by the API's selector (workerToken's
+// tasksOfRole), which internal/api's TestARequestByRoleOfAnIssueOfSeveralTasksReachesTheAgentOfItsTask
+// holds.
 func TestTheOpenRunOfARole(t *testing.T) {
 	st := migratedStore(t)
 	store := NewStore()
 	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
-	ofRole := func(tx pgx.Tx, role claim.Role) (Run, bool, error) {
+	ofRole := func(tx pgx.Tx, role claim.Role) (Run, bool) {
 		t.Helper()
-		return store.OpenRunOfRole(t.Context(), tx, "LEGION-1", role)
+		runs, err := store.OpenRuns(t.Context(), tx, []string{"LEGION-1"})
+		if err != nil {
+			t.Fatalf("OpenRuns: %v", err)
+		}
+		return RunOfRole(runs, "LEGION-1", role)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		if _, err := tx.Exec(t.Context(), `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
@@ -364,8 +370,8 @@ func TestTheOpenRunOfARole(t *testing.T) {
 				('LEGION-1', 1, 'b', 1, 'implementer', 'implementation', ''), ('LEGION-1', 1, 'b', 2, 'reviewer', 'review', '')`); err != nil {
 			t.Fatalf("give LEGION-1 a plan of two tasks: %v", err)
 		}
-		if _, ran, err := ofRole(tx, claim.RoleImplementer); err != nil || ran {
-			t.Fatalf("the implementer's open run before any start = %t, %v; want none", ran, err)
+		if _, ran := ofRole(tx, claim.RoleImplementer); ran {
+			t.Fatal("the implementer's open run before any start is read, want none")
 		}
 		implementing := start(t, tx, "LEGION-1", StepPlace{Task: "a", Kind: "step", Place: 1}, "legion-legion-legion-1-implementer", at)
 		accepting := start(t, tx, "LEGION-1", StepPlace{Task: "a", Kind: "step", Place: 2}, "legion-legion-legion-1-architect", at)
@@ -378,18 +384,12 @@ func TestTheOpenRunOfARole(t *testing.T) {
 			{claim.RoleArchitect, accepting.Ref},
 			{claim.RoleMerger, merging.Ref},
 		} {
-			if run, ran, err := ofRole(tx, tc.role); err != nil || !ran || run.Ref != tc.want || run.Role != tc.role {
-				t.Fatalf("the %s's open run = %+v of %q, %t, %v; want %+v of %[1]s", tc.role, run.Ref, run.Role, ran, err, tc.want)
+			if run, ran := ofRole(tx, tc.role); !ran || run.Ref != tc.want || run.Role != tc.role {
+				t.Fatalf("the %s's open run = %+v of %q, %t; want %+v of %[1]s", tc.role, run.Ref, run.Role, ran, tc.want)
 			}
 		}
-		if _, ran, err := ofRole(tx, claim.RoleReviewer); err != nil || ran {
-			t.Fatalf("the reviewer's open run = %t, %v; want none, since its step has not started", ran, err)
-		}
-		start(t, tx, "LEGION-1", StepPlace{Task: "b", Kind: "step", Place: 1}, "legion-legion-legion-1-implementer", at)
-		_, _, err := ofRole(tx, claim.RoleImplementer)
-		if err == nil || !strings.Contains(err.Error(), "two open runs") || !strings.Contains(err.Error(), "LEGION-1 a/step/1") ||
-			!strings.Contains(err.Error(), "LEGION-1 b/step/1") {
-			t.Fatalf("the implementer's open run while it works two = %v, want it refused, naming both", err)
+		if _, ran := ofRole(tx, claim.RoleReviewer); ran {
+			t.Fatal("the reviewer's open run is read, want none, since its step has not started")
 		}
 	})
 }
@@ -582,10 +582,10 @@ func TestAClaimsRunIsARunThatStoresTheClaim(t *testing.T) {
 // puts the tester at step 2 of task a, whose start opens the tester's run; version 2 puts the
 // reviewer at that place and the tester after it, and version 3 takes the place off the task's
 // line. Through each version the run reads the tester as its role (Run.Role), it is the open run
-// of the tester's role and of no reviewer's (OpenRunOfRole), the tester's completion is of testing
-// (RunPhase), the step stands at testing and not at reviewing (StepStands), and the issue's step
-// role is the tester (pods.StepRoleSQL); and once the run has ended, a late completion of it is
-// still of testing.
+// of the tester's role and of no reviewer's (RunOfRole over OpenRuns), the tester's completion is
+// of testing (RunPhase), the step stands at testing and not at reviewing (StepStands), and the
+// issue's step role is the tester (pods.StepRoleSQL); and once the run has ended, a late
+// completion of it is still of testing.
 //
 // The fault it catches is a reader of the role of a run that takes the plan rows in force rather
 // than the run's own role (its control: internal/pods/pods.go's RunRoleSQL body
@@ -632,9 +632,13 @@ func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
 					t.Fatalf("whether the tester's step stands at %s %s = %t, %v; want %t", p, when, stands, err, want)
 				}
 			}
+			runs, err := store.OpenRuns(t.Context(), tx, []string{"LEGION-1"})
+			if err != nil {
+				t.Fatalf("the open runs of LEGION-1 %s: %v", when, err)
+			}
 			for role, want := range map[claim.Role]bool{claim.RoleTester: true, claim.RoleReviewer: false} {
-				if got, ran, err := store.OpenRunOfRole(t.Context(), tx, "LEGION-1", role); err != nil || ran != want || ran && got.Ref != run.Ref {
-					t.Fatalf("the %s's open run %s = %+v, %t, %v; want the tester's run: %t", role, when, got.Ref, ran, err, want)
+				if got, ran := RunOfRole(runs, "LEGION-1", role); ran != want || ran && got.Ref != run.Ref {
+					t.Fatalf("the %s's open run %s = %+v, %t; want the tester's run: %t", role, when, got.Ref, ran, want)
 				}
 			}
 			var role string

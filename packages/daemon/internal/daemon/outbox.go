@@ -3146,10 +3146,8 @@ func (r *outbox) workerToken(ctx context.Context, issue string, role claim.Role)
 // roleWorkerTx is the claim of the agent that works role's step of issue now, in project (a
 // project token, claim.ProjectToken), read in tx from the issue's open runs
 // (record.Store.OpenRuns) by workflow.RoleWorker's rule, for the daemon's readers that hold an
-// issue's key and no read of its runs: the merge queue's message (workerToken), the bound of a
-// look after a pause (lookBoundAfterPause), the pause stop's backstop (projectPause.stopTx), the
-// release's arm of a backstop (armBackstop) and the store's backstop cancel and take
-// (store.WorkerClaimReader, attachIdleRelease).
+// issue's key and no read of its runs: the merge queue's message (workerToken) and the bound of a
+// look after a pause (lookBoundAfterPause).
 func roleWorkerTx(ctx context.Context, tx pgx.Tx, records record.Store, project, issue string, role claim.Role) (claim.Token, error) {
 	runs, err := records.OpenRuns(ctx, tx, []string{issue})
 	if err != nil {
@@ -5368,7 +5366,7 @@ func (r *outbox) issueSandboxName(issue string) string {
 // had stopped as stopped by the pause, holds the pod, and arms the backstop of the worker of each
 // open step as the stop transaction arms one (decision 12 of dispatch://INFRA-3759). The backstop
 // is the idle release's own (outbox.backstop), the workers of the open steps are claims, each the
-// claim of the open run of a step the workflow's rule names (workflow.OpenRoleSteps,
+// claim of the open run of one of the issue's steps that take work (workflow.OpenStepsOf,
 // workflow.StepWorker, pausedCancel), read in the cancel's transaction, and whether such a
 // worker gets a backstop is the rule a release's
 // backstop reads (outbox.getsBackstop, getsBackstop, its one statement): a worker that owes its
@@ -5427,7 +5425,7 @@ func (r *outbox) cancelRelease(ctx context.Context, issue, tree string, hold wor
 // pausedCancel is what a cancel of a release and a decline of one need for the case where the
 // project is paused (store.ReleaseCancelPause, cancelRelease says what each part is): the moment
 // by the outbox's clock, the idle release's backstop, the claims of the workers of the workflow's
-// open steps (each step of a role, workflow.OpenRoleSteps, and the claim of its open run,
+// open steps (each step that takes work, workflow.OpenStepsOf, and the claim of its open run,
 // workflow.StepWorker over the issue's open runs, the role's own claim where its run is not open),
 // the rule of who gets a backstop, and the workflow's words for the task of a wake the cancel
 // keeps. Both build it here alone, so neither can leave a rule out.
@@ -6115,13 +6113,13 @@ func (r *outbox) designGateClosed(ctx context.Context, issue record.Issue) (bool
 //
 //  1. A start queued for news alone (record.SuperviseRequest.News) reaches only a claim such a
 //     start may reach as the claim stands now (newsOnlyRefusal): one that exists and was given the
-//     entry of the phases row the start was queued for (startPhaseRow), has not ended, and that no
-//     suspension that holds (the operator's or the controller's) is over. Where claims go by task
-//     that row is the row of the start's own task's step, the row the reconcile weighed the claim
-//     against (record.ReadOwedHolders), since the role's row now can be another task's step's at a
-//     later entry; else, and for a start that names no task, it is the role's row now. A root's
-//     architect is read so too, since it holds a phases row that states the work it is owed, as a
-//     phase worker does (dispatch://INFRA-2614): an architect behind its row's entry is owed that
+//     entry the start's claim stands on (startEntry), has not ended, and that no suspension that
+//     holds (the operator's or the controller's) is over. A phase worker's entry is that of the
+//     run the start's claim runs at the issue's generation (record.Store.RunOfClaim), as the
+//     reconcile weighed the claim against its own run's entry (record.ReadOwedHolders), so another
+//     task's run of the role at a later entry is never read. A root's architect is read from its
+//     phases row (record.ArchitectRow), since that row states the work it is owed, as a phase
+//     worker's run does (dispatch://INFRA-2614): an architect behind its row's entry is owed that
 //     entry's start, which carries its summary. It never creates a claim, revives one or resumes an
 //     agent such a suspension holds, and one it may not reach finishes it, since the start that
 //     brings that agent back carries the news. The generation, the phase, the workflow and the
