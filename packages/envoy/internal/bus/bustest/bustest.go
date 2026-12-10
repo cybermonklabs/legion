@@ -1,12 +1,14 @@
 // Package bustest provides fixtures for tests that run without a listener: it provisions the
 // notification stream through testnatsstream and opens test buckets. It also holds the deployed
 // stream, checks and drift table used only by listener start tests, the fill for full-stream
-// tests, the narrowing of a hub move's quiesce with its restore (narrow.go), and the close of a
-// client through the shared wait.
+// tests, the narrowing of a hub move's quiesce with its restore (narrow.go), the client a test
+// opens its bus handles on with the options that hold its bounds to the test's give-up
+// (client.go), and the close of a client through the shared wait.
 // The bus's own tests cannot import it (it imports the bus) and keep their own copies: the fixture
 // deployedClusterStream, the drift table in internal/bus/stream_replicas_test.go,
-// narrowedAsTheQuiesce in internal/bus/adhoc_topic_test.go, and closeClient in
-// internal/bus/keeper_test.go. Their full-stream tests use testnats.FillStream, except
+// narrowedAsTheQuiesce in internal/bus/adhoc_topic_test.go, answered and movedAtTheGiveUp in
+// internal/bus/clock_options_test.go, and closeClient in internal/bus/keeper_test.go. Their
+// full-stream tests use testnats.FillStream, except
 // TestAFullStreamRefusesAPublishAndKeepsEveryStoredMessage: it fills a single-server stream, where
 // nats-server checks the store with no clustered in-flight count, and it reads back every envelope
 // it filled by stream sequence. Every test outside package bus takes these from here.
@@ -159,7 +161,8 @@ func FillStream(t *testing.T, client *bus.Client) {
 	testnats.FillStream(t, client.JS(), bus.Stream, FillSubject)
 }
 
-// Close closes client, as a test's cleanup does once the test is over. bus.Client.Close stops the
+// Close closes client, as a test's cleanup does once the test is over, or as a test does to end
+// what runs on the client's connection the way a lost connection would. bus.Client.Close stops the
 // client, closes its connection and returns once its stream keeper has ended (awaitKeeper), which
 // it waits for on no context, so the call runs through the shared wait: a keeper that never ends
 // fails the test naming the close rather than hanging the binary to its timeout.

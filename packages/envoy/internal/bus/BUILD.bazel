@@ -90,6 +90,7 @@ go_test(
         "cas_conflict_replicated_test.go",
         "clock_options_test.go",
         "close_settled_test.go",
+        "close_socks5_test.go",
         "confirm_class_test.go",
         "confirm_reconnect_test.go",
         "conn_lives_check_test.go",
