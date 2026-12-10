@@ -857,8 +857,8 @@ nats_log_port() { grep -o 'Listening for client connections on 127\.0\.0\.1:[0-9
 listener_log_port() { grep -o '"addr":"127\.0\.0\.1:[0-9]*"' "$1" | head -n1 | sed -E 's/.*:([0-9]+)"$/\1/' || true; }
 dispatch_log_port() { grep -o 'msg="dispatch: listening" addr=127\.0\.0\.1:[0-9]*' "$1" | head -n1 | sed -E 's/.*:([0-9]+)$/\1/' || true; }
 # The value of one "export NAME=..." line of the banner, from the banner's own block of the log
-# alone (lib/rig-banner.sh), as the shell that sources the line reads it: the banner prints each
-# path with printf %q, so the line is evaluated, in a subshell, rather than cut at its "=".
+# alone (lib/rig-banner.sh): the banner prints each path with printf %q, so the reader decodes each
+# value without eval rather than cutting at its "=".
 exported() {
   rig_banner_value "$1" "${DEV_STACK_BANNER[@]}" "$2"
 }
@@ -1975,8 +1975,7 @@ grep -q "fake listener: machine=dev-stack-${run_suffix} nats-token=${work_dir}/l
   fail "the --callout run's listener was not started with its NATS token"
 grep -q "nats-token=${work_dir}/dispatch-nats-token$" "${work_dir}/logs/dispatch.log" ||
   fail "the --callout run's Dispatch was not started with its NATS token"
-# Each value as the shell that sources the banner reads it (exported): the pids one word, the paths
-# whole.
+# Each value decoded from the banner without eval (exported): the pids one word, the paths whole.
 for pair in "DEV_STACK_CALLOUT=1" "NATS_AUTH=broker" "DEV_STACK_NATS_SERVICE_TOKEN_FILE=${work_dir}/listener-nats-token" \
   "DEV_STACK_EXCHANGE_SESSION=example-worker-session" \
   "DEV_STACK_BROKER_PIDS=${process_port[broker]} ${second_broker_port}" \

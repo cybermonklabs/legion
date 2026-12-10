@@ -582,9 +582,8 @@ exported_port() {
 
 exported() {
   # The value of one "export NAME=..." line of dev-broker.sh's banner, from the banner's own block
-  # of the log alone (lib/rig-banner.sh), as the shell that sources the line reads it: the banner
-  # prints each path with printf %q, so the line is evaluated, in a subshell, rather than cut at its
-  # "=".
+  # of the log alone (lib/rig-banner.sh): the banner prints each path with printf %q, so the reader
+  # decodes each value without eval rather than cutting at its "=".
   rig_banner_value "$1" "${DEV_BROKER_BANNER[@]}" "$2"
 }
 

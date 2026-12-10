@@ -55,8 +55,8 @@ mkdir -p "$WORK/bin"
 # the service and pod uid a pod session enrolls under; then it waits to be stopped. It prints the
 # banner as dev-broker.sh does, from its first line to its last (lib/rig-banner.sh's
 # DEV_BROKER_BANNER), each path with printf %q, the stack's binaries ahead of the caller's PATH;
-# DEV_BROKER_DIR's name holds a space and a quote, so the check reads each line as a shell that
-# sources it does. STUB_NO_EXPORTS prints the banner's first and last lines alone.
+# DEV_BROKER_DIR's name holds a space and a quote, so the check must decode its printf %q path
+# values without eval. STUB_NO_EXPORTS prints the banner's first and last lines alone.
 cat >"$WORK/bin/dev-broker.sh" <<'EOF'
 #!/usr/bin/env bash
 dir="$(mktemp -d)/the broker's dir"

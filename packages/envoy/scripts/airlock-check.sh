@@ -619,7 +619,7 @@ psql_stack() { pg_url_run "$STACK_DB_URL" psql -Atq -v ON_ERROR_STOP=1 "$@"; }
 
 # k1_python prints the interpreter python3 names, asked in this script's environment, for k1's
 # scanner to run on by that path. The scanner starts agent-secrets by name, and the one that must
-# answer is the stack's own build, first on this script's PATH once start_stack has evaluated the
+# answer is the stack's own build, first on this script's PATH once start_stack has read the
 # banner's `export PATH`. The first python3 on PATH can be a version manager's shim that starts the
 # interpreter with a PATH of its own: mise 2026.10.11's python3 shim, in a mise-activated
 # environment, put that environment's PATH in front of the entries put first, so the scanner would

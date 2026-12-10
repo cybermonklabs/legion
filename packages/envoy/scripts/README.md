@@ -912,7 +912,7 @@ DEV_BROKER_GCP_PREFIX=projects/<number>/secrets/<id prefix> DEV_BROKER_GCP_KMS_K
 ```
 
 It starts `dev-broker.sh` in that store's mode and waits for the banner's last line.
-The check then reads only that block through `lib/rig-banner.sh` and takes its exports, decoding `printf %q` path values as a shell would.
+The check then reads only that block through `lib/rig-banner.sh` and takes its exports, decoding `printf %q` path values without `eval`.
 The reader refuses a repeated opening line with status 3 before setting any value; the check then exits 1 without running a form.
 With those exports, the check enrolls a pod session
 under the stack's registrar (`dev-airlock-stands enroll-pod`, as the banner's own example does)

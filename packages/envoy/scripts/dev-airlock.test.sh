@@ -363,9 +363,9 @@ stop_stack() {
 
 # exported reads one "export NAME=value" line of dev-airlock.sh's own banner, from that banner's own
 # block of the log alone (lib/rig-banner.sh): dev-broker.sh's banner, printed first, exports some of
-# the same names for its own broker, and the stack's processes print lines of their own. It reads
-# the line as the shell that sources it does: both banners print each path with printf %q, so the
-# line is evaluated, in a subshell, rather than cut at its "=".
+# the same names for its own broker, and the stack's processes print lines of their own. Both
+# banners print each path with printf %q, so the reader decodes each value without eval rather than
+# cutting at its "=".
 exported() {
   rig_banner_value "$log" "${DEV_AIRLOCK_BANNER[@]}" "$1"
 }

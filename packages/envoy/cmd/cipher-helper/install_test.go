@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
@@ -80,7 +81,7 @@ func newInstallRig(t *testing.T) *installRig {
 	if err := os.WriteFile(r.pid, []byte("4100\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	q := shellQuote
+	q := shellword.Word
 	script := "#!/bin/sh\nif [ \"$2\" = is-active ]; then read -r state < " + q(r.active) + "; echo \"$state\"; exit 0; fi\n" +
 		"if [ \"$2\" = show ] && [ \"$3\" = --property=Job ]; then if [ -e " + q(r.calls+".job") + " ]; then read -r job < " + q(r.calls+".job") + "; echo \"$job\"; fi; exit 0; fi\n" +
 		"if [ \"$2\" = show ] && [ ! -e " + q(r.calls+".restarted") + " ] && [ -e " + q(r.calls+".fail-read-before-restart") + " ]; then exit 1; fi\n" +
@@ -105,9 +106,6 @@ func newInstallRig(t *testing.T) *installRig {
 	r.unit = filepath.Join(dir, "cfg", "systemd", "user", "agent-secrets-helper.service")
 	return r
 }
-
-// shellQuote is s as one single-quoted shell word, each ' in it closed, escaped and reopened.
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 func (r *installRig) run(args ...string) error {
 	r.t.Helper()

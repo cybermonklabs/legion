@@ -147,8 +147,8 @@ for _ in $(seq 1 3600); do
 done
 # The banner's exports, from its own block of the log alone (lib/rig-banner.sh), once its last line
 # is written: the log holds the stack's processes' output too, and a line there that looks like an
-# export runs nothing. Each is exported as the shell that sources its line would export it, since
-# dev-broker.sh prints each path with printf %q, PATH with the stack's binaries ahead of this one's.
+# export runs nothing. Each value is decoded without eval and exported, undoing the printf %q
+# escapes dev-broker.sh prints on paths, with the stack's binaries ahead of this shell's PATH.
 # A log that holds the banner's first line twice is refused, by name, and read not at all, so no
 # form runs on whatever this shell held before.
 if [ "$ready" = true ] && ! rig_banner_export "$work/broker.out" "${DEV_BROKER_BANNER[@]}"; then

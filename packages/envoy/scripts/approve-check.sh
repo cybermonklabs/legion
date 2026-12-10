@@ -136,8 +136,8 @@ start_stack() { # <name> <dev-stack.sh options>...
   done
   # The banner's exports, from its own block of the log alone (lib/rig-banner.sh), once its last
   # line is written: the log holds the stack's processes' output too, and a line there that looks
-  # like an export runs nothing. Each is read as the shell that sources its line reads it, since
-  # dev-stack.sh prints each path with printf %q. A log that holds the banner's first line twice
+  # like an export runs nothing. Each value is decoded without eval, undoing the printf %q escapes
+  # dev-stack.sh prints on paths. A log that holds the banner's first line twice
   # is refused, by name, and read not at all, so the run stops rather than go on with an earlier
   # stack's values. PATH stays this run's own: the box puts the stack's binaries first itself
   # (BOX_ENV), and no later stack starts with an earlier one's binaries ahead of its own.

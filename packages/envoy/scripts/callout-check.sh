@@ -108,8 +108,8 @@ if [ "${DEV_STACK_CALLOUT:-}" != 1 ]; then
   fi
   # The banner's exports, from its own block of the log alone (lib/rig-banner.sh): the log holds the
   # stack's processes' output too, and a line there that looks like an export runs nothing; a log
-  # that holds the banner's first line twice is refused, by name, and read not at all. Each line is
-  # read as the shell that sources it reads it, since dev-stack.sh prints each path with printf %q.
+  # that holds the banner's first line twice is refused, by name, and read not at all. Each value
+  # is decoded without eval, undoing the printf %q escapes dev-stack.sh prints on paths.
   # scripts/e2e/nats-callout-sessions.sh reads the banner the same way.
   rig_banner_read "$stack_log" "${DEV_STACK_BANNER[@]}" || exit 2
 fi

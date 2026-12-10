@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
@@ -40,9 +41,6 @@ func vmReadingText(role, container string, usage, throttled int64, cpuMax string
 	}
 	return text + "end\n"
 }
-
-// shellQuote is s as one single-quoted shell word, each ' in it closed, escaped and reopened.
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // vmCollect parses text as one target's stream, stamping each reading with the next of ats.
 func vmCollect(t *testing.T, target *vmTarget, text string, ats ...time.Time) []cgroupSample {
@@ -439,7 +437,7 @@ func TestVMSampleRestartsADeadSSH(t *testing.T) {
 	calls := filepath.Join(dir, "ssh-calls")
 	// vm-sample splits -ssh on spaces (TestVMSampleRunsTheEmbeddedScript says why the fake sits apart).
 	fake := filepath.Join(testtmp.Without(t, "", " \t\n"), "fake-ssh")
-	script := "#!/bin/sh\ncat >/dev/null\necho \"$@\" >>" + shellQuote(calls) + "\n" +
+	script := "#!/bin/sh\ncat >/dev/null\necho \"$@\" >>" + shellword.Word(calls) + "\n" +
 		"cat <<'EOF'\n" + vmReadingText("dispatch", "dispatch", 7, 0, "1600000 100000", 11, 1) + "EOF\n"
 	if err := testexec.WriteFile(fake, []byte(script), 0o755); err != nil {
 		t.Fatal(err)

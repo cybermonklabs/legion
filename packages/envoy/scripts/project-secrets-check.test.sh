@@ -108,9 +108,9 @@ echo "dev-stack: broker http://127.0.0.1:5101" >&2
 # neither runs.
 printf '  export DEV_STACK_DIR=$(: >%s)\n' "$(printf %q "$state/an export ahead of the banner ran")"
 # Each path goes out with printf %q, as the real banner prints it, so a run under a TMPDIR whose
-# name holds a space or a quote holds the driver to reading each line as a shell does. The banner
-# goes out in sequential pieces, from "dev-stack: ready." to its last line, and the driver reads it only
-# once its last line is written (lib/rig-banner.sh).
+# name holds a space or a quote holds the driver to decoding printf %q values without eval. The
+# banner goes out in sequential pieces, from "dev-stack: ready." to its last line, and the driver
+# reads it only once its last line is written (lib/rig-banner.sh).
 cat <<BANNER
 
 dev-stack: ready.

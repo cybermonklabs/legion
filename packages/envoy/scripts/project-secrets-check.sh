@@ -419,9 +419,9 @@ start_stack() {
 
 # exported reads one "export NAME=..." line of the stack's banner, from the banner's own block of the
 # log alone (lib/rig-banner.sh): the log holds the stack's processes' output too, and a line there
-# that looks like an export runs nothing. The line is read as the shell a person pastes it into
-# reads it, since the banner prints each path with printf %q. A line that does not evaluate reads
-# as no value, which the caller names as unread.
+# that looks like an export runs nothing. Each value is decoded without eval, undoing the printf %q
+# escapes the banner prints on paths. A line whose value cannot be decoded reads as no value, which
+# the caller names as unread.
 exported() {
   rig_banner_value "$STACK_LOG" "${DEV_STACK_BANNER[@]}" "$1"
 }

@@ -461,8 +461,8 @@ logged_addr() { jq -Rnr --arg message "$1" '[inputs | fromjson? | select(.messag
 
 # The banner's exports are read from its own block of dev-broker.sh's log alone (lib/rig-banner.sh):
 # the log holds its processes' output too, and a line there that looks like an export runs nothing.
-# dev-broker.sh prints each path it exports with printf %q, so a value is read as the shell that
-# sources the line reads it: a work directory under a TMPDIR with a space in its name is one word.
+# dev-broker.sh prints each path it exports with printf %q, and the reader decodes each value
+# without eval: a work directory under a TMPDIR with a space in its name is one word.
 BASE_DIR="$(rig_banner_value "$DEV_BROKER_LOG" "${DEV_BROKER_BANNER[@]}" DEV_BROKER_DIR)"
 if [ -z "$BASE_DIR" ] || [ ! -d "$BASE_DIR" ]; then
   echo "dev-airlock: dev-broker.sh printed no DEV_BROKER_DIR" >&2

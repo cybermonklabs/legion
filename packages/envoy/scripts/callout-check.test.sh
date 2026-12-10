@@ -39,9 +39,9 @@
 # line 6 with the count it last read, at that bound; (k) a probe that says "not admitted" in words
 # that are not the server's FAILs lines 3 and 4; (l) with nothing exported, the check starts a
 # stand-in dev-stack.sh --callout beside a copy of itself and reads the banner it prints, its paths
-# through printf %q under a directory holding a space and a quote, as a shell does: it passes all
-# six lines and stops the stack it started; (m) a whole fake banner block ahead of the real one is
-# refused by name, nothing of it run; (n) with no stack exported, a --database-url reaches the
+# through printf %q under a directory holding a space and a quote, decoded without eval: it passes
+# all six lines and stops the stack it started; (m) a whole fake banner block ahead of the real one
+# is refused by name, nothing of it run; (n) with no stack exported, a --database-url reaches the
 # dev-stack.sh the check starts as LEGION_TEST_PG_DSN, never in its arguments; and (o) brokers whose
 # connections name their build after envoy-broker-callout pass line 6, as the bare name does.
 set -euo pipefail
@@ -357,11 +357,12 @@ echo "PASS: a probe not admitted in words that are not the server's FAILs lines 
 # reads the banner the stack prints. A copy of the check, and of lib/rig-banner.sh it sources, sits
 # beside a stand-in dev-stack.sh that prints such a banner as the real one does, from its first line
 # to its last, each path through printf %q, under a directory whose name holds a space and a quote,
-# with the placeholder line no shell evaluates; then it runs until it is stopped. Ahead of the
+# with the placeholder line the decoder leaves out; then it runs until it is stopped. Ahead of the
 # banner and after it, the stand-in prints a line that looks like an export and would run a command
 # when evaluated, as a process of the stack's could print one. Read from the banner's own block,
-# each line as a shell reads it, the banner's PATH and token file are whole paths and neither other
-# line runs, so the check passes all six lines as in (a), and on exit it stops the stack it started.
+# each value decoded without eval, the banner's PATH and token file are whole paths and neither
+# other line runs, so the check passes all six lines as in (a), and on exit it stops the stack it
+# started.
 # A reader that cuts each line at its "=" reads the escaped text instead and finds no natsprobe (exit
 # 2); one that evaluates every export line of the log runs both commands.
 started="${temporary_dir}/started"
