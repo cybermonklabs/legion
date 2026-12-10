@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -111,4 +112,68 @@ func TestMigrationPauseStopPodAddsTheColumnNullOnEveryRowAndItsWayBackDropsIt(t 
 		t.Fatalf("the stop rows after the roll forward = %q, want both naming no pod again", got)
 	}
 	stopPods("after the roll forward", pods.PauseStopPods{Unbound: true})
+}
+
+// The migration adds idle_release_declines.told_reason, the reason of the last update-stalled
+// notice a decline row queued for the controller, and sets it to the reason of each row that told
+// the controller under the release before: a row whose role is the controller and that names a told
+// pod (told_pod). A controller row whose reason a silent failed read has since moved takes that
+// failed read. A controller row that names no told pod queued the controller no notice, and a row
+// of another role told the controller nothing, so both read NULL. The way back the header gives
+// drops the column, the rows staying, and runs a second time with no error, and the roll forward
+// sets the column again as the upgrade did. The negative control is the store before the
+// migration, whose table holds no such column.
+func TestMigrationPauseStopPodSetsTheToldReasonOfEachRowThatToldTheControllerAndItsWayBackDropsIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := emptyStore(t)
+	migrateAllBut(t, store, pauseStopPodVersion)
+	const setToldReason = `update idle_release_declines set told_reason = reason`
+	if _, err := store.pool.Exec(ctx, setToldReason); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("%s before the migration = %v, want the column unknown: the fixture is not the old shape", setToldReason, err)
+	}
+	// The rows as the release before writes them: the controller's row of a pod it was told of,
+	// whose reason a silent failed read has since moved; a controller row that names no told pod;
+	// and the architect's row of a pod it was told of.
+	if _, err := store.pool.Exec(ctx, `insert into idle_release_declines
+		(project, issue, declined_at, checked_at, role, reason, head, commits, changed, started_row, pod_uid, told_pod)
+		values ('legion', 'LEGION-1', now() - interval '1 hour', now(), 'controller', 'workspace_unread', 'abc', 1, false, 0, 'pod-a', 'pod-a'),
+			('legion', 'LEGION-2', now() - interval '1 hour', now(), 'controller', 'unpushed_work', 'abc', 1, false, 0, 'pod-b', null),
+			('legion', 'LEGION-3', now() - interval '1 hour', now(), 'architect', 'unpushed_work', 'abc', 1, false, 0, 'pod-c', 'pod-c')`); err != nil {
+		t.Fatalf("seed the decline rows as the release before writes them: %v", err)
+	}
+	const shape = `select issue || ' ' || role || ' ' || reason || ' ' || coalesce(told_reason, '<null>')
+		from idle_release_declines order by issue`
+	upgraded := []string{
+		"LEGION-1 controller workspace_unread workspace_unread",
+		"LEGION-2 controller unpushed_work <null>",
+		"LEGION-3 architect unpushed_work <null>",
+	}
+
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate through the told reason: %v", err)
+	}
+	if got := rowsAsText(t, store, shape); !slices.Equal(got, upgraded) {
+		t.Fatalf("the decline rows after the upgrade = %q, want %q: only the controller's row of a told pod takes its reason as told", got, upgraded)
+	}
+
+	wayBack := wayBackOf(t, pauseStopPodVersion, pauseStopPodRelease)
+	for _, run := range []string{"first", "second"} {
+		if _, err := store.pool.Exec(ctx, wayBack); err != nil {
+			t.Fatalf("run the way back a %s time: %v", run, err)
+		}
+	}
+	if _, err := store.pool.Exec(ctx, setToldReason); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("%s after the way back = %v, want the column gone", setToldReason, err)
+	}
+	if got := rowsAsText(t, store, `select count(*)::text from idle_release_declines`); got[0] != "3" {
+		t.Fatalf("decline rows after the way back = %s, want the three it found", got[0])
+	}
+
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("roll forward after the way back: %v", err)
+	}
+	if got := rowsAsText(t, store, shape); !slices.Equal(got, upgraded) {
+		t.Fatalf("the decline rows after the roll forward = %q, want %q again", got, upgraded)
+	}
 }

@@ -1,4 +1,5 @@
--- 20261205195710_pause_stop_pod.up.sql — the pod in which a project pause's stop stopped its role.
+-- 20261205195710_pause_stop_pod.up.sql — the pod in which a project pause's stop stopped its role,
+-- and the reason of the last notice a decline row queued for the controller.
 --
 -- project_pause_stops.pod_uid is the uid of the pod in which the stop stopped the role, on a row
 -- that ended `stopped` (store.RecordPauseStoppedTx, from supervise.PauseStop.PodUID): the pod of
@@ -18,6 +19,16 @@
 -- covers is a workspace check with launcher, allHeads and podUid, as the release of a pod no claim
 -- owns already queued one.
 --
+-- idle_release_declines.told_reason is the reason of the last update-stalled notice the issue's
+-- decline row queued for the project's controller (store's recordDecline): a Kept decline whose
+-- role is the controller and that tells writes it, and NULL is a row that queued the controller no
+-- such notice. The controller's told check compares it, not the row's reason, which is the result
+-- of the last read: a launch's silent keep, or the idle release's, of a read that could not be made
+-- moves that reason and tells nobody. Before this release a row whose role is the controller was
+-- told of its reason, so the upgrade sets told_reason to the reason of each such row that names a
+-- told pod (told_pod), and a row whose reason a silent failed read moved takes that failed read.
+-- Every other row the upgrade finds reads NULL.
+--
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration, before the way
@@ -29,21 +40,27 @@
 -- migration above 20261201223437_done_by_checks that the store recorded and that release does not
 -- hold, newest first, then block A of 20261201223437_done_by_checks for each project, and its
 -- block B only where that release does not hold 20261201223437 either. The release before reads
--- no pod_uid, and it decodes outbox rows strictly, so it refuses an issue_release row that carries
--- readScope on every attempt and the issue's lifecycle lane stalls behind it. So this way back
--- takes readScope off each queued issue_release row, which leaves the teardown the same teardown
--- with no scope to name, drops the index and the column and deletes this migration's
--- schema_version row, so the roll forward applies this file again: every stop row then names no
--- pod, and the daemon binds each to the issue's live pod at its first read, as it binds a row the
--- upgrade found. Each statement runs again with no error.
+-- no pod_uid and no told_reason, and it decodes outbox rows strictly, so it refuses an
+-- issue_release row that carries readScope on every attempt and the issue's lifecycle lane stalls
+-- behind it. So this way back takes readScope off each queued issue_release row, which leaves the
+-- teardown the same teardown with no scope to name, drops the index and both columns and deletes
+-- this migration's schema_version row, so the roll forward applies this file again: every stop row
+-- then names no pod, and the daemon binds each to the issue's live pod at its first read, as it
+-- binds a row the upgrade found, and each decline row's told_reason is set again as the upgrade
+-- sets it. Each statement runs again with no error.
 --
 -- begin;
 -- update outbox set payload = payload - 'readScope' where kind = 'issue_release' and payload ? 'readScope';
 -- drop index if exists project_pause_stops_stopped_pods;
 -- alter table project_pause_stops drop column if exists pod_uid;
+-- alter table idle_release_declines drop column if exists told_reason;
 -- delete from schema_version where version = 20261205195710;
 -- commit;
 alter table project_pause_stops add column pod_uid text;
 
 create index project_pause_stops_stopped_pods on project_pause_stops (issue, project, pod_uid)
   where ended_as = 'stopped';
+
+alter table idle_release_declines add column told_reason text;
+
+update idle_release_declines set told_reason = reason where role = 'controller' and told_pod is not null;

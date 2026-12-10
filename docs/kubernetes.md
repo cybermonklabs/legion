@@ -9822,7 +9822,7 @@ These rules pass over a held pod:
   Such a round replaces the pod only after the same all-heads read finds nothing on it that origin lacks, whatever drift opened the round, and so does a round over any pod in which a pause stopped a role (below).
   A read that finds work, or that cannot be made, keeps the pod, ends the round and tells no role.
   Where a launch waits for that round, the daemon sends the controller an update-stalled notice that names the pod, the waiting roles and the read's result.
-  The store suppresses a repeat only while it still records that it told the controller about the same pod and reason (`recordDecline`, `internal/store/idle.go`).
+  The store suppresses a repeat only while it still records that it told the controller about the same pod and reason (`told_pod` and `told_reason`, `recordDecline`, `internal/store/idle.go`), which a silent keep that moves the decline's reason does not change.
   A failed read can open another round after an hour, and the end of a later pause can make the earlier decline stale (`podHolds.keptForWaitingLaunch`, `internal/daemon/podupdate.go`).
   If the read found work, push that work before requesting another round with `replace_pod`.
   If the disk remains unreadable to the launcher, use [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod) instead of repeating the same request.

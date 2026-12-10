@@ -31,10 +31,12 @@ body: |-
     hold does, so no update round reads or replaces it. The daemon logs each such stop once.
     The lines of these acts name the pod's UID, the read's scope and what it found. The scope is
     `allHeads` or `ordinary`, or `unrecorded` when an older release row did not record its scope.
-    Store migration `20261205195710_pause_stop_pod` adds `project_pause_stops.pod_uid` and the
-    index `project_pause_stops_stopped_pods`; a stop row written before it names no pod, and the
-    daemon binds it to the issue's live pod at its first read of the row. Its way back, in
-    `docs/rollbacks/20261205195710_pause_stop_pod.md`, also takes the outbox key `readScope` off
+    Store migration `20261205195710_pause_stop_pod` adds `project_pause_stops.pod_uid`, the
+    index `project_pause_stops_stopped_pods` and `idle_release_declines.told_reason`, the result
+    the controller's last update-stalled notice of the issue's pod named, which a later silent
+    keep of a read that could not be made no longer changes; a stop row written before it names no
+    pod, and the daemon binds it to the issue's live pod at its first read of the row. Its way back,
+    in `docs/rollbacks/20261205195710_pause_stop_pod.md`, also takes the outbox key `readScope` off
     each queued `issue_release` row, which the release before refuses.
 time: 2026-12-05T23:31:39Z
 custom:
