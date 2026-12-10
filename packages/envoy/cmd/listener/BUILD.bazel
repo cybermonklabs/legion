@@ -192,6 +192,7 @@ go_test(
         "followed_topic_wake_test.go",
         "followed_wake_inventory_test.go",
         "forced_order_dedupe_window_test.go",
+        "forced_order_late_nak_test.go",
         "forced_order_mode_test.go",
         "forced_order_restart_handover_test.go",
         "forced_order_test.go",
