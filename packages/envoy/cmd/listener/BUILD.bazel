@@ -33,6 +33,7 @@ go_library(
         "relay_socket_caller.go",
         "relay_socket_queue.go",
         "request_record.go",
+        "role_forward_bound.go",
         "role_forward_retry.go",
         "role_frame.go",
         "role_handover.go",
