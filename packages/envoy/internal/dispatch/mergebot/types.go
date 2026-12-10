@@ -255,6 +255,9 @@ const (
 	StagingCancelledThrice StagingVerdict = "cancelled_three_times"
 	StagingConflict        StagingVerdict = "conflict"
 	StagingBuildChanged    StagingVerdict = "build_changed"
+	StagingUnknown         StagingVerdict = "unknown"
+	StagingNotReady        StagingVerdict = "not_ready"
+	StagingStalled         StagingVerdict = "stalled"
 )
 
 // Reasons a member leaves a staging.
@@ -262,6 +265,9 @@ const (
 	LeftOwnFailure      = "own_failure"
 	LeftCancelledThrice = "cancelled_three_times"
 	LeftConflict        = "conflict"
+	LeftUnknown         = "unknown"
+	LeftStalled         = "stalled"
+	LeftStaleStack      = "stale_stack"
 )
 
 // Reasons for a staging push.
@@ -274,34 +280,46 @@ const (
 
 // Staging keeps the built chain, pushes, recovery and verdict of one selected group.
 type Staging struct {
-	Repo          string
-	ID            uuid.UUID // UUIDv7, the staging component of each ref
-	Group         uuid.UUID
-	HalfOf        uuid.UUID // uuid.Nil for none
-	BaseSHA       string
-	Members       []Member
-	SHA, Tree     string         // empty until built
-	Commits       []string       // one per member, in order
-	Pushes        []StagingPush  // ascending by N
-	Cancels       map[string]int // observed cancels by work
-	Retried       []string       // targets retried once
-	Verdict       StagingVerdict
-	Halves        [][]int        // split halves by member number
-	FirstFailure  FailureContext // written once, unchanged across retries
-	StartedAt     time.Time      // database time
-	EndedAt       time.Time      // database time; zero while in flight
-	RefsDeletedAt time.Time
+	Repo           string
+	ID             uuid.UUID // UUIDv7, the staging component of each ref
+	Group          uuid.UUID
+	HalfOf         uuid.UUID // uuid.Nil for none
+	BaseSHA        string
+	Members        []Member
+	SHA, Tree      string         // empty until built
+	Commits        []string       // one per member, in order
+	Pushes         []StagingPush  // ascending by N
+	Cancels        map[string]int // observed cancels by work
+	Retried        []string       // targets retried once
+	Verdict        StagingVerdict
+	Halves         [][]int        // split halves by member number
+	ConsumedHalves []int          // one-based half ordinals retired or staged, persisted atomically
+	FirstFailure   FailureContext // written once, unchanged across retries
+	StartedAt      time.Time      // database time
+	EndedAt        time.Time      // database time; zero while in flight
+	RefsDeletedAt  time.Time
+}
+
+// StagingHold is the bounded history of unknown results for one unit's exact heads.
+type StagingHold struct {
+	BaseSHA string
+	Count   int
+}
+
+func (h StagingHold) Holds(base string) bool {
+	return h.Count >= 3 || (h.Count > 0 && h.BaseSHA == base)
 }
 
 // StagingPush is a persisted intent, written before the worker pushes its ref.
 type StagingPush struct {
-	N          int
-	Ref        string // automation/merge-bot/<ID>/<N>
-	Reason     string
-	IntendedAt time.Time // database time
-	SentAt     time.Time // database time; zero before the worker answers
-	Run        int64     // zero until found
-	Retry      []RetryPair
+	N           int
+	Ref         string // automation/merge-bot/<ID>/<N>
+	Reason      string
+	IntendedAt  time.Time // database time
+	SentAt      time.Time // database time; zero before the worker answers
+	CompletedAt time.Time // database time of the first observed attempt-1 completion
+	Run         int64     // zero until found
+	Retry       []RetryPair
 }
 
 // RetryPair is a failed target confirmed flaky at its complete input key, with its members.
@@ -311,16 +329,19 @@ type RetryPair struct {
 	Members []int
 }
 
-// StagingLeft is one member departure to be reported on its issue.
+// StagingLeft is one member's notice. Unknown notices come from staging members,
+// not departure rows, and carry Detail rather than a failed Test.
 type StagingLeft struct {
-	Repo     string
-	Staging  uuid.UUID
-	Number   int
-	Head     string
-	IssueKey string // empty for a pull request with no issue
-	Reason   string
-	Run      int64  // zero for a conflict
-	Test     string // failed target, cancelled works or conflicting files
+	Repo         string
+	Staging      uuid.UUID
+	Number       int
+	Head         string
+	IssueKey     string // empty for a pull request with no issue
+	Reason       string
+	Run          int64  // zero for a conflict
+	Test         string // failed target, cancelled works or conflicting files
+	Detail       string
+	UnknownCount int
 }
 
 // StagingLeftTold is a departure with its persisted report state. A tell can have

@@ -17,9 +17,9 @@ import (
 const stagingSelect = `select now(), s.repo, s.id, s.group_id,
  coalesce(s.half_of, '00000000-0000-0000-0000-000000000000'::uuid), s.base_sha, s.members,
  coalesce(s.sha,''), coalesce(s.tree,''), s.commits, s.retried, s.first_failure,
- coalesce(s.verdict,''), s.halves, s.started_at, s.ended_at, s.refs_deleted_at,
+ coalesce(s.verdict,''), s.halves, s.started_at, s.ended_at, s.refs_deleted_at, s.consumed_halves,
  coalesce((select jsonb_agg(jsonb_build_object('N',p.n,'Ref',p.ref,'Reason',p.reason,
- 'IntendedAt',p.intended_at,'SentAt',p.sent_at,'Run',coalesce(p.run,0),'Retry',p.retry) order by p.n)
+ 'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'Run',coalesce(p.run,0),'Retry',p.retry) order by p.n)
  from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id),'[]'::jsonb),
  coalesce((select jsonb_object_agg(c.work,c.n) from
  (select work,count(*) as n from merge_bot_staging_cancels where repo=s.repo and staging=s.id group by work)c),'{}'::jsonb)
@@ -36,7 +36,7 @@ func scanStaging(row pgx.CollectableRow) (stagingRead, error) {
 	var ended, deleted *time.Time
 	var members []memberRow
 	s := &r.staging
-	err := row.Scan(&r.now, &s.Repo, &s.ID, &s.Group, &s.HalfOf, &s.BaseSHA, &members, &s.SHA, &s.Tree, &s.Commits, &s.Retried, &first, &s.Verdict, &s.Halves, &s.StartedAt, &ended, &deleted, &s.Pushes, &s.Cancels)
+	err := row.Scan(&r.now, &s.Repo, &s.ID, &s.Group, &s.HalfOf, &s.BaseSHA, &members, &s.SHA, &s.Tree, &s.Commits, &s.Retried, &first, &s.Verdict, &s.Halves, &s.StartedAt, &ended, &deleted, &s.ConsumedHalves, &s.Pushes, &s.Cancels)
 	s.Members = make([]mergebot.Member, len(members))
 	for i, m := range members {
 		s.Members[i] = mergebot.Member{Number: m.Number, Head: m.Head, Rank: m.Rank.rank(), Lower: m.Lower}
@@ -81,9 +81,26 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging) (boo
 	if _, err = tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, staging.Repo); err != nil {
 		return false, err
 	}
+	// An ending active row may publish a unit hold. Observe that ending before
+	// checking holds, rather than waiting on the unique index after stale reads.
+	var active uuid.UUID
+	err = tx.QueryRow(ctx, `select id from merge_bot_stagings where repo=$1 and ended_at is null for update`, staging.Repo).Scan(&active)
+	if err == nil {
+		return false, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
 	var half any
 	if staging.HalfOf != uuid.Nil {
 		half = staging.HalfOf
+	}
+	holds, err := mergebot.ReadStagingHolds(ctx, holdReader{tx}, staging.Repo, staging.Members)
+	if err != nil {
+		return false, err
+	}
+	if len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {
+		return false, nil
 	}
 	members := make([]memberRow, len(staging.Members))
 	for i, m := range staging.Members {
@@ -91,12 +108,21 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging) (boo
 	}
 	tag, err := tx.Exec(ctx, `insert into merge_bot_stagings(repo,id,group_id,half_of,base_sha,members,commits)
  select $1,$2,$3,$4,$5,$6,'[]'::jsonb where not exists (
- select 1 from (select base_sha,members from merge_bot_stagings where repo=$1 and ended_at is not null order by ended_at desc,id desc limit 1) e
+ select 1 from (select base_sha,members from merge_bot_stagings where repo=$1 and ended_at is not null and verdict in ('passed','lands','leaves','splits','conflict') order by ended_at desc,id desc limit 1) e
  where e.base_sha=$5 and (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements(e.members) with ordinality x(m,ord))=
  (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements($6::jsonb) with ordinality x(m,ord)))
  on conflict do nothing`, staging.Repo, staging.ID, staging.Group, half, staging.BaseSHA, members)
 	if err != nil {
 		return false, err
+	}
+	if tag.RowsAffected() != 1 {
+		return false, nil
+	}
+	if staging.HalfOf != uuid.Nil {
+		claimed, err := consumeStartedHalfTx(ctx, tx, staging)
+		if err != nil || !claimed {
+			return false, err
+		}
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return false, err
@@ -238,7 +264,15 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
 }
 func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict mergebot.StagingVerdict, left []mergebot.StagingLeft, halves [][]int) (bool, error) {
 	return s.transition(ctx, repo, id, expectPush, expectRun, func(tx pgx.Tx) (bool, error) {
-		if _, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,halves=$4,ended_at=now() where repo=$1 and id=$2`, repo, id, verdict, halves); err != nil {
+		count := 0
+		if verdict == mergebot.StagingCancelledThrice {
+			var err error
+			count, err = nextStagingHoldCount(ctx, tx, repo, id)
+			if err != nil {
+				return false, err
+			}
+		}
+		if _, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,halves=$4,hold_count=$5,ended_at=now() where repo=$1 and id=$2`, repo, id, verdict, halves, count); err != nil {
 			return false, err
 		}
 		for _, l := range left {
@@ -249,78 +283,13 @@ func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expec
 		return true, nil
 	})
 }
-func (s *Store) NextHalf(ctx context.Context, repo string) (mergebot.Staging, []int, bool, error) {
-	rows, err := s.stagings(ctx, `where s.repo=$1 and s.verdict='splits' order by s.ended_at,s.id`, repo)
-	if err != nil || len(rows) == 0 {
-		return mergebot.Staging{}, nil, false, err
-	}
-	group, found, err := s.LastGroup(ctx, repo)
-	if err != nil || !found {
-		return mergebot.Staging{}, nil, false, err
-	}
-	excluded, err := s.ExcludedHeads(ctx, repo)
-	if err != nil {
-		return mergebot.Staging{}, nil, false, err
-	}
-	for _, r := range rows {
-		for _, half := range r.staging.Halves {
-			if !halfCanStage(r.staging, half, group, excluded) {
-				continue
-			}
-			var used bool
-			err := s.pool.QueryRow(ctx, `select exists(select 1 from merge_bot_stagings where repo=$1 and half_of=$2 and (select jsonb_agg((m->>'number')::int order by ord) from jsonb_array_elements(members) with ordinality x(m,ord)) <@ $3::jsonb)`, repo, r.staging.ID, half).Scan(&used)
-			if err != nil {
-				return mergebot.Staging{}, nil, false, err
-			}
-			if !used {
-				return r.staging, half, true, nil
-			}
-		}
-	}
-	return mergebot.Staging{}, nil, false, nil
-}
 
-func halfCanStage(split mergebot.Staging, half []int, group mergebot.Group, excluded map[int][]string) bool {
-	for _, m := range split.Members {
-		if !slices.Contains(half, m.Number) || slices.Contains(excluded[m.Number], m.Head) {
-			continue
-		}
-		current := slices.IndexFunc(group.Members, func(current mergebot.Member) bool { return current.Number == m.Number })
-		if current >= 0 {
-			if group.Members[current].Head == m.Head {
-				return true
-			}
-			continue
-		}
-		if slices.ContainsFunc(group.LeftOut, func(l mergebot.LeftOut) bool { return l.Number == m.Number && l.Reason == mergebot.LeftOutBeyondSize }) {
-			return true
-		}
-	}
-	return false
-}
 func (s *Store) LastEndedStaging(ctx context.Context, repo string) (mergebot.Staging, bool, error) {
 	rows, err := s.stagings(ctx, `where s.repo=$1 and s.ended_at is not null order by s.ended_at desc,s.id desc limit 1`, repo)
 	if err != nil || len(rows) == 0 {
 		return mergebot.Staging{}, false, err
 	}
 	return rows[0].staging, true, nil
-}
-func (s *Store) ExcludedHeads(ctx context.Context, repo string) (map[int][]string, error) {
-	rows, err := s.pool.Query(ctx, `select distinct number,head from merge_bot_staging_left where repo=$1 and reason in ('own_failure','conflict') order by number,head`, repo)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[int][]string{}
-	for rows.Next() {
-		var number int
-		var head string
-		if err := rows.Scan(&number, &head); err != nil {
-			return nil, err
-		}
-		out[number] = append(out[number], head)
-	}
-	return out, rows.Err()
 }
 func (s *Store) StagingRefsToDelete(ctx context.Context, repo string, keep time.Duration) ([]mergebot.Staging, error) {
 	rows, err := s.stagings(ctx, `where s.repo=$1 and s.ended_at < now()-$2::bigint*interval '1 microsecond' and s.refs_deleted_at is null order by s.ended_at,s.id limit 20`, repo, keep.Microseconds())

@@ -89,12 +89,36 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		reason = "the work named under Failed test was cancelled 3 times"
 	case mergebot.LeftConflict:
 		reason = "it conflicts with main and the pull requests before it in the staging"
+	case mergebot.LeftUnknown:
+		reason = "this unit failed when tested alone on main. The cause is unknown"
+	case mergebot.LeftStalled:
+		reason = "this staging did not finish within its time limit"
+	case mergebot.LeftStaleStack:
+		reason = "this stacked pull request does not include its current lower layer"
 	default:
 		return "", fmt.Errorf("unknown staging departure reason %q", left.Reason)
 	}
 	body := fmt.Sprintf("#%d at %.12s left merge bot staging %s on %s.\nReason: %s.\n", left.Number, left.Head, left.Staging, left.Repo, reason)
+	evidence := left.Test
 	if left.Reason == mergebot.LeftConflict {
 		body += "Run: none (no commit was built)\nFiles:\n"
+	} else if left.Reason == mergebot.LeftUnknown || left.Reason == mergebot.LeftStalled {
+		if left.Run > 0 {
+			body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\n", left.Repo, left.Run)
+		} else {
+			body += "Run: none (no staging run was selected)\n"
+		}
+		if left.UnknownCount >= 3 {
+			subject := "This unit"
+			if left.Reason == mergebot.LeftStalled {
+				subject = "This group"
+			}
+			body += subject + " is held until a new head.\n"
+		}
+		body += "Cause details:\n"
+		evidence = left.Detail
+	} else if left.Reason == mergebot.LeftStaleStack {
+		body += "Run: none (the worker refused the stack before a staging run started)\nThe merge bot holds this head until it changes.\n"
 	} else {
 		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\nFailed test:\n", left.Repo, left.Run)
 	}
@@ -102,8 +126,14 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	if mode == mergebot.ModeStage {
 		suffix = "\nThe merge bot is in stage mode: GitHub's merge queue still lands pull requests, and this staging tested the bot."
 	}
+	if mode == mergebot.ModeStage && (left.Reason == mergebot.LeftStalled || left.Reason == mergebot.LeftStaleStack) {
+		suffix = "\nThe merge bot is in stage mode: GitHub's merge queue still lands pull requests."
+	}
+	if left.Reason == mergebot.LeftStaleStack {
+		return body + suffix, nil
+	}
 	room := contracts.DispatchBlockUnits - itemblocks.Units16(body) - itemblocks.Units16(suffix)
-	return body + mergeBotTellEvidence(left.Test, room) + suffix, nil
+	return body + mergeBotTellEvidence(evidence, room) + suffix, nil
 }
 
 // mergeBotTellEvidence fences the comma-joined paths, labels or work names the

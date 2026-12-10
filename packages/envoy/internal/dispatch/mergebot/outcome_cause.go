@@ -3,7 +3,6 @@ package mergebot
 import (
 	"context"
 	"errors"
-	"slices"
 )
 
 func (b *Bot) recordCause(ctx context.Context, repo, group string, run GroupRun, members []QueueEntry, state *outcomeState) error {
@@ -19,21 +18,7 @@ func (b *Bot) recordCause(ctx context.Context, repo, group string, run GroupRun,
 		cause.Unknown = "a cause read still failed when the recovery reach ended"
 		cause.Complete = false
 	}
-	verdict, named := cause.Verdict()
-	record := RunCause{Repo: repo, Run: run.ID, Attempt: key.attempt, GroupSHA: group, At: run.CompletedAt, Verdict: string(verdict), Named: named, Cancelled: cause.Cancelled}
-	if cause.Unknown != "" {
-		record.Verdict, record.Named = "unknown", nil
-	}
-	for _, target := range cause.Targets {
-		record.Tests = append(record.Tests, target.Label)
-		if record.Verdict == string(CauseSplits) {
-			record.Named = append(record.Named, target.Members...)
-		}
-	}
-	slices.Sort(record.Named)
-	record.Named = slices.Compact(record.Named)
-	slices.Sort(record.Tests)
-	record.Tests = slices.Compact(record.Tests)
+	record := runCauseOf(RunCause{Repo: repo, Run: run.ID, Attempt: key.attempt, GroupSHA: group, At: run.CompletedAt}, cause)
 	if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
 		return err
 	}

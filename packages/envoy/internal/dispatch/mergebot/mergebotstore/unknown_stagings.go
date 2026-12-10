@@ -1,0 +1,102 @@
+package mergebotstore
+
+import (
+	"context"
+	"errors"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+)
+
+type stagingQuerier interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
+// These expressions match the exact-head partial indexes. Each authority lookup
+// reads at most three rows, independent of the repository's retained history.
+const stagingHoldMatch = `select base_sha from merge_bot_stagings
+ where repo=$1 and verdict in ('unknown','stalled','cancelled_three_times')
+ and jsonb_path_query_array(members,'$[*].number')=to_jsonb($2::int[])
+ and jsonb_path_query_array(members,'$[*].head')=to_jsonb($3::text[])`
+const stagingHoldOrder = ` order by ended_at desc,id desc limit 3`
+const stagingHoldQuery = stagingHoldMatch + stagingHoldOrder
+const stagingUnitHoldQuery = stagingHoldMatch + ` and unit_count=1` + stagingHoldOrder
+
+func readStagingHold(ctx context.Context, q stagingQuerier, repo string, numbers []int, heads []string, unitOnly bool) (mergebot.StagingHold, error) {
+	query := stagingHoldQuery
+	if unitOnly {
+		query = stagingUnitHoldQuery
+	}
+	rows, err := q.Query(ctx, query, repo, numbers, heads)
+	if err != nil {
+		return mergebot.StagingHold{}, err
+	}
+	bases, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return mergebot.StagingHold{}, err
+	}
+	h := mergebot.StagingHold{Count: len(bases)}
+	if len(bases) > 0 {
+		h.BaseSHA = bases[0]
+	}
+	return h, nil
+}
+func stagingHeadKeys(members []mergebot.Member) ([]int, []string) {
+	numbers := make([]int, len(members))
+	heads := make([]string, len(members))
+	for i, m := range members {
+		numbers[i], heads[i] = m.Number, m.Head
+	}
+	return numbers, heads
+}
+
+type holdReader struct{ q stagingQuerier }
+
+func (r holdReader) StagingHold(ctx context.Context, repo string, members []mergebot.Member) (mergebot.StagingHold, error) {
+	numbers, heads := stagingHeadKeys(members)
+	return readStagingHold(ctx, r.q, repo, numbers, heads, false)
+}
+func (r holdReader) StagingUnitHold(ctx context.Context, repo string, members []mergebot.Member) (mergebot.StagingHold, error) {
+	numbers, heads := stagingHeadKeys(members)
+	return readStagingHold(ctx, r.q, repo, numbers, heads, true)
+}
+func (s *Store) StagingHold(ctx context.Context, repo string, members []mergebot.Member) (mergebot.StagingHold, error) {
+	return (holdReader{s.pool}).StagingHold(ctx, repo, members)
+}
+func (s *Store) StagingUnitHold(ctx context.Context, repo string, members []mergebot.Member) (mergebot.StagingHold, error) {
+	return (holdReader{s.pool}).StagingUnitHold(ctx, repo, members)
+}
+
+// EndUnknownStaging records the unit's outcome and notice context, never blame.
+func (s *Store) EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, reason string) (bool, error) {
+	return s.endUnclassifiedStaging(ctx, repo, id, n, run, mergebot.StagingUnknown, reason)
+}
+
+func (s *Store) EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, reason string) (bool, error) {
+	return s.endUnclassifiedStaging(ctx, repo, id, n, run, mergebot.StagingStalled, reason)
+}
+
+func (s *Store) endUnclassifiedStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, verdict mergebot.StagingVerdict, reason string) (bool, error) {
+	if reason == "" {
+		return false, errors.New("unclassified staging needs a reason")
+	}
+	return s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
+		count, err := nextStagingHoldCount(ctx, tx, repo, id)
+		if err != nil {
+			return false, err
+		}
+		tag, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,unknown_reason=$4,hold_count=$5,ended_at=now() where repo=$1 and id=$2`, repo, id, verdict, reason, count)
+		return tag.RowsAffected() == 1, err
+	})
+}
+
+func nextStagingHoldCount(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID) (int, error) {
+	var numbers []int
+	var heads []string
+	if err := tx.QueryRow(ctx, `select jsonb_path_query_array(members,'$[*].number'),jsonb_path_query_array(members,'$[*].head') from merge_bot_stagings where repo=$1 and id=$2`, repo, id).Scan(&numbers, &heads); err != nil {
+		return 0, err
+	}
+	hold, err := readStagingHold(ctx, tx, repo, numbers, heads, false)
+	return min(3, hold.Count+1), err
+}
