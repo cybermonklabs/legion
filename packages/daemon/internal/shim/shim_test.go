@@ -590,6 +590,24 @@ func (o *omp) received(t *testing.T) []shimwire.Frame {
 	return frames
 }
 
+// receivedLine is the line the child read on its stdin of the prompt whose id is id, as the shim
+// wrote it, nil for none.
+func (o *omp) receivedLine(t *testing.T, id string) []byte {
+	t.Helper()
+	body, err := os.ReadFile(o.log)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatalf("read the fake OMP's stdin record: %v", err)
+	}
+	for line := range bytes.Lines(body) {
+		if frame, err := shimwire.Decode(line); err == nil {
+			if prompt, ok := frame.(shimwire.Prompt); ok && prompt.ID == id {
+				return line
+			}
+		}
+	}
+	return nil
+}
+
 // fakeClock hands every wait the shim asks for to the test, which fires it — the backoff between
 // dials and the grace before a kill are then steps of the test rather than time it spends.
 type fakeClock struct {
@@ -2305,8 +2323,10 @@ func TestARepeatedDeliveryReachesOMPOnceAndIsAnsweredLocally(t *testing.T) {
 // A reviewer whose review clone could not be provisioned is told so with its first task: the shim
 // puts a note that names the error (workspace.ReviewCloneErrorEnv) and the clone's directory
 // (LEGION_WORKSPACE) before the message of the first prompt it forwards to OMP, under that prompt's
-// own id and deliveryId, and forwards the next prompt as the daemon sent it. The control is a shim
-// told no error, which forwards both prompts as the daemon sent them.
+// own id and deliveryId, and forwards the next prompt as the daemon sent it. The first prompt's
+// message holds <, > and &, and the line OMP reads holds them as the daemon wrote them, unescaped,
+// as the wire encodes a frame (shimwire.MarshalFrameJSON). The control is a shim told no error,
+// which forwards both prompts as the daemon sent them.
 func TestTheFirstTaskOfAReviewerWhoseCloneFailedNamesTheError(t *testing.T) {
 	const failure = "review clone of acme/widgets: the head under review is no commit of the shared clone"
 	for _, tc := range []struct {
@@ -2330,7 +2350,7 @@ func TestTheFirstTaskOfAReviewerWhoseCloneFailedNamesTheError(t *testing.T) {
 			p.open(t)
 
 			sent := []shimwire.Prompt{
-				{ID: "r1", DeliveryID: "d1", Message: "review the pull request"},
+				{ID: "r1", DeliveryID: "d1", Message: "review the pull request <#42> & its base"},
 				{ID: "r2", DeliveryID: "d2", Message: "the next task"},
 			}
 			for _, prompt := range sent {
@@ -2363,6 +2383,9 @@ func TestTheFirstTaskOfAReviewerWhoseCloneFailedNamesTheError(t *testing.T) {
 			}
 			if prompts[1] != sent[1] {
 				t.Errorf("OMP's second prompt is %#v, want the daemon's %#v unchanged", prompts[1], sent[1])
+			}
+			if line := child.receivedLine(t, sent[0].ID); !bytes.Contains(line, []byte(sent[0].Message)) {
+				t.Errorf("OMP's first prompt reads the line %s, want the daemon's message %q in it as written, its <, > and & unescaped", line, sent[0].Message)
 			}
 		})
 	}

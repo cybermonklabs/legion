@@ -133,9 +133,10 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 // registration deadline a launching role is given, which holds the pod's provisioning bound.
 // Where the clone cannot be provisioned, the reviewer starts all the same, since it can repair a
 // clone or make its own: role-init logs the error, makes the directory where the failed provision
-// left none, and hands the shim the error (workspace.ReviewCloneErrorEnv), which the shim puts
-// before the reviewer's first task. Only a provision cut off by role-init's own stop still fails
-// the start, since the role is then stopping.
+// left none (workspace.MakeReviewDir), and hands the shim the error (workspace.ReviewCloneErrorEnv),
+// which the shim puts before the reviewer's first task. Only a provision cut off by role-init's own
+// stop, since the role is then stopping, and a directory MakeReviewDir refuses, one reached through
+// a link, still fail the start.
 // The provisioning makes its jj home in TMPDIR, which in a pod is on the issue's volume, and the
 // reviewer can be the first role a new pod starts, before any shim has made that directory, so
 // the reviewer's role-init first makes the scratch directories its environment names, as the
@@ -179,9 +180,8 @@ func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 			}
 			request.Log(fmt.Sprintf("review clone %s could not be provisioned; the reviewer starts in what stands there and is told why: %v", request.Dir, failed))
 			// A failed first provision leaves nothing at dir (makeReviewClone renames a clone
-			// into place only once whole), and the shim needs a directory to start in. 0o700 is
-			// the mode of every directory the provision makes there.
-			if err := os.MkdirAll(dir, 0o700); err != nil {
+			// into place only once whole), and the shim needs a directory to start in.
+			if err := workspace.MakeReviewDir(dir); err != nil {
 				return fmt.Errorf("the reviewer's own clone: make %s for the reviewer to start in: %w", dir, err)
 			}
 			// The shim starts with role-init's environment (runRoleShim).

@@ -15,9 +15,9 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"golang.org/x/sys/unix"
 )
@@ -39,24 +39,27 @@ const ReviewHeadEnv = "LEGION_REVIEW_HEAD"
 const ReviewCloneErrorEnv = "LEGION_REVIEW_CLONE_ERROR"
 
 // reviewCloneErrorBytes is the most bytes of a provision's error ReviewCloneErrorEnv carries
-// (ReviewCloneError).
-const reviewCloneErrorBytes = 8 << 10
+// (ReviewCloneError). On the tmux runtime every pair of a launch's environment goes on one `tmux
+// new-window` command line (internal/runtime/tmux's panePairs), and the tmux client refuses a
+// command of about 16 KiB ("command too long"), so the error keeps 2 KiB and leaves the rest of
+// that room to the launch's other pairs. The daemon's log keeps the whole error.
+const reviewCloneErrorBytes = 2 << 10
 
-// ReviewCloneError is err's text as ReviewCloneErrorEnv carries it: its first reviewCloneErrorBytes
-// bytes, cut where a character starts and ended with "…" where it was cut. A failed command's error
-// holds the command's whole standard error, and Linux refuses to start a program whose environment
-// holds a string over 128 KiB, so an unbounded value could stop the shim's start that the variable
-// exists to keep. The log that names the failure holds the whole error.
+// ReviewCloneError is err's text as ReviewCloneErrorEnv carries it: the URL credentials removed
+// first (redact.URLCredentials), since the text reaches an environment variable and the agent's
+// prompt, then its first reviewCloneErrorBytes bytes, cut where a character starts and ended with
+// "…" where it was cut (redact.Bytes). The rule reads the whole text before the cut, since a cut
+// made first could end inside a URL's userinfo, before its "@", where the rule no longer finds it.
+// A failed command's error holds the command's whole standard error, so an unbounded value could
+// stop the start the variable exists to keep: the tmux runtime's command line
+// (reviewCloneErrorBytes), and Linux, which refuses to start a program whose environment holds a
+// string over 128 KiB. The log that names the failure holds the whole error.
 func ReviewCloneError(err error) string {
-	text := err.Error()
-	if len(text) <= reviewCloneErrorBytes {
-		return text
+	text, cut := redact.Bytes(err.Error(), reviewCloneErrorBytes)
+	if cut {
+		return text + "…"
 	}
-	end := reviewCloneErrorBytes
-	for end > 0 && !utf8.RuneStart(text[end]) {
-		end--
-	}
-	return text[:end] + "…"
+	return text
 }
 
 // ReviewRequestFor is the request a pod reviewer's role-init makes or refreshes its own clone with
@@ -338,10 +341,10 @@ const oldReviewStagingPrefix = ".review-"
 // there, is made again beside it the same way rather than refused at every start of the reviewer
 // after, since a new clone's exclude file is git's own. One whose refresh fails any other way is
 // made again beside it the same way, with the refresh's error in its line: one whose stale working
-// copy jj cannot update (errStaleWorkingCopy), as where @ was moved to a commit whose files the
-// clone lacks, which jj reads and never fetches, and one that git or jj can no longer read or
-// write as it stands, such as a clone whose configuration the reviewer broke, which would
-// otherwise stop every start of the reviewer after. Where the refresh failed because the
+// copy jj cannot update, as where @ was moved to a commit whose files the clone lacks, which jj
+// reads and never fetches, and one that git or jj can no longer read or write as it stands, such
+// as a clone whose configuration the reviewer broke, which would otherwise stop every start of the
+// reviewer after. Where the refresh failed because the
 // provision's context ended, the error is answered and nothing is made, since a new clone would
 // fail the same way. Where the new clone beside it cannot be made either, the old clone stays as
 // it was, and the provision is refused with the new clone's error. What the reviewer wrote in a
@@ -445,7 +448,7 @@ func provisionReviewClone(ctx context.Context, run Runner, request ReviewRequest
 		case ctx.Err() != nil:
 			return "", err
 		default:
-			// errStaleWorkingCopy, and every failure the cases above do not name.
+			// A stale working copy jj could not update, and every failure the cases above do not name.
 			if request.Log != nil {
 				request.Log(fmt.Sprintf("review clone %s: %v; a clone is made again beside it, and replaces it once whole", request.Dir, err))
 			}
@@ -587,11 +590,6 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 	return head, nil
 }
 
-// errStaleWorkingCopy is a refresh's answer where `jj workspace update-stale` could not update the
-// review clone's stale jj working copy, as where @ was moved to a commit whose files the clone
-// lacks, which jj reads and never fetches: the clone is made again (ProvisionReviewClone).
-var errStaleWorkingCopy = errors.New("jj could not update the review clone's stale working copy")
-
 // refreshReviewClone brings the review clone at request.Dir to the head (ProvisionReviewClone):
 // the stale locks under its git directory and the packed-refs.new a killed git left at its top
 // removed (removeLocksUnder), since the prune of the fetch below writes packed-refs, `.codegraph/`
@@ -608,8 +606,9 @@ var errStaleWorkingCopy = errors.New("jj could not update the review clone's sta
 // update-stale`), and `jj new <head>` in the clone. It answers the head it read, which
 // ProvisionReviewClone checks the clone stands on. A clone that holds more than commitBound
 // commits, as a clone of an earlier release's does, which holds every commit of the shared clone,
-// answers errOverReviewBound, one whose stale working copy jj cannot update answers
-// errStaleWorkingCopy, and one whose exclude file cannot be written answers errExcludeUnwritable.
+// answers errOverReviewBound, one whose exclude file cannot be written answers
+// errExcludeUnwritable, and one whose stale working copy jj cannot update answers an error that
+// says so.
 func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest, commitBound int) (string, error) {
 	log := request.Log
 	if log == nil {
@@ -658,7 +657,7 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest, 
 		// workspace update-stale` updates it to the operation's @, and exits 0 where it is not
 		// stale. jj reindexes a stale clone all the same, so it runs after the reindex. Where
 		// update-stale fails, as where @ was moved to a commit whose files the clone lacks, the
-		// refresh answers errStaleWorkingCopy, and the clone is made again. The runner guards each
+		// refresh answers an error that says so, and the clone is made again. The runner guards each
 		// jj as every jj it starts with -R (execRunner.Run): the clone's .jj held to a real
 		// directory, and each legacy configuration file jj would migrate, the repository's and the
 		// workspace's, removed first.
@@ -671,7 +670,7 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest, 
 			return err
 		}
 		if err := jj("jj", "workspace", "update-stale", "--color=never", "-R", request.Dir); err != nil {
-			return fmt.Errorf("%w: %w", errStaleWorkingCopy, err)
+			return fmt.Errorf("jj could not update the review clone's stale working copy: %w", err)
 		}
 		return jj("jj", "new", byCommitID(head), "--color=never", "-R", request.Dir)
 	})
@@ -1990,4 +1989,18 @@ func RemoveReviewClone(dir string) error {
 		}
 	}
 	return rolefile.RemoveTree(aside)
+}
+
+// MakeReviewDir makes dir, a reviewer's clone (ReviewLocation), where a failed provision left
+// nothing, so the reviewer still has a directory to start in: the tmux runtime starts its pane
+// there, and a pod's role-init its shim. It makes it at 0o700, the mode of every directory a
+// provision makes there (makeReviewClone). It first refuses a dir reached through a link in the
+// layout below the state directory (refuseSymlinkedLayout), as ProvisionReviewClone does:
+// os.MkdirAll follows a link, and on the tmux runtime any pane can plant one there, every pane
+// running as one user, so the reviewer would otherwise start in whatever directory the link names.
+func MakeReviewDir(dir string) error {
+	if err := refuseSymlinkedLayout(dir, dir); err != nil {
+		return err
+	}
+	return os.MkdirAll(dir, 0o700)
 }

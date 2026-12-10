@@ -610,28 +610,20 @@ func launchReached(delivered bool, told, targeted uint64) uint64 {
 // recordAskEnd records the launch a delivered row reached on the record's ask of the pull request
 // of issue that the row names, where that ask is still for the row's head and role and has not
 // landed (MergeForwardAskEnded). The row names its pull request by its repository and number
-// (record.MergeForwardMessage.RepoOf, PullRequest), and the end reads the row of that repository
-// and number, as MergeForwardAt does, a row of another issue read as none; it reads the row whole
+// (record.MergeForwardMessage.RepoOf, PullRequest): the record refuses a merge-forward row that
+// names no number, both when it is written and when it is read back (record.NewOutboxRow,
+// DecodeOutboxPayload). The end reads the row of that repository and number as MergeForwardAt does
+// (mergeForwardNamedPullRequest), a row of another issue read as none, and reads it whole
 // (record.Store.PullRequestByNumber), since it writes it back. So the end of an ask of one task's
 // pull request writes that row and no other task's, whose head may be the same commit, and the end
 // of an ask of a pull request no task holds, one the issue links or one of another repository,
-// writes that pull request's row, which no read of each task's rows answers. A row that names no
-// number is read among each task's rows (mergeForwardPullRequest).
+// writes that pull request's row, which no read of each task's rows answers.
 func recordAskEnd(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, ask record.MergeForwardMessage, delivered bool, told uint64) error {
 	reached := launchReached(delivered, told, ask.SentLaunch)
 	if reached == 0 {
 		return nil
 	}
-	var pr *record.PullRequest
-	var err error
-	if ask.PullRequest > 0 {
-		pr, err = store.PullRequestByNumber(ctx, tx, ask.RepoOf(issue.GitHubRepo), ask.PullRequest)
-		if pr != nil && pr.Issue != issue.Key {
-			pr = nil
-		}
-	} else {
-		pr, err = mergeForwardPullRequest(ctx, tx, store.TaskPullRequests, issue.Key, ask.PullRequest)
-	}
+	pr, err := mergeForwardNamedPullRequest(ctx, tx, store.PullRequestByNumber, issue, ask)
 	if err != nil || pr == nil || pr.MergeForward == nil {
 		return err
 	}
@@ -952,10 +944,10 @@ func lostRole(role claim.Role, deployment plan.Deployment) bool {
 // MergeForwardAt reads in tx what a merge-forward message (record.MergeForwardMessage) of issue
 // key to role about its pull request number is judged by: the issue, whether its tree lingers
 // (record.TreeLingers) and the pull request the message is about, the issue's row of the
-// repository and number the message names (record.MergeForwardMessage.RepoOf), which the end of
-// its ask reads too (recordAskEnd). It returns the issue and that pull request, with why a message
-// of step to role about the merge forward asked of head is no longer to be delivered
-// (leftMergeForwardAt), "" while it is.
+// repository and number the message names (mergeForwardNamedPullRequest), which the end of its ask
+// reads too (recordAskEnd). It returns the issue and that pull request, with why a message of step
+// to role about the merge forward asked of head is no longer to be delivered (leftMergeForwardAt),
+// "" while it is.
 // deployment is the roles of a step the running engine holds (Engine.Deployment), which the
 // daemon's outbox takes from that engine, so a row a daemon wrote before a restart is judged by
 // the deployment of the daemon that runs now. An issue the record does not hold is a nil issue, no
@@ -980,12 +972,9 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployme
 		return nil, nil, "", err
 	}
 	if msg.PullRequest > 0 {
-		pr, err := store.PullRequestRowByNumber(ctx, tx, msg.RepoOf(issue.GitHubRepo), msg.PullRequest)
+		pr, err := mergeForwardNamedPullRequest(ctx, tx, store.PullRequestRowByNumber, *issue, msg)
 		if err != nil {
 			return nil, nil, "", err
-		}
-		if pr != nil && pr.Issue != key {
-			pr = nil
 		}
 		return issue, pr, leftMergeForwardAt(*issue, lingers, pr, deployment, msg.Role, msg.Step, msg.Head), nil
 	}
@@ -1004,28 +993,21 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployme
 	return issue, pr, leftMergeForwardAt(*issue, lingers, pr, deployment, msg.Role, msg.Step, msg.Head), nil
 }
 
-// mergeForwardPullRequest is the issue's row numbered number among rows, the rows of each task of
-// issue key (pullRequestNumbered), nil for none. It is what the end of a merge-forward ask whose
-// message names no pull request number reads (recordAskEnd), whole
-// (record.Store.TaskPullRequests), since the end writes the row back. A message that names its
-// number is read by the repository and number it names instead (record.MergeForwardMessage.RepoOf:
-// recordAskEnd, MergeForwardAt), which also finds a pull request that no task holds: one the issue
-// links, or one of another repository.
-func mergeForwardPullRequest(ctx context.Context, tx pgx.Tx, rows func(context.Context, pgx.Tx, string) ([]record.PullRequest, error),
-	key string, number int) (*record.PullRequest, error) {
-	prs, err := rows(ctx, tx, key)
-	if err != nil {
+// mergeForwardNamedPullRequest is the pull request a merge-forward message msg of issue names: the
+// row of the repository and number it carries (record.MergeForwardMessage.RepoOf, PullRequest),
+// read with read, nil for none and for a row of another issue. It is the one read of that row for
+// the judgement of a queued message (MergeForwardAt), which reads the row alone
+// (record.Store.PullRequestRowByNumber), and for the end of a delivered ask (recordAskEnd), which
+// reads it whole (record.Store.PullRequestByNumber), since it writes it back. Read by repository
+// and number, it is one task's pull request and no other task's that stands at the same head, or a
+// pull request no task holds: one the issue links, or one of another repository.
+func mergeForwardNamedPullRequest(ctx context.Context, tx pgx.Tx, read func(context.Context, pgx.Tx, string, int) (*record.PullRequest, error),
+	issue record.Issue, msg record.MergeForwardMessage) (*record.PullRequest, error) {
+	pr, err := read(ctx, tx, msg.RepoOf(issue.GitHubRepo), msg.PullRequest)
+	if err != nil || pr == nil || pr.Issue != issue.Key {
 		return nil, err
 	}
-	return pullRequestNumbered(prs, number), nil
-}
-
-// pullRequestNumbered is the pull request of prs numbered number, nil for none.
-func pullRequestNumbered(prs []record.PullRequest, number int) *record.PullRequest {
-	if at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.Number == number }); at >= 0 {
-		return &prs[at]
-	}
-	return nil
+	return pr, nil
 }
 
 // pullRequestOfTaskIn is the pull request of prs, each task's of an issue in task order

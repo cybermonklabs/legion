@@ -109,8 +109,9 @@ type specs struct {
 	// deployed is plan.deploymentApps, which a launch's role identities read the claim's own App
 	// over (roleIdentities).
 	deployed appauth.DeploymentApps
-	// log is where a launch says what it carries less of than it would (roleIdentities); nil logs
-	// to slog.Default, as a test's specs literal does.
+	// log is where a launch says what it carries less of than it would (roleIdentities), and that
+	// a reviewer starts without its review clone at the head (reviewerGit); nil logs to
+	// slog.Default, as a test's specs literal does (logger).
 	log *slog.Logger
 	// repository is what one read of an issue's record tells its launch
 	// (workflowRuntime.issueLaunchRepository, over launchRepository): the repository it works,
@@ -422,8 +423,10 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 // make its own: the daemon logs a warning naming the claim, the clone and the error, makes the
 // clone's directory where the failed provision left none, since the tmux runtime starts the pane
 // in it (internal/runtime/tmux's workspaceDir), and tells the reviewer the error
-// (workspace.ReviewCloneErrorEnv), which its shim puts before its first task. A provision cut off
-// because the launch's context ended is the launch's own end, and is its error.
+// (workspace.ReviewCloneErrorEnv), which its shim puts before its first task. The directory is
+// made as workspace.MakeReviewDir makes it, which refuses one reached through a link, and that
+// refusal is the launch's error. A provision cut off because the launch's context ended is the
+// launch's own end, and is its error.
 func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, defaultBranch, head string) (map[string]string, error) {
 	var failed error
 	if s.ensureReviewClone != nil {
@@ -444,14 +447,9 @@ func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.R
 		if err != nil {
 			return nil, fmt.Errorf("the review clone of %s: %w", c.Token, err)
 		}
-		log := s.log
-		if log == nil {
-			log = slog.Default()
-		}
-		log.Warn("legion launch starts the reviewer without its review clone at the head: the reviewer is told why",
+		s.logger().Warn("legion launch starts the reviewer without its review clone at the head: the reviewer is told why",
 			"claim", c.Token, "dir", dir, "error", failed)
-		// 0o700 is the mode of every directory the provision makes there.
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+		if err := workspace.MakeReviewDir(dir); err != nil {
 			return nil, fmt.Errorf("the review clone of %s: make %s for the reviewer to start in: %w", c.Token, dir, err)
 		}
 		env[workspace.ReviewCloneErrorEnv] = workspace.ReviewCloneError(failed)
@@ -518,14 +516,18 @@ func (s specs) roleIdentities(ctx context.Context, c supervise.Claim, repository
 	case ctx.Err() != nil:
 		return nil, fmt.Errorf("the git identity of the %s App: %w", otherApp, err)
 	default:
-		log := s.log
-		if log == nil {
-			log = slog.Default()
-		}
-		log.Warn("legion launch carries no identity of the other App's roles: its role identities hold its own App's roles alone",
+		s.logger().Warn("legion launch carries no identity of the other App's roles: its role identities hold its own App's roles alone",
 			"claim", c.Token, "app", otherApp, "error", err)
 	}
 	return identities, nil
+}
+
+// logger is log, or the default logger where it is nil.
+func (s specs) logger() *slog.Logger {
+	if s.log == nil {
+		return slog.Default()
+	}
+	return s.log
 }
 
 // otherAppIdentity is the identity of role's App, the App other than the claim's own: first the

@@ -517,17 +517,19 @@ func reviewCloneNote(env []string) string {
 
 // noted is line, a prompt the daemon sent, with s.reviewCloneNote put before its message, which it
 // then clears, so no later prompt carries it. Every other member of the frame, its id and
-// deliveryId among them, stays as the daemon wrote it. A line it cannot write again goes on as it
-// came, which is logged, and the note waits for the next prompt.
+// deliveryId among them, stays as the daemon wrote it. The line is encoded again as the wire
+// encodes a frame (shimwire.MarshalFrameJSON), so <, > and & of the task text reach the agent as
+// the daemon wrote them. A line it cannot write again goes on as it came, which is logged, and the
+// note waits for the next prompt.
 func (s *shim) noted(line []byte, prompt shimwire.Prompt) []byte {
 	var members map[string]json.RawMessage
 	err := json.Unmarshal(line, &members)
 	if err == nil {
-		members["message"], err = json.Marshal(s.reviewCloneNote + prompt.Message)
+		members["message"], err = shimwire.MarshalFrameJSON(s.reviewCloneNote + prompt.Message)
 	}
 	var noted []byte
 	if err == nil {
-		noted, err = json.Marshal(members)
+		noted, err = shimwire.MarshalFrameJSON(members)
 	}
 	if err != nil {
 		s.log.Printf("[worker-shim] could not put the review clone's note before the prompt %s: %v", prompt.ID, err)

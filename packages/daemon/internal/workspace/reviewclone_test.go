@@ -602,6 +602,74 @@ func TestRemovingAReviewCloneRefusesASymlinkedLayout(t *testing.T) {
 	}
 }
 
+// MakeReviewDir makes the directory a reviewer starts in where a failed provision left none, and
+// refuses one reached through a link in the layout below the state directory, as
+// ProvisionReviewClone refuses one: os.MkdirAll follows a link, which on the tmux runtime any pane
+// can plant, and the reviewer would start in the directory the link names. In each linked row the
+// link stands for the clone's own directory or for the issue's repository directory above it, and
+// names an existing directory outside the layout: the make is refused naming the link, the link
+// stays, and nothing is made in the directory it names. Where nothing stands at the clone's
+// directory and no link is in the layout, the clone's directory is made, at mode 0700.
+func TestMakingAReviewDirectoryRefusesASymlinkedLayoutAndMakesAMissingOneAt0700(t *testing.T) {
+	t.Parallel()
+	repo := ghrepo.MustParse("acme/widgets")
+	for _, tc := range []struct {
+		name string
+		link func(dir string) string
+	}{
+		{name: "the clone's directory is a link", link: func(dir string) string { return dir }},
+		{name: "the repository's directory above the clone's is a link", link: filepath.Dir},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			dir, err := ReviewLocation(filepath.Join(root, "state"), repo, "ACME-4")
+			if err != nil {
+				t.Fatal(err)
+			}
+			link := tc.link(dir)
+			elsewhere := filepath.Join(root, "elsewhere")
+			if err := os.Mkdir(elsewhere, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(elsewhere, link); err != nil {
+				t.Fatal(err)
+			}
+			err = MakeReviewDir(dir)
+			if err == nil || !strings.Contains(err.Error(), "refusing workspace operation in "+dir) || !strings.Contains(err.Error(), link+" is a symlink") {
+				t.Fatalf("MakeReviewDir through a linked layout = %v, want the layout's refusal naming the link %s", err, link)
+			}
+			if info, err := os.Lstat(link); err != nil || info.Mode()&fs.ModeSymlink == 0 {
+				t.Fatalf("%s after the refusal = %v (%v), want the link as it was", link, info, err)
+			}
+			if entries, err := os.ReadDir(elsewhere); err != nil || len(entries) != 0 {
+				t.Fatalf("the directory the link names holds %v (%v) after the refusal, want it empty as it was", entries, err)
+			}
+		})
+	}
+
+	t.Run("nothing stands at the clone's directory", func(t *testing.T) {
+		t.Parallel()
+		dir, err := ReviewLocation(filepath.Join(t.TempDir(), "state"), repo, "ACME-4")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := MakeReviewDir(dir); err != nil {
+			t.Fatalf("MakeReviewDir of a missing clone directory = %v, want it made", err)
+		}
+		info, err := os.Lstat(dir)
+		if err != nil {
+			t.Fatalf("the clone's directory after MakeReviewDir: %v, want it made", err)
+		}
+		if !info.IsDir() || info.Mode().Perm() != 0o700 {
+			t.Fatalf("the clone's directory after MakeReviewDir is %v, want a directory of mode 0700", info.Mode())
+		}
+	})
+}
+
 // The review clone is a partial clone of the shared clone: it holds the commits of the history the
 // review reads, the trees of the commits the review reads, and only the blobs the review reads.
 // The head's checkout read the head's blob, and nothing read the base's, so the clone lacks the

@@ -37,6 +37,7 @@ go_library(
         "//packages/daemon/internal/memoryguard",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
+        "//packages/daemon/internal/redact",
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",

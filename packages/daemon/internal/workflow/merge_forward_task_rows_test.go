@@ -9,7 +9,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -180,12 +179,9 @@ func TestAnAskEndAndAConflictConfirmWriteOnlyTheirOwnTasksRow(t *testing.T) {
 
 	ask := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: taskRowsHead, Base: "main",
 		Phase: phase.Implementing, Repo: "acme/widgets", PullRequest: 42, Why: record.ConflictCheckNotGreen}
+	issue := storedIssue(t, pool, "LEGION-209")
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		issue, err := engine.store.Issue(t.Context(), tx, "LEGION-209")
-		if err != nil || issue == nil {
-			return fmt.Errorf("read LEGION-209: %+v, %w", issue, err)
-		}
-		return recordAskEnd(t.Context(), engine.store, tx, *issue, ask, true, 3)
+		return recordAskEnd(t.Context(), engine.store, tx, issue, ask, true, 3)
 	})
 	if got := taskPullRequestOf(t, pool, "b").MergeForward; got == nil || got.SentLaunch != 3 {
 		t.Fatalf("b's ask after the end of the ask that names #42 = %+v, want it told launch 3", got)
@@ -222,8 +218,8 @@ const linkedAskHead = "head-of-the-link"
 //
 // The fault it catches is the lookup of the row by number among each task's rows alone, which no
 // linked pull request and no pull request of another repository is among (its control:
-// recordAskEnd reading mergeForwardPullRequest for every message, so b's #42 names launch 3 and
-// the linked row none).
+// recordAskEnd reading the row numbered 42 among each task's rows (record.Store.TaskPullRequests)
+// for every message, so b's #42 names launch 3 and the linked row none).
 func TestADeliveredAskOfALinkedPullRequestOfAnotherRepositoryRecordsItsLaunchOnThatRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -241,17 +237,14 @@ func TestADeliveredAskOfALinkedPullRequestOfAnotherRepositoryRecordsItsLaunchOnT
 	before := map[string]record.PullRequest{"a": taskPullRequestOf(t, pool, "a"), "b": taskPullRequestOf(t, pool, "b")}
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
+	issue := storedIssue(t, pool, "LEGION-209")
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		ctx := t.Context()
-		issue, err := engine.store.Issue(ctx, tx, "LEGION-209")
-		if err != nil || issue == nil {
-			return fmt.Errorf("read LEGION-209: %+v, %w", issue, err)
-		}
-		token, err := engine.workerClaim(ctx, tx, *issue, claim.RoleImplementer)
+		token, err := engine.workerClaim(ctx, tx, issue, claim.RoleImplementer)
 		if err != nil {
 			return err
 		}
-		ask, err := mergeForwardMessageOf(*issue, *linked, claim.RoleImplementer, token, record.MergeForwardAsk)
+		ask, err := mergeForwardMessageOf(issue, *linked, claim.RoleImplementer, token, record.MergeForwardAsk)
 		if err != nil {
 			return err
 		}
