@@ -30,7 +30,7 @@
     "builds": { "type": "array", "items": { "$ref": "#/$defs/build" } },
     "execution": { "$ref": "#/$defs/execution" },
     "load_offered": { "type": "boolean" },
-    "cluster": { "$ref": "#/$defs/cluster" },
+    "cluster": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/cluster" }] },
     "programs": { "type": "array", "items": { "$ref": "#/$defs/program" } },
     "programs_not_run": { "type": "array", "items": { "$ref": "#/$defs/program_not_run" } },
     "routes": { "type": "array", "items": { "$ref": "#/$defs/route" } },
@@ -88,6 +88,20 @@
           "finalization",
           "finalizers"
         ]
+      }
+    },
+    {
+      "$comment": "cluster is null only where the attempt observed no cluster: a load record that ended cut_short or incomplete and offered no load. A complete record, and one that offered load, name the cluster it observed.",
+      "if": {
+        "properties": { "cluster": { "type": "null" } },
+        "required": ["cluster"]
+      },
+      "then": {
+        "properties": {
+          "status": { "enum": ["cut_short", "incomplete"] },
+          "execution": { "properties": { "executor": { "const": "load" } } },
+          "load_offered": { "const": false }
+        }
       }
     },
     {

@@ -354,9 +354,10 @@ func (e *EffectiveRun) Meta(file string, data []byte) (RunMeta, error) {
 }
 
 // Observer is one observer a run starts (README "observers"). Prepare runs once started.json is
-// written, before the builds; each of Finalizers then runs, in the run's observer order, on the
-// completed evidence of the attempt's end. Side A registers core; another side registers its own
-// with RegisterObserverImpl.
+// written, before the builds, on a context that ends at the attempt's work deadline
+// (runAttempt.run): what it starts that must run past that deadline takes a lifetime of its own.
+// Each of Finalizers then runs, in the run's observer order, on the completed evidence of the
+// attempt's end. Side A registers core; another side registers its own with RegisterObserverImpl.
 type Observer interface {
 	Name() string
 	Prepare(ctx context.Context, oc *ObserverContext) error
@@ -399,12 +400,15 @@ func lookupObserver(name string) (Observer, bool) {
 
 // attachObservers prepares each of the run's observers in order and appends its finalizers to the
 // recorder's, so FinalizeAndPublish runs them in the run's observer order. Each finalizer carries
-// its own observer's name.
+// its own observer's name. It prepares no observer once ctx has ended.
 func attachObservers(ctx context.Context, oc *ObserverContext) error {
 	for _, name := range oc.Run.Observers {
 		o, ok := lookupObserver(name)
 		if !ok {
 			return fmt.Errorf("observer %q is not registered", name)
+		}
+		if err := notStarted(ctx, "observer "+name); err != nil {
+			return err
 		}
 		if err := o.Prepare(ctx, oc); err != nil {
 			return fmt.Errorf("observer %s: %w", name, err)
@@ -1357,10 +1361,14 @@ type runAttempt struct {
 }
 
 // run writes started.json, prepares each observer and registers its finalizers in the recorder,
-// fetches or builds each program, and hands the attempt to its executor. Every path after
-// started.json ends in the attempt's one end record: a build that fails writes failed.json with
-// its error, and a step that fails before the executor writes its end writes failed.json with
-// that step's failure.
+// fetches or builds each program, and hands the attempt to its executor. Observer preparation,
+// the builds and the setup run on one context, work, which ends DeadlineReserve before the
+// attempt's deadline, where the executors end their own work: no step starts once work has
+// ended, and a step still running sees it end. Every path after started.json ends in the
+// attempt's one end record. A step that work's deadline cut while ctx still lives writes
+// results.json cut_short with each of that step's failures; a build that fails writes failed.json
+// with its error; and any other step that fails before the executor writes its end, ctx's
+// cancellation among them, writes failed.json with that step's failure.
 func (a *runAttempt) run(ctx context.Context) (EndRecord, error) {
 	a.rec.Execution = ExecutionRecord{Executor: a.eff.Executor}
 	if a.eff.ExternalTest != nil {
@@ -1369,50 +1377,64 @@ func (a *runAttempt) run(ctx context.Context) (EndRecord, error) {
 	if _, err := a.rec.WriteStarted(ctx); err != nil {
 		return EndRecord{}, err
 	}
+	// RunExternalTest and loadWorkload.Run end the executor's work at this same moment.
+	work, cancel := context.WithDeadline(ctx, a.rec.DeadlineAt.Add(-DeadlineReserve))
+	defer cancel()
 	oc := &ObserverContext{Run: a.eff, Recorder: a.rec, WorkDir: a.workDir}
-	if err := attachObservers(ctx, oc); err != nil {
-		return a.fail(ctx, "observer", err)
+	if err := attachObservers(work, oc); err != nil {
+		return a.fail(ctx, reserveCut(ctx, work), "observer", err)
 	}
-	builds, err := a.buildAll(ctx)
-	if err != nil {
-		return a.fail(ctx, "build", err)
-	}
-	if slices.ContainsFunc(builds, func(b BuildResult) bool { return b.Error != nil }) {
+	builds, err := a.buildAll(work)
+	failures := buildFailures(builds)
+	if err == nil && len(failures) > 0 && !reserveCut(ctx, work) {
 		rec, _, err := a.rec.WriteFailedBuild(ctx, builds, nil)
 		return rec, err
 	}
 	a.rec.RecordBuilds(builds)
+	if err != nil || len(failures) > 0 {
+		return a.fail(ctx, reserveCut(ctx, work), "build", err, failures...)
+	}
 	execute, ok := LookupExecutor(a.eff.Executor)
 	if !ok {
-		return a.fail(ctx, "execution", fmt.Errorf("executor %q is not registered", a.eff.Executor))
+		return a.fail(ctx, false, "execution", fmt.Errorf("executor %q is not registered", a.eff.Executor))
 	}
 	in := ExecutorInput{Recorder: a.rec, Bound: a.bound}
 	switch {
 	case a.eff.Executor == ExecutorLoad && a.workload == nil:
-		return a.fail(ctx, "workload", errors.New("no load workload is linked into this driver"))
+		return a.fail(ctx, false, "workload", errors.New("no load workload is linked into this driver"))
 	case a.eff.Executor == ExecutorLoad:
-		if in.Workload, err = a.workload(ctx, oc); err != nil {
-			return a.fail(ctx, "workload", err)
+		if err = notStarted(work, "load workload"); err == nil {
+			in.Workload, err = a.workload(work, oc)
+		}
+		if err != nil {
+			return a.fail(ctx, reserveCut(ctx, work), "workload", err)
 		}
 	case a.eff.ExternalTest != nil && a.external == nil:
-		return a.fail(ctx, "setup", errors.New("no external test setup is linked into this driver"))
+		return a.fail(ctx, false, "setup", errors.New("no external test setup is linked into this driver"))
 	case a.eff.ExternalTest != nil:
-		if in.ExternalTest, err = a.external(ctx, builds); err != nil {
-			return a.fail(ctx, "setup", err)
+		if err = notStarted(work, "external test setup"); err == nil {
+			in.ExternalTest, err = a.external(work, builds)
 		}
+		if err != nil {
+			return a.fail(ctx, reserveCut(ctx, work), "setup", err)
+		}
+	}
+	if err := notStarted(work, "executor "+a.eff.Executor); err != nil {
+		return a.fail(ctx, reserveCut(ctx, work), "execution", err)
 	}
 	end, err := execute(ctx, in)
 	if end.Status == "" {
 		if err == nil {
 			err = fmt.Errorf("executor %s wrote no end record", a.eff.Executor)
 		}
-		return a.fail(ctx, "execution", err)
+		return a.fail(ctx, false, "execution", err)
 	}
 	return end, err
 }
 
 // buildAll fetches or builds each program to <work dir>/builds/<program>. A refused spec is an
-// error; a build that could not be fetched or built is a result with its error.
+// error; a build that could not be fetched or built is a result with its error. Once ctx has
+// ended it starts no build, and answers the results it has with the build it did not start.
 func (a *runAttempt) buildAll(ctx context.Context) ([]BuildResult, error) {
 	dir := filepath.Join(a.workDir, "builds")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -1422,6 +1444,9 @@ func (a *runAttempt) buildAll(ctx context.Context) ([]BuildResult, error) {
 	for _, spec := range a.eff.Builds {
 		if spec.Baseline && spec.Commit == "" {
 			return nil, fmt.Errorf("build %s: commit baseline is resolved by the render before submission, and this run file still names it", spec.Program)
+		}
+		if err := notStarted(ctx, "build "+spec.Program); err != nil {
+			return results, err
 		}
 		spec.Controls = slices.Clone(spec.Controls)
 		for i, c := range spec.Controls {
@@ -1436,13 +1461,46 @@ func (a *runAttempt) buildAll(ctx context.Context) ([]BuildResult, error) {
 	return results, nil
 }
 
-// fail writes the attempt's end as failed.json with one failure of kind.
-func (a *runAttempt) fail(ctx context.Context, kind string, cause error) (EndRecord, error) {
-	rec, _, err := a.rec.FinalizeAndPublish(context.WithoutCancel(ctx), FinalizeConfig{
-		Bound:    a.bound,
-		Failed:   true,
-		Failures: []FailureRecord{{Kind: kind, Detail: cause.Error(), At: new(time.Now().UTC())}},
-	})
+// buildFailures is a failure of kind build for each build that could not be fetched or built, as
+// WriteFailedBuild writes them.
+func buildFailures(builds []BuildResult) []FailureRecord {
+	var failures []FailureRecord
+	for _, b := range builds {
+		if b.Error != nil {
+			failures = append(failures, FailureRecord{Kind: "build", Detail: b.Program + ": " + *b.Error})
+		}
+	}
+	return failures
+}
+
+// notStarted refuses step once ctx has ended, and is nil while ctx lives.
+func notStarted(ctx context.Context, step string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%s not started: %w", step, err)
+	}
+	return nil
+}
+
+// reserveCut is whether work, the attempt's work, ended at its own deadline while ctx, the
+// caller's context, lives: the deadline reserve ended it, not the caller.
+func reserveCut(ctx, work context.Context) bool {
+	return errors.Is(work.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+}
+
+// fail writes the end of an attempt whose executor wrote none, with failures and cause, where not
+// nil, as one more failure of kind: results.json cut_short where cut, else failed.json. A cut load
+// attempt's record keeps every load section, as no workload work began (loadSectionsBeforeWork).
+// Its finalization runs on ctx without ctx's cancellation, inside the attempt's bound, and stops
+// each child the recorder owns.
+func (a *runAttempt) fail(ctx context.Context, cut bool, kind string, cause error, failures ...FailureRecord) (EndRecord, error) {
+	if cause != nil {
+		failures = append(failures, FailureRecord{Kind: kind, Detail: cause.Error(), At: new(time.Now().UTC())})
+	}
+	cfg := FinalizeConfig{Bound: a.bound, CutShort: cut, Failed: !cut, Failures: failures}
+	if cut && a.eff.Executor == ExecutorLoad {
+		cfg.Load = new(loadSectionsBeforeWork(ctx))
+	}
+	rec, _, err := a.rec.FinalizeAndPublish(context.WithoutCancel(ctx), cfg)
 	if err != nil {
 		return rec, errors.Join(cause, err)
 	}

@@ -29,6 +29,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
@@ -642,22 +643,70 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 	}
 }
 
+// A workload whose attempt reached the deadline reserve before it began writes results.json
+// cut_short with no load offered and every load section: cluster null, since it observed no
+// cluster, and each collection empty, since no work began. Both records keep the schema.
 func TestLoadWorkloadStopsAtTheDeadlineReserve(t *testing.T) {
 	t.Parallel()
 	store := newMemoryStore()
 	rec := startedRecorder(t, store, "reserve", "pod-1", time.Now().UTC(), ExecutorLoad)
 	rec.DeadlineAt = time.Now().Add(DeadlineReserve - time.Second)
-	work := &loadWorkload{oc: &ObserverContext{Recorder: rec}, resources: map[string]*R3Process{}}
+	work, err := buildLoadWorkload(context.Background(), &ObserverContext{
+		Run: &EffectiveRun{Executor: ExecutorLoad, Observers: []string{ObserverCore}}, Recorder: rec, WorkDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
 	end, err := runLoadExecutor(context.Background(), ExecutorInput{Recorder: rec, Workload: work, Bound: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if end.Status != StatusCutShort || end.LoadOffered {
+	if end.Status != StatusCutShort || end.LoadOffered || !slices.Contains(failureKinds(end.Failures), "cut_short") {
 		t.Fatalf("deadline reserve: %+v", end)
 	}
 	if !slices.Contains(store.names(), resultsObject) || slices.Contains(store.names(), failedObject) {
 		t.Fatalf("A7 objects: %v", store.names())
 	}
+	requireLoadSectionsBeforeWork(t, store)
+	requireStoredRecordSchema(t, store, startedObject)
+	requireStoredRecordSchema(t, store, resultsObject)
+}
+
+// A cluster preparation that fails after one server answered keeps that server in the record:
+// the second server never answers, so the attempt ends incomplete without offering load, and its
+// cluster names the one server it observed and no stream, which the schema takes.
+func TestAClusterPreparationThatFailsKeepsWhatItObserved(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	ports := workloadTestPorts(t)
+	_, refusedPort, err := net.SplitHostPort(testport.Refused(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ports[0], err = strconv.Atoi(refusedPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.options.Servers = append(run.options.Servers, WorkloadServer{Name: "nats-1", ClientPort: ports[0], MonitorPort: ports[1], ProfPort: ports[2], ClusterPort: ports[3]})
+	end := run.run(ctx, t, "load-partial-cluster")
+	unanswered := slices.ContainsFunc(end.Failures, func(f FailureRecord) bool { return strings.Contains(f.Detail, "connect nats-1") })
+	if end.Status != StatusIncomplete || end.LoadOffered || !unanswered {
+		t.Fatalf("status=%s load_offered=%t failures=%+v, want incomplete without load, for the unanswered nats-1", end.Status, end.LoadOffered, end.Failures)
+	}
+	var cluster struct {
+		Version string `json:"nats_server_version"`
+		Servers []struct {
+			Name string `json:"name"`
+		} `json:"servers"`
+		Streams []json.RawMessage `json:"streams"`
+	}
+	if err := json.Unmarshal(end.Cluster, &cluster); err != nil || cluster.Version == "" || len(cluster.Servers) != 1 ||
+		cluster.Servers[0].Name != "nats-0" || cluster.Streams == nil || len(cluster.Streams) != 0 {
+		t.Fatalf("cluster %s (%v), want nats-0 alone and no stream", end.Cluster, err)
+	}
+	requireStoredRecordSchema(t, run.store, startedObject)
+	requireStoredRecordSchema(t, run.store, resultsObject)
 }
 
 // workloadTestRun is one load attempt on in-process stubs, as

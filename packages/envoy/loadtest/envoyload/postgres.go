@@ -3,6 +3,7 @@ package envoyload
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 
 // startRecordedPostgres starts the attempt's Unix-socket-only database and installs pgvector.
 // Every command belongs to rec, including on a setup failure; finalization stops the supervisor.
+// No command starts once ctx has ended, and each wait for a command ends with ctx.
 func startRecordedPostgres(ctx context.Context, rec *AttemptRecorder, workDir string, command func(context.Context, string, ...string) *exec.Cmd, readyTimeout time.Duration) (string, error) {
 	if command == nil {
 		// The recorder, not CommandContext's SIGKILL, owns shutdown and the TERM trap.
@@ -28,11 +30,19 @@ func startRecordedPostgres(ctx context.Context, rec *AttemptRecorder, workDir st
 		bin = matches[len(matches)-1]
 	}
 	dir := filepath.Join(workDir, "postgres")
+	// start starts one stage's command while ctx lives. Its output's writes outlive ctx, since the
+	// finalization drains every command already started.
+	start := func(program, instanceID string, cmd *exec.Cmd) (*ProcessSpool, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("Postgres setup: %s not started: %w", instanceID, err)
+		}
+		return rec.StartChild(context.WithoutCancel(ctx), program, instanceID, cmd)
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	init := command(ctx, filepath.Join(filepath.Dir(bin), "initdb"), "-D", filepath.Join(dir, "data"), "-U", "postgres", "--auth=trust", "--encoding=UTF8", "--locale=C.UTF-8", "--no-sync")
-	child, err := rec.StartChild(context.WithoutCancel(ctx), "initdb", "postgres-init", init)
+	child, err := start("initdb", "postgres-init", init)
 	if err != nil {
 		return "", err
 	}
@@ -52,7 +62,7 @@ trap 'exit 0' TERM INT
 : > "$2/ready"
 while :; do sleep 1 & wait $!; done`
 	cmd := command(ctx, "/bin/sh", "-c", script, "postgres-supervisor", bin, dir)
-	supervisor, err := rec.StartChild(context.WithoutCancel(ctx), "postgres", "postgres", cmd)
+	supervisor, err := start("postgres", "postgres", cmd)
 	if err != nil {
 		return "", err
 	}
@@ -76,7 +86,7 @@ while :; do sleep 1 & wait $!; done`
 		}
 	}
 	check := command(readyCtx, psql, "-h", dir, "-p", "55433", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c", "CREATE EXTENSION IF NOT EXISTS vector")
-	extension, err := rec.StartChild(context.WithoutCancel(ctx), "psql", "postgres-vector", check)
+	extension, err := start("psql", "postgres-vector", check)
 	if err != nil {
 		return "", err
 	}

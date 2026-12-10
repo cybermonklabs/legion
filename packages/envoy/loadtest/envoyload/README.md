@@ -384,6 +384,12 @@ The attempt's `status` says whether the attempt finished and stored its evidence
 `execution` in the record holds the executor; for an external test also the `external_test` descriptor (with `max_duration_s`), the child's `instance_id`, whose output is in `process_output`, its `exit` (code, signal, `timed_out` and times), each stored artifact, each path in `missing_artifacts`, each binary's SHA-256 under `binaries`, and `extension`, an object of the side that registered the executor.
 The descriptor is recorded before observer preparation, builds and setup, so an early failure retains the command and environment as written.
 If setup or the build fails before the external command starts, `instance_id` and `exit` are `null`; the record never invents a command start or exit.
+Observer preparation, target builds, private Postgres setup and the command share the attempt's work deadline.
+That deadline is 300 seconds before the pod's deadline.
+No preparation step starts after it, and cooperative work already running receives cancellation then.
+Preparation interrupted by that deadline writes `cut_short` with its failures and `load_offered: false`.
+Finalization stops every child the setup started.
+Caller cancellation or a preparation failure before the work deadline writes `failed`.
 Another side may register an executor that calls the same primitive: side B registers `api_accounting` for its API proof, documented in `COUNTERS.md`.
 
 ## Programs and their identities
@@ -767,10 +773,16 @@ Each object is written once: it is created on the condition that no object of it
 | A4 | started | the workload ends and every child output and finalizer has finished | `results.json` with `status: complete`, written once, only after the final `process_output` manifests and the finalizers' verdicts; a drain, EOF, flush or finalizer that fails or passes the bound writes `status: incomplete`, never `complete` |
 | A5 | started | the pod is killed (memory, the deadline, a lost node) | no end object; once the Job's conditions read `Complete` or `Failed`, the judge reads the attempt as killed, which fails the check |
 | A6 | killed or failed | the Job retries the pod | a second attempt under a new pod UID; the judge reads the newest attempt and names each earlier one |
-| A7 | started | the deadline is 300 seconds away | the driver ends its phases, runs the same finalization inside that reserve and writes `results.json` with `status: cut_short`, which fails the check |
+| A7 | started | the deadline is 300 seconds away | the driver starts no further observer preparation, build, setup, command or phase, ends the one running, runs the same finalization inside that reserve and writes `results.json` with `status: cut_short`, which fails the check |
 
 `complete` says that the attempt ran and stored its evidence; the judge decides each clause.
 Every status but `complete` lists its reasons in `failures`, each with a `kind` and a `detail`.
+Every load record in `results.json` keeps all load sections.
+An unobserved cluster is `null`.
+The schema permits that only for `cut_short` or `incomplete` with `load_offered: false`.
+Preparation retains each server or stream it observed before a cut or failure.
+A collection is empty only when no work of its kind began.
+Records that completed or offered load retain the strict observed-cluster schema.
 
 ### Finalization
 

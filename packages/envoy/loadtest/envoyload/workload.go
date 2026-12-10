@@ -249,9 +249,7 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 	if opts.ReadyTimeout == 0 {
 		opts.ReadyTimeout = 90 * time.Second
 	}
-	if opts.SampleInterval == 0 {
-		opts.SampleInterval = 10 * time.Second
-	}
+	opts.SampleInterval = cmp.Or(opts.SampleInterval, defaultSampleInterval)
 	if opts.Command == nil {
 		opts.Command = func(_ context.Context, name string, args ...string) *exec.Cmd { return exec.Command(name, args...) }
 	}
@@ -271,16 +269,7 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 	if opts.Build == nil {
 		opts.Build = GitBuild{Repo: opts.RepoDir, WorkDir: filepath.Join(oc.WorkDir, "builds")}.Build
 	}
-	noGap := 0.0
-	w := &loadWorkload{
-		oc: oc, opts: opts, tracker: NewOfferedTracker(), ledger: NewRecipientLedger(),
-		clients: map[string]*listenerclient.Client{}, children: map[string]*ProcessSpool{},
-		resources: map[string]*R3Process{}, events: map[string][]EventRecord{},
-		faults: map[string][]EventRecord{}, drives: map[string][]EventRecord{},
-		beforeCounters: map[string]bool{}, consumerReads: R3ConsumerReads{IntervalS: opts.SampleInterval.Seconds(), MaxGapS: &noGap},
-		programs: []map[string]any{}, routes: []map[string]any{}, notRun: []map[string]any{},
-		steps: []StepRecord{}, phases: []map[string]any{},
-	}
+	w := newLoadWorkload(oc, opts)
 	for _, target := range []*string{&w.secret, &w.apiToken, &w.webhookSecret} {
 		var raw [32]byte
 		if _, err := rand.Read(raw[:]); err != nil {
@@ -332,6 +321,34 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 		}
 	}
 	return w, nil
+}
+
+// defaultSampleInterval is the cadence of the consumer reads and the process samples where the
+// runtime options name none.
+const defaultSampleInterval = 10 * time.Second
+
+// newLoadWorkload is a workload of oc under opts that has done no work: it observed no cluster,
+// and each of its collections is empty.
+func newLoadWorkload(oc *ObserverContext, opts WorkloadRuntimeOptions) *loadWorkload {
+	noGap := 0.0
+	return &loadWorkload{
+		oc: oc, opts: opts, tracker: NewOfferedTracker(), ledger: NewRecipientLedger(),
+		clients: map[string]*listenerclient.Client{}, children: map[string]*ProcessSpool{},
+		resources: map[string]*R3Process{}, events: map[string][]EventRecord{},
+		faults: map[string][]EventRecord{}, drives: map[string][]EventRecord{},
+		beforeCounters: map[string]bool{}, consumerReads: R3ConsumerReads{IntervalS: opts.SampleInterval.Seconds(), MaxGapS: &noGap},
+		programs: []map[string]any{}, routes: []map[string]any{}, notRun: []map[string]any{},
+		steps: []StepRecord{}, phases: []map[string]any{},
+	}
+}
+
+// loadSectionsBeforeWork are the load sections of an attempt that ended before its load workload
+// began: those of a workload that has done no work, under ctx's runtime options. cluster is null,
+// since no cluster was observed, and each collection is empty, since no work of its kind began.
+func loadSectionsBeforeWork(ctx context.Context) LoadSections {
+	opts, _ := ctx.Value(workloadRuntimeKey{}).(WorkloadRuntimeOptions)
+	opts.SampleInterval = cmp.Or(opts.SampleInterval, defaultSampleInterval)
+	return newLoadWorkload(nil, opts).sections(nil)
 }
 
 func workloadSleep(ctx context.Context, duration time.Duration) error {
@@ -483,9 +500,16 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 	}
 	readyCtx, cancel := context.WithTimeout(ctx, w.opts.ReadyTimeout)
 	defer cancel()
+	accounts := []map[string]any{}
+	for _, name := range w.auth.Accounts() {
+		accounts = append(accounts, map[string]any{"name": name, "jetstream": name == AccountENVOY})
+	}
+	// cluster is what preparation observed: nil until a server answers, then each server that
+	// answered, and the stream once its read is stored. An error from there on answers it as well,
+	// so the record keeps what the cut or the failure left.
+	var cluster map[string]any
 	servers := []map[string]any{}
 	ids := map[string]bool{}
-	version := ""
 	for _, server := range w.opts.Servers {
 		var connection *nats.Conn
 		var err error
@@ -497,18 +521,24 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 				break
 			}
 			if sleepErr := workloadSleep(readyCtx, 100*time.Millisecond); sleepErr != nil {
-				return nil, fmt.Errorf("load cluster: connect %s on port %d: %w (last: %v)", server.Name, server.ClientPort, sleepErr, err)
+				return cluster, fmt.Errorf("load cluster: connect %s on port %d: %w (last: %v)", server.Name, server.ClientPort, sleepErr, err)
 			}
 		}
 		id := connection.ConnectedServerId()
 		if id == "" || ids[id] {
 			connection.Close()
-			return nil, errors.New("load cluster: servers do not have distinct identities")
+			return cluster, errors.New("load cluster: servers do not have distinct identities")
 		}
 		ids[id] = true
-		version = connection.ConnectedServerVersion()
 		servers = append(servers, map[string]any{"name": server.Name, "server_id": id,
 			"client_port": server.ClientPort, "monitor_port": server.MonitorPort, "prof_port": server.ProfPort})
+		if cluster == nil {
+			cluster = map[string]any{
+				"chart_archive": map[string]string{"path": "infra/internal/natschart/nats-2.15.1.tgz", "sha256": "b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1"},
+				"config_sha256": sha256Hex(configBytes), "accounts": accounts, "streams": []any{},
+			}
+		}
+		cluster["nats_server_version"], cluster["servers"] = connection.ConnectedServerVersion(), servers
 		if server.Name == w.oc.Run.Run.ObserverServer || (w.oc.Run.Run.ObserverServer == "" && w.conn == nil) {
 			w.conn = connection
 		} else {
@@ -516,16 +546,16 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 		}
 	}
 	if w.conn == nil {
-		return nil, errors.New("load cluster: observer_server is not a configured server")
+		return cluster, errors.New("load cluster: observer_server is not a configured server")
 	}
 	var err error
 	w.js, err = jetstream.New(w.conn)
 	if err != nil {
-		return nil, err
+		return cluster, err
 	}
 	w.legacy, err = w.conn.JetStream(nats.MaxWait(5 * time.Second))
 	if err != nil {
-		return nil, err
+		return cluster, err
 	}
 	var stream jetstream.Stream
 	readStarted := time.Now().UTC()
@@ -540,35 +570,27 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 			break
 		}
 		if sleepErr := workloadSleep(readyCtx, 200*time.Millisecond); sleepErr != nil {
-			return nil, fmt.Errorf("load cluster: create stream %s: %w (last: %v)", bus.Stream, sleepErr, err)
+			return cluster, fmt.Errorf("load cluster: create stream %s: %w (last: %v)", bus.Stream, sleepErr, err)
 		}
 	}
 	info, err := stream.Info(readyCtx)
 	if err != nil {
-		return nil, err
+		return cluster, err
 	}
 	if info.Config.Replicas != len(w.opts.Servers) {
-		return nil, errors.New("load cluster: notification stream has the wrong replica count")
+		return cluster, errors.New("load cluster: notification stream has the wrong replica count")
 	}
 	readEnded := time.Now().UTC()
 	ref, err := w.storeRead(ctx, "cluster", "stream-info.json", workloadRaw(info))
 	if err != nil {
-		return nil, err
+		return cluster, err
 	}
+	cluster["streams"] = []any{map[string]any{"name": bus.Stream, "replicas": info.Config.Replicas,
+		"read": TimedRead{StartedAt: readStarted, CompletedAt: &readEnded, Object: &ref}}}
 	if err := w.tracker.ObserveStream(ctx, w.js, bus.Stream); err != nil {
-		return nil, err
+		return cluster, err
 	}
-	accounts := []map[string]any{}
-	for _, name := range w.auth.Accounts() {
-		accounts = append(accounts, map[string]any{"name": name, "jetstream": name == AccountENVOY})
-	}
-	return map[string]any{
-		"nats_server_version": version,
-		"chart_archive":       map[string]string{"path": "infra/internal/natschart/nats-2.15.1.tgz", "sha256": "b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1"},
-		"config_sha256":       sha256Hex(configBytes), "servers": servers, "accounts": accounts,
-		"streams": []any{map[string]any{"name": bus.Stream, "replicas": info.Config.Replicas,
-			"read": TimedRead{StartedAt: readStarted, CompletedAt: &readEnded, Object: &ref}}},
-	}, nil
+	return cluster, nil
 }
 
 // natsURL is the client URL of server with user's credentials.

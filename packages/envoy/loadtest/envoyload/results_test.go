@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -528,6 +529,14 @@ func TestExternalTestExecutionRetainsItsRealExitAndArtifacts(t *testing.T) {
 // requireStoredRecordSchema validates the bytes a consumer reads, not a struct's field names.
 func requireStoredRecordSchema(t *testing.T, store ObjectReader, object string) {
 	t.Helper()
+	if err := storedRecordSchemaError(t, store, object); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// storedRecordSchemaError is the schema's refusal of the stored object, nil where it takes it.
+func storedRecordSchemaError(t *testing.T, store ObjectReader, object string) error {
+	t.Helper()
 	schemaBytes, err := os.ReadFile("testdata/results-v1.schema.json")
 	if err != nil {
 		t.Fatal(err)
@@ -559,7 +568,23 @@ func requireStoredRecordSchema(t *testing.T, store ObjectReader, object string) 
 		t.Fatal(err)
 	}
 	if err := schema.Validate(value); err != nil {
-		t.Fatalf("%s violates its serialized record schema:\n%v\n%s", object, err, data)
+		return fmt.Errorf("%s violates its serialized record schema:\n%v\n%s", object, err, data)
+	}
+	return nil
+}
+
+// loadTestSections are load sections with an observed cluster and no other work.
+func loadTestSections(t *testing.T) LoadSections {
+	t.Helper()
+	return LoadSections{
+		Cluster: runTestJSON(t, map[string]any{
+			"nats_server_version": "2.15.3", "chart_archive": map[string]string{"path": "nats/chart.tgz", "sha256": sha256Hex(nil)},
+			"config_sha256": sha256Hex(nil), "servers": []any{}, "accounts": []any{}, "streams": []any{},
+		}),
+		Programs: json.RawMessage("[]"), ProgramsNotRun: json.RawMessage("[]"), Routes: json.RawMessage("[]"),
+		NotRun: json.RawMessage("[]"), Phases: json.RawMessage("[]"), Steps: json.RawMessage("[]"), Processes: json.RawMessage("[]"),
+		ConsumerReads: runTestJSON(t, R3ConsumerReads{IntervalS: 10, MaxGapS: new(float64(0))}),
+		Events:        json.RawMessage("{}"), Faults: json.RawMessage("{}"), Drives: json.RawMessage("{}"),
 	}
 }
 
@@ -570,16 +595,7 @@ func TestSerializedLoadRecordsIncludeAbsentSections(t *testing.T) {
 			t.Parallel()
 			store := newMemoryStore()
 			rec := startedRecorder(t, store, "nullable-"+status, "pod-1", time.Now().UTC(), ExecutorLoad)
-			sections := LoadSections{
-				Cluster: runTestJSON(t, map[string]any{
-					"nats_server_version": "2.15.3", "chart_archive": map[string]string{"path": "nats/chart.tgz", "sha256": sha256Hex(nil)},
-					"config_sha256": sha256Hex(nil), "servers": []any{}, "accounts": []any{}, "streams": []any{},
-				}),
-				Programs: json.RawMessage("[]"), ProgramsNotRun: json.RawMessage("[]"), Routes: json.RawMessage("[]"),
-				NotRun: json.RawMessage("[]"), Phases: json.RawMessage("[]"), Steps: json.RawMessage("[]"), Processes: json.RawMessage("[]"),
-				ConsumerReads: runTestJSON(t, R3ConsumerReads{IntervalS: 10, MaxGapS: new(float64(0))}),
-				Events:        json.RawMessage("{}"), Faults: json.RawMessage("{}"), Drives: json.RawMessage("{}"),
-			}
+			sections := loadTestSections(t)
 			cfg := FinalizeConfig{Load: &sections, CutShort: status == StatusCutShort}
 			if status == StatusIncomplete {
 				cfg.Failures = []FailureRecord{{Kind: "workload", Detail: "the workload stopped before completion"}}
@@ -592,6 +608,65 @@ func TestSerializedLoadRecordsIncludeAbsentSections(t *testing.T) {
 			requireStoredRecordSchema(t, store, resultsObject)
 		})
 	}
+}
+
+// A load record's cluster is null only where its attempt observed no cluster. The schema takes a
+// null cluster in a cut_short or incomplete record that offered no load, and refuses it in a
+// complete record and in one that offered load. Each row's record with its observed cluster is
+// taken, so the null cluster alone decides a refusal. A record without its cluster is refused.
+func TestTheSchemaTakesANullClusterOnlyFromARecordThatObservedNone(t *testing.T) {
+	t.Parallel()
+	record := func(t *testing.T, run, status string, offered bool, cluster json.RawMessage) memoryStore {
+		t.Helper()
+		store := newMemoryStore()
+		rec := startedRecorder(t, store, run, "pod-1", time.Now().UTC(), ExecutorLoad)
+		sections := loadTestSections(t)
+		sections.Cluster = cluster
+		cfg := FinalizeConfig{Load: &sections, LoadOffered: offered, CutShort: status == StatusCutShort}
+		if status == StatusIncomplete {
+			cfg.Failures = []FailureRecord{{Kind: "workload", Detail: "the workload stopped before completion"}}
+		}
+		end, _, err := rec.FinalizeAndPublish(context.Background(), cfg)
+		if err != nil || end.Status != status || end.LoadOffered != offered {
+			t.Fatalf("status=%s load_offered=%t error=%v, want %s with load_offered %t", end.Status, end.LoadOffered, err, status, offered)
+		}
+		return store
+	}
+	for _, row := range []struct {
+		run     string
+		status  string
+		offered bool
+		takes   bool // whether the schema takes the record with a null cluster
+	}{
+		{"cut-short-without-load", StatusCutShort, false, true},
+		{"incomplete-without-load", StatusIncomplete, false, true},
+		{"complete-without-load", StatusComplete, false, false},
+		{"complete-with-load", StatusComplete, true, false},
+		{"cut-short-with-load", StatusCutShort, true, false},
+		{"incomplete-with-load", StatusIncomplete, true, false},
+	} {
+		t.Run(row.run, func(t *testing.T) {
+			t.Parallel()
+			observed := record(t, row.run+"-observed", row.status, row.offered, loadTestSections(t).Cluster)
+			if err := storedRecordSchemaError(t, observed, resultsObject); err != nil {
+				t.Fatalf("the record with its observed cluster is refused: %v", err)
+			}
+			null := record(t, row.run+"-null", row.status, row.offered, json.RawMessage("null"))
+			switch err := storedRecordSchemaError(t, null, resultsObject); {
+			case row.takes && err != nil:
+				t.Fatalf("a %s record with load_offered %t and a null cluster is refused: %v", row.status, row.offered, err)
+			case !row.takes && err == nil:
+				t.Fatalf("a %s record with load_offered %t and a null cluster is taken", row.status, row.offered)
+			}
+		})
+	}
+	t.Run("cut-short-without-cluster", func(t *testing.T) {
+		t.Parallel()
+		store := record(t, "cut-short-without-cluster", StatusCutShort, false, nil)
+		if err := storedRecordSchemaError(t, store, resultsObject); err == nil {
+			t.Fatal("a cut_short load record without its cluster is taken")
+		}
+	})
 }
 
 type finalizationStoreFunc func(context.Context, string, string, []byte) (ObjectRef, error)

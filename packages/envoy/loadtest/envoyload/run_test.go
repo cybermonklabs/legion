@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -87,13 +88,14 @@ settle:
   bound: 2m
 `
 
-// The observer and the run rule a test registers, as side B registers its own: side A's code
-// names neither.
+// The observers and the run rule tests register, as side B registers its own: side A's code
+// names none of them.
 const (
-	runTestObserver  = "test_counters"
-	runTestRule      = "test-run-rule"
-	runTestRuleCheck = "test-run-rule-check"
-	runTestRuleKnob  = "test_run_rule_marker"
+	runTestObserver    = "test_counters"
+	runTestPreparation = "test_preparation"
+	runTestRule        = "test-run-rule"
+	runTestRuleCheck   = "test-run-rule-check"
+	runTestRuleKnob    = "test_run_rule_marker"
 )
 
 // runTestRuleJudged is the checks of each run file the test rule judged.
@@ -104,6 +106,7 @@ var runTestRuleJudged struct {
 
 func init() {
 	RegisterObserverImpl(testCountersObserver{})
+	RegisterObserverImpl(testPreparationObserver{})
 	RegisterRunRule(runTestRule, func(rf *RunFile) bool {
 		return slices.Contains(rf.Checks, runTestRuleCheck)
 	}, func(rf *RunFile) error {
@@ -133,6 +136,25 @@ func (testCountersObserver) Prepare(_ context.Context, oc *ObserverContext) erro
 func (testCountersObserver) Finalizers() []Finalizer {
 	return []Finalizer{{Name: "test_counters.shutdown_relay_end", Run: judgeShutdownRelayEnd}}
 }
+
+// preparationStages holds, by attempt recorder, the stage testPreparationObserver prepares.
+var preparationStages sync.Map
+
+// testPreparationObserver is an observer whose Prepare is a stage its test controls: the function
+// preparationStages holds for the attempt's recorder.
+type testPreparationObserver struct{}
+
+func (testPreparationObserver) Name() string { return runTestPreparation }
+
+func (testPreparationObserver) Prepare(ctx context.Context, oc *ObserverContext) error {
+	stage, ok := preparationStages.Load(oc.Recorder)
+	if !ok {
+		return errors.New("no preparation stage is registered for this attempt")
+	}
+	return stage.(func(context.Context) error)(ctx)
+}
+
+func (testPreparationObserver) Finalizers() []Finalizer { return nil }
 
 // judgeShutdownRelayEnd reads each listener's stdout from the store and fails a relay end whose
 // open receipts lie above its bound. It fails as well where an end record already exists.
@@ -1085,6 +1107,262 @@ func TestEarlyExternalFailuresKeepTheDescriptorAndStopOwnedChildren(t *testing.T
 					t.Errorf("failed setup left incomplete output: %v", p)
 				}
 			}
+		})
+	}
+}
+
+// preparationRun is an external-test attempt whose observer, builds and setup are steps its test
+// controls. Each step notes its start in started. The step named hold keeps the context it was
+// given in held, calls during, and once that context has ended, at heldUntil, returns its error.
+type preparationRun struct {
+	spec      ExternalTestSpec
+	store     memoryStore
+	rec       *AttemptRecorder
+	attempt   *runAttempt
+	started   []string
+	held      context.Context
+	heldUntil time.Time
+}
+
+func newPreparationRun(t *testing.T, run string, deadline time.Time, hold string, during func()) *preparationRun {
+	t.Helper()
+	r := &preparationRun{
+		spec: ExternalTestSpec{
+			SourceCommit: testHarnessCommit, Argv: []string{"/bin/sh", "-c", `printf ran > "$OUT"`},
+			Env: map[string]string{"OUT": "$RUN/proof.txt"}, MaxDurationS: 60,
+			ExpectedArtifacts: []string{"proof.txt"}, Mode: "normal",
+		},
+		store: newMemoryStore(),
+	}
+	r.rec = testRecorder(r.store, run, "pod-1", time.Now().UTC(), ExecutorExternalTest)
+	r.rec.DeadlineAt = deadline
+	step := func(ctx context.Context, name string) error {
+		r.started = append(r.started, name)
+		if name != hold {
+			return nil
+		}
+		r.held = ctx
+		if during != nil {
+			during()
+		}
+		<-ctx.Done()
+		r.heldUntil = time.Now()
+		return ctx.Err()
+	}
+	preparationStages.Store(r.rec, func(ctx context.Context) error { return step(ctx, "observer") })
+	t.Cleanup(func() { preparationStages.Delete(r.rec) })
+	runDir := t.TempDir()
+	r.attempt = &runAttempt{
+		eff: &EffectiveRun{Executor: ExecutorExternalTest, ExternalTest: &r.spec, Observers: []string{runTestPreparation},
+			Builds: []BuildSpec{{Program: "listener", Digest: runTestDigest}, {Program: "dispatch", Digest: runTestDigest}}},
+		rec:     r.rec,
+		workDir: t.TempDir(),
+		fetch: func(ctx context.Context, program, _, out string) error {
+			if err := step(ctx, "build "+program); err != nil {
+				return err
+			}
+			return os.WriteFile(out, []byte("the binary of "+program), 0o755)
+		},
+		external: func(ctx context.Context, _ []BuildResult) (ExternalTestConfig, error) {
+			if err := step(ctx, "setup"); err != nil {
+				return ExternalTestConfig{}, err
+			}
+			return ExternalTestConfig{Spec: r.spec, Dir: runDir, RunDir: runDir}, nil
+		},
+	}
+	return r
+}
+
+// requireEnd checks the one end of a run that stopped before its executor: its status, failure
+// kinds and recorded builds, the descriptor as written, and no command, output or load.
+func (r *preparationRun) requireEnd(t *testing.T, end EndRecord, status string, kinds []string, builds int) {
+	t.Helper()
+	object, other := resultsObject, failedObject
+	if status == StatusFailed {
+		object, other = failedObject, resultsObject
+	}
+	if end.Status != status || !slices.Equal(failureKinds(end.Failures), kinds) || len(end.Builds) != builds {
+		t.Fatalf("status=%s failures=%+v builds=%d, want %s with failures %v and %d builds", end.Status, end.Failures, len(end.Builds), status, kinds, builds)
+	}
+	requireStoredRecordSchema(t, r.store, startedObject)
+	requireStoredRecordSchema(t, r.store, object)
+	if stored := storedEnd(t, r.store, object); stored.Status != status {
+		t.Errorf("%s reads status %s, want %s", object, stored.Status, status)
+	}
+	if _, err := r.store.ReadObject(context.Background(), other, ""); !errors.Is(err, ErrNotFound) {
+		t.Errorf("%s beside %s: %v", other, object, err)
+	}
+	x := end.Execution
+	if x.ExternalTest == nil || !reflect.DeepEqual(*x.ExternalTest, r.spec) || x.InstanceID != nil || x.Exit != nil || len(end.ProcessOutput) != 0 || end.LoadOffered {
+		t.Errorf("the end lost the descriptor, started a command or offered load: execution=%+v outputs=%d load_offered=%t", x, len(end.ProcessOutput), end.LoadOffered)
+	}
+	if end.Finalization == nil || end.Finalization.TimedOut {
+		t.Errorf("the end's finalization did not hold its bound: %+v", end.Finalization)
+	}
+}
+
+// The deadline reserve began before the driver did, as for a pod that started late in its
+// deadline: the attempt prepares no observer, makes no build, runs no setup and starts no command.
+// Its one end is results.json cut_short, with the descriptor as written and no load offered.
+func TestAnAttemptPastItsWorkDeadlineStartsNoWork(t *testing.T) {
+	t.Parallel()
+	r := newPreparationRun(t, "spent-work", time.Now().Add(DeadlineReserve-time.Second), "", nil)
+	end, err := r.attempt.run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.started) != 0 {
+		t.Fatalf("an attempt past its work deadline started %v", r.started)
+	}
+	r.requireEnd(t, end, StatusCutShort, []string{"observer", "cut_short"}, 0)
+	if !strings.Contains(end.Failures[0].Detail, "not started") {
+		t.Errorf("the observer's failure %q does not say that it did not start", end.Failures[0].Detail)
+	}
+}
+
+// The load executor's form of TestAnAttemptPastItsWorkDeadlineStartsNoWork: the attempt prepares
+// no observer, makes no build and builds no workload, so it offers no load. Its one end is
+// results.json cut_short with every load section, cluster null and each collection empty, and
+// both records it wrote keep the results-v1 schema.
+func TestALoadAttemptPastItsWorkDeadlineStartsNoWork(t *testing.T) {
+	t.Parallel()
+	store := newMemoryStore()
+	rec := testRecorder(store, "spent-load-work", "pod-1", time.Now().UTC(), ExecutorLoad)
+	rec.DeadlineAt = time.Now().Add(DeadlineReserve - time.Second)
+	var started []string
+	preparationStages.Store(rec, func(context.Context) error {
+		started = append(started, "observer")
+		return nil
+	})
+	t.Cleanup(func() { preparationStages.Delete(rec) })
+	attempt := &runAttempt{
+		eff: &EffectiveRun{Executor: ExecutorLoad, Observers: []string{runTestPreparation},
+			Builds: []BuildSpec{{Program: "listener", Digest: runTestDigest}, {Program: "dispatch", Digest: runTestDigest}}},
+		rec:     rec,
+		workDir: t.TempDir(),
+		fetch: func(_ context.Context, program, _, out string) error {
+			started = append(started, "build "+program)
+			return os.WriteFile(out, []byte("the binary of "+program), 0o755)
+		},
+		workload: func(context.Context, *ObserverContext) (LoadWorkload, error) {
+			started = append(started, "workload")
+			return shutdownWorkload{}, nil
+		},
+	}
+	end, err := attempt.run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(started) != 0 {
+		t.Fatalf("a load attempt past its work deadline started %v", started)
+	}
+	if end.Status != StatusCutShort || !slices.Equal(failureKinds(end.Failures), []string{"observer", "cut_short"}) ||
+		end.LoadOffered || len(end.ProcessOutput) != 0 || len(end.Builds) != 0 {
+		t.Fatalf("status=%s failures=%+v load_offered=%t outputs=%d builds=%d, want cut_short with failures [observer cut_short], no load, output or build",
+			end.Status, end.Failures, end.LoadOffered, len(end.ProcessOutput), len(end.Builds))
+	}
+	if !strings.Contains(end.Failures[0].Detail, "not started") {
+		t.Errorf("the observer's failure %q does not say that it did not start", end.Failures[0].Detail)
+	}
+	if stored := storedEnd(t, store, resultsObject); stored.Status != StatusCutShort || stored.LoadOffered {
+		t.Errorf("results.json reads status %s load_offered %t, want cut_short and no load", stored.Status, stored.LoadOffered)
+	}
+	if _, err := store.ReadObject(context.Background(), failedObject, ""); !errors.Is(err, ErrNotFound) {
+		t.Errorf("failed.json beside results.json: %v", err)
+	}
+	requireLoadSectionsBeforeWork(t, store)
+	requireStoredRecordSchema(t, store, startedObject)
+	requireStoredRecordSchema(t, store, resultsObject)
+}
+
+// requireLoadSectionsBeforeWork checks the stored results.json of a load attempt whose workload
+// did no work: each load key is there, cluster is null, each collection is empty and no consumer
+// read was made.
+func requireLoadSectionsBeforeWork(t *testing.T, store ObjectReader) {
+	t.Helper()
+	data, err := store.ReadObject(context.Background(), resultsObject, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]json.RawMessage
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{
+		"cluster": "null", "programs": "[]", "routes": "[]", "not_run": "[]", "phases": "[]", "steps": "[]",
+		"processes": "[]", "events": "{}", "faults": "{}", "drives": "{}", "replay": "null", "evaluator": "null", "audit": "null",
+	} {
+		if got, ok := record[key]; !ok || string(got) != want {
+			t.Errorf("results.json %s is %s (present %t), want %s", key, got, ok, want)
+		}
+	}
+	if _, ok := record["programs_not_run"]; !ok {
+		t.Error("results.json has no programs_not_run")
+	}
+	var reads R3ConsumerReads
+	if err := json.Unmarshal(record["consumer_reads"], &reads); err != nil || reads.Reads != 0 || reads.Missed != 0 || reads.FirstAt != nil || reads.LastAt != nil {
+		t.Errorf("results.json consumer_reads %s (%v), want no read", record["consumer_reads"], err)
+	}
+}
+
+// Each preparation step runs on the attempt's work context, whose deadline is the start of the
+// deadline reserve: the step sees that context end there, and no later step starts. The attempt
+// ends cut_short with the cut step's failures, the descriptor as written and no load offered. A
+// caller that cancels during a step fails the attempt instead. Each row runs in a synctest
+// bubble, whose clock moves to the deadline once the held step waits and nothing else can run.
+func TestTheWorkDeadlineEndsEachPreparationStep(t *testing.T) {
+	t.Parallel()
+	steps := []string{"observer", "build listener", "build dispatch", "setup"}
+	for _, row := range []struct {
+		run, hold string
+		cancel    bool
+		started   []string
+		status    string
+		kinds     []string
+		builds    int
+	}{
+		{"cut-observer", "observer", false, steps[:1], StatusCutShort, []string{"observer", "cut_short"}, 0},
+		{"cut-build", "build listener", false, steps[:2], StatusCutShort, []string{"build", "build", "cut_short"}, 1},
+		{"cut-setup", "setup", false, steps, StatusCutShort, []string{"setup", "cut_short"}, 2},
+		{"cancelled-setup", "setup", true, steps, StatusFailed, []string{"setup"}, 2},
+	} {
+		t.Run(row.run, func(t *testing.T) {
+			t.Parallel()
+			var r *preparationRun
+			var end EndRecord
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				var during func()
+				if row.cancel {
+					during = cancel
+				}
+				r = newPreparationRun(t, row.run, time.Now().Add(DeadlineReserve+time.Hour), row.hold, during)
+				var err error
+				if end, err = r.attempt.run(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if r.held == nil {
+					t.Fatalf("the %s step never started; the steps started were %v", row.hold, r.started)
+				}
+				reserveAt := r.rec.DeadlineAt.Add(-DeadlineReserve)
+				if deadline, ok := r.held.Deadline(); !ok || !deadline.Equal(reserveAt) {
+					t.Errorf("the %s step's context has the deadline %v (%t), want the reserve's start %v", row.hold, deadline, ok, reserveAt)
+				}
+				switch err := r.held.Err(); {
+				case row.cancel && (!errors.Is(err, context.Canceled) || !r.heldUntil.Before(reserveAt)):
+					t.Errorf("the %s step's context ended at %v with %v, want the caller's cancellation before %v", row.hold, r.heldUntil, err, reserveAt)
+				case !row.cancel && (!errors.Is(err, context.DeadlineExceeded) || r.heldUntil.Before(reserveAt)):
+					t.Errorf("the %s step's context ended at %v with %v, want its deadline at %v", row.hold, r.heldUntil, err, reserveAt)
+				}
+			})
+			if t.Failed() {
+				return
+			}
+			if !slices.Equal(r.started, row.started) {
+				t.Fatalf("the steps started were %v, want %v", r.started, row.started)
+			}
+			r.requireEnd(t, end, row.status, row.kinds, row.builds)
 		})
 	}
 }
