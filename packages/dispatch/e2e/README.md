@@ -398,7 +398,7 @@ Before the trial passes, that full silence bound applies to the first state read
 
 When the trial passes, the helper takes one deadline 40 s later.
 Every real click, retry, renderer probe and expected-state wait is capped by its own bound and the time remaining before that deadline.
-At the deadline it reports the cause it measured, leaving 5 s under R9's 45 s action bound to report the failure.
+At the deadline it reports the cause it measured, leaving 5 s under the suite's 45 s action timeout (`actionTimeout` in `e2e/playwright.config.ts`) to report the failure.
 
 The real click also gets 15 s, with 250 ms for Playwright to report its own timeout before the watchdog ends the wait.
 A click that finishes inside that bound passes even if its renderer was busy for several seconds.

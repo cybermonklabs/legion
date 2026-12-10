@@ -224,9 +224,10 @@ export async function clickWithRendererDiagnosis(what: string, control: Locator)
  * answering instead of spending the suite's full action timeout at the click.
  *
  * A click that may have sent its input is judged by `expected` until the suite's expect timeout
- * ends, so a state that arrives late still passes. A retry is sound only after Playwright ended
- * the first action before it sent its input (`endedBeforeDispatch`). One retry distinguishes a
- * transient pre-action delay from a stable fault. More retries hide that fault.
+ * or the post-trial deadline ends, whichever comes first, so a state that arrives late still
+ * passes. A retry is sound only after Playwright ended the first action before it sent its input
+ * (`endedBeforeDispatch`). One retry distinguishes a transient pre-action delay from a stable
+ * fault. More retries hide that fault.
  */
 export async function clickExpandedControl(
   what: string,

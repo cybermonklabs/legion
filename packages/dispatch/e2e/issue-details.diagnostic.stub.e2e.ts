@@ -422,7 +422,7 @@ for (const helper of ["clickWithRendererDiagnosis", "clickExpandedControl"] as c
   });
 }
 
-// SLOW(>=2s): Two real click timeouts and two 10 s renderer probes formerly accumulated past 45 s.
+// SLOW(>=2s): A held control's click times out twice around a 10 s renderer probe, and the helper fails at its 40 s post-trial deadline.
 test("a held control with slow answering probes keeps the generic helper's post-trial deadline @pr", async ({
   page,
 }) => {
