@@ -15,7 +15,8 @@ import (
 // needs, start their implementer steps at once, on the claims of k and of j, whose sessions are
 // ses-k and ses-j. Each step's stored run names its agent's claim and keeps the entry its start
 // raised. The record of each agent's design news, which its entry writes (baselineTold), is kept
-// for the session of its own claim.
+// for the session of its own claim. Each claim records the implementer as its role, the role of
+// its agent's first step (pods.AgentRoleSQL).
 //
 // Taking the role's own claim at either start loses both that step's worker and its session's
 // baseline record. The run's claim and the session on its own design record are checked together.
@@ -28,7 +29,7 @@ func TestTheEntryOfAStepOfSeveralTasksRecordsTheClaimOfItsAgent(t *testing.T) {
 	seedTold(t, pool, root.Key, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 2})
 	sessions := map[claim.Agent]string{"k": "ses-k", "j": "ses-j"}
 	for agent, session := range sessions {
-		seedClaimSession(t, pool, agentClaim(t, root.Key, agent), session)
+		seedClaimSessionAs(t, pool, agentClaim(t, root.Key, agent), claim.RoleImplementer, session)
 	}
 	seedKeyed(t, pool, root.Key, root.Generation,
 		keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskWaiting},

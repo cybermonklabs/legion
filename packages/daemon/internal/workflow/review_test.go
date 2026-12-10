@@ -1741,16 +1741,24 @@ func roundEntryOnOpenRun(t *testing.T, pool *pgxpool.Pool, key string, role clai
 	return tag.RowsAffected() == 1
 }
 
-// seedClaimSession records the claim's session identity for byReviewer's ClaimSession read.
-// It proves no started step: that needs the entry's task on the role's run. A row already seeded
-// takes the given session, so separate claim and session fixtures do not collide.
+// seedClaimSession records the reviewer claim's session identity for byReviewer's ClaimSession
+// read (seedClaimSessionAs).
 func seedClaimSession(t *testing.T, pool *pgxpool.Pool, token claim.Token, session string) {
+	t.Helper()
+	seedClaimSessionAs(t, pool, token, claim.RoleReviewer, session)
+}
+
+// seedClaimSessionAs records the claim token, of role, with its session identity. A claim's
+// recorded role is its agent's own role (pods.AgentRoleSQL), so role is the role of the agent's
+// first step. It proves no started step: that needs the entry's task on the role's run. A row
+// already seeded takes the given session, so separate claim and session fixtures do not collide.
+func seedClaimSessionAs(t *testing.T, pool *pgxpool.Pool, token claim.Token, role claim.Role, session string) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'LEGION', 'LEGION-208', 'LEGION-208', 'reviewer', 1, $2, '', 'working', 0, 0, 0, 0)
+		values ($1, 'LEGION', 'LEGION-208', 'LEGION-208', $3, 1, $2, '', 'working', 0, 0, 0, 0)
 		on conflict (token) do update set session = excluded.session`,
-		string(token), session); err != nil {
+		string(token), session, string(role)); err != nil {
 		t.Fatalf("seed the claim's session: %v", err)
 	}
 }
