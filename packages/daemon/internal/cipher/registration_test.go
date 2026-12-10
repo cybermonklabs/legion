@@ -943,7 +943,8 @@ func TestAPodSessionReleaseWaitsOutA503sRetryAfter(t *testing.T) {
 	}
 }
 
-// A registration's writes are numbered when asked for, including writes still queued.
+// These are the keeper's log messages, pinned verbatim because the boot-recovery driver and its
+// evidence read them.
 const (
 	registrationQueued    = "agent-secrets: the pod's session registration is queued"
 	registrationWritten   = "agent-secrets: registered the pod to trade under its session"

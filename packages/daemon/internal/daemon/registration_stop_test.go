@@ -62,6 +62,7 @@ func (b *answeringBroker) taken() int {
 // firedRenewals is the clock a registration renews by, fired by the test alone. Firing a timer
 // advances its clock to that timer's due moment so the client's limiter sees the renewal interval.
 type firedRenewals struct {
+	stillClock
 	mu      sync.Mutex
 	now     time.Time
 	pending []*firedRenewal
@@ -80,12 +81,6 @@ func (r *firedRenewals) Now() time.Time {
 	}
 	return r.now
 }
-
-func (*firedRenewals) AfterFunc(time.Duration, func()) supervise.Cancel { return stopped{} }
-
-func (*firedRenewals) At(time.Time, func()) supervise.Cancel { return stopped{} }
-
-func (*firedRenewals) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 
 func (r *firedRenewals) after(d time.Duration, f func()) func() bool {
 	r.mu.Lock()
@@ -131,17 +126,12 @@ type renewingRegistrar struct {
 }
 
 func (r renewingRegistrar) KeepPodSession(ctx context.Context, s supervise.PodSession) (func(), error) {
-	var latest func() int64
-	if s.Latest != nil {
-		latest = func() int64 { return int64(s.Latest()) }
-	}
-	return r.client.KeepPodSession(ctx, cipher.PodSessionRenewal{
-		PodUID: s.PodUID, Session: s.Session, Thumbprint: s.Thumbprint, Generation: int64(s.Generation), Latest: latest,
-		Binding: s.Binding, Taken: s.Taken, Token: s.Token, After: r.renewals.after, Now: s.Now, Bound: s.Bound,
-	})
+	s.After = r.renewals.after
+	return brokerRegistrar{client: r.client}.KeepPodSession(ctx, s)
 }
+
 func (r renewingRegistrar) ReleasePodSessions(ctx context.Context, names []string) error {
-	return r.client.ReleasePodSessions(ctx, names)
+	return brokerRegistrar{client: r.client}.ReleasePodSessions(ctx, names)
 }
 
 // TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken drives the stop of a

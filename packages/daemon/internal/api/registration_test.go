@@ -374,6 +374,7 @@ func (b *exchangeBroker) received() []registration {
 // never fire, and each renewal advances the shared clock to its due moment so the client's limiter
 // sees the elapsed renewal interval.
 type renewals struct {
+	stillClock
 	mu      sync.Mutex
 	now     time.Time
 	pending []*renewal
@@ -390,22 +391,16 @@ func (r *renewals) Now() time.Time {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.now.IsZero() {
-		r.now = time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
+		r.now = stillClock{}.Now()
 	}
 	return r.now
 }
-
-func (*renewals) AfterFunc(time.Duration, func()) supervise.Cancel { return stopped{} }
-
-func (*renewals) At(time.Time, func()) supervise.Cancel { return stopped{} }
-
-func (*renewals) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 
 func (r *renewals) after(d time.Duration, f func()) func() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.now.IsZero() {
-		r.now = time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
+		r.now = stillClock{}.Now()
 	}
 	next := &renewal{at: r.now.Add(d), order: len(r.pending), f: f}
 	r.pending = append(r.pending, next)

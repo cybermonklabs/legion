@@ -94,10 +94,7 @@ type renewalTimer struct {
 }
 
 func (r *renewalTimers) now() time.Time {
-	if r.clock != nil {
-		return r.clock.Now()
-	}
-	return epoch
+	return r.clock.Now()
 }
 
 func (r *renewalTimers) after(d time.Duration, f func()) func() bool {
@@ -116,39 +113,14 @@ func (r *renewalTimers) after(d time.Duration, f func()) func() bool {
 
 // fire runs the earliest timer neither fired nor stopped.
 func (r *renewalTimers) fire() {
-	_ = r.fireOne()
-}
-
-func (r *renewalTimers) fireOne() bool {
-	r.mu.Lock()
-	var next *renewalTimer
-	for _, timer := range r.pending {
-		if timer.done {
-			continue
-		}
-		if next == nil || timer.at.Before(next.at) || (timer.at.Equal(next.at) && timer.order < next.order) {
-			next = timer
-		}
-	}
-	if next == nil {
-		r.mu.Unlock()
-		return false
-	}
-	next.done = true
-	at := next.at
-	r.mu.Unlock()
-	if r.clock != nil {
-		r.clock.setNow(at)
-	}
-	next.f()
-	return true
+	_ = r.fireNextBefore(time.Time{})
 }
 
 func (r *renewalTimers) fireNextBefore(cutoff time.Time) bool {
 	r.mu.Lock()
 	var next *renewalTimer
 	for _, timer := range r.pending {
-		if timer.done || !timer.at.Before(cutoff) {
+		if timer.done || !cutoff.IsZero() && !timer.at.Before(cutoff) {
 			continue
 		}
 		if next == nil || timer.at.Before(next.at) || (timer.at.Equal(next.at) && timer.order < next.order) {
@@ -162,9 +134,7 @@ func (r *renewalTimers) fireNextBefore(cutoff time.Time) bool {
 	next.done = true
 	at := next.at
 	r.mu.Unlock()
-	if r.clock != nil {
-		r.clock.setNow(at)
-	}
+	r.clock.setNow(at)
 	next.f()
 	return true
 }
