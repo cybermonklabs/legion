@@ -323,6 +323,9 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 // uploads and caller-supplied GraphQL requests, stream without replay.
 const ghRelayReplayBound = 1 << 20
 
+// The read's own error is not wrapped: it can quote a trailer line gh sent.
+var errGhRelayBodyUnread = errors.New("read gh's request body: it could not be read: its chunked framing or trailer is malformed, or the connection failed")
+
 // ghRelayReplayable reads a body of up to ghRelayReplayBound bytes whole and sets GetBody, so that
 // Go's HTTP/2 transport can send the request again after the server refused its stream
 // (REFUSED_STREAM) or closed the connection before processing it (GOAWAY). A longer body streams:
@@ -340,7 +343,7 @@ func ghRelayReplayable(request *http.Request) error {
 		read, err = io.ReadAll(io.LimitReader(request.Body, ghRelayReplayBound+1))
 	}
 	if err != nil {
-		return fmt.Errorf("read gh's request body: %w", err)
+		return errGhRelayBodyUnread
 	}
 	if len(read) > ghRelayReplayBound {
 		request.Body = struct {

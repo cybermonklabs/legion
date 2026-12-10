@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -814,25 +816,18 @@ func TestTheRelayCannotResendARefusedBodyPastItsReplayBound(t *testing.T) {
 	}
 }
 
-// gh stays connected while its chunked body fails to read (a chunk length that is not hex): the
-// relay records one failure naming the read's error and sends nothing upstream. It is gh staying
-// connected that makes this a failure: the relay records nothing for a gh that went away. Go's own
-// request reader names the error the relay's read meets.
-func TestTheRelayRecordsABodyThatFailsToReadAndSendsNothingUpstream(t *testing.T) {
-	t.Parallel()
+// ghRelayBodyUnread is the one text the relay records of a body of gh's it could not read, whatever
+// the read's own error said: that error can quote a line gh sent, such as a malformed trailer line.
+const ghRelayBodyUnread = "read gh's request body: it could not be read: its chunked framing or trailer is malformed, or the connection failed"
+
+// ghRelaySendUnreadable writes a POST of gh's whose body is sent chunked, chunked being the body's
+// bytes as they go on the wire, to a relay over a connection gh keeps open, and fails t unless the
+// relay closes it with no answer and sends nothing upstream. It answers the relays, for what they
+// recorded and wrote.
+func ghRelaySendUnreadable(t *testing.T, chunked string) *ghRelays {
+	t.Helper()
 	upstream, roots, streams := ghRelayH2Upstream(t, 0, `{}`)
 	relays, config := ghRelayPeer(t, roots)
-	raw := "POST /graphql HTTP/1.1\r\nHost: " + upstream.Listener.Addr().String() +
-		"\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\nzz\r\n"
-	parsed, err := http.ReadRequest(bufio.NewReader(strings.NewReader(raw)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, readErr := io.ReadAll(parsed.Body)
-	if readErr == nil {
-		t.Fatal("Go's request reader read a chunk length that is not hex")
-	}
-	want := "read gh's request body: " + readErr.Error()
 	conn, err := net.Dial("unix", ghRelaySocket(t, config))
 	if err != nil {
 		t.Fatal(err)
@@ -841,6 +836,8 @@ func TestTheRelayRecordsABodyThatFailsToReadAndSendsNothingUpstream(t *testing.T
 	if deadline, ok := testwait.Context(t).Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
+	raw := "POST /graphql HTTP/1.1\r\nHost: " + upstream.Listener.Addr().String() +
+		"\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n" + chunked
 	if _, err := io.WriteString(conn, raw); err != nil {
 		t.Fatal(err)
 	}
@@ -848,10 +845,44 @@ func TestTheRelayRecordsABodyThatFailsToReadAndSendsNothingUpstream(t *testing.T
 	if answer, err := io.ReadAll(conn); err != nil || len(answer) != 0 {
 		t.Errorf("gh read %q (%v), want its connection closed with no answer", answer, err)
 	}
-	if failures := ghRelayFailures(relays); len(failures) != 1 || !strings.Contains(failures[0], want) {
-		t.Errorf("the relay recorded %q, want one failure holding %q", failures, want)
-	}
 	if seen := streams(); len(seen) != 0 {
 		t.Errorf("the upstream read %d streams, want none", len(seen))
+	}
+	return relays
+}
+
+// gh stays connected while its chunked body fails to read (a chunk length that is not hex): the
+// relay records one failure, ghRelayBodyUnread, and sends nothing upstream. It is gh staying
+// connected that makes this a failure: the relay records nothing for a gh that went away.
+func TestTheRelayRecordsABodyThatFailsToReadAndSendsNothingUpstream(t *testing.T) {
+	t.Parallel()
+	relays := ghRelaySendUnreadable(t, "5\r\nhello\r\nzz\r\n")
+	if failures := ghRelayFailures(relays); len(failures) != 1 || !strings.Contains(failures[0], ghRelayBodyUnread) {
+		t.Errorf("the relay recorded %q, want one failure holding %q", failures, ghRelayBodyUnread)
+	}
+}
+
+// gh stays connected while its chunked body, far under the replay bound, fails to read at its
+// trailer: the last chunk is followed by a trailer line with no colon, which Go's reader refuses
+// by quoting the whole line. The relay records one failure, ghRelayBodyUnread, holding no part of
+// that line (ghroutetest.Canary), and neither does what it prints on stderr once gh has failed
+// (reportFailures) nor the call's log line. gh's connection closes with no answer, and nothing
+// goes upstream.
+func TestTheRelayRecordsNoTrailerLineOfABodyThatFailsToRead(t *testing.T) {
+	t.Parallel()
+	relays := ghRelaySendUnreadable(t, "5\r\nhello\r\n0\r\nX-Canary "+ghroutetest.Canary+"\r\n\r\n")
+	failures := ghRelayFailures(relays)
+	if len(failures) != 1 || !strings.Contains(failures[0], ghRelayBodyUnread) {
+		t.Errorf("the relay recorded %q, want one failure holding %q", failures, ghRelayBodyUnread)
+	}
+	if slices.ContainsFunc(failures, func(failure string) bool { return strings.Contains(failure, ghroutetest.Canary) }) {
+		t.Errorf("the relay recorded %q, which quotes the trailer line gh sent (%q)", failures, ghroutetest.Canary)
+	}
+	relays.reportFailures()
+	if stderr := relays.stderr.(*testlog.Buffer).String(); strings.Contains(stderr, ghroutetest.Canary) {
+		t.Errorf("the relay wrote %q on stderr, which quotes the trailer line gh sent (%q)", stderr, ghroutetest.Canary)
+	}
+	if line := fmt.Sprint(ghReportLine(t, relays.call, true)); strings.Contains(line, ghroutetest.Canary) {
+		t.Errorf("the call's log line %s quotes the trailer line gh sent (%q)", line, ghroutetest.Canary)
 	}
 }
