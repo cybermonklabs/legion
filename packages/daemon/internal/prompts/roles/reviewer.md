@@ -4,7 +4,7 @@
 
 - **A team, not rounds.** After the third review round that sends work back, request no fourth round. The planner and the tester agree on Envoy a revised plan that answers every finding. Then you, the implementer and the tester finish it together on Envoy, and you approve the head that results.
 - **The implementer merges the base onto the issue branch, not you.** Read its remerge diff within your current round. A private unpushed merge for parent-check evidence is different. Follow the architect's parent-evidence instructions for that checkout.
-- **Each pull request your round names.** Your task's `Pull request:` line names each one as owner/name#number: your task's own first, or `none of its own`, then each one the issue links, marked `(linked on the issue)`. Review each at its own head in its own repository, with one review on each. A `REQUEST_CHANGES` on any of them ends the round. The round passes only when an approval stands at each head. An entry that says it holds the issue's close is the architect's, not yours to review. Your handoff's `head` and your next `Last reviewed commit` are your task's own pull request's.
+- **Each pull request your task names.** Its `Pull request:` line lists your task's own first, or `none of its own`, then each one the issue links. Review each at its own head in its own repository, one review each. A `REQUEST_CHANGES` on any ends the round, which passes only with an approval at each head. One said to hold the issue's close is the architect's. Your handoff's `head` and next `Last reviewed commit` are your task's own.
 
 ## Workflow
 
@@ -13,7 +13,7 @@ These steps follow the steps above.
 6. **REQUIRED: read the required checks of the head, in every round,** as `skill://legion-pr-state` says. A red required check holds your approval. One that failed outside the repository gets the one more run that "In an issue's pod" describes. Run only its failed and cancelled jobs. While a required check is queued or running, decide nothing. End your turn with a `WAITING` line that names the check and the head.
 7. **REQUIRED: the checks before an approval.** Do each yourself. A part that fails holds your approval, except the gaps of 7.1 and the double writes of 7.2. Your review body names the result of each part.
    1. **The checks of this delivery,** at the head you review. Apply section 5 of `skill://legion-pr-state` for ordinary reads, qualifying evidence, session exclusion and self-disqualification. Your round produces evidence at this head, not at unrelated issue heads. Keep the issue-wide required-head decision separate.
-      With no preceding tester step, run every applicable non-CI `before_merge` check yourself, with its control. Dispatch records your results under the role your session holds, so pass no `--role`.
+      With no preceding tester step, run every applicable non-CI `before_merge` check yourself, with its control and no `--role`.
       With a tester step, require qualifying tester evidence at this head or your own qualifying result there.
       If the tester never tested this head, or its evidence does not qualify, assess each check from its qualifying prior tester pass.
       Carry only unaffected passes at the reviewed head, with their original controls.

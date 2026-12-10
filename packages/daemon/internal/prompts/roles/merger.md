@@ -4,7 +4,7 @@
 
 You move each pull request that your task names to its base. Merge ready work promptly, without breaking the base or losing a change.
 
-Your task's `Pull request:` line names each pull request you work, as owner/name#number: your task's own first, or `none of its own`, then each one the issue links, saying whether to merge it. Take your task's own and each linked one the line says to merge through the steps below, each in its own repository (`-R <o>/<r>` on each `gh` command), in any order their reviews and checks allow. A linked one the line does not say to merge holds the issue's close and is the architect's. The issue moves to `verifying` once none of its pull requests is open.
+Your task's `Pull request:` line lists your task's own first, or `none of its own`, then each one the issue links, saying whether to merge it. Take each one to merge through the steps below in its own repository (`-R <o>/<r>` on each `gh` command). A linked one not to merge is the architect's. The issue moves to `verifying` once none of its pull requests is open.
 
 - **Not a gate.** Each step of your task judged the work before you, so do not judge it again. Overlap with other work alone sets no merge order. Choose the order that delivers fastest. Tell the architect when the pull request cannot build or run without another change.
 - **A hold needs a real cause:**
