@@ -22,10 +22,11 @@
 // no process can clone, before it builds the template again (buildUnderLock). docs/testing.md, "A
 // database a Go test creates", says how to drop one by hand. Every other template is the test
 // binary's own, made once per key (makeTemplate) and dropped by Run: each OpenFrom caller's, and
-// each filled template (Filled), a copy of Open's into which a Fill writes rows once, for tests
-// that each need the same rows; OpenFilled clones it. For tests that need state written by a
-// process, Built starts from a copy of Open's template, of template1 (Template1) or of another
-// Built's, and is the binary's own too. OpenBuilt clones the result.
+// each filled template (Filled), a copy of Open's, or of another filled template's (Filled.From),
+// into which a Fill writes rows once, for tests that each need the same rows; OpenFilled clones it.
+// For tests that need state written by a process, Built starts from a copy of Open's template, of
+// template1 (Template1) or of another Built's, and is the binary's own too. OpenBuilt clones the
+// result.
 //
 // Main and Run find or make Open's template in TestMain, before any test runs, so no test pays for
 // it: making it took 3.8 to 8.5 s of the first test that asked in CI's envoy-go job, and finding it
@@ -650,16 +651,17 @@ type From struct {
 }
 
 // Filled is a template that holds rows, for the tests of a package that each need the same rows:
-// Fill writes them once, into a copy of Open's template, and each test that asks (OpenFilled)
-// clones the result instead of writing them itself.
+// Fill writes them once, into a copy of Open's template, or of From's where From is set, and each
+// test that asks (OpenFilled) clones the result instead of writing them itself.
 //
 // Key names the template in the test binary, in the one namespace OpenFrom's keys are in, so no
 // OpenFrom call and no other Filled names it. The template is made once per Key, with the Fill of
 // whoever makes it: RunEager, where the package's TestMain names the Filled, otherwise the first
 // test that asks, as OpenFrom's templates are.
 //
-// The template is a file copy of Open's (cloneStatement), resolved again where a sweep dropped it
-// (makeFilled), so it holds every migration and runs none again, and it runs with JIT off
+// The template is a file copy of Open's (cloneStatement), resolved again where a sweep dropped it,
+// or of From's template where From is set, which only Run drops (makeFilled), so it holds every
+// migration and runs none again, and it runs with JIT off
 // (testdb.WithoutJIT). Fill writes through database, a store opened on the template whose connects
 // end by the maker's connect end (testdb.WithConnectEnd); ctx has no deadline, as a migrate's
 // context has none. Fill gives back each connection it takes from database's pools before it
@@ -682,19 +684,25 @@ type From struct {
 // closes is in no record, and Postgres can still list it when storetest reads, which fails the
 // template as a session left open does; a Fill that needs a connection of its own takes it from
 // such a pool, or from store.Pool.Listener or Dedicated. A filled template whose Fill failed,
-// still held a connection of database's pools or left a session open, or whose Open template could
-// not be made, fails every test that asks for it, with the error.
+// still held a connection of database's pools or left a session open, or whose Open template, or
+// From's, could not be made, fails every test that asks for it, with the error.
 type Filled struct {
 	// Key names the template in the test binary.
 	Key string
 	// Fill writes the template's rows through database.
 	Fill func(ctx context.Context, database *store.Store) error
+	// From, where set, is the Filled whose template this one copies in place of Open's, so Fill
+	// writes on the rows From's Fill wrote, and none of them is written twice: makeFilled makes
+	// From's template first where no caller has, and copies it once it is made. From names no
+	// Filled that copies this one. Nil copies Open's.
+	From *Filled
 }
 
 // OpenFilled is Open for a test that needs filled's rows: it returns a store on a new database
 // cloned from filled's template, dropped after t ends. It skips t when DISPATCH_TEST_DATABASE_URL
 // is unset. Where RunEager has not made it, the first test that asks makes filled's template
-// (Filled), from Open's, which TestMain resolved (Run).
+// (Filled), from Open's, which TestMain resolved (Run), or from From's, made first where no caller
+// has.
 func OpenFilled(t testing.TB, filled Filled) *store.Store {
 	t.Helper()
 	return openTemplate(t, filled.Key, func(end time.Time, bounded bool) (string, error) {
@@ -786,19 +794,28 @@ func makeOpen(end time.Time, bounded bool) (string, error) {
 
 // makeFilled answers filled's template, made where no caller has made it yet (makeTemplate), as a
 // copy of Open's, which it resolves first where no caller has (makeOpen), and again, once, where
-// the copy finds it gone (createFrom, through resolveOpen), as Open's clone does. Where Open's
-// could not be made it answers Open's error, which is every later caller's too, since Open's is
-// resolved once. Once the Fill has returned, and before the template is closed to connections,
-// the template fails where the Fill still held a connection of its store's pools, or those pools
-// did not close (fillThroughStore), or where it left a session connected to the template
-// (noSessionLeftOpen).
+// the copy finds it gone (createFrom, through resolveOpen), as Open's clone does; or, where
+// filled.From is set, as a copy of From's template, which it makes first where no caller has
+// (makeFilled), and which only Run drops, so it is not resolved again. Where the template it
+// copies could not be made it answers that template's error, which is every later caller's too,
+// since each is made once. Once the Fill has returned, and before the template is closed to
+// connections, the template fails where the Fill still held a connection of its store's pools, or
+// those pools did not close (fillThroughStore), or where it left a session connected to the
+// template (noSessionLeftOpen).
 func makeFilled(filled Filled, end time.Time, bounded bool) (string, error) {
-	open, err := makeOpen(end, bounded)
-	if err != nil {
-		return "", fmt.Errorf("prepare the template it copies, %q: %w", openKey, err)
+	fromKey, again := openKey, func() (string, error) { return resolveOpen(end, bounded) }
+	var from string
+	var err error
+	if filled.From != nil {
+		fromKey, again = filled.From.Key, nil
+		from, err = makeFilled(*filled.From, end, bounded)
+	} else {
+		from, err = makeOpen(end, bounded)
 	}
-	again := func() (string, error) { return resolveOpen(end, bounded) }
-	return makeTemplate(filled.Key, end, bounded, open, again, "fill", func(name, databaseURL string) error {
+	if err != nil {
+		return "", fmt.Errorf("prepare the template it copies, %q: %w", fromKey, err)
+	}
+	return makeTemplate(filled.Key, end, bounded, from, again, "fill", func(name, databaseURL string) error {
 		closed, err := fillThroughStore(filled.Key, databaseURL, filled.Fill)
 		if err != nil {
 			return err
