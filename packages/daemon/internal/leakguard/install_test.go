@@ -18,7 +18,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -631,25 +630,44 @@ func TestAHelpRunThatEndsWithNoExitIsRefusedNamingWhy(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			parent := t.TempDir()
 			pidFile := filepath.Join(parent, "help-pid")
-			body := served(t, wholeCheck(t, "#!/bin/sh\necho 'LEAK CHECK: reading the rules' >&2\necho $$ >'"+pidFile+"'\nexec sleep 30\n"))
+			body := served(t, wholeCheck(t, "#!/bin/sh\necho 'LEAK CHECK: reading the rules' >&2\necho $$ >'"+pidFile+"'\n"+holdUntilEnd(t)+"\n"))
 			dir, build := filepath.Join(parent, "leak-check"), t.TempDir()
-			ctx, cancel := context.WithCancel(bound(t))
-			defer cancel()
-			done := make(chan error, 1)
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			done := make(chan struct{})
+			var installErr error
+			t.Cleanup(func() {
+				cancel()
+				cleanupCtx, cleanupCancel := testwait.TeardownContext(t)
+				defer cleanupCancel()
+				select {
+				case <-done:
+				case <-cleanupCtx.Done():
+					t.Errorf("join the install during cleanup: %v", cleanupCtx.Err())
+				}
+			})
 			go func() {
-				_, err := InstallServed(ctx, ServedInstall{Dir: dir, BuildDir: build, Tag: theTag, Body: body, Start: procgroup.NoReaper, Log: func(string, ...any) {}})
-				done <- err
+				_, installErr = InstallServed(ctx, ServedInstall{Dir: dir, BuildDir: build, Tag: theTag, Body: body, Start: procgroup.NoReaper, Log: func(string, ...any) {}})
+				close(done)
 			}()
-			var pid int
-			testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the --help run to write its pid", func() bool {
+			endedEarly := func() {
+				t.Helper()
+				select {
+				case <-done:
+					t.Fatalf("install ended before the test ended its --help run: %v", installErr)
+				default:
+				}
+			}
+			pid := testwait.Until(t, "the --help run to write its pid", func() (int, bool) {
+				endedEarly()
 				written, err := os.ReadFile(pidFile)
 				n, convErr := strconv.Atoi(strings.TrimSpace(string(written)))
-				pid = n
-				return err == nil && convErr == nil && pid > 0
+				return n, err == nil && convErr == nil && n > 0
 			})
+			endedEarly()
 			row.end(t, pid, cancel)
-			if err := <-done; err == nil || err.Error() != row.want {
-				t.Fatalf("install with its --help run ended = %v, want %q", err, row.want)
+			testwait.Receive(t, "the install to refuse its ended --help run", done)
+			if installErr == nil || installErr.Error() != row.want {
+				t.Fatalf("install with its --help run ended = %v, want %q", installErr, row.want)
 			}
 			if _, statErr := os.Lstat(dir); !errors.Is(statErr, fs.ErrNotExist) {
 				t.Errorf("the refused install left %s (%v), want nothing there", dir, statErr)

@@ -443,10 +443,23 @@ func TestAnExistingPositionalPartMustMatchItsContent(t *testing.T) {
 		if _, held := bucket.Inspect(indexKey(start)); held {
 			t.Fatal("a refused row reached an index")
 		}
-		// Publish refuses a batch that holds no row, so this answer shows the refused row is not in
-		// the batch.
-		if _, err := batch.Publish(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "nothing to publish") {
-			t.Fatalf("publishing the batch after its refused row answered %v; want nothing to publish, the batch empty", err)
+		// A refused row leaves the batch empty and usable for a later valid row.
+		if _, err := batch.Publish(t.Context(), nil); err == nil {
+			t.Fatal("publishing the batch after its refused row succeeded")
+		}
+		mustAdd(t, batch, small(xactRow(81, 1)))
+		summary := mustPublish(t, batch)
+		if summary.Rows != 1 {
+			t.Fatalf("the index after a refused row holds %d rows, want only the later valid row", summary.Rows)
+		}
+		witnesses, err := verifyAll(t, archive, summary.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, witness := range witnesses {
+			if witness.Cursor() == c {
+				t.Fatal("the refused row reached the later valid row's index")
+			}
 		}
 	}
 
