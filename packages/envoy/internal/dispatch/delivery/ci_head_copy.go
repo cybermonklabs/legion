@@ -196,10 +196,10 @@ func ReadCIHeadCopies(ctx context.Context, q store.Queryer, heads []CIHead, name
 	return copies, nil
 }
 
-// CIRecords is how the merge window's reconcile, and the settler of check states, read a head's CI
-// evidence: the head whole as Dispatch's copy of intake's record holds it, read on q, the caller's
-// transaction or pool, in one statement. Head answers the zero CopiedHead for a head the copy has
-// no row of, Held false for one that holds no revision, and an error for a read that failed.
+// CIRecords is how the merge window's reconcile reads a head's CI evidence: the head whole as
+// Dispatch's copy of intake's record holds it, read on q, the caller's transaction or pool, in one
+// statement. Head answers the zero CopiedHead for a head the copy has no row of, Held false for
+// one that holds no revision, and an error for a read that failed.
 // CopiedCIRecords is its one implementation.
 type CIRecords interface {
 	Head(ctx context.Context, q store.Queryer, head CIHead) (CopiedHead, error)

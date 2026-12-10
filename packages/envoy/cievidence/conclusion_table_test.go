@@ -47,8 +47,6 @@ var passedOver = map[string]string{
 	"internal/dispatch/delivery/measures/measures.go cancelled expression *run.Conclusion": "the stored value cancelled of delivery_runs, whose column takes success, " +
 		"failure and cancelled alone (DeliveryRunConclusions): a run the measures count as no deploy attempt, as the prototype's dora.ts does",
 	"internal/dispatch/legion/legionbench/delivery.go checkJobsOf if chain *job.conclusion": "the benchmark's generator leaves a job it made skipped as it is when it cancels a run",
-	"internal/dispatch/githubapp/githubapptest/webhook.go Webhook.list if chain status":     "the status filter of GitHub's webhook delivery list, an HTTP outcome, no conclusion",
-	"internal/dispatch/githubapp/githubapptest/webhook.go Webhook.list switch status":       "the status filter of GitHub's webhook delivery list, an HTTP outcome, no conclusion",
 	"internal/dispatch/mergewindow/cancel/github.go activeStatuses slice []string":          "the statuses of a workflow run that has not completed, no conclusion",
 	"internal/dispatch/mergewindow/evaluator.go publication.deferSuccesses if chain c.verdict.Conclusion": "the conclusion the merge window writes on its own check run, " +
 		"failure or success, which orders its posts; it reads no conclusion GitHub gave",

@@ -83,8 +83,7 @@ type subjectsPage struct {
 // then come after the first delivery has ended. A probe left such a key out of 1,958 of 16,451
 // reads of Keys and 1,438 of 14,231 of the watcher, and the stream's subject list named every key
 // in 41,352 of 41,352. Such a key is listed, left out of the watch's first delivery or delivered as
-// a marker written after the list, and read from the leader. The witness of cireconcile's tests
-// reads the bucket through it.
+// a marker written after the list, and read from the leader.
 //
 // The answer holds every listed key holding a value, or it is an error. A watch whose updates
 // close before its nil entry, because ctx ended or its subscription did, ends the read with an

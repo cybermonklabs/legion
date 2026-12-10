@@ -328,7 +328,7 @@ const kept: Readonly<Record<string, string>> = {
   duty_passes:
     "the period each leased loop of a live process last served, keyed by no row a scenario writes",
   ci_reconcile_passes:
-    "a live process's CI reconcile passes, keyed by no row a scenario writes, whose identity a restart would hand to a pass still running (internal/dispatch/cireconcile/passes.go)",
+    "the CI reconcile passes an earlier release recorded, which no build writes now, keyed by no row a scenario writes",
   embedder_active: "a live process's embedder, keyed by no row a scenario writes",
   embeddings_rate_limit:
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",

@@ -516,8 +516,7 @@ Each entry is `{"state": …, "at": …, "cause": …}`:
   - `failed`: the newest attempt met a failure. The lists below say which failures count.
   - `no_attempt`: no attempt is recorded yet.
   - `unknown`: this server has not read the record of attempts yet.
-  - `off`: this server does not run the read. All three are `off` without the App's private key,
-    and `webhook_redelivery` is `off` without NATS too.
+  - `off`: this server does not run the read. Both are `off` without the App's private key.
 - `at` is when the newest attempt was recorded, as its pass ended, by the database's clock, in
   RFC 3339 UTC. It is `null` unless the state is `succeeded` or `failed`.
 - `cause` is the text of the first failure of that attempt, at most 1,024 bytes. A longer text is
@@ -538,7 +537,7 @@ the same App every 5 minutes, so a GitHub failure of those reads shows there wit
 
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
-nothing and met no failure: for example, the sweep before NATS connects, an architecture import
+nothing and met no failure: for example, an architecture import
 with no enabled source, or a delivery reconcile with no
 delivery settings and no pull request to read again. A pass that the server's shutdown cut short
 records nothing either. The same reads made by a route or a command record nothing.

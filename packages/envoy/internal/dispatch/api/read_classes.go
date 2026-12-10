@@ -33,10 +33,9 @@ const (
 	//   - a search's record, the insert into search_records each search the search routes serve
 	//     makes once it has answered (storeSearchRecord), so a read-only token still searches;
 	//   - a results read's enrollment, the insert into ci_heads of each head Dispatch's copy of
-	//     intake's CI record holds no revision of, which each results read that derives a CI answer
-	//     makes once it has its answer (askForCIHeads), beside its ask of intake to read that head,
-	//     a read request it puts in intake's CI store, no table of Dispatch's, so the copy's backfill
-	//     and intake learn of the head whoever read it, a read-only token included.
+	//     intake's CI record has no row of, which each results read that derives a CI answer makes
+	//     once it has its answer (enrollCIHeads), so the copy's backfill asks intake for the head
+	//     whoever read it, a read-only token included.
 	//
 	// A read that writes any of them on the server's context carries a WriteNote saying so. Every
 	// other GET route is a GET that writes (readWritesState), which no read-only credential may

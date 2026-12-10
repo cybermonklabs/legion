@@ -11,7 +11,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/cistore",
+        "//packages/envoy/cievidence",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery",

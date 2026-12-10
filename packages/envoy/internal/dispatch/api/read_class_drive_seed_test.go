@@ -63,7 +63,7 @@ const (
 		`"capabilities":["aside","btw","steer"],"state":"live","last_seen":1763600000000}]`
 	// driveCIRun is the run the drive issue's check CI proves (k6) names. The copy of intake's CI
 	// record holds no revision of the drive issue's head, so each results read of either version
-	// answers k6 unread and enrolls that head (askForCIHeads), the read's one write.
+	// answers k6 unread and enrolls that head (enrollCIHeads), the read's one write.
 	driveCIRun = "drive-ci"
 )
 

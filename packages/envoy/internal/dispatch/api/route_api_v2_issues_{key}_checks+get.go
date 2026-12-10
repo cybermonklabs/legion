@@ -57,7 +57,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"with and its subjects, and Dispatch reads no check run of another repository for it. Each run is " +
 			"read from Dispatch's copy of intake's CI record, never from GitHub: at a head the copy holds no " +
 			"revision of, a check CI proves reads unread for read_failed, and the read enrolls that head for the " +
-			"copy's backfill and asks intake to read it, at most once each 5 minutes for one head in one process. " +
+			"copy's backfill, which asks intake to read it; the read sends no read request of its own. " +
 			"ci is the read " +
 			"of the open pull request of the highest number among its heads, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +

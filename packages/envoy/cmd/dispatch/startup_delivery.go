@@ -140,17 +140,14 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		}()
 		// Dispatch's one sender of intake's read request (delivery.CIHeadReads) runs on the
 		// reader's connection, so the answer to each put comes under the reader's inbox prefix too.
-		// Two callers ask through it: the CI head backfill, for each head a results read enrolled
-		// and the copy holds no revision of, and the results read itself, for such a head as it
-		// finds it (api.Deps.CIHeadReads, handed to the API here, before prepareServer registers the
-		// routes). The sender opens the CI store's handle at its first ask and never makes the store,
-		// so a store that is absent or that the grant does not let Dispatch open fails that ask,
-		// which its caller logs and the backfill asks again at its next pass, while the server
-		// serves on. joinRegistry runs the backfill once this process is registered, on the
-		// registry prune's goroutine and lease connection; once ctx ends it asks no more, so the
-		// reader's stop may close the connection.
+		// One caller asks through it: the CI head backfill, for each head a results read enrolled
+		// and the copy holds no revision of. The sender opens the CI store's handle at its first ask
+		// and never makes the store, so a store that is absent or that the grant does not let
+		// Dispatch open fails that ask, which the backfill logs and asks again at its next pass,
+		// while the server serves on. joinRegistry runs the backfill once this process is
+		// registered, on the registry prune's goroutine and lease connection; once ctx ends it asks
+		// no more, so the reader's stop may close the connection.
 		ciHeadReads := delivery.NewCIHeadReads(revisionsConn)
-		appCtx.AskCIHeadsThrough(ciHeadReads)
 		state.ciHeadBackfill = delivery.NewCIHeadBackfill(database.Pool, attributor, ciHeadReads.AskForBackfill, nil, nil)
 		stopRevisions := sync.OnceFunc(func() {
 			<-revisionsDone

@@ -67,8 +67,10 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
@@ -77,6 +79,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg",

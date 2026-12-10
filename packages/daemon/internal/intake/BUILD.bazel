@@ -138,7 +138,6 @@ go_test(
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
-        "//packages/daemon/internal/githubtest",
         "//packages/daemon/internal/natsauth",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",

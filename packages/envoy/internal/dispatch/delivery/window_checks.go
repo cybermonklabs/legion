@@ -88,14 +88,14 @@ type windowStatus struct {
 // failedChecks names every check s puts in its failed or cancelled group, and every commit status
 // in failure or error, sorted and each once: a check run and a status of one name are one name here.
 func (s windowChecks) failedChecks() []string {
-	names := slices.Concat(s.Failed.Checks, s.Cancelled.Checks)
+	names := append(append([]string{}, s.Failed.Checks...), s.Cancelled.Checks...)
 	for _, status := range s.Statuses {
 		if status.State == "failure" || status.State == "error" {
 			names = append(names, status.Context)
 		}
 	}
 	slices.Sort(names)
-	return slices.Compact(append([]string{}, names...))
+	return slices.Compact(names)
 }
 
 // windowRunClass is what a check's newest run came to, as the group of a view that holds it says:

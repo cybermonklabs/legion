@@ -41,10 +41,9 @@ func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull s
 // A page is 100 objects, and a check run carries both an output.summary and an output.text,
 // each of which GitHub caps at 65,535 characters: a full page at both caps is about 13 MB of
 // text before the JSON around it. Sixteen MiB is that bound with room over it, derived from
-// GitHub's own caps and a full page — not measured against any repository. A head whose answer
-// is past it is no failure of the pass that reads it: the pass skips that head, counts it and
-// logs it. The other reads are far smaller (a page of 100 pull
-// requests is well under it) and share it, since one bound is one thing to reason about.
+// GitHub's own caps and a full page — not measured against any repository. The other reads are
+// far smaller (a page of 100 pull requests is well under it) and share it, since one bound is one
+// thing to reason about.
 const PollResponseLimit = 16 << 20
 
 // CheckRepositoryResponse classifies one repository read's answer. A 200, or a status the caller

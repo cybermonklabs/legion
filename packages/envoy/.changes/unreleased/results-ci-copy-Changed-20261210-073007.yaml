@@ -2,7 +2,7 @@ kind: Changed
 body: |-
   Dispatch's results routes, GET /api/v1/issues/{key}/results and GET /api/v2/issues/{key}/checks, derive each check CI proves from Dispatch's copy of intake's CI record alone and send GitHub no request for its check runs.
   The run of the highest check-run id under the check's name is kept as before, and a derived result takes its App slug, completion time, URL and output from the copy.
-  A head the copy holds no revision of answers unread for the case read_failed; the read enrolls that head for the backfill and asks intake to read it, at most once each 5 minutes for one head in one process, off the request path.
+  A head the copy holds no revision of answers unread for the case read_failed; the read enrolls that head for the backfill, off the request path, and the backfill asks intake to read it within its own bound; the read sends no read request of its own.
   A check with no run at a head answers absent only where the copy's record of that head is complete, and read_failed where it is not or where intake holds the run unresolved.
   No read answers github_unreadable any more; clients still accept it during a roll.
   The comparison of the results read's GitHub answer with the copy is gone, with its envoy_dispatch_ci_parity_total counter and its ci_parity_mismatch and ci_parity_hour log lines; the ci_parity_mismatches table stays and nothing writes it.

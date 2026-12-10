@@ -456,15 +456,6 @@ func (ctx *AppContext) APIDeps() api.Deps {
 	return ctx.apiDeps
 }
 
-// AskCIHeadsThrough hands the API Dispatch's one sender of intake's read request, which a results
-// read asks intake through for a head the copy of intake's CI record holds no revision of
-// (api.Deps.CIHeadReads). The boot builds the sender once the CI revisions reader's connection is
-// open, after BuildAppContext, and calls this before New, which registers the routes on the deps it
-// holds then; a call after New reaches no route.
-func (ctx *AppContext) AskCIHeadsThrough(reads api.CIHeadAsker) {
-	ctx.apiDeps.CIHeadReads = reads
-}
-
 // Architecture is the shared architecture importer the HTTP routes use, so
 // the server's five-minute sync ticker, the Refresh route and the sync tool
 // drive one importer, and so share one flight per source instead of each

@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
 // results_ci.go answers a check CI proves (validCICheck) on the read of an issue's results. No
@@ -30,7 +29,7 @@ import (
 // every such commit, in the repository of that pull request's own row, in one statement
 // (readCIRecords), and derives a result at each from the run its `ci_check` names. It sends GitHub
 // no request. A head the copy holds no revision of is unread, and the read enrolls it for the
-// copy's backfill and asks intake to read it, off the request path (askForCIHeads). A check that
+// copy's backfill, which asks intake to read it, off the request path (enrollCIHeads). A check that
 // names the repository its CI runs in (`ci_repo`) takes those heads from the issue's pull requests
 // in that repository alone, compared without case (R3), and no run of another repository is read
 // for it. The derived results go through the same comparisonReader a recorded result does, so one
@@ -51,10 +50,6 @@ const ciResultIDPrefix = "ci-run:"
 // derived result's observed text carries: the bound of the CI evidence contract's record
 // (cievidence.OutputRunes), so the record holds what the results read shows.
 const ciObservedOutputRunes = cievidence.OutputRunes
-
-// ciHeadAskReason is the reason each read request a results read sends gives intake
-// (askForCIHeads).
-const ciHeadAskReason = "a results read found the copy holds no revision of the head"
 
 // The cases that name why a check CI proves holds no derived result, beside the conclusions GitHub
 // writes. A conclusion decides by its class (delivery.ProofOfCheckRun): a pass or a fail derives a
@@ -132,7 +127,7 @@ type ciRun struct {
 // would derive the check none (jobAtHead, ciCaseJobRecorded); no row this build reads is such a
 // result, so jobs is nil and every head reads jobAtHeadNone. Each head the copy holds no revision
 // of is handed, once the answer is made, to a run the read does not wait for, which enrolls it for
-// the copy's backfill and asks intake to read it (askForCIHeads). An issue holding no check CI
+// the copy's backfill (enrollCIHeads). An issue holding no check CI
 // proves asks nothing of the database. issueKey is the route's issue, whose Verification document
 // holds the checks and whose pull request heads they are read at. A failed read of Dispatch's own
 // database, the copy's among them, is the error.
@@ -162,8 +157,8 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	// Every head of every scope is read in the one statement, which reads a head two scopes share
 	// once, and a check is answered below at its own scope's heads alone.
 	var heads []delivery.CIHead
-	for _, p := range proved {
-		for _, head := range sets[p.scope].heads {
+	for _, set := range sets {
+		for _, head := range set.heads {
 			heads = append(heads, delivery.CIHeadOf(head.Repo, head.HeadSHA))
 		}
 	}
@@ -200,16 +195,17 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		p.check.CI = ciAt(*p.check, p.name, reader.at, set.heads, atHead, words)
 		answers[p.check.BlockID] = atHead
 	}
-	s.askForCIHeads(ctx, records)
+	s.enrollCIHeads(ctx, records)
 	return answers, nil
 }
 
 // ciHeadRecord is what Dispatch's copy of intake's CI record holds of one head a results read
-// reads: whether a revision of the head has been applied (held), whether its newest revision is
-// complete, and the run of each name the read asked for that the choice keeps (newerCIRun).
+// reads: whether the copy has the head's row (known), whether a revision of the head has been
+// applied (held), whether its newest revision is complete, and the run of each name the read asked
+// for that the choice keeps (newerCIRun).
 type ciHeadRecord struct {
-	held, complete bool
-	runs           map[string]ciRecordRun
+	known, held, complete bool
+	runs                  map[string]ciRecordRun
 }
 
 // ciRecordRun is the run of one name at one head that the choice keeps (newerCIRun), and whether
@@ -222,8 +218,8 @@ type ciRecordRun struct {
 
 // readCIRecords reads what the copy of intake's CI record holds of heads and of their runs named in
 // names, in one statement on the request's own context (delivery.ReadCIHeadCopies, the one read of
-// the copy the merge window and the settler of check states read through too), and keeps the run of
-// each name at each head by newerCIRun. It answers every head given, a head the copy has no row of as
+// the copy the merge window reads through too), and keeps the run of each name at each head by
+// newerCIRun. It answers every head given, a head the copy has no row of as
 // a record that is not held, and sends nothing where heads is empty. The copy keys each head by its
 // row's repository, lower-cased, and its commit (delivery.CIHeadOf), and holds each run under its
 // name as GitHub writes it, which a check's trimmed `ci_check` names.
@@ -234,7 +230,7 @@ func (s *server) readCIRecords(ctx context.Context, heads []delivery.CIHead, nam
 	}
 	records := make(map[delivery.CIHead]ciHeadRecord, len(copies))
 	for head, copied := range copies {
-		record := ciHeadRecord{held: copied.Held, complete: copied.Complete, runs: make(map[string]ciRecordRun, len(names))}
+		record := ciHeadRecord{known: copied.Known, held: copied.Held, complete: copied.Complete, runs: make(map[string]ciRecordRun, len(names))}
 		for _, check := range copied.Checks {
 			run := ciRunOfCopy(check)
 			if newerCIRun(record.runs[check.Name].run, &run) {
@@ -265,84 +261,56 @@ func ciRunOfCopy(check delivery.CopiedCheck) ciRun {
 // it; and else ciAnswerAtHead's from the run the choice keeps, nil where the complete record holds
 // none, which is the case absent.
 func ciAnswerFromRecord(issueKey string, p provedCI, head delivery.NewestHead, record ciHeadRecord, job jobAtHead, words lineWords) (*model.CheckCI, *model.CheckResult) {
-	at := fmt.Sprintf("%s, the head of %s#%d", head.HeadSHA, head.Repo, head.Number)
 	kept := record.runs[p.name]
 	switch {
 	case !record.held:
 		return ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
-			fmt.Sprintf("Dispatch's copy of intake's CI record holds no revision of %s yet, so the CI runs there are not known.", at), words), nil
+			fmt.Sprintf("Dispatch's copy of intake's CI record holds no revision of %s yet, so the CI runs there are not known.", ciHeadAt(head)), words), nil
 	case kept.run == nil && !record.complete:
 		return ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
-			fmt.Sprintf("Intake's CI record of %s is not complete and holds no CI run named %s, so whether one is there is not known yet.", at, p.name), words), nil
+			fmt.Sprintf("Intake's CI record of %s is not complete and holds no CI run named %s, so whether one is there is not known yet.", ciHeadAt(head), p.name), words), nil
 	case kept.run != nil && kept.unresolved:
 		return ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
-			fmt.Sprintf("Intake's CI record holds observations of CI run %s at %s that differ, and no read has settled them, so its conclusion is not known yet.", kept.run.name, at), words), nil
+			fmt.Sprintf("Intake's CI record holds observations of CI run %s at %s that differ, and no read has settled them, so its conclusion is not known yet.", kept.run.name, ciHeadAt(head)), words), nil
 	}
 	return ciAnswerAtHead(issueKey, p, head, kept.run, job, words)
 }
 
-// newCIHeadAsks is the limit of one process's asks of intake for the heads its results reads find
-// the copy holds no revision of (askForCIHeads): one ask of each head, by its key in the copy, in
-// each delivery.ReconcileInterval. Intake answers an ask with reads of GitHub from the
-// installation's shared budget while agents read results every few seconds, and that interval is
-// the delivery reconcile's, so a head no event brought is asked for no later than a pass of the
-// reconcile would read it.
-func newCIHeadAsks() *ratelimit.Keyed {
-	return ratelimit.NewKeyed(ratelimit.Limit{Every: delivery.ReconcileInterval, Burst: 1})
+// ciHeadAt is how an unread answer's detail names head: its commit, as the head of its pull request.
+func ciHeadAt(head delivery.NewestHead) string {
+	return fmt.Sprintf("%s, the head of %s#%d", head.HeadSHA, head.Repo, head.Number)
 }
 
-// CIHeadAsker asks intake to read head (delivery.CIHeadReads.Ask): Dispatch's one sender of intake's
-// read request, which a results read asks through (Deps.CIHeadReads). It answers whether the ask
-// put a request, and the error that kept it from being sent. The boot hands the server
-// *delivery.CIHeadReads through routes.AppContext.AskCIHeadsThrough, which names this type, so the
-// routes package names no delivery type.
-type CIHeadAsker interface {
-	Ask(ctx context.Context, head delivery.CIHead, reason string, now time.Time) (bool, error)
-}
-
-// askForCIHeads hands each head of records that the copy holds no revision of to one run on the
-// server's background work, which shutdown waits for, so the read waits on neither its write nor
-// its asks. The run enrolls every such head in the copy (delivery.EnrollCIHeads), so the backfill
-// asks intake for it should an ask be lost, and then asks intake to read each one of them that this
-// process has not asked for within delivery.ReconcileInterval, judged at the server's clock's now
-// (ciHeadAsks), through Dispatch's one sender of intake's read request (Deps.CIHeadReads), each ask
-// within the sender's own bound; a server with no sender asks nothing. The run takes ctx detached
-// from its cancellation and its access-log line (detachedFrom), so a read whose client went away
-// still enrolls and asks, on a hold mark of its own (store.ForConcurrentWorker), as every detached
-// run of this server takes one, and its enrollment is bounded by githubapp.LimitRecordTimeout,
-// which bounds the one-statement write of GitHub's rate limit on the same kind of context. A failed
-// enrollment, and each failed ask with its head, is logged at WARN and changes nothing the read
-// answered.
-func (s *server) askForCIHeads(ctx context.Context, records map[delivery.CIHead]ciHeadRecord) {
-	now := s.clock().Now()
-	reads := s.deps.CIHeadReads
-	var enroll, ask []delivery.CIHead
+// enrollCIHeads hands each head of records that the copy has no row of to one run on the server's
+// background work, which shutdown waits for, so the read waits on no write. The run enrolls every
+// such head in the copy (delivery.EnrollCIHeads), and the copy's backfill asks intake to read each
+// enrolled head within the backfill's own bound (delivery.CIHeadBackfill): the results read sends no
+// read request of its own, since each ask costs a whole intake read from the installation's budget
+// and agents read results every few seconds. A head the copy has a row of and no revision is one
+// enrolled before, so it is left as it is, one row, and a read that polls it writes nothing. The run takes ctx detached from its cancellation and its access-log line (detachedFrom), so
+// a read whose client went away still enrolls, on a hold mark of its own
+// (store.ForConcurrentWorker), as every detached run of this server takes one, and its enrollment
+// is bounded by githubapp.LimitRecordTimeout, which bounds the one-statement write of GitHub's rate
+// limit on the same kind of context. A failed enrollment is logged at WARN and changes nothing the
+// read answered.
+func (s *server) enrollCIHeads(ctx context.Context, records map[delivery.CIHead]ciHeadRecord) {
+	var enroll []delivery.CIHead
 	for head, record := range records {
-		if record.held {
-			continue
-		}
-		enroll = append(enroll, head)
-		if reads != nil && s.ciHeadAsks.AllowAt(head.Repo+"@"+head.HeadSHA, now) {
-			ask = append(ask, head)
+		if !record.known {
+			enroll = append(enroll, head)
 		}
 	}
 	if len(enroll) == 0 {
 		return
 	}
+	now := s.clock().Now()
 	detached := store.ForConcurrentWorker(detachedFrom(ctx))
 	s.detached.goDetached(func() {
 		enrolling, cancel := context.WithTimeout(detached, githubapp.LimitRecordTimeout)
-		err := delivery.EnrollCIHeads(enrolling, s.deps.Store.Pool, enroll, now)
-		cancel()
-		if err != nil {
+		defer cancel()
+		if err := delivery.EnrollCIHeads(enrolling, s.deps.Store.Pool, enroll, now); err != nil {
 			slog.Warn("dispatch: a results read could not enroll the heads the copy of intake's CI record holds no revision of; the read answered as it would have",
 				"heads", len(enroll), "error", err)
-		}
-		for _, head := range ask {
-			if _, err := reads.Ask(detached, head, ciHeadAskReason, now); err != nil {
-				slog.Warn("dispatch: a results read could not ask intake to read a head the copy of intake's CI record holds no revision of; the backfill asks for it again",
-					"repo", head.Repo, "head", head.HeadSHA, "error", err)
-			}
 		}
 	})
 }

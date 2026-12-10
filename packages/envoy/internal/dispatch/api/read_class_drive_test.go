@@ -191,7 +191,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/issues/{key}/artifacts": {target: "/api/v1/issues/$issue/artifacts", statement: statementOf(`\bfrom\s+artifacts\s+where\s+issue_key\s*=\s*\$1\s+and\s+not\s+exists\s*\(\s*select\s+1\s+from\s+artifact_retirements\b`)},
 	// The after_merge and default_branch checks' read of whether a commit is on their branch, and
 	// the enrollment of the head of check k6 the copy of intake's CI record holds no revision of
-	// (askForCIHeads), which the /api/v2 row takes with the rest of this drive.
+	// (enrollCIHeads), which the /api/v2 row takes with the rest of this drive.
 	"GET /api/v1/issues/{key}/results": {target: "/api/v1/issues/$issue/results", statement: statementOf(`\bfrom\s+branch_commits\s+where\s+repo\b`),
 		alsoStatement: statementOf(`\binsert\s+into\s+ci_heads\b`),
 		volatile: []volatileMember{

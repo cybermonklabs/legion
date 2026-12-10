@@ -376,9 +376,13 @@ const openHeadsOfStatement = `
 // fails is logged and rolled back alone, and the checks stay recorded. It writes no head row, event,
 // owner or link read, so no lock it takes waits for a head write that holds the window lock.
 func (r *CIRevisions) recordWindowChecks(ctx context.Context, tx pgx.Tx, head CIHead) error {
-	if !slices.ContainsFunc(r.windowRepos, func(repo string) bool { return strings.EqualFold(repo, head.Repo) }) {
+	// Each open pull request of the head is in head.Repo, compared without case
+	// (openHeadsOfStatement), so the window's spelling of that repository is every one's.
+	window := slices.IndexFunc(r.windowRepos, func(repo string) bool { return strings.EqualFold(repo, head.Repo) })
+	if window < 0 {
 		return nil
 	}
+	repo := r.windowRepos[window]
 	if _, err := tx.Exec(ctx, ciHeadWindowLock, head.Repo, head.HeadSHA); err != nil {
 		return fmt.Errorf("take the window lock of the head: %w", err)
 	}
@@ -386,25 +390,17 @@ func (r *CIRevisions) recordWindowChecks(ctx context.Context, tx pgx.Tx, head CI
 	if err != nil {
 		return fmt.Errorf("list the open pull requests of the head: %w", err)
 	}
-	type pull struct {
-		repo   string
-		number int
-	}
-	pulls, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pull, error) {
-		var p pull
-		err := row.Scan(&p.repo, &p.number)
-		return p, err
+	numbers, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (int, error) {
+		var stored string
+		var number int
+		err := row.Scan(&stored, &number)
+		return number, err
 	})
 	if err != nil {
 		return fmt.Errorf("list the open pull requests of the head: %w", err)
 	}
-	for _, p := range pulls {
-		i := slices.IndexFunc(r.windowRepos, func(repo string) bool { return strings.EqualFold(repo, p.repo) })
-		if i < 0 {
-			continue
-		}
-		repo := r.windowRepos[i]
-		recorded, err := recordWindowCopy(ctx, tx, CopiedCIRecords{}, true, nil, repo, p.number, head)
+	for _, number := range numbers {
+		recorded, err := recordWindowCopy(ctx, tx, CopiedCIRecords{}, true, nil, repo, number, head)
 		if err != nil {
 			return err
 		}
@@ -416,11 +412,11 @@ func (r *CIRevisions) recordWindowChecks(ctx context.Context, tx pgx.Tx, head CI
 			continue
 		}
 		if err := inSavepoint(ctx, tx, func(savepoint pgx.Tx) error {
-			_, err := askWindowApprovalCheckRead(ctx, savepoint, repo, p.number, head.HeadSHA, r.approvalCheck.Name, run)
+			_, err := askWindowApprovalCheckRead(ctx, savepoint, repo, number, head.HeadSHA, r.approvalCheck.Name, run)
 			return err
 		}); err != nil {
 			r.logger.Warn("dispatch: CI revisions: ask the merge window's reconcile for a read of the approval check; the complete pass reads it",
-				"repo", repo, "number", p.number, "head", head.HeadSHA, "error", err)
+				"repo", repo, "number", number, "head", head.HeadSHA, "error", err)
 		}
 	}
 	return nil

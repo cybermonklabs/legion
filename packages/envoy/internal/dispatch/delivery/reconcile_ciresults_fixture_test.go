@@ -178,12 +178,12 @@ func (g *repairGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-RateLimit-Remaining", "0")
 		w.Header().Set("Retry-After", "90")
 		w.WriteHeader(http.StatusForbidden)
-		fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
+		_, _ = fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
 		return
 	}
 	if status != 0 {
 		w.WriteHeader(status)
-		fmt.Fprintf(w, `{"message":%q}`, http.StatusText(status))
+		_, _ = fmt.Fprintf(w, `{"message":%q}`, http.StatusText(status))
 		return
 	}
 	g.fake.mux.ServeHTTP(w, r)

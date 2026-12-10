@@ -753,7 +753,7 @@ func TestACIResultsRunIsReadInAPassBehindADeliveryBacklog(t *testing.T) {
 		if pages.Add(1) == limitedPage {
 			w.Header().Set("Retry-After", "3600")
 			w.WriteHeader(http.StatusForbidden)
-			fmt.Fprint(w, `{"message":"You have exceeded a secondary rate limit"}`)
+			_, _ = fmt.Fprint(w, `{"message":"You have exceeded a secondary rate limit"}`)
 			return true
 		}
 		var since, until time.Time
