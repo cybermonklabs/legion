@@ -434,17 +434,7 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 	return b.intendStagingPush(ctx, s, push.N, push.Run, reason, push.Retry)
 }
 func splitStaging(members []Member) [][]int {
-	var units [][]int
-	unitOf := map[int]int{}
-	for _, m := range members {
-		unit, stacked := unitOf[m.Lower]
-		if m.Lower == 0 || !stacked {
-			unit = len(units)
-			units = append(units, nil)
-		}
-		units[unit] = append(units[unit], m.Number)
-		unitOf[m.Number] = unit
-	}
+	units := StagingUnits(members)
 	if len(units) < 2 {
 		return nil
 	}
@@ -465,7 +455,9 @@ func splitStaging(members []Member) [][]int {
 		if i >= cut {
 			half = 1
 		}
-		halves[half] = append(halves[half], unit...)
+		for _, member := range unit {
+			halves[half] = append(halves[half], member.Number)
+		}
 	}
 	return halves
 }
