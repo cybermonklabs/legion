@@ -900,11 +900,12 @@ Where a job uploads the events, its results step runs after the upload.
 Its `if:` is `!cancelled()`, so a job whose tests failed still writes its failures and its passes.
 model-fixture, model-airlock, model-plan-workflow and formal-models-deep (.github/workflows/ci-job-models.yaml) upload no go test events, and end with the same step, given `outcomes` in place of `report`: the lines that the step before it, .github/scripts/model-outcomes.sh, writes from the job's steps context.
 Each check step's id is `check-<check id>`, the id of a check of .dispatch/spec (models.yaml for the fixture and the airlock, plan-workflow.yaml for the plan workflow) whose selector is `<model id> <check id>`; where a leg passes `--suffix`, the step's id leaves the suffix out, and its line is `<check id>=<outcome>`, its outcome as GitHub gives it.
+No other step of those jobs has an id that begins `check-`, since the script takes every step whose id does for a check step.
 The results step gives success a pass, failure a fail, and any other outcome, skipped and cancelled among them, could_not_run.
 The script fails the job, after it writes the lines, where a check step that ran has no check or a check of the job has no step.
 Each fixture or airlock leg of formal-models-deep runs it with `--leg <part>`, so it takes the leg's one check step, `check-<part>`, and none of the other legs', which the leg skips and whose lines would write could_not_run over the results of the legs that ran them; a skipped step of no check of the leg is passed over.
 A plan-workflow part passes its leg and the suffix that its read step writes (OUTCOMES_LEG, OUTCOMES_SUFFIX), selecting its one or more checker steps, and takes none of the other legs' in the same way.
-The plan-workflow fast check is five jobs under its one caller (#what-model-plan-workflow-runs): each declaration's test.job names the job that holds its step, so each job's outcomes step lists that job's checks alone; the checks-test, approved and gen legs of the job of the caller's id pass `--leg plan-workflow-<leg>`, the legs of model-plan-workflow-tests and model-plan-workflow-composition-tests pass the prefix of their one test module's check, each leg of the fixture job passes `--leg plan-workflow-fixtures` and its fixture as `--suffix`, and each leg of the witness job passes its group's check ids as `--checks`, as each of the two typecheck legs of the caller's job passes its own.
+The plan-workflow fast check is five jobs under its one caller (#what-model-plan-workflow-runs): each declaration's test.job names the job that holds its step, so each job's outcomes step lists that job's checks alone; the checks-test, approved and gen legs of the job of the caller's id pass `--leg plan-workflow-<leg>`, the legs of model-plan-workflow-tests and model-plan-workflow-composition-tests pass the prefix of their one test module's check, each leg of the fixture job passes `--leg plan-workflow-fixtures`, or `--leg plan-workflow-fixtures-<part>` in a leg of one part, and its fixture as `--suffix`, with `-seed-0x6543` after it in a leg at seed 0x6543, and each leg of the witness job passes its group's check ids as `--checks`, as each of the two typecheck legs of the caller's job passes its own.
 The step hands the script the steps context in its env, as STEPS.
 envoy-go-race-forced-order has no results step: its targets are harnesses that run go test themselves and so are no Go test targets.
 Neither has step-models-chain, whose test runs with `-test.v` (its target's args), under which a test can print a line that reads as its own pass.
@@ -2303,7 +2304,7 @@ The secrets broker's TypeScript client likewise has no build because its consume
 
 ## Two jobs that call one file
 
-`.github/scripts/check-workflow-files.sh` limits each workflow to 46 unique reusable workflows, including indirect calls, below GitHub's limit of 50.
+Rule 5 of `.github/scripts/check-workflow-files.sh` limits each workflow to 46 unique reusable workflows, including indirect calls, below GitHub's limit of 50.
 `large-pr-lanes.yaml` calls `ci.yaml` and counts one more workflow than it does, so `ci.yaml` can call at most 45.
 `ci.yaml` already calls 45, so a new job must use a workflow `ci.yaml` already calls or put its steps in `ci.yaml`.
 test and tooling-checks call ci-job-test.yaml,
@@ -2311,13 +2312,16 @@ pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and env
 call ci-job-envoy-infra-go.yaml,
 envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
 ci-job-envoy-e2e-local.yaml, plugin-pack and step-models-chain call ci-job-plugin-pack.yaml, and
-model-fixture, model-airlock, model-plan-workflow and formal-models-deep call ci-job-models.yaml.
+model-fixture, model-airlock, model-plan-workflow and formal-models-deep call ci-job-models.yaml,
+which holds the checks of the formal models.
 Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
-`if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
+`if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each caller keeps
+`needs: changes` and the whole `if:` that decides whether its job runs, so the `if:` each job of
+the file carries only picks the jobs that run for that caller. Each job ends with the
 ci-ok-report step under its own id, unless ci-ok's accounting leaves it out, as it leaves out
 formal-models-deep (#the-jobs-outside-ci-oks-accounting). A call runs the one job named for its
 caller, and the others read `skipped` under it. model-plan-workflow's checks take more than one job's five
-minutes, so seven more jobs of ci-job-models.yaml run for that caller
+minutes, so four more jobs of ci-job-models.yaml run for that caller
 (#what-model-plan-workflow-runs): each has an id of its own, carries
 `if: inputs.job == 'model-plan-workflow'` and ends with the ci-ok-report step under the caller's id.
 
@@ -3530,7 +3534,7 @@ hold.
 
 model-airlock runs the fast check of the Lean model of the airlock,
 packages/envoy/internal/cipher/proxyrules/lean, as the job of the same id in ci-job-models.yaml,
-whose check run is `model-airlock / model-airlock`.
+which carries no `name:`, so its check run is `model-airlock / model-airlock`.
 Each step is one check, with an id of its own, and the same command line the model's README gives:
 lake build; packages/envoy/scripts/airlock-lean-axioms.sh; the comparison of the Go airlock with
 the model's program; the fuzz run of FuzzAirlock
@@ -3557,12 +3561,13 @@ checkout, the restores of the corpus and the elan home, and the Go builds.
 
 ## What model-plan-workflow runs
 
-model-plan-workflow runs the approved plan-workflow text, which states root spec version 44.
+model-plan-workflow runs the fast check of the plan-workflow Quint model, tests/models/plan-workflow, on the approved plan-workflow text, which states root spec version 44.
 Five jobs of .github/workflows/ci-job-models.yaml run for it in parallel, each carrying `if: inputs.job == 'model-plan-workflow'`, and each runs in legs.
 The job of the caller's own id has five legs, `checks-typecheck`, `checks-typecheck-facades`, `checks-test`, `approved` and `gen`.
 `model-plan-workflow-tests` has three legs, `workflow`, `rules` and `faults`, and `model-plan-workflow-composition-tests` three, `workflow`, `continuation` and `faults`, one for each test module, since R4 runs each test module in one `quint test` call.
 `model-plan-workflow-witnesses` has one leg for each of eleven groups of witnesses, `1` to `11`, and `model-plan-workflow-fixtures` one leg for each of eleven fixtures, two for composition-interruption-scope, one at each seed, two for each of composition-needs and composition-cycle, one for each part, `typecheck` and `hold`, and three for composition-missing, one for its part `typecheck` and two for its part `hold`, one at each seed.
-GitHub names their check runs `model-plan-workflow / <job id> (<leg>)`.
+None of the five carries a `name:`, so GitHub names their check runs `model-plan-workflow / <job id> (<leg>)`.
+Each check step is one check, with the command line tests/models/plan-workflow/README.md gives.
 A check step runs after a failed check too, and only once its job's tools are installed: one that could not run reads skipped.
 The checks-typecheck leg typechecks plan_workflow.qnt, deep.qnt and sim_deep.qnt, and the checks-typecheck-facades leg the family module and the three corpus modules of the deep run, family_1232_approved.qnt, corpus_INFRA_4681_normal_approved.qnt, corpus_INFRA_3193_normal_approved.qnt and corpus_INFRA_3585_normal_approved.qnt: the two legs typecheck every main module but the fixtures' own.
 The checks-test leg tests faults_deep_test.qnt and corpus/INFRA-1232-normal.qnt.

@@ -1,45 +1,6 @@
 name: CI job models
 
-# The checks of the formal models, each called by a ci.yaml job of its own and keyed by that job's
-# id: a job here of a caller's id carries no `name:`, so its check run is `<id> / <id>`:
-# `.github/workflows/ci.yaml#model-fixture` runs the fast check of the fixture Quint model
-# (tests/models/fixture), `.github/workflows/ci.yaml#model-airlock` the fast check of the Lean model
-# of the airlock (packages/envoy/internal/cipher/proxyrules/lean), `.github/workflows/ci.yaml#model-plan-workflow`
-# the fast check of the plan-workflow Quint model (tests/models/plan-workflow), and
-# `.github/workflows/ci.yaml#formal-models-deep` every model's deep parts, each a leg of its matrix.
-# The plan-workflow fast check uses five jobs for its caller: the job of the caller's id, in five legs,
-# `model-plan-workflow-tests` and `model-plan-workflow-composition-tests`, in a leg for each test module,
-# `model-plan-workflow-witnesses`, in a leg for each group of witnesses, and `model-plan-workflow-fixtures`, in a leg
-# for each fixture, or one for its typecheck and one for its hold, with the check run
-# `model-plan-workflow / <job id>`, and a leg's with ` (<leg>)` after it.
-# Each caller passes its own id as `job`, and keeps `needs: changes` and the whole `if:` that
-# decides whether its steps run, so the `if:` each job here carries only picks the jobs that run for
-# the caller. The jobs share a file because ci.yaml may call no more reusable workflows
-# (.github/scripts/check-workflow-files.sh, rule 5), and a new model adds its fast job here under a
-# ci.yaml job of its own, and its deep parts as legs of formal-models-deep
-# (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
-#
-# Each check step is one check, and the model's README gives the same line: the checker's own
-# command, or for a Quint model one call of .github/scripts/quint-check.sh, which runs Quint or TLC
-# and reads its verdict, since Quint exits 1 for a violation and for an error alike.
-#
-# Each check step's id is `check-<check id>`, the check id without the suffix where its leg passes
-# one, and no other step's id begins `check-`: the check id is a check of .dispatch/spec
-# (models.yaml, and plan-workflow.yaml for that model) whose selector is `<model id> <check id>`
-# and whose test.job names the job's check run with no leg. Each job ends with two steps, before a
-# fast job's ci-ok report: the step outcomes, .github/scripts/model-outcomes.sh, which reads the
-# job's steps and writes one line `<check id>=<outcome>` for each check step (with --leg, for the
-# leg's own, with --suffix, the leg's text, shard, plan or fixture appended to each id, and with --checks, for
-# the leg's listed checks alone) and fails the
-# job where a check step that ran has no check or a check has no step; and
-# .github/actions/dispatch-results, which writes the result of each line to Dispatch
-# (.github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks).
-#
-# Each fast job's last step reports ci-ok for its caller. On a merge-group run that job's own result
-# decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
-# ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
-# formal-models-deep is outside ci-ok's accounting, so its caller passes none and it reports nothing
-# (.github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting).
+# why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
 on:
   workflow_call:
     inputs:
