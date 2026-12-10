@@ -4124,25 +4124,19 @@ type Store interface {
 	// whose claim has no row and an empty session answer false. It reads the hold by
 	// claim_sessions' primary key and the claim by claims' own.
 	SessionClaim(ctx context.Context, tx pgx.Tx, project, session string) (SessionClaim, bool, error)
-	// ProjectClaims is every claim of the project that stands on an issue, as the quiet measure
-	// reads one (TreeClaim): the issue, the claim's state and its two step times, in no order. It
-	// is what the admission pass's own measure reads (admit's quietTrees) — one read of what the
-	// agents of every tree are doing, for a pass that judges every tree of the project and may
-	// make no read per tree.
-	//
-	// It exists because no read of this shape does. The claims of a whole project are read in
-	// exactly one other place, the claim store's ClaimsTx (internal/store), which reads every
-	// claim of the database with no `where` clause at all and decodes every column of each,
-	// locators included — the state report's read, shared with it by the daemon alone. Every
-	// other claim read of this record is by token (RoleClaims) or by issue, and a pass that asked
-	// one of them per issue would make a query per issue of the project.
+	// ProjectClaims is every claim of the named issues of the project, as the quiet measure reads
+	// one (TreeClaim): the issue, the claim's state and its two step times, in no order. It is what
+	// the admission pass's own measure reads (admit's quietTrees), handed the member issues of the
+	// trees the pass measures (TreeMember) — one read of what the agents of every tree are doing,
+	// for a pass that judges every tree of the project and may make no read per tree. A claim of an
+	// issue that is no member moves no tree (QuietTrees), so it is not read: a done child's
+	// retired claims, kept for ever, stay out of every pass.
 	//
 	// project is the claim project token (claim.ProjectToken): `claims.project` holds the token,
 	// lowercased and alphanumeric, not the Dispatch project key the issue records carry (the
 	// claim store's IssueRunsElsewhere reads the same column the same way), so the caller
-	// converts. A claim on no issue — the project's own controller holds one — is left out by the
-	// query, since it stands in no tree and the measure could place it nowhere.
-	ProjectClaims(ctx context.Context, tx pgx.Tx, project string) ([]TreeClaim, error)
+	// converts. The read is through claims_issue, on (issue, project).
+	ProjectClaims(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]TreeClaim, error)
 	// HolderClaims is every role of the project's issues holding a slot, as a slot holder's
 	// state reads one (HolderClaim), in no order and never nil: each claim of the project on
 	// such an issue, with the oldest start of its role the outbox holds and the wake of a
@@ -4153,6 +4147,10 @@ type Store interface {
 	// caller's transaction holds. project is the claim project token (claim.ProjectToken), as
 	// ProjectClaims takes it.
 	HolderClaims(ctx context.Context, tx pgx.Tx, project string) ([]HolderClaim, error)
+	// HolderClaimsOfIssue is HolderClaims for one issue: its claims and its start-only claims where
+	// it holds a slot, and nothing where it holds none. One issue's record reads it (the record
+	// route), so it reads no claim of another slot holder.
+	HolderClaimsOfIssue(ctx context.Context, tx pgx.Tx, project, issue string) ([]HolderClaim, error)
 	// AddParkedDecision keeps a relayed decision under the issue it was decided on, for the next
 	// start or catch-up of the tree that issue stands in. A ref that issue already keeps keeps its
 	// newest decision: a later one, by At, replaces it, KEPT again, so a changes request the
@@ -4211,7 +4209,10 @@ type Store interface {
 	// ArchitectLaunches is the launch each tree's root architect claim stands at now, by tree, for
 	// the trees that have one: what a catch-up queued to another tree's architect is written for
 	// (record.CatchUp.Launch), so a failed forward of an older one is not queued again behind it.
-	ArchitectLaunches(ctx context.Context, tx pgx.Tx, trees []string) (map[string]uint64, error)
+	// project is the reading daemon's claim project token: where two claim projects hold a root
+	// architect claim of one root, as an operator's spawn can make, that project's claim answers,
+	// then the lowest token in byte order. It reads through claims_issue.
+	ArchitectLaunches(ctx context.Context, tx pgx.Tx, project string, trees []string) (map[string]uint64, error)
 	// ArchitectServed is what the root architect claim of tree has served: the issue generation
 	// of the last confirmed delivery carrying one that the claim retired, and the phase entry of
 	// the last confirmed delivery carrying one (supervise.Claim.ServingGeneration and
@@ -4219,8 +4220,9 @@ type Store interface {
 	// confirmed task carrying one. It is what tells a tree whose architect ran before
 	// (workflow.ArchitectStartTask's fourth rule). The launch ArchitectLaunches reads cannot tell
 	// it: claims.generation counts the claim's launches, and the claim is kept from one run to
-	// the next.
-	ArchitectServed(ctx context.Context, tx pgx.Tx, tree string) (uint64, int64, error)
+	// the next. project is the reading daemon's claim project token, which decides between two
+	// claim projects' root architect claims as ArchitectLaunches does.
+	ArchitectServed(ctx context.Context, tx pgx.Tx, project, tree string) (uint64, int64, error)
 	// TreeMembersRun is whether an issue of tree other than its root stands past
 	// phase.Admitted in the workflow (InWorkflow): its status is none of OutOfWorkflowStatuses
 	// and its phase is neither admitted nor done. Those are the members a re-admitted tree's first

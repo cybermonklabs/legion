@@ -24,19 +24,7 @@ import (
 // neither.
 func (h *harness) putOlderListenerRecord(st cistore.State) {
 	h.t.Helper()
-	st.Owner, st.Repo, st.Number, st.SHA = gitHubOwner, gitHubName, pullNumber, headSHA
-	st.Schema, st.Generation = 1, 1
-	raw, err := json.Marshal(st)
-	if err != nil {
-		h.t.Fatalf("encode the record a listener of the release before writes: %v", err)
-	}
-	kv, err := h.bus.JS().KeyValue(bus.CIStateBucket)
-	if err != nil {
-		h.t.Fatalf("open the CI bucket: %v", err)
-	}
-	if _, err := kv.Put(cistore.Key(gitHubOwner, gitHubName, pullNumber, headSHA), raw); err != nil {
-		h.t.Fatalf("store the record a listener of the release before writes: %v", err)
-	}
+	h.putRecordAt(gitHubOwner, gitHubName, fakePull{number: 7, sha: headSHA}, st)
 }
 
 // rewriteAsTheOlderListener writes the head's record again as a listener that writes no mark

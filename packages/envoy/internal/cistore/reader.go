@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // Reader reads the listener's CI record bucket (bus.CIStateBucket), one head at a time: it
@@ -130,7 +131,8 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 	for index, name := range names {
 		candidates[index] = Key(name.owner, name.repo, number, sha)
 	}
-	scanned, err := headKeys(ctx, r.bucket, number, sha, candidates)
+	// A Reader holds no store clock, so its scan's RecordWait runs on the process clock.
+	scanned, err := headKeys(ctx, clock.Real(), r.bucket, number, sha, candidates)
 	if err != nil || len(scanned) == 0 {
 		return State{}, false, err
 	}
@@ -208,10 +210,11 @@ func (r *Reader) bucketMaxAge() (time.Duration, error) {
 // a webhook or a read spells it, so one head can hold a key under each spelling of the name that
 // differs in case alone. It scans the keys of every repository's pull request number at sha in
 // one watch of the keys alone (`*.*.pr<number>.<sha>`, which no request key matches), within
-// ctx and RecordWait; a watch that ends before it has delivered every key is an error, and a key
-// the bucket has deleted is none. Each entry answered carries its key's time, its last put's.
-func headKeys(ctx context.Context, kv bus.KeyValue, number, sha string, candidates []string) ([]jetstream.KeyValueEntry, error) {
-	ctx, cancel := context.WithTimeout(ctx, RecordWait)
+// ctx and RecordWait on c, the caller's store clock (Store.clock), or the process clock for a
+// Reader, which holds none; a watch that ends before it has delivered every key is an error, and a
+// key the bucket has deleted is none. Each entry answered carries its key's time, its last put's.
+func headKeys(ctx context.Context, c clock.Clock, kv bus.KeyValue, number, sha string, candidates []string) ([]jetstream.KeyValueEntry, error) {
+	ctx, cancel := c.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	watcher, err := kv.WatchKeys(ctx, "*.*.pr"+keyCleaner.Replace(number)+"."+keyCleaner.Replace(sha), jetstream.MetaOnly(), jetstream.IgnoreDeletes())
 	if err != nil {

@@ -1202,8 +1202,8 @@ func TestAnOldNameRequestForAFormerHeadIsNotReadFromGitHub(t *testing.T) {
 		}, ""},
 		{"with two old names of one new name and no row under it", func(h *harness) (string, string, string) {
 			issue := h.newIssue()
-			h.storeRow("acme/b", number, former.sha, longAgo, "")
-			h.storeRow("acme/a", number, current.sha, longAgo.Add(time.Hour), issue)
+			h.storeRow("acme/b", number, former.sha, longAgo.Add(time.Hour), "")
+			h.storeRow("acme/a", number, current.sha, longAgo, issue)
 			h.storeFormer("acme/a", number, former.sha)
 			h.rename("acme/a", "acme/tools")
 			h.rename("acme/b", "acme/tools")
