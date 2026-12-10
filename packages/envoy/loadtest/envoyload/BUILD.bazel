@@ -9,6 +9,7 @@ go_library(
         "capture_scrub.go",
         "corpus.go",
         "corpus_events.go",
+        "drives.go",
         "events.go",
         "faults.go",
         "job.go",
@@ -43,6 +44,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/stallrelay",
         "//packages/envoy/listenerwire",
         "//packages/envoy/loadtest/listenerclient",
         "//packages/envoy/natsgrant",
@@ -62,6 +64,7 @@ go_test(
         "build_test.go",
         "capture_scrub_test.go",
         "captured_privacy_test.go",
+        "drives_test.go",
         "events_test.go",
         "faults_test.go",
         "job_test.go",
@@ -83,7 +86,8 @@ go_test(
         "storage_test.go",
         "workload_test.go",
     ],
-    data = glob(["testdata/**"]) + glob(["controls/**"]) + glob(["runs/**"]) + [  # keep
+    data = glob(["testdata/**"]) + glob(["controls/**"]) + glob(["runs/**"]) + [
+        # keep
         "README.md",
         "profiles.go",
         "profiles.yaml",
