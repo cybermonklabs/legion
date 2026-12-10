@@ -264,11 +264,12 @@ export function useAskAnswerForm({
   const [justAnswered, setJustAnswered] = useState<Ask | null>(null);
   // The ask this form's own answer landed on. The answer is no unsent draft, but the card the
   // Inbox keeps drawn while its read after the answer is out still reads Answer from the pick
-  // beside the cleared words; the draft goes with its pick when the card leaves, so the tab keeps
-  // nothing of an answered ask. Until then the action stays Answer over no pick, never an offer to
-  // ask back. A card drawn anew for the ask before the Inbox adopts that read - the reader went to
-  // another row and came back - has no such note, and holds on the Inbox's own hold on the ask,
-  // which outlives the card (`pickHeld`).
+  // beside the cleared words; when the card leaves, the draft and pick go only if the box is still
+  // empty after trimming. Non-whitespace words typed after the landing stay in the tab with that
+  // pick. Until then the action stays Answer over no pick, never an offer to ask back. A card drawn
+  // anew for the ask before the Inbox adopts that read - the reader went to another row and came
+  // back - has no such note, and holds on the Inbox's own hold on the ask, which outlives the card
+  // (`pickHeld`).
   const [landedOn, setLandedOn] = useState<string | undefined>(undefined);
   useEffect(() => {
     if (landedOn === undefined) return;

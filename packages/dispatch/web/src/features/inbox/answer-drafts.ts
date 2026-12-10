@@ -185,8 +185,9 @@ export function clearAnswerDraft(askId: string, sent: string, login?: string): v
 }
 
 /** Drops an ask's draft whole, its words and its pick: what an answer of the ask leaves behind.
- *  Given `sent`, the words the answer carried, only while the box still holds them: words the
- *  reader typed there since are theirs, and stay with their pick. */
+ *  Given `sent`, only while the box still holds those words: words the reader typed there since
+ *  are theirs, and stay with their pick. The form's unmount passes the box as `onSuccess` left
+ *  it, `""`, so it drops only a box empty after trimming. */
 export function dropAnswerDraft(askId: string, sent?: string): void {
   if (sent !== undefined && store.read(askId).text.trim() !== sent.trim()) return;
   store.set(askId, EMPTY_ANSWER_DRAFT);
