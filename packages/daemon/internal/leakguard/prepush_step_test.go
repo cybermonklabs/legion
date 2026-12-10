@@ -3414,6 +3414,12 @@ func (r *prepushRig) handRun(t *testing.T, repo, commit string) *prepushHandRun 
 	}
 }
 
+// The hand-run case also observes the work, identified before the bound by its pid and start time,
+// still alive after its bound record appears. A setsid observer waits for the real setsid, with
+// the original arguments, and records its native return code: timeout's group-wide SIGKILL kills
+// timeout too (-9), whereas a work that exits at the first SIGTERM lets timeout return 124. The
+// observer stays outside the work's session and changes neither signal nor timeout.
+//
 // A commit whose stand-in check starts a child that ignores SIGTERM and then ends at once on
 // SIGTERM itself, under STALL, so bazel/prepush.sh, its Bazel and the work's own child end before
 // that child does. The child, in the process group the check's Bazel gave the check, which no kill
@@ -3450,7 +3456,35 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 			hand := r.handRun(t, repo, held)
 			p := g.pushing(client.push("session"))
 			p.others = hand.scratch
+			observer := filepath.Join(r.root, "bound-observer")
+			if err := os.Mkdir(observer, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			realSetsid, err := exec.LookPath("setsid")
+			if err != nil {
+				t.Fatal(err)
+			}
+			boundStatus := filepath.Join(r.root, "bound-status")
+			// subprocess waits for its own child, not a pid rediscovered after it might be
+			// reused. Its child is not a process-group leader, so real setsid execs timeout
+			// without forking, as it does for the hook's non-job-control shell.
+			observe := "#!/usr/bin/env python3\n" +
+				"from pathlib import Path\n" +
+				"import os\n" +
+				"import subprocess\n" +
+				"import sys\n" +
+				"if sys.argv[1:6] != ['-w', 'timeout', '-k', '10', '215']:\n" +
+				"    os.execv(" + strconv.Quote(realSetsid) + ", [" + strconv.Quote(realSetsid) + ", *sys.argv[1:]])\n" +
+				"run = subprocess.run([" + strconv.Quote(realSetsid) + ", *sys.argv[1:]])\n" +
+				"Path(" + strconv.Quote(boundStatus) + ").write_text(str(run.returncode) + '\\n')\n" +
+				"sys.exit(run.returncode if run.returncode >= 0 else 128 - run.returncode)\n"
+			writeExecutable(t, filepath.Join(observer, "setsid"), []byte(observe))
+			p.path = append(p.path, observer)
+			p.during = workLivesAtBound
 			res := r.push(t, repo, p)
+			if read, err := os.ReadFile(boundStatus); err != nil || strings.TrimSpace(string(read)) != "-9" {
+				t.Errorf("the work's real timeout ended with native return code %q (%v), want -9, killed by its SIGKILL after the first SIGTERM, not 124 from an early-exiting work", strings.TrimSpace(string(read)), err)
+			}
 			r.landed(t, res, g.path, "session", commit)
 			saysLine(t, res, prepushBoundLine(commit))
 			if len(res.runs) != 1 {
@@ -3700,6 +3734,65 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 		t.Run("with a half-removed worktree beside a concurrent worktree"+tc.suffix, func(t *testing.T) {
 			halfRemovedCase(t, tc.cleanup)
 		})
+	}
+}
+
+// workLivesAtBound observes the same work process, not a pid reused after its exit, alive once
+// its first-SIGTERM record appears. The enclosing case also requires the real timeout's native
+// SIGKILL status: merely catching the work between touching the record and an early exit is not
+// enough. timeout waits on that work and sends its kill only if the work has not ended.
+func workLivesAtBound(t *testing.T, run *prepushRunning) {
+	if !run.waitFor(func() bool { return len(standInRunsSoFar(run.standIn)) > 0 }) {
+		t.Error("the stand-in never ran, so the case observed no work before the bound")
+		return
+	}
+	shell, err := workShell(run.dir)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	if shell == 0 {
+		t.Error("no work's shell of the step was running when its stand-in started")
+		return
+	}
+	proc := filepath.Join("/proc", strconv.Itoa(shell))
+	stat := func() ([]string, error) {
+		read, err := os.ReadFile(filepath.Join(proc, "stat"))
+		if err != nil {
+			return nil, err
+		}
+		fields := strings.Fields(string(read[bytes.LastIndexByte(read, ')')+1:]))
+		if len(fields) < 20 {
+			return nil, fmt.Errorf("work %d has no start time in its stat: %s", shell, read)
+		}
+		return fields, nil
+	}
+	before, err := stat()
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	environ, err := os.ReadFile(filepath.Join(proc, "environ"))
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	dir, ok := prepushLookup(strings.Split(string(environ), "\x00"), "PREPUSH_DIR")
+	if !ok || dir == "" {
+		t.Errorf("work %d names no PREPUSH_DIR", shell)
+		return
+	}
+	if !run.waitFor(func() bool {
+		_, err := os.Stat(filepath.Join(dir, "bound"))
+		return err == nil
+	}) {
+		t.Errorf("work %d recorded no first SIGTERM before the push ended", shell)
+		return
+	}
+	after, err := stat()
+	// Start time is stat's field 22, the twentieth field after the command name.
+	if err != nil || after[19] != before[19] || after[0] == "Z" || after[0] == "X" {
+		t.Errorf("work %d (start time %s) is not alive after its first-SIGTERM record: stat %v (%v)", shell, before[19], after, err)
 	}
 }
 
