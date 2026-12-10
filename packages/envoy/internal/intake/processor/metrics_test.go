@@ -49,12 +49,11 @@ var specMetrics = map[string][]string{
 // registers each with that code: the processor at this head registers none of them, and the test
 // reads each one's labels once it does.
 var laterMetrics = map[string]string{
-	"envoy_intake_unlisted_hook_deliveries_total": "p-sweeps, the count of unlisted hooks (R12)",
-	"envoy_intake_grant_refusals_total":           "p-cipher, the processor's Cipher grants (R13)",
-	"envoy_intake_github_calls_total":             "p-cipher, the processor's GitHub calls (R13)",
-	"envoy_intake_github_grant_refusals_total":    "p-cipher, the processor's read grants (R13)",
-	"envoy_intake_handover_conflicts_total":       "p-handover, the hand-over's reader (R11)",
-	"envoy_intake_handover_blind_starts_total":    "p-handover, the hand-over's reader (R11)",
+	"envoy_intake_grant_refusals_total":        "p-cipher, the processor's Cipher grants (R13)",
+	"envoy_intake_github_calls_total":          "p-cipher, the processor's GitHub calls (R13)",
+	"envoy_intake_github_grant_refusals_total": "p-cipher, the processor's read grants (R13)",
+	"envoy_intake_handover_conflicts_total":    "p-handover, the hand-over's reader (R11)",
+	"envoy_intake_handover_blind_starts_total": "p-handover, the hand-over's reader (R11)",
 }
 
 // listenerMetrics are the metrics the processor keeps under the listener's names, with their
@@ -125,13 +124,13 @@ func (f publisherFunc) PublishEachWithin(ctx context.Context, item contracts.Env
 
 // The processor's metrics have the names and the labels the spec gives (Design, "Names a reader
 // needs"): two processors are made to count each labelled metric at least once, one taking every
-// copy more than 72 hours after it was stored, processing a delivery of each route, publishing a
-// CI-lane observation, counting a CI gap and holding a delivery whose envelope NATS refuses for
-// good, the other meeting a full held bucket. Each metric the processors register under
-// envoy_intake_ is a row of the spec, each of its series carries exactly the row's labels, and
-// each row the processor's code at this head counts is registered; the rows another task's code
-// counts are named with that task. The processor's one metric under the listener's name keeps
-// the listener's.
+// copy more than 72 hours after it was stored, processing a delivery of each route and one from a
+// hook not on its hook list, publishing a CI-lane observation, counting a CI gap and holding a
+// delivery whose envelope NATS refuses for good, the other meeting a full held bucket. Each metric
+// the processors register under envoy_intake_ is a row of the spec, each of its series carries
+// exactly the row's labels, and each row the processor's code at this head counts is registered;
+// the rows another task's code counts are named with that task. The processor's one metric under
+// the listener's name keeps the listener's.
 func TestEveryProcessorMetricHasTheNameAndLabelsTheSpecGives(t *testing.T) {
 	t.Parallel()
 	rig := stateRig(t)
@@ -142,6 +141,7 @@ func TestEveryProcessorMetricHasTheNameAndLabelsTheSpecGives(t *testing.T) {
 	sendAndAwait(t, rig, receiver, ciDelivery(t, "a1d2c3e4-0000-4000-8000-000000000a02"))
 	sendAndAwait(t, rig, receiver, refusedProjection(t, "a1d2c3e4-0000-4000-8000-000000000a03"))
 	sendAndAwait(t, rig, receiver, twoEnvelopes(t, heldID))
+	requireStored(t, sendFrom(t, receiver, twoEnvelopes(t, "a1d2c3e4-0000-4000-8000-000000000a05"), proctest.SecondApp.Hook), "the delivery from a hook not on the list")
 	require.Equal(t, 200, sendSlack(t, receiver, slackBody(t, "Ev-every-metric"), time.Now()))
 	awaitAcknowledged(t, rig)
 	require.Len(t, rig.HeldKeys(t), 1, "the delivery refused for good was not held")
@@ -193,7 +193,7 @@ func TestEveryProcessorMetricHasTheNameAndLabelsTheSpecGives(t *testing.T) {
 		}
 		t.Errorf("the processor does not register %s, a metric of the spec's processor rows", name)
 	}
-	for _, name := range []string{"envoy_intake_held_retry_lag_seconds", "envoy_intake_ci_published_total", "envoy_intake_ci_pending_copies", "envoy_intake_ci_gaps_total", "envoy_intake_store_full_refusals_total", "envoy_intake_held_deliveries", "envoy_intake_processed_total", "envoy_intake_late_copies_total"} {
+	for _, name := range []string{"envoy_intake_held_retry_lag_seconds", "envoy_intake_ci_published_total", "envoy_intake_ci_pending_copies", "envoy_intake_ci_gaps_total", "envoy_intake_store_full_refusals_total", "envoy_intake_held_deliveries", "envoy_intake_processed_total", "envoy_intake_late_copies_total", "envoy_intake_unlisted_hook_deliveries_total"} {
 		require.Contains(t, registered, name)
 	}
 }

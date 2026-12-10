@@ -51,6 +51,42 @@ The processor checks their settings, logs and counts each difference, and refuse
 It creates no stream, bucket or durable consumer.
 Its only consumers are the ephemeral ordered ones of a key-value watch and of either body store's listing.
 
+## Hooks and the sweep
+
+The processor refuses to start on a hook list that names a kind of hook it has no sweep for, which at this head is every kind but an App's webhook, or more than one App, naming the extra entry (`sweep.Plan`).
+It looks up each stored GitHub delivery's `X-GitHub-Hook-ID`, which the receiver stores with the delivery, on the list.
+A delivery whose hook is not on the list writes `intake delivery from an unlisted hook` at ERROR, with `hook`, `delivery` (the sender's id) and `event`, and counts once in `envoy_intake_unlisted_hook_deliveries_total{hook}`; it is processed as any other.
+
+Once the hand-over lets it (`internal/intake/handover`: the stopped marker in `envoy_webhook_redelivery`, then the record `handover.taken` in `envoy_intake_state`), the processor runs the sweep of its App's webhook (`internal/intake/sweep`).
+The sweep calls GitHub only through the transport the processor is given, Cipher's proxy under the App's profile entry, and only `GET /app/hook/deliveries` and `POST /app/hook/deliveries/<id>/attempts`.
+A processor given no such transport sweeps no hook, and writes `intake sweep: no GitHub transport, so no hook of the hook list is swept` at WARN as it starts.
+One process at a time runs the sweep, under the lease `lease.sweep.app.<webhook id>` of `envoy_intake_state`, with a one-minute term.
+A pass every two minutes lists the App's deliveries and asks GitHub again for each failed one that is due, until GitHub records an OK attempt for it or three days have passed since its first failed attempt.
+The next request for a delivery is due nine tenths of 2, 4, 8, 16 and 32 minutes after the one before, then of 60 minutes each time; every answer but a 202 and a rate limit is a refusal, asked again on the same schedule.
+Redelivery requests go out at most one a second.
+The sweep keeps its records, their index and its cursor in `envoy_webhook_redelivery` in the format Dispatch's sweep keeps them, written through the processor's marked handle, and writes no Dispatch table.
+A 429, a 403 that names a rate limit, a Retry-After, or an answer that leaves no request before `X-RateLimit-Reset` holds `backoff.app` of `envoy_intake_state`, `{"until": <time>}`, which every caller of the App's token reads before it calls GitHub.
+
+Each pass under the lease writes one `intake sweep pass` line at INFO with these fields:
+
+|Field|Value|
+|---|---|
+|`hook`|The App's webhook id.|
+|`started_at`|When the pass started, RFC 3339 with nanoseconds.|
+|`since`|How far back the listing read; absent for a pass with no cursor, which reads every page GitHub keeps.|
+|`listed`|The failed attempts the listing returned.|
+|`asked`|Each delivery asked for again: `id` (the attempt's), `guid` (the sender's id) and `next_attempt_at`, the time its record said it was due, absent for its first request.|
+|`refused`|Each redelivery request refused: `id`, `guid`, GitHub's `status` and, for a refusal of Cipher's proxy, its `code` (`APP_TOKEN_REFUSED` at this head).|
+|`left`|Each delivery left for a later pass: `id`, `guid` and `due_at`, that pass's due time.|
+|`gave_up`|How many deliveries the pass gave up.|
+|`complete`|Whether the pass decided every delivery owed; only a complete pass moves the cursor.|
+|`wait_until`|Present when a rate limit or `backoff.app` held the pass: when the sweep may call GitHub again.|
+|`error`|Present when the pass failed.|
+
+Each delivery given up at three days writes one `intake gave up` line at ERROR, with `hook`, `sender_id`, `delivered_at` (its first failed attempt), `delivery_id`, `event`, `action`, `requests` and `reason`.
+Each refused redelivery request writes `intake sweep redelivery refused` at ERROR, with `hook`, `sender_id`, `delivery_id`, `status`, `code`, `next_attempt_at` and GitHub's `message` or the call's `error`.
+A rate limit writes `intake sweep rate-limited by GitHub` at WARN, with `method`, `path`, `status`, `until` and `message`.
+
 ## Observations
 
 The metrics port serves:
@@ -70,6 +106,7 @@ The admin port (`ENVOY_INTAKE_ADMIN_LISTEN`) is read and checked here; its serve
 |`envoy_intake_held_deliveries`|`route`, `reason`|
 |`envoy_intake_held_retry_lag_seconds`|`route`|
 |`envoy_intake_late_copies_total`|`hook`|
+|`envoy_intake_unlisted_hook_deliveries_total`|`hook`|
 |`envoy_intake_store_full_refusals_total`|`store`|
 |`envoy_intake_ci_gaps_total`|`hook`, `reason`|
 |`envoy_intake_ci_published_total`|`kind`|

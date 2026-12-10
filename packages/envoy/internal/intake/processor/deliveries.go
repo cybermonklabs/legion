@@ -36,6 +36,9 @@ const (
 	// StoreFullLine is written at ERROR the first time in the process a write of the processor
 	// meets a full store, naming the store.
 	StoreFullLine = "intake store full"
+	// UnlistedHookLine is written at ERROR for each stored GitHub delivery whose hook is not on
+	// the hook list, with its hook and its sender's id.
+	UnlistedHookLine = "intake delivery from an unlisted hook"
 	// publishedLine is the listener's `github published` line, one for each topic an envelope of a
 	// GitHub delivery was published on.
 	publishedLine = "github published"
@@ -216,6 +219,7 @@ func (h *handling) try(ctx context.Context) error {
 	if !h.read {
 		h.read = true
 		p.judgeAge(d)
+		p.judgeHook(d)
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(d.Body, &payload); err != nil {
@@ -264,6 +268,21 @@ func (p *Processor) judgeAge(d delivery.Delivery) {
 		p.config.Logger.Warn("intake late copy", slog.String("route", string(d.Route)), slog.String("delivery", d.SenderID),
 			slog.String("hook", d.Hook), slog.Duration("age", age))
 	}
+}
+
+// judgeHook counts by its hook, and logs at ERROR, a GitHub delivery whose hook, the
+// X-GitHub-Hook-ID the receiver stored with it, is not on the hook list (R12). The count is an
+// alarm, not a refusal: the delivery is processed as any other.
+func (p *Processor) judgeHook(d delivery.Delivery) {
+	if d.Route != delivery.GitHub {
+		return
+	}
+	if _, listed := p.config.Hooks.Lookup(d.Hook); listed {
+		return
+	}
+	p.unlistedHooks.Inc([2]string{"hook", d.Hook})
+	p.config.Logger.Error(UnlistedHookLine, slog.String("delivery", d.SenderID), slog.String("hook", d.Hook),
+		slog.String("event", d.Event))
 }
 
 // github maps a GitHub delivery as the listener's GitHub route does (webhook.GitHubHandler):

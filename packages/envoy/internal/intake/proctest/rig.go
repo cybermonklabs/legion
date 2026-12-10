@@ -10,6 +10,7 @@ package proctest
 import (
 	"context"
 	"errors"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -118,6 +119,10 @@ type ProcessorSetup struct {
 	// Seed connects the processor as the NATS user of this seed, with the processor's own reply
 	// inbox, as a processor on a granted server connects (Granted.Setup).
 	Seed string
+	// GitHub and GitHubAPI are the transport and the API base the processor's sweep of its hook
+	// calls GitHub through (processor.Config); the processor sweeps no hook where GitHub is nil.
+	GitHub    http.RoundTripper
+	GitHubAPI string
 }
 
 // Processor is a processor the rig runs, on a NATS client of its own.
@@ -179,6 +184,8 @@ func (r *Rig) NewProcessor(t *testing.T, setup ProcessorSetup) *Processor {
 		Verify:         setup.Verify,
 		MergeWindowApp: setup.MergeWindowApp,
 		Clock:          setup.Clock,
+		GitHub:         setup.GitHub,
+		GitHubAPI:      setup.GitHubAPI,
 		Logger:         logger,
 		Metrics:        registry,
 	})

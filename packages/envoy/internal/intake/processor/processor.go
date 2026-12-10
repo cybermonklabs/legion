@@ -1,4 +1,4 @@
-// Package processor is webhook intake's private processor (R5, R6, R7, R8, R9 and R20 of
+// Package processor is webhook intake's private processor (R5, R6, R7, R8, R9, R12 and R20 of
 // dispatch://INFRA-8421): it pulls the stored deliveries of envoy-intake-github and
 // envoy-intake-slack apart, so a GitHub backlog never delays a Slack event, maps each with the
 // listener's own mappers, publishes each envelope with a publication id keyed on the sender's id
@@ -8,13 +8,17 @@
 // which NATS refuses for good is written to the held bucket first (internal/intake/held). It
 // deletes a delivery's object once the delivery is processed. At startup and once a minute, its
 // reclaim lists both body stores and fences each unreferenced object an hour after this process
-// first listed it. It hosts the CI fold and its summary loop.
+// first listed it. It hosts the CI fold and its summary loop. It refuses a hook list with a hook no
+// sweep is built for or a second App (sweep.Plan), counts each stored delivery whose hook is not
+// on the list, and, once the hand-over lets it (internal/intake/handover), runs the sweep of each
+// hook on the list (internal/intake/sweep).
 package processor
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,9 +30,11 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/intake/bodies"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
+	"github.com/sjawhar/envoy/internal/intake/handover"
 	"github.com/sjawhar/envoy/internal/intake/held"
 	"github.com/sjawhar/envoy/internal/intake/hooks"
 	"github.com/sjawhar/envoy/internal/intake/pending"
+	"github.com/sjawhar/envoy/internal/intake/sweep"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -120,8 +126,13 @@ type Config struct {
 	// CI records the CI observations in place of the fold the processor hosts, as a test that reads
 	// the observations does; where it is nil, they are recorded into the fold.
 	CI CIRecorder
-	// Hooks is the hook list (ENVOY_INTAKE_HOOK_LIST).
+	// Hooks is the hook list (ENVOY_INTAKE_HOOK_LIST): New refuses a list sweep.Plan refuses.
 	Hooks hooks.List
+	// GitHub carries each call of the sweep of the configured App's hook to GitHub's API at
+	// GitHubAPI: Cipher's proxy transport under the App's profile entry, which puts the App's
+	// token on the call. Where it is nil the processor sweeps no hook, and says so as it starts.
+	GitHub    http.RoundTripper
+	GitHubAPI string
 	// Holder names this process in the leases it takes, the held records' timer's among them.
 	Holder string
 	// VerdictAppID and MentionTrigger are the listener's ENVOY_VERDICT_APP_ID and
@@ -156,8 +167,12 @@ type Processor struct {
 	// lane is the CI lane: its publish, its pending copies and the pending durable's probe.
 	lane *pending.Lane
 
-	processed, lateCopies, storeFull *metrics.Counter
-	legacyHeld                       *metrics.Gauge
+	processed, lateCopies, unlistedHooks, storeFull *metrics.Counter
+	legacyHeld                                      *metrics.Gauge
+	// sweeps is the sweep of each hook on the list (sweep.Plan), none where Config.GitHub is nil;
+	// handover is the hand-over they wait for.
+	sweeps   []*sweep.Sweeper
+	handover *handover.Handover
 	// failures remembers the failures this process has logged at ERROR (failureLines).
 	failures *failureLines
 	// fullStores remembers the stores this process has logged full (storeFull).
@@ -189,14 +204,19 @@ type buckets struct {
 // openWait bounds each open of a bucket or the body store at New.
 const openWait = bus.RequestTimeout
 
-// New is the processor config describes: it opens each bucket and the body store on config.Bus,
-// each of which the hub's provisioning made, and refuses a store that is absent.
+// New is the processor config describes: it refuses a hook list sweep.Plan refuses, opens each
+// bucket and the body store on config.Bus, each of which the hub's provisioning made, and refuses
+// a store that is absent.
 func New(config Config) (*Processor, error) {
 	if config.Bus == nil {
 		return nil, errors.New("intake processor: no NATS client")
 	}
 	if config.Publisher == nil {
 		return nil, errors.New("intake processor: no publisher")
+	}
+	planned, err := sweep.Plan(config.Hooks)
+	if err != nil {
+		return nil, fmt.Errorf("intake processor: %w", err)
 	}
 	if config.Clock == nil {
 		config.Clock = clock.Real()
@@ -221,7 +241,6 @@ func New(config Config) (*Processor, error) {
 		return kv, nil
 	}
 	var b buckets
-	var err error
 	for _, opened := range []struct {
 		name string
 		kv   *bus.KeyValue
@@ -250,6 +269,7 @@ func New(config Config) (*Processor, error) {
 		pendingBodies: pendingStore,
 		processed:     config.Metrics.NewCounter(ProcessedMetric, "Deliveries the intake processor acknowledged, by route and outcome."),
 		lateCopies:    config.Metrics.NewCounter(LateCopiesMetric, "Copies the intake processor took more than 72 hours after they were stored, by hook."),
+		unlistedHooks: config.Metrics.NewCounter(UnlistedHookMetric, "Stored deliveries whose hook is not on the intake processor's hook list, by hook."),
 		storeFull:     config.Metrics.NewCounter(StoreFullMetric, "Writes of the intake processor a full store refused, by store."),
 		legacyHeld:    config.Metrics.NewGauge(legacyHeldMetric, "CI records a head-gated listener left unsettled that the summary loop's last pass held back"),
 		failures:      newFailureLines(failuresKept, LateCopyAge),
@@ -265,6 +285,9 @@ func New(config Config) (*Processor, error) {
 	if err := p.openHeld(); err != nil {
 		return nil, err
 	}
+	if err := p.openSweeps(planned); err != nil {
+		return nil, err
+	}
 	if p.lane, err = pending.New(pending.Config{
 		Bus: config.Bus, Publisher: config.CIPublisher, Bodies: pendingStore, Hooks: config.Hooks,
 		Clock: config.Clock, Logger: config.Logger, Metrics: config.Metrics, Full: p.full,
@@ -275,10 +298,12 @@ func New(config Config) (*Processor, error) {
 }
 
 // Run hosts the fold on envoy_ci_state and its summary loop, and takes the stored deliveries of
-// both durables and processes each, until ctx ends or Drain stops it. An end of ctx is a kill: it
-// returns once its pulls, the deliveries in hand and the summary loop have stopped, and a delivery
-// in hand is not acknowledged, so its durable gives it again after its acknowledgement wait. Drain
-// stops the pulls alone, and Run returns once each delivery in hand is processed to its end.
+// both durables and processes each, until ctx ends or Drain stops it; once the hand-over lets it,
+// it runs the sweep of each hook too (runSweeps). An end of ctx is a kill: it returns once its
+// pulls, its sweeps, the deliveries in hand and the summary loop have stopped, and a delivery in
+// hand is not acknowledged, so its durable gives it again after its acknowledgement wait. Drain
+// stops the pulls and the sweeps alone, and Run returns once each delivery in hand is processed to
+// its end.
 func (p *Processor) Run(ctx context.Context) error {
 	p.running.Store(true)
 	defer close(p.done)
@@ -312,6 +337,7 @@ func (p *Processor) Run(ctx context.Context) error {
 	pulls.Go(func() { _ = p.heldTimer.Run(pulling) })
 	pulls.Go(func() { p.runReclaim(pulling) })
 	pulls.Go(func() { p.lane.Run(pulling, ctx) })
+	pulls.Go(func() { p.runSweeps(pulling) })
 	for _, route := range delivery.Routes() {
 		pulls.Go(func() { p.pull(pulling, ctx, route, ci, &handling) })
 	}

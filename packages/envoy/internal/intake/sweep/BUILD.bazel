@@ -16,15 +16,23 @@ all_files()
 
 go_library(
     name = "sweep",
-    srcs = ["sweep.go"],
+    srcs = [
+        "github.go",
+        "pass.go",
+        "records.go",
+        "sweep.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/intake/sweep",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/intake/hooks",
         "//packages/envoy/internal/intake/lease",
-        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/serverwait",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
@@ -32,23 +40,39 @@ go_test(
     name = "sweep_test",
     srcs = [
         "hooks_test.go",
+        "imports_test.go",
+        "leases_test.go",
+        "limits_test.go",
+        "redelivery_test.go",
+        "standin_test.go",
         "state_table_test.go",
     ],
+    # TestASweepWritesNoDispatchTable runs go list over the real checkout: runfiles contain
+    # symlinks, not a Go workspace.
     data = glob(["testdata/**"]) + [
+        "//:go_work",  # keep
+        "//packages/envoy:go_tree",  # keep
         "//packages/envoy/internal/intake/github:ratelimit_answers",  # keep
     ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         ":sweep",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/hooks",
         "//packages/envoy/internal/intake/intaketest",
         "//packages/envoy/internal/intake/lease",
         "//packages/envoy/internal/intake/proctest",
         "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_stretchr_testify//require",
     ],

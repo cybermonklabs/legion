@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -29,8 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/proctest"
 	"github.com/sjawhar/envoy/internal/intake/sweep"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // The captured fixtures the fake GitHub answers with (testdata/*.source.md and
@@ -156,54 +153,78 @@ func (f *fakeGitHub) Calls() []string {
 	return append([]string(nil), f.calls...)
 }
 
-// sweepRig is one row's sweep of hook: the stores of the declaration on a NATS account of its own,
-// a fake GitHub, a fake clock and the sweep's lines.
+// sweepRig is one row's sweep of hook: the stores of the declaration on a NATS account of its own
+// (intaketest.NewRig), a fake GitHub reached through the stand-in transport for Cipher's proxy, a
+// fake clock and the sweep's lines.
 type sweepRig struct {
 	hook    hooks.Hook
-	conn    *natsgo.Conn
-	state   natsgo.KeyValue
-	records natsgo.KeyValue
+	base    *intaketest.Rig
+	state   bus.KeyValue
+	records bus.KeyValue
 	clock   *clocktest.Fake
 	logs    *logtest.Buffer
+	// github is the fake GitHub of the captured pages, proxy the stand-in every call of the
+	// sweep goes through and apiBase the address it calls; a row that serves a delivery log of
+	// its own sets the last two (serve).
 	github  *fakeGitHub
+	proxy   *standIn
+	apiBase string
 }
 
-func newSweepRig(t *testing.T, hook hooks.Hook, at time.Time) *sweepRig {
+func newSweepRig(t *testing.T, hook hooks.Hook, at time.Time, options ...intaketest.Option) *sweepRig {
 	t.Helper()
-	url := testnats.URL(t)
-	conn := testnats.Connect(t, url)
-	t.Cleanup(conn.Close)
-	intaketest.MakeStores(t, conn)
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
-	state, err := js.KeyValue(bus.IntakeStateBucket)
-	require.NoError(t, err)
-	records, err := js.KeyValue(bus.WebhookRedeliveryBucket)
-	require.NoError(t, err)
-	return &sweepRig{hook: hook, conn: conn, state: state, records: records, clock: clocktest.New(at), logs: &logtest.Buffer{}, github: newFakeGitHub(t)}
+	base := intaketest.NewRig(t, options...)
+	clock := clocktest.New(at)
+	github := newFakeGitHub(t)
+	return &sweepRig{
+		hook: hook, base: base, state: openBucket(t, base, bus.IntakeStateBucket), records: openBucket(t, base, bus.WebhookRedeliveryBucket),
+		clock: clock, logs: &logtest.Buffer{}, github: github, proxy: newStandIn(github.server.Client().Transport, clock), apiBase: github.server.URL,
+	}
+}
+
+// openBucket is bucket, which the rig's stores hold, opened on the rig's connection.
+func openBucket(t *testing.T, base *intaketest.Rig, bucket string) bus.KeyValue {
+	t.Helper()
+	kv, err := bus.OpenKeyValue(t.Context(), base.Conn, base.JS, bucket)
+	require.NoError(t, err, "open %s", bucket)
+	return kv
+}
+
+// serve has the rig's sweeps call log, through a stand-in of their own, in place of the captured
+// pages.
+func (r *sweepRig) serve(log *hookLog) *standIn {
+	r.proxy, r.apiBase = newStandIn(log.server.Client().Transport, r.clock), log.server.URL
+	return r.proxy
 }
 
 // lease is holder's lease of the rig's hook's sweep.
 func (r *sweepRig) lease(t *testing.T, holder string) *lease.Lease {
 	t.Helper()
-	held, err := lease.New(lease.Config{State: r.state, Name: sweep.LeaseName(r.hook), Holder: holder, Term: sweep.LeaseTerm, Clock: r.clock})
+	held, err := lease.New(lease.Config{State: r.state.Legacy(), Name: sweep.LeaseName(r.hook), Holder: holder, Term: sweep.LeaseTerm, Clock: r.clock})
 	require.NoError(t, err, "make %s's lease", holder)
 	return held
 }
 
-// sweeper is holder's sweep of the rig's hook, on the rig's stores, its fake GitHub and its clock.
+// sweeper is holder's sweep of the rig's hook, on the rig's stores, through its stand-in, on its
+// clock, writing envoy_webhook_redelivery through the processor's marked handle as the processor
+// does.
 func (r *sweepRig) sweeper(t *testing.T, holder string) *sweep.Sweeper {
+	t.Helper()
+	return r.sweeperThrough(t, holder, r.proxy, r.lease(t, holder))
+}
+
+// sweeperThrough is holder's sweep under held, calling GitHub through proxy.
+func (r *sweepRig) sweeperThrough(t *testing.T, holder string, proxy http.RoundTripper, held *lease.Lease) *sweep.Sweeper {
 	t.Helper()
 	swept, err := sweep.New(sweep.Config{
 		Hook:    r.hook,
-		GitHub:  r.github.server.Client().Transport,
-		APIBase: r.github.server.URL,
-		Lease:   r.lease(t, holder),
+		GitHub:  proxy,
+		APIBase: r.apiBase,
+		Lease:   held,
 		State:   r.state,
-		Records: r.records,
+		Records: r.records.MarkedBy(bus.IntakeProcessorMark),
 		Clock:   r.clock,
 		Logger:  slog.New(slog.NewJSONHandler(r.logs, nil)).With("holder", holder),
-		Metrics: metrics.New(),
 	})
 	require.NoError(t, err, "start %s's sweep", holder)
 	return swept
@@ -224,6 +245,7 @@ type record struct {
 	Refusals      int       `json:"refusals"`
 	NextAttemptAt time.Time `json:"next_attempt_at"`
 	Expired       bool      `json:"expired"`
+	Delivered     bool      `json:"delivered"`
 }
 
 // recordOf is guid's record, which must exist.
@@ -248,11 +270,12 @@ func (r *sweepRig) asked() int {
 }
 
 // The App hook's sweep (R12), one row for each of its states: the lease free or held, a delivery
-// failed, its redelivery asked, a refusal's backoff, a rate limit, and a delivery given up at
-// GitHub's 3-day keep. The rows run under each of intaketest's two example Apps, each the one App
-// an installation configures. Each row is a sweep of that App's hook against a fake GitHub that
-// serves the captured pages of its deliveries and the captured answers of a redelivery and of a
-// rate limit, on the stores of the declaration on a NATS account of its own, on a fake clock.
+// failed, its redelivery asked, a refusal's backoff, a redelivery Cipher's proxy refuses, a rate
+// limit, and a delivery given up at GitHub's 3-day keep. The rows run under each of intaketest's
+// two example Apps, each the one App an installation configures. Each row is a sweep of that App's
+// hook against a fake GitHub that serves the captured pages of its deliveries and the captured
+// answers of a redelivery and of a rate limit, reached through the stand-in transport for Cipher's
+// proxy (standIn), on the stores of the declaration on a NATS account of its own, on a fake clock.
 func TestTheSweepStateTable(t *testing.T) {
 	t.Parallel()
 	for _, app := range proctest.ExampleApps() {
@@ -329,6 +352,33 @@ func sweepStateTable(t *testing.T, hook hooks.Hook) {
 		rig.clock.Set(refused.NextAttemptAt.Add(time.Second))
 		pass(t, swept)
 		require.Equal(t, 2, rig.asked(), "a pass after the backoff did not ask again; calls %q", rig.github.Calls())
+	})
+
+	t.Run("redelivery refused by Cipher's proxy: the record keeps its next attempt, and a pass at that time asks again", func(t *testing.T) {
+		t.Parallel()
+		rig := newSweepRig(t, hook, withinTheKeep)
+		refusing := true
+		rig.proxy.refuseRedelivery = func(string) bool { return refusing }
+		swept := rig.sweeper(t, "processor-a")
+		report := pass(t, swept)
+		require.Equal(t, 1, report.Refused, "the proxy's refusal is not counted a refused redelivery")
+		require.Zero(t, rig.asked(), "the refused redelivery reached GitHub; calls %q", rig.github.Calls())
+		refused := rig.recordOf(t, failedGUID)
+		require.False(t, refused.Expired, "a delivery the proxy refused was given up")
+		require.Equal(t, 1, refused.Refusals, "the record counts the proxy's refusal")
+		require.True(t, refused.NextAttemptAt.After(rig.clock.Now()), "the refused delivery's next attempt is not later than now: %s", refused.NextAttemptAt)
+		lines := intaketest.LinesOf(t, rig.logs, sweep.RefusedLine)
+		require.Len(t, lines, 1, "one %q line:\n%s", sweep.RefusedLine, rig.logs.String())
+		require.Equal(t, "ERROR", lines[0]["level"], "the refusal is not logged at ERROR: %v", lines[0])
+		require.Equal(t, appTokenRefused, lines[0]["code"], "the refusal's line does not name the proxy's code: %v", lines[0])
+		refusing = false
+		rig.clock.Set(refused.NextAttemptAt.Add(-time.Second))
+		pass(t, swept)
+		require.Zero(t, rig.asked(), "a pass before the record's next attempt asked again; calls %q", rig.github.Calls())
+		rig.clock.Set(refused.NextAttemptAt)
+		pass(t, swept)
+		require.Equal(t, 1, rig.asked(), "the pass at the record's next attempt did not ask again; calls %q", rig.github.Calls())
+		require.Equal(t, 1, rig.recordOf(t, failedGUID).Attempts, "the record does not count the ask GitHub took")
 	})
 
 	for name, limit := range map[string]struct {
