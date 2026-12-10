@@ -5,13 +5,18 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { appQueryClient } from "../../__tests__/app-query-client";
 import { BeforeEffectsOfRead, stepBeforeEffects } from "../../__tests__/before-effects";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { issue as pickedIssue, pickIn, shownBy } from "../../__tests__/issue-picks";
 import { keptWrites } from "../../__tests__/kept-sends-harness";
+import { pickNamed } from "../../__tests__/list-picks";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
 import { answerRegistry } from "../../__tests__/registry-states";
 import {
+  answerIssuePatches,
   answerPriorityPatches,
   namesStored,
   PRIORITY_DESCRIPTION_CHANGED,
@@ -19,8 +24,9 @@ import {
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, priorityPatchRequest } from "../../api/client";
-import { prioritiesQuery } from "../../api/queries";
+import { advancesIssuesQuery, prioritiesQuery } from "../../api/queries";
 import type {
+  Issue,
   IssueSummary,
   PatchPriorityInput,
   Priorities,
@@ -29,6 +35,7 @@ import type {
 } from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
+import { issuePageOf } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -154,14 +161,34 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function page(id = "rocq-lean", issues: IssueSummary[] = [], writer = true) {
+/** `gate`, where given, is awaited before every whole read of a priority's work (`advances`)
+ *  answers: it holds the read, or throws to fail it. `makeClient` builds the page's query client:
+ *  by default one that never retries, else the one given, such as the app's own
+ *  (`appQueryClient`) for a row about how many reads the page sends under the app's defaults. */
+function page(
+  id = "rocq-lean",
+  issues: IssueSummary[] = [],
+  writer = true,
+  search = "",
+  gate?: (options: { open?: boolean }) => Promise<void>,
+  makeClient: () => QueryClient = () =>
+    new QueryClient({ defaultOptions: { queries: { retry: false } } })
+) {
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(BODY);
-  const listing = spyOn(api, "listIssues").mockImplementation(async (options = {}) =>
+  const listed = (advances: readonly string[] | undefined) =>
     issues.filter(
       (row) =>
-        options.advances === undefined ||
-        (row.advances ?? []).some((relation) => options.advances?.includes(relation.id))
-    )
+        advances === undefined ||
+        (row.advances ?? []).some((relation) => advances.includes(relation.id))
+    );
+  const listing = spyOn(api, "listIssues").mockImplementation(async (options = {}) => {
+    if (gate !== undefined && options.advances !== undefined) await gate(options);
+    return listed(options.advances);
+  });
+  // The work table and the page's links draw the first page of the priority's work while its
+  // whole read is out (`useListingRead`), answered from the same rows, cut where the request names.
+  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) =>
+    issuePageOf(listed(options.advances), options)
   );
   const state = spyOn(api, "getMyState").mockResolvedValue({});
   const agents = answerRegistry([]).listAgents;
@@ -184,7 +211,7 @@ function page(id = "rocq-lean", issues: IssueSummary[] = [], writer = true) {
     },
   });
   const signedIn = () => {
-    const app = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const app = makeClient();
     app.setQueryData(["whoami"], whoami);
     return app;
   };
@@ -223,7 +250,7 @@ function page(id = "rocq-lean", issues: IssueSummary[] = [], writer = true) {
   // draws on the same page, and where any other link or key the page follows lands.
   const draw = (app: QueryClient) =>
     render(
-      <MemoryRouter initialEntries={[`/priorities/${id}`]}>
+      <MemoryRouter initialEntries={[`/priorities/${id}${search}`]}>
         <QueryClientProvider client={app}>
           <DocumentRuntime.Provider value={runtime}>
             <KeymapProvider>
@@ -249,7 +276,7 @@ function page(id = "rocq-lean", issues: IssueSummary[] = [], writer = true) {
     view.unmount();
     opening?.release();
     client.clear();
-    for (const spy of [priorities, listing, state, agents, viewer, patch, history])
+    for (const spy of [priorities, listing, pages, state, agents, viewer, patch, history])
       spy.mockRestore();
     if (descriptor) Object.defineProperty(HTMLElement.prototype, "clientHeight", descriptor);
     else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
@@ -277,6 +304,7 @@ function page(id = "rocq-lean", issues: IssueSummary[] = [], writer = true) {
     description,
     editors,
     listing,
+    pages,
     patch,
     priorities,
     reload,
@@ -593,15 +621,241 @@ test("one link out leaves the scope, naming the issues and why", async () => {
   await description();
 });
 
-test("the work under the priority is the issues table, scoped and under its own prefix", async () => {
-  const { description, listing } = page("rocq-lean", [
-    issue("CORE-1", ["rocq-lean"]),
-    issue("OPS-2"),
-  ]);
+test("the work under the priority is the issues table, scoped, under its own prefix, drawing its first page while its whole read is out", async () => {
+  const { description, listing, pages } = page(
+    "rocq-lean",
+    [issue("CORE-1", ["rocq-lean"]), issue("OPS-2")],
+    true,
+    "",
+    undefined,
+    appQueryClient
+  );
   const work = await screen.findByRole("region", { name: "Work advancing this priority" });
   expect(await within(work).findByRole("row", { name: "CORE-1 Work CORE-1" })).toBeDefined();
   expect(within(work).queryByRole("row", { name: "OPS-2 Work OPS-2" })).toBeNull();
-  expect(listing).toHaveBeenCalledWith({ advances: ["rocq-lean"], open: true });
+  // The table and the page's links share one read of the open work, under the app's own query
+  // defaults: its first page, and exactly one whole read sent beside it.
+  expect(pages.mock.calls.map(([options]) => options)).toEqual([
+    { advances: ["rocq-lean"], open: true, limit: 200, offset: 0 },
+  ]);
+  const wholeReads = listing.mock.calls.filter(([options]) => options?.advances !== undefined);
+  expect(wholeReads.map(([options]) => options?.open)).toEqual([true]);
+  await description();
+});
+
+/** `count` issues advancing rocq-lean, CORE-1 first, in the order the server answers them. */
+const manyIssues = (count: number) =>
+  Array.from({ length: count }, (_, index) => issue(`CORE-${index + 1}`, ["rocq-lean"]));
+
+/** The keys of the rows the work table draws, top first: read off the rows' own attribute, which
+ *  a role query over hundreds of rows would take seconds to name. */
+const drawnKeys = (work: HTMLElement) =>
+  [...work.querySelectorAll("[data-issue-row]")].map((row) => row.getAttribute("data-issue-row"));
+
+/** The numbers of the keys the work table draws, top first (`drawnKeys`). */
+const drawnNumbers = (work: HTMLElement) =>
+  drawnKeys(work).map((key) => Number(key?.slice("CORE-".length)));
+
+/** A gate for the work's whole read (`page`'s `gate`), held until `release` lets it answer. */
+function heldWhole(): { gate: () => Promise<void>; release: () => void } {
+  const held = Promise.withResolvers<void>();
+  return { gate: () => held.promise, release: () => held.resolve() };
+}
+
+// The first page draws at once, in the server's order, while the whole read sent beside it is
+// out; once it answers, the table swaps to every issue.
+test("the work's first page draws at once in the server's order, and the rest loads behind it", async () => {
+  const { gate, release } = heldWhole();
+  const { description, listing, pages } = page("rocq-lean", manyIssues(450), true, "", gate);
+  const work = await screen.findByRole("region", { name: "Work advancing this priority" });
+  // The rows drawn are the first page's, in the server's order: consecutive keys, none past 200.
+  await waitFor(() => expect(drawnNumbers(work).length).toBeGreaterThan(0), { timeout: 5000 });
+  const firstPage = drawnNumbers(work);
+  expect(firstPage).toEqual(firstPage.map((_, index) => (firstPage[0] ?? 0) + index));
+  expect(Math.max(...firstPage)).toBeLessThanOrEqual(200);
+  expect(within(work).getByText(/Loading the rest of the issues… 200 of 450 in\./)).toBeDefined();
+  // Each link out names every key of its project, so none is drawn before the whole list is in.
+  expect(screen.queryByRole("link", { name: "Open in CORE" })).toBeNull();
+  expect(pages.mock.calls.map(([options]) => options.offset)).toEqual([0]);
+  expect(listing.mock.calls.filter(([options]) => options?.advances !== undefined)).toHaveLength(1);
+  await act(async () => release());
+  await waitFor(() => expect(within(work).queryByText(/Loading the rest/)).toBeNull());
+  expect(await screen.findByRole("link", { name: "Open in CORE" })).toBeDefined();
+  expect(pages.mock.calls.map(([options]) => options.offset)).toEqual([0]);
+  await description();
+});
+
+// A whole read that fails, once the client's own retries of it are spent (none in this client),
+// ends the loading notice: the table keeps the first page and says it could not load the issues,
+// and Retry reads the whole read once more. The page reads it again no other time.
+test("a whole read of the work that fails ends the notice of the rest, and Retry reads it again", async () => {
+  const user = userEvent.setup();
+  let reads = 0;
+  const gate = async () => {
+    reads += 1;
+    if (reads <= 1) throw new ApiError(500, { error: "Dispatch could not read it" });
+  };
+  const { description } = page("rocq-lean", manyIssues(450), true, "", gate);
+  const work = await screen.findByRole("region", { name: "Work advancing this priority" });
+  await waitFor(() => expect(drawnNumbers(work).length).toBeGreaterThan(0));
+  expect((await within(work).findByRole("alert")).textContent).toContain("Could not load issues.");
+  expect(reads).toBe(1);
+  expect(within(work).queryByText(/Loading the rest of the issues/)).toBeNull();
+  // The rows in are not every issue, so nothing counts them beside the alert.
+  expect(within(work).queryByRole("group", { name: "Issues by status" })).toBeNull();
+  expect(within(work).getByTestId("issues-table-pager").textContent).not.toMatch(/\bof\b/);
+  await user.click(within(work).getByRole("button", { name: "Retry loading issues" }));
+  await waitFor(() => expect(within(work).queryByRole("alert")).toBeNull());
+  expect(reads).toBe(2);
+  expect(within(work).queryByText(/Loading the rest/)).toBeNull();
+  expect(await screen.findByRole("link", { name: "Open in CORE" })).toBeDefined();
+  expect(within(work).getByRole("group", { name: "Issues by status" })).toBeDefined();
+  await description();
+});
+
+/** The status bar's segments of the work table, each named by its title: its status and count. */
+const statusCounts = (work: HTMLElement) =>
+  within(within(work).getByRole("group", { name: "Issues by status" }))
+    .getAllByRole("button")
+    .map((segment) => segment.getAttribute("title"));
+
+// While the whole read is out, every count of the rows would count the first page as the whole
+// work: the status bar is not drawn, the pager names its page and nothing more, and a row picked
+// offers no Select all N matching. Once the whole read is in, each counts all 450.
+test("while the work's whole read is out, nothing counts its rows, and once it is in each counts every issue", async () => {
+  const user = userEvent.setup();
+  const { gate, release } = heldWhole();
+  const { description } = page("rocq-lean", manyIssues(450), true, "", gate);
+  const work = await screen.findByRole("region", { name: "Work advancing this priority" });
+  await waitFor(() => expect(drawnNumbers(work).length).toBeGreaterThan(0), { timeout: 5000 });
+  expect(within(work).getByText(/Loading the rest of the issues… 200 of 450 in\./)).toBeDefined();
+  expect(within(work).queryByRole("group", { name: "Issues by status" })).toBeNull();
+  const pager = within(work).getByTestId("issues-table-pager");
+  expect(within(pager).getByText("Page 1")).toBeDefined();
+  expect(pager.textContent).not.toMatch(/\bof\b/);
+  const key = drawnKeys(work)[0] ?? "";
+  const row = work.querySelector(`[data-issue-row="${key}"]`) as HTMLElement;
+  await user.click(within(row).getByRole("checkbox", { name: `Select ${key}` }));
+  expect(screen.queryByRole("button", { name: /^Select all \d+ matching$/ })).toBeNull();
+
+  await act(async () => release());
+  await waitFor(() => expect(within(work).queryByText(/Loading the rest/)).toBeNull());
+  expect(statusCounts(work)).toEqual(["In progress: 450"]);
+  expect(within(pager).getByText("Page 1 of 9")).toBeDefined();
+  expect(within(pager).getByText("450 of 450 issues")).toBeDefined();
+  expect(screen.getByRole("button", { name: "Select all 450 matching" })).toBeDefined();
+  await description();
+});
+
+// A whole read of every issue that fails misses open issues as well as closed ones, so the alert
+// says it could not load issues, not closed issues.
+test("a whole read of every issue of the work that fails says it could not load issues, not closed issues", async () => {
+  const gate = async (options: { open?: boolean }) => {
+    if (options.open === undefined)
+      throw new ApiError(500, { error: "Dispatch could not read it" });
+  };
+  const { description } = page("rocq-lean", manyIssues(450), true, "?w.nofilter=1", gate);
+  const work = await screen.findByRole("region", { name: "Work advancing this priority" });
+  const alert = await within(work).findByRole("alert");
+  expect(alert.textContent).toContain("Could not load issues.");
+  expect(alert.textContent).not.toContain("closed");
+  expect(within(alert).getByRole("button", { name: "Retry loading issues" })).toBeDefined();
+  await description();
+});
+
+// A link to a page of the table past the rows in waits for the whole read, and says so, rather
+// than drawing an empty page whose pager counts only the first page's rows; once the whole read
+// is in, a page past the last is the last.
+test("a link to a page of the work past the rows in waits for the whole read, then draws the last page", async () => {
+  const { gate, release } = heldWhole();
+  const { description } = page("rocq-lean", manyIssues(450), true, "?w.page=10", gate);
+  const work = await screen.findByRole("region", { name: "Work advancing this priority" });
+  expect(await within(work).findByText("Page 10 shows once every issue is in.")).toBeDefined();
+  expect(drawnKeys(work)).toEqual([]);
+  const pager = within(work).getByTestId("issues-table-pager");
+  expect(within(pager).getByText("Page 10")).toBeDefined();
+  await act(async () => release());
+  await waitFor(() => expect(within(pager).getByText("Page 9 of 9")).toBeDefined());
+  await waitFor(() => expect(drawnNumbers(work).length).toBeGreaterThan(0), { timeout: 5000 });
+  expect(Math.min(...drawnNumbers(work))).toBeGreaterThan(400);
+  await description();
+});
+
+// A sort the address names applies only once the whole read is in: until then the table draws no
+// row rather than the first page, says why, and each sort and filter says when it applies.
+test("a sort of the work waits for the whole read, then applies to every issue", async () => {
+  const { gate, release } = heldWhole();
+  const { description } = page("rocq-lean", manyIssues(450), true, "?w.sort=-key", gate);
+  const work = await screen.findByRole("region", { name: "Work advancing this priority" });
+  expect(
+    await within(work).findByText("Filters and sorts apply once every issue is in.")
+  ).toBeDefined();
+  expect(drawnKeys(work)).toEqual([]);
+  expect(
+    within(work)
+      .getByRole("button", { name: /^Key\b/ })
+      .getAttribute("title")
+  ).toContain("Sort by Key once every issue is in");
+  expect(
+    within(work).getByRole("button", { name: /^Filter Status once every issue is in/ })
+  ).toBeDefined();
+  await act(async () => release());
+  // Sorted over all 450, not over the first page's 200: the rows drawn, wherever the unit DOM's
+  // window over them starts, are consecutive keys counting down from the last page's.
+  await waitFor(() => expect(drawnNumbers(work).length).toBeGreaterThan(0), { timeout: 5000 });
+  const drawn = drawnNumbers(work);
+  expect(drawn).toEqual(drawn.map((_, index) => (drawn[0] ?? 0) - index));
+  expect(Math.min(...drawn)).toBeGreaterThan(200);
+  expect(within(work).queryByText("Filters and sorts apply once every issue is in.")).toBeNull();
+  await description();
+});
+
+// A priority picked on the work table is written over the row in the read the table draws, its
+// whole read: the row shows it at once, and keeps showing it once the picker lets go of the
+// value it holds while the save is out (`useIssueFieldWrite`), over a read of the work that
+// answers before Dispatch has it, until a read after the save answers with it.
+test("a priority picked on the work table shows on its row at once, and stays until a read after the save answers", async () => {
+  const user = userEvent.setup();
+  const save = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
+  restores.push(() => patchIssue.mockRestore());
+  const rows = [issue("CORE-1", ["rocq-lean"])];
+  const { client, description, listing } = page("rocq-lean", rows);
+  const work = await screen.findByRole("region", { name: "Work advancing this priority" });
+  await within(work).findByRole("row", { name: "CORE-1 Work CORE-1" });
+  // The work table opens with Priority hidden: the reader shows it under Columns.
+  await user.click(within(work).getByRole("button", { name: "Columns" }));
+  await user.click(
+    within(screen.getByRole("dialog", { name: "Columns" })).getByRole("checkbox", {
+      name: "Priority",
+    })
+  );
+  await user.keyboard("{Escape}");
+  const trigger = () => within(work).getByRole("button", { name: pickNamed("Priority of CORE-1") });
+  const cached = () =>
+    client.getQueryData(advancesIssuesQuery({ advances: "rocq-lean" }, true).queryKey)?.[0]
+      ?.priority;
+  await pickIn(user, trigger, "P2");
+  expect(cached()).toBe(2);
+  // The picker draws the value it holds only until the flush after the pick's; from then on the
+  // row draws what the read holds.
+  await afterFrameAndTasks();
+  expect(shownBy(trigger())).toBe("P2");
+  // A read of the work composed before Dispatch has the pick answers while the save is out.
+  const sent = listing.mock.calls.length;
+  await act(() => client.refetchQueries({ queryKey: ["issues", "advances"] }));
+  expect(listing.mock.calls.length).toBeGreaterThan(sent);
+  expect(cached()).toBe(2);
+  expect(shownBy(trigger())).toBe("P2");
+  // Dispatch stores the pick, and the read after the save answers with it.
+  rows.splice(0, 1, { ...issue("CORE-1", ["rocq-lean"]), priority: 2, resolved_priority: 2 });
+  await act(async () => {
+    save.resolve({ ...pickedIssue, priority: 2 });
+    await save.promise;
+  });
+  await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+  await act(() => client.refetchQueries({ queryKey: ["issues", "advances"] }));
+  expect(shownBy(trigger())).toBe("P2");
   await description();
 });
 

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -278,7 +279,7 @@ func newDirectListHub(t *testing.T, served *server, clock hubClock, kinds map[st
 	lifetime, stop := context.WithCancel(t.Context())
 	hub := newListHub(served, lifetime, clock, kinds)
 	hub.observe = observe
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		hub.wait()
 	})
@@ -842,7 +843,7 @@ func TestAListViewReadWaitsOnNoDeliveryRecompute(t *testing.T) {
 		}
 	}
 	releaseRecompute := func() { released.Do(func() { close(release) }) }
-	t.Cleanup(releaseRecompute)
+	testcleanup.Add(t, releaseRecompute)
 	client := rig.dial(t, asUser("alice"))
 	client.send(t, deliverySubscribe("d", presetView(deliveryLiveTimeline, 7, "")))
 	testwait.Receive(t, "the delivery hub's recompute to begin", began)

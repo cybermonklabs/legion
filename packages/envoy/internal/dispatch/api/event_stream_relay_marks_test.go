@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -35,7 +36,7 @@ func subscribeMarksOn(t *testing.T, relay *eventStreamRelay) relaySubscription {
 	if err != nil {
 		t.Fatalf("subscribe to the relay's marks: %v", err)
 	}
-	t.Cleanup(feed.cancel)
+	testcleanup.Add(t, feed.cancel)
 	return feed
 }
 
@@ -148,7 +149,7 @@ func openEventWrite(t *testing.T, database *store.Store, issue string) (int64, f
 	if err != nil {
 		t.Fatalf("begin the open event write of %s: %v", issue, err)
 	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 	event, err := events.NewBroker().Append(t.Context(), tx, model.Event{
 		IssueKey: &issue,
 		Type:     "test.open_write",

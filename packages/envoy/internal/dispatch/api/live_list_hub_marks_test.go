@@ -5,6 +5,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -21,7 +22,7 @@ func TestAnOverflowedSoleMarkFeedRecoversItsViewsWhileTheHorizonIsHeld(t *testin
 	taken := make(chan struct{}, 8)
 	resume := make(chan struct{})
 	releaseIntake := sync.OnceFunc(func() { close(resume) })
-	t.Cleanup(releaseIntake)
+	testcleanup.Add(t, releaseIntake)
 	first := true
 	rig.served.listHub.observe = func(note listHubNote) {
 		if note.what == "marks taken" {

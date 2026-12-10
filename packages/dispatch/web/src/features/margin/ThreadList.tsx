@@ -1,3 +1,4 @@
+import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { type ReactNode, useMemo } from "react";
 
 import type { SaveCommentEdit } from "../conversation/send-request";
@@ -80,6 +81,13 @@ function anchorElementFor(thread: Thread): HTMLElement | null {
   return document.querySelector<HTMLElement>(`[data-id="${CSS.escape(thread.anchor.mark_id)}"]`);
 }
 
+/** The element whose box places a thread's card: its mark or block, or the outermost block of
+ *  the fold that hides it (`foldAnchor`), so that no read lays out what the fold hides. */
+function threadAnchorFor(thread: Thread): HTMLElement | null {
+  const anchor = anchorElementFor(thread);
+  return anchor === null ? null : (foldAnchor(anchor) as HTMLElement);
+}
+
 /** A thread's key in the anchored region's stack (`useCardStack`). */
 const threadKey = (thread: Thread): string => thread.key;
 
@@ -124,13 +132,14 @@ export function ThreadList({
     [threads]
   );
   // A thread wants its mark's height in the document, or its block's for one whose mark is
-  // gone; one whose placement has not been measured yet stacks below the card before it.
+  // gone; one whose mark or block a fold hides wants its fold's place, and one whose placement
+  // has not been measured yet stacks below the card before it.
   const placementOf = (thread: Thread) => placementFor(thread, markPlacements, blockPlacements);
   const { cardRef, height, region, topOf } = useCardStack(
     anchored,
     threadKey,
     placementOf,
-    anchorElementFor
+    threadAnchorFor
   );
 
   const card = (thread: Thread) => (

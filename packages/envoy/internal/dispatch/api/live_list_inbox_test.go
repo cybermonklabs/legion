@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1001,7 +1002,7 @@ func rosterListener(t *testing.T, roster *fakeRoster) string {
 		roster.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(rows)
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener.URL
 }
 
@@ -1154,7 +1155,7 @@ func TestTheRosterRefresherReadsWhenTheStoredAnswerIsFiveSecondsOld(t *testing.T
 	secondRegistry := metrics.New()
 	deps.Metrics = secondRegistry
 	second := register(http.NewServeMux(), rig.served.lifetime, deps)
-	t.Cleanup(func() { waitBackgroundOf(t, second) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, second) })
 	secondReads := make(chan rosterRefresherNote, 64)
 	second.rosterRefresher.observe = func(note rosterRefresherNote) { offerNote(secondReads, note) }
 	both := func(what string) (rosterRefresherNote, rosterRefresherNote) {

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -99,7 +100,7 @@ func listenForCredentialDecisions(t *testing.T, database *store.Store) (*Credent
 		defer close(ran)
 		hub.Run(ctx)
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		testwait.Receive(t, "the listener hub to stop", ran)
 	})
@@ -467,7 +468,7 @@ func TestADecisionOnTheOtherProcessHeardWithAnOwnOneReadsTheBrokerAtOnce(t *test
 	const elsewhere = "bob"
 	held := make(chan struct{})
 	release := sync.OnceFunc(func() { close(held) })
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	observe := rig.served.brokerReaders.observe
 	rig.served.brokerReaders.observe = func(note credentialReaderNote) {
 		observe(note)
@@ -533,7 +534,7 @@ type heldNotify struct {
 
 func newHeldNotify(t *testing.T) *heldNotify {
 	held := &heldNotify{reached: make(chan struct{}), release: make(chan struct{}), ended: t.Context().Done()}
-	t.Cleanup(held.let)
+	testcleanup.Add(t, held.let)
 	return held
 }
 

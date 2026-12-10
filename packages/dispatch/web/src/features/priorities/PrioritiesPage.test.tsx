@@ -40,6 +40,7 @@ import { prioritiesQuery } from "../../api/queries";
 import type { DisplayTree, IssueSummary, Priorities, Priority, PriorityRow } from "../../api/types";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { DocumentRuntime } from "../doc/runtime";
+import { issuePageOf } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
@@ -205,6 +206,11 @@ function page(
 ) {
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(answer);
   const listing = spyOn(api, "listIssues").mockImplementation(answerListing(issues));
+  // The work in flight under no priority draws its first page while its whole read is out
+  // (`readsInPages`), answered from the same rows, cut where the request names.
+  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) =>
+    issuePageOf(await answerListing(issues)(options), options)
+  );
   const state = spyOn(api, "getMyState").mockResolvedValue({});
   const agents = answerRegistry([]).listAgents;
   // `useIsHuman`: the contract types only a person's answer, so the other principal is cast.
@@ -270,7 +276,7 @@ function page(
   restores.push(() => {
     view.unmount();
     client.clear();
-    for (const spy of [priorities, listing, state, agents, viewer, create, patch])
+    for (const spy of [priorities, listing, pages, state, agents, viewer, create, patch])
       spy.mockRestore();
     rect?.mockRestore();
     if (descriptor) Object.defineProperty(HTMLElement.prototype, "clientHeight", descriptor);
@@ -314,6 +320,7 @@ function page(
     editors,
     go,
     listing,
+    pages,
     patch,
     priorities,
     redraw,
@@ -495,7 +502,7 @@ test("a click on the tab already chosen writes nothing to the address or the his
 
 test("each fault table asks the issue listing for its statuses, and the backlog-or-icebox one for the move", async () => {
   const user = userEvent.setup();
-  const { listing } = page(
+  const { listing, pages } = page(
     FIFTEEN,
     [
       issue("CORE-1"),
@@ -513,14 +520,23 @@ test("each fault table asks the issue listing for its statuses, and the backlog-
   const faults = await screen.findByRole("table", {
     name: "Active under no priority table",
   });
-  // The narrowing is the server's: the no-priority list names the statuses work is done in, and
-  // the backlog-or-icebox list those two statuses with the move into them. Neither reads a closed
-  // issue.
-  expect(listing).toHaveBeenCalledWith({
+  // The narrowing is the server's: the no-priority list names the statuses work is done in, read
+  // as its first page and one whole read beside it, and the backlog-or-icebox list those two
+  // statuses with the move into them, read whole. Neither reads a closed issue.
+  expect(pages).toHaveBeenCalledWith({
     advances: ["none"],
     status: ["in_progress", "testing", "needs_review", "retro"],
     open: true,
+    limit: 200,
+    offset: 0,
   });
+  expect(
+    listing.mock.calls
+      .filter(([options]) => options?.advances?.includes("none"))
+      .map(([options]) => options)
+  ).toEqual([
+    { advances: ["none"], status: ["in_progress", "testing", "needs_review", "retro"], open: true },
+  ]);
 
   const cellsOf = async (table: HTMLElement, name: string) => {
     const headers = within(table)

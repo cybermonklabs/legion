@@ -1,4 +1,5 @@
 import type { DocumentWriteAdvice, WriteAdvice } from "@legion/contracts";
+import { SESSION_WRITES_SINCE_HUMAN_MAX } from "@legion/contracts";
 import type { DispatchClient } from "../dispatch-http";
 import { messageFor } from "../errors";
 
@@ -260,8 +261,10 @@ export function renderAdvice(
       cadence >= 6
         ? "Stop posting here until a human replies. Their reply ends this: post then what you held back."
         : "Progress ledger or scratchpad? If so, stop.";
+    // Only the cap itself can stand for more: a server from before the cap sends exact counts above it.
+    const sent = cadence === SESSION_WRITES_SINCE_HUMAN_MAX ? `${cadence} or more` : `${cadence}`;
     lines.push(
-      `Posted. You've sent ${cadence} messages on ${key} with no human response. ${middle} See the \`dispatch\` skill, "Structure over stream".`
+      `Posted. You've sent ${sent} messages on ${key} with no human response. ${middle} See the \`dispatch\` skill, "Structure over stream".`
     );
   }
 
