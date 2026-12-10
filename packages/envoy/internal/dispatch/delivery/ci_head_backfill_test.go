@@ -461,59 +461,123 @@ func TestAFailedAskIsLoggedAndAskedAgainAtTheNextPass(t *testing.T) {
 	}
 }
 
-// TestTheBackfillRunsInOneProcessAtATime: R2, R3. Two processes run the backfill's loop on one
-// database, each on its own lease connection. The first one's pass holds its ask of the one
-// enrolled head, and so the lease. The second one's pass, at the same moment, asks intake for
-// nothing, deletes nothing of the head the retention removes, and logs no line of a pass: its tick
-// logs only that the lease was held. Once the first one's ask returns, its pass records the ask,
-// deletes that head's rows and logs its line.
+// TestTheBackfillRunsInOneProcessAtATime: R2, R3. The backfill makes one pass a period, in one
+// process at a time, and a slow pass of the loop it runs beside puts its due pass off to that
+// pass's end and never out of the period it fell due in. Each row runs on a database of its own.
+//
+// In "two processes on one database", two processes run the backfill's loop on one database, each
+// on its own lease connection. The first one's pass holds its ask of the one enrolled head, and so
+// the lease. The second one's pass, at the same moment, asks intake for nothing, deletes nothing of
+// the head the retention removes, and logs no line of a pass: its tick logs only that the lease was
+// held. Once the first one's ask returns, its pass records the ask, deletes that head's rows and
+// logs its line.
+//
+// In "a slow pass beside the backfill", one process runs the backfill beside another loop's pass,
+// on one goroutine. Its first pass at the start asks for the one enrolled head. The pass beside it,
+// ticking when the backfill's next pass falls due, holds the goroutine for three minutes; a head
+// enrolled meanwhile waits. Once that pass returns, the backfill's due pass runs at once, within
+// the period it fell due in, and asks for that head.
 func TestTheBackfillRunsInOneProcessAtATime(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	enrolled, unreadable := ciKeyOf(ciTestHead(1)), ciKeyOf(ciTestHead(2))
-	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-time.Hour), enrolled)
-	writeCIHeadRevision(t, ctx, pool, unreadable, ciBackfillStart.Add(-8*24*time.Hour))
+	t.Run("two processes on one database", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		enrolled, unreadable := ciKeyOf(ciTestHead(1)), ciKeyOf(ciTestHead(2))
+		enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-time.Hour), enrolled)
+		writeCIHeadRevision(t, ctx, pool, unreadable, ciBackfillStart.Add(-8*24*time.Hour))
 
-	entered, release := make(chan struct{}), make(chan struct{})
-	enter := sync.OnceFunc(func() { close(entered) })
-	// Registered before any wait below, so a failure there still lets the first process's ask go.
-	letGo := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(letGo)
-	first := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{answer: func(ctx context.Context, _ CIHead, _ time.Time) error {
-		enter()
-		select {
-		case <-release:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
+		entered, release := make(chan struct{}), make(chan struct{})
+		enter := sync.OnceFunc(func() { close(entered) })
+		// Registered before any wait below, so a failure there still lets the first process's ask go.
+		letGo := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(letGo)
+		first := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{answer: func(ctx context.Context, _ CIHead, _ time.Time) error {
+			enter()
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}})
+		testwait.Receive(t, "the first process's pass to ask intake for the enrolled head", entered)
+
+		second := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{})
+		tick := testwait.Next(t, "the second process's first tick to skip or to pass", second.logs.Stream(), func(line string) bool {
+			return isCIBackfillSkipLine(line) || isCIBackfillPassLine(line)
+		})
+		if isCIBackfillPassLine(tick) {
+			t.Errorf("the second process ran a pass while the first held the lease: %s", tick)
 		}
-	}})
-	testwait.Receive(t, "the first process's pass to ask intake for the enrolled head", entered)
+		if handed := second.asks.handed(); len(handed) != 0 {
+			t.Errorf("the second process asked intake for %v while the first held the lease, want nothing", handed)
+		}
+		wantCIHeadRows(t, ctx, pool, unreadable, ciRowsOfARevision, "the second process's pass ran while the first held the lease")
 
-	second := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{})
-	tick := testwait.Next(t, "the second process's first tick to skip or to pass", second.logs.Stream(), func(line string) bool {
-		return isCIBackfillSkipLine(line) || isCIBackfillPassLine(line)
+		letGo()
+		pass := first.passAt(t, ciBackfillStart)
+		if !slices.Equal(pass.handed, []CIHead{enrolled}) {
+			t.Errorf("the first process's pass asked intake for %v, want the enrolled head %v", pass.handed, enrolled)
+		}
+		wantCIBackfillLine(t, pass, map[string]int{"asked": 1, "deleted": 1})
+		wantCIHeadRows(t, ctx, pool, unreadable, ciHeadRows{}, "the first process's pass ran the retention")
+		for _, line := range logtest.JSONLines(t, second.logs.String()) {
+			if line["msg"] == ciHeadBackfillPassLine {
+				t.Errorf("the second process logged a pass's line, want none: %v", line)
+			}
+		}
 	})
-	if isCIBackfillPassLine(tick) {
-		t.Errorf("the second process ran a pass while the first held the lease: %s", tick)
-	}
-	if handed := second.asks.handed(); len(handed) != 0 {
-		t.Errorf("the second process asked intake for %v while the first held the lease, want nothing", handed)
-	}
-	wantCIHeadRows(t, ctx, pool, unreadable, ciRowsOfARevision, "the second process's pass ran while the first held the lease")
-
-	letGo()
-	pass := first.passAt(t, ciBackfillStart)
-	if !slices.Equal(pass.handed, []CIHead{enrolled}) {
-		t.Errorf("the first process's pass asked intake for %v, want the enrolled head %v", pass.handed, enrolled)
-	}
-	wantCIBackfillLine(t, pass, map[string]int{"asked": 1, "deleted": 1})
-	wantCIHeadRows(t, ctx, pool, unreadable, ciHeadRows{}, "the first process's pass ran the retention")
-	for _, line := range logtest.JSONLines(t, second.logs.String()) {
-		if line["msg"] == ciHeadBackfillPassLine {
-			t.Errorf("the second process logged a pass's line, want none: %v", line)
+	t.Run("a slow pass beside the backfill", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		first, later := ciKeyOf(ciTestHead(1)), ciKeyOf(ciTestHead(2))
+		enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-time.Hour), first)
+		due := ciBackfillStart.Add(ciHeadBackfillInterval)
+		entered, release := make(chan struct{}), make(chan struct{})
+		enter := sync.OnceFunc(func() { close(entered) })
+		letGo := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(letGo)
+		// Only the first pass beside the backfill is slow: it begins at the first tick, which comes
+		// once the clock reaches the backfill's next due moment.
+		var slowOnce sync.Once
+		run := startCIBackfillBeside(t, pool, ciBackfillStart, &ciHeadAsks{}, func(ctx context.Context) {
+			slow := false
+			slowOnce.Do(func() { slow = true })
+			if !slow {
+				return
+			}
+			enter()
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		})
+		if pass := run.passAt(t, ciBackfillStart); !slices.Equal(pass.handed, []CIHead{first}) {
+			t.Fatalf("the first pass asked intake for %v, want the enrolled head %v", pass.handed, first)
 		}
-	}
+
+		run.clock.Set(due)
+		testwait.Receive(t, "the pass beside the backfill to begin at the backfill's next due moment", entered)
+		enrollCIHeads(t, ctx, pool, due, later)
+		slow := due.Add(3 * time.Minute)
+		run.clock.Set(slow)
+		if handed := run.asks.handed(); len(handed) != 1 {
+			t.Errorf("the backfill asked intake for %v while the pass beside it held their goroutine, want only the first pass's ask", handed)
+		}
+		letGo()
+		pass := run.passAt(t, slow)
+		if !slices.Equal(pass.handed, []CIHead{later}) {
+			t.Errorf("the pass after the slow one asked intake for %v, want the head enrolled meanwhile %v", pass.handed, later)
+		}
+		wantCIBackfillLine(t, pass, map[string]int{"asked": 1})
+		var askedAt time.Time
+		if err := pool.QueryRow(ctx, `select asked_at from ci_heads where repo = $1 and head_sha = $2`, later.Repo, later.HeadSHA).Scan(&askedAt); err != nil {
+			t.Fatalf("read the last ask of %s@%s: %v", later.Repo, later.HeadSHA, err)
+		}
+		if end := due.Add(ciHeadBackfillInterval); askedAt.Before(due) || !askedAt.Before(end) {
+			t.Errorf("the pass due at %s asked at %s, want within its period, before %s", due, askedAt, end)
+		}
+	})
 }
 
 // TestEachPassLogsItsHeadCounts: R7. The copy holds three enrolled heads with no revision, two of
@@ -640,63 +704,6 @@ func TestAnEnrolledHeadIsAskedOfIntakeAtAnyAge(t *testing.T) {
 		if askedAt == nil || !askedAt.Equal(ciBackfillStart) {
 			t.Errorf("the copy records the last ask of %s@%s at %v, want the pass's moment %s", head.Repo, head.HeadSHA, askedAt, ciBackfillStart)
 		}
-	}
-}
-
-// TestADueBackfillPassRunsAfterASlowPassBesideIt: R2. The loop runs the backfill beside another
-// loop's pass, on one goroutine. Its first pass at the start asks for the one enrolled head. The
-// pass beside it, ticking when the backfill's next pass falls due, holds the goroutine for three
-// minutes; a head enrolled meanwhile waits. Once that pass returns, the backfill's due pass runs
-// at once, within the period it fell due in, and asks for that head.
-func TestADueBackfillPassRunsAfterASlowPassBesideIt(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	first, later := ciKeyOf(ciTestHead(1)), ciKeyOf(ciTestHead(2))
-	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-time.Hour), first)
-	due := ciBackfillStart.Add(ciHeadBackfillInterval)
-	entered, release := make(chan struct{}), make(chan struct{})
-	enter := sync.OnceFunc(func() { close(entered) })
-	letGo := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(letGo)
-	// Only the first pass beside the backfill is slow: it begins at the first tick, which comes
-	// once the clock reaches the backfill's next due moment.
-	var slowOnce sync.Once
-	run := startCIBackfillBeside(t, pool, ciBackfillStart, &ciHeadAsks{}, func(ctx context.Context) {
-		slow := false
-		slowOnce.Do(func() { slow = true })
-		if !slow {
-			return
-		}
-		enter()
-		select {
-		case <-release:
-		case <-ctx.Done():
-		}
-	})
-	if pass := run.passAt(t, ciBackfillStart); !slices.Equal(pass.handed, []CIHead{first}) {
-		t.Fatalf("the first pass asked intake for %v, want the enrolled head %v", pass.handed, first)
-	}
-
-	run.clock.Set(due)
-	testwait.Receive(t, "the pass beside the backfill to begin at the backfill's next due moment", entered)
-	enrollCIHeads(t, ctx, pool, due, later)
-	slow := due.Add(3 * time.Minute)
-	run.clock.Set(slow)
-	if handed := run.asks.handed(); len(handed) != 1 {
-		t.Errorf("the backfill asked intake for %v while the pass beside it held their goroutine, want only the first pass's ask", handed)
-	}
-	letGo()
-	pass := run.passAt(t, slow)
-	if !slices.Equal(pass.handed, []CIHead{later}) {
-		t.Errorf("the pass after the slow one asked intake for %v, want the head enrolled meanwhile %v", pass.handed, later)
-	}
-	wantCIBackfillLine(t, pass, map[string]int{"asked": 1})
-	var askedAt time.Time
-	if err := pool.QueryRow(ctx, `select asked_at from ci_heads where repo = $1 and head_sha = $2`, later.Repo, later.HeadSHA).Scan(&askedAt); err != nil {
-		t.Fatalf("read the last ask of %s@%s: %v", later.Repo, later.HeadSHA, err)
-	}
-	if end := due.Add(ciHeadBackfillInterval); askedAt.Before(due) || !askedAt.Before(end) {
-		t.Errorf("the pass due at %s asked at %s, want within its period, before %s", due, askedAt, end)
 	}
 }
 
