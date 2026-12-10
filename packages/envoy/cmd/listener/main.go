@@ -1603,8 +1603,8 @@ func main() {
 		logger.Info("envoy-listener PROXY listening", slog.String("addr", proxyListener.Addr().String()))
 	}
 
-	// Phase 5: Connect to NATS (main goroutine — log.Fatal is safe here). The listener and
-	// Dispatch's server both own ENVOY_NOTIFICATIONS: this client ensures the stream on this
+	// Phase 5: Connect to NATS (main goroutine — log.Fatal is safe here). The shared listener
+	// owns ENVOY_NOTIFICATIONS: its client ensures the stream on this
 	// connect and after every reconnect, at the deployment's replica count and byte limit
 	// (listenerStreamOptions), and leaves as it is a stream that a newer build stamped with a
 	// higher generation (bus.ConnectOwningStream). The start waits out a refusal of its credential,

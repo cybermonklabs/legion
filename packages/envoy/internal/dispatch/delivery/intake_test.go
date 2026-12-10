@@ -21,6 +21,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // deliveryTestParallelism is how many of this package's tests run at once when the command line
@@ -547,11 +549,23 @@ func stopDeliveringJoined(t testing.TB, ctx context.Context, intake *Intake) {
 	testwait.Returns(t, "the intake's stop to return once its handlers have", func() { intake.StopDelivering(ctx) })
 }
 
+// intakeStreamFixtures tracks the one stream provision per test account, even when a test
+// opens several clients as separate Dispatch processes.
+var intakeStreamFixtures sync.Map // *testing.T -> *sync.Once
+
 // intakeTestClient connects one NATS client for an intake test to the package's shared server,
-// under options, as reconnectTestClient connects one, and closes it with the test.
+// under options, as reconnectTestClient connects one, and closes it with the test. The first call
+// of a test provisions the stream there, as a deployment's provisioning step does before Dispatch
+// connects.
 func intakeTestClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	return reconnectTestClient(t, testnats.URL(t), options...)
+	url := testnats.URL(t)
+	fixture, _ := intakeStreamFixtures.LoadOrStore(t, new(sync.Once))
+	fixture.(*sync.Once).Do(func() {
+		t.Cleanup(func() { intakeStreamFixtures.Delete(t) })
+		bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	})
+	return reconnectTestClient(t, url, options...)
 }
 
 // awaitBoundDurable waits for the intake to have created its durable and subscribed to it, so a

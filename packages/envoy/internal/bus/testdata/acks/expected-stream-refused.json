@@ -1,0 +1,5 @@
+{
+  "data": "{\"error\":{\"code\":400,\"err_code\":10060,\"description\":\"expected stream does not match\"},\"stream\":\"OTHER\",\"seq\":0}",
+  "header": {},
+  "status": ""
+}

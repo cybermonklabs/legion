@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The role-takeover smoke waits for a successful channel identity probe before reporting a
+  Claude Code client ready. It reports JSON-RPC and MCP tool errors with their response details,
+  and copies failure diagnostics to Bazel's undeclared outputs before the runner removes its
+  temporary directory.
+time: 2026-12-09T04:49:13Z
+custom:
+    Issue: pr6946

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -18,9 +20,42 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const exitCloseWarning = "dispatch: NATS close timed out at exit"
+
+// connectDispatchPublisher is the Dispatch server's publisher, made as main makes it (bus.Connect
+// over serverClient, with the server's environment and name), with extra after main's options: a
+// test passes one to keep a periodic write out of its window, which main never sets. It dials via,
+// the NATS server at server or a relay to it, and writes its lines to a buffer of its own
+// (bus.WithLogger), so they stay off the default logger these tests swap. The stream is provisioned
+// on server first, as a deployment's bus holds it before Dispatch starts. The client connects in
+// the background, as main's does, so this waits until it has connected and its reconnect hooks have
+// read the deployed subjects, then reads the stream as main's start check does
+// (checkStreamAtStart): the test's own traffic follows the publisher's setup.
+func connectDispatchPublisher(t *testing.T, server, via string, extra ...bus.ConnectOption) *bus.Client {
+	t.Helper()
+	bustest.ProvisionStream(t, []string{server}, testnatsstream.Settings{})
+	logged := &logtest.Buffer{}
+	options := append([]bus.ConnectOption{bus.WithEnvironment(bootEnvironment(nil).lookup), bus.WithName("dispatch")}, extra...)
+	options = append(options, bus.WithLogger(slog.New(slog.NewJSONHandler(logged, nil))))
+	client, err := bus.Connect([]string{via}, serverClient(options...)...)
+	if err != nil {
+		t.Fatalf("connect Dispatch's publisher: %v", err)
+	}
+	t.Cleanup(client.Close)
+	testwait.Until(t, "Dispatch's publisher to connect and read the deployed subjects", func() (string, bool) {
+		if client.Connected() && client.HookedConnectionEvents() >= 1 {
+			return "", true
+		}
+		return fmt.Sprintf("connected %t, hooked events %d, logged %s", client.Connected(), client.HookedConnectionEvents(), logged.String()), false
+	})
+	if exists, err := client.StreamExists(testnats.Context(t)); err != nil || !exists {
+		t.Fatalf("Dispatch's publisher read %s: exists %t, %v; want it there", bus.Stream, exists, err)
+	}
+	return client
+}
 
 func TestDispatchNATSExitCloseWhileWriteStalls(t *testing.T) {
 	// Not parallel: it swaps the process-wide default logger (logtest.SetDefault).
@@ -32,9 +67,8 @@ func TestDispatchNATSExitCloseWhileWriteStalls(t *testing.T) {
 			var conn *natsgo.Conn
 			var closeClient func()
 			if name == "publisher" {
-				start := connectDispatchStream(t, []string{hold.URL()}, nil)
-				start.awaitReconciled(t)
-				conn, closeClient = start.client.Connection(), start.client.Close
+				publisher := connectDispatchPublisher(t, url, hold.URL())
+				conn, closeClient = publisher.Connection(), publisher.Close
 			} else {
 				env := bootEnvironment(nil)
 				var err error
@@ -90,12 +124,10 @@ func TestDispatchNATSExitCloseFlushesHealthyPublisher(t *testing.T) {
 	}
 
 	// Keep periodic writes out of the test. A client PING, unlike Publish, flushes in place.
-	start := connectDispatchStream(t, []string{url}, nil,
+	publisher := connectDispatchPublisher(t, url, url,
 		bus.WithSilentCutPingInterval(stagedPastTheRun),
-		bus.WithKeepInterval(stagedPastTheRun),
 		bus.WithStreamSubjectsRefresh(stagedPastTheRun))
-	start.awaitReconciled(t)
-	conn := start.client.Connection()
+	conn := publisher.Connection()
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush setup traffic: %v", err)
 	}
@@ -109,7 +141,7 @@ func TestDispatchNATSExitCloseFlushesHealthyPublisher(t *testing.T) {
 
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-	closeNATSOnExit("publisher", start.client.Close)
+	closeNATSOnExit("publisher", publisher.Close)
 	msg, err := sub.NextMsg(5 * time.Second)
 	if err != nil {
 		t.Fatalf("receive the publisher's buffered message after exit close: %v", err)
@@ -160,15 +192,14 @@ func TestDispatchCIVerifyWatchEndPreservesCloseReserve(t *testing.T) {
 	_, url := testnats.Start(t)
 	makeCIStateBucket(t, url)
 	hold := testnats.StartHandshakeHold(t, url)
-	start := connectDispatchStream(t, []string{hold.URL()}, nil)
-	start.awaitReconciled(t)
-	conn := start.client.Connection()
+	publisher := connectDispatchPublisher(t, url, hold.URL())
+	conn := publisher.Connection()
 
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	logger := logging.NewWithWriter("ci-reconcile", &logged)
 	requests := cistore.NewVerifyWatch(logger)
-	writer, err := cistore.OpenWriter(conn, start.client.JS(), logger, requests, cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	writer, err := cistore.OpenWriter(conn, publisher.JS(), logger, requests, cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the CI writer on Dispatch's publisher: %v", err)
 	}
