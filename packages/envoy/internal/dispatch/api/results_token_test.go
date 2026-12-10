@@ -10,12 +10,15 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -74,11 +77,16 @@ type limitedToken struct {
 }
 
 // presentingProbe is the request caller sends route when a walk below presents token: the probe
-// a read-only walk sends (readOnlyWalkToken.probe), its path, body and Idempotency-Key, under the
-// DPoP scheme with a fresh proof of caller's key.
+// a read-only walk sends (readOnlyWalkToken.probe), its path and body, under the DPoP scheme with
+// a fresh proof of caller's key. Its Idempotency-Key is the probe's key followed by a digest of the
+// route's method and pattern: three listed rows are keyed writes, and one key sent to two of them
+// is two requests under one key, which the second answers 422 KEY_REUSED before its handler runs.
 func (c *brokerCaller) presentingProbe(t *testing.T, route apiRoute, token string) *http.Request {
 	t.Helper()
-	return readOnlyWalkToken{token: token}.probe(t, c, route)
+	request := readOnlyWalkToken{token: token}.probe(t, c, route)
+	sum := sha256.Sum256([]byte(route.Method + " " + route.Pattern))
+	request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey+"-"+hex.EncodeToString(sum[:8]))
+	return request
 }
 
 // resultsLimitedToken is the results token as the walks take it: one of project TEST, the
