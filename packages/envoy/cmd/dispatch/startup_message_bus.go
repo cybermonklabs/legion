@@ -25,12 +25,15 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	// that is down or refuses the credential at boot leaves the process serving everything that
 	// does not need the bus, and connected once the bus answers; only a configuration error (an
 	// unusable seed or proxy setting, a server that is not this machine's) ends the boot here.
+	// Every client that sends JetStream API requests takes the process's one bank in its connect
+	// options (state.apiBank, made in prepareStartup), so a request its background connect sends
+	// at once counts too; the agent conversation relay's core connection takes none.
 	var natsClient *bus.Client
 	if boot.NATSDisabled {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else {
 		var err error
-		natsClient, err = bus.ConnectOwningStream(envoyConfig.Envoy.NatsURLs, serverClient(dispatchStreamOptions(boot, env)...)...)
+		natsClient, err = bus.ConnectOwningStream(envoyConfig.Envoy.NatsURLs, serverClient(append(dispatchStreamOptions(boot, env), bus.WithJetStreamAPIBank(state.apiBank))...)...)
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
 			os.Exit(1)
@@ -85,20 +88,30 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 
 // dispatchStreamOptions are the options the Dispatch server's publisher connects with, the
 // stream's other owner (bus.ConnectOwningStream): its name, the settings table's lookup for NATS's
-// reach and nkey, the deployment's replica count and byte limit from boot, and the webhook
-// redelivery bucket, the one bucket Dispatch opens at that count (webhookSweeper) and its NATS
-// grant covers, which the client's keeper raises back to it when a concurrent start or an
-// operator lowered it (bus.WithKeptBuckets). A server with no App key opens no such bucket, and
-// the keeper skips one that does not exist. main and the tests that start Dispatch's stream both
-// take them from here.
+// reach and nkey, the inbox prefix DISPATCH_NATS_INBOX_PREFIX names (natsInboxPrefix), the
+// deployment's replica count and byte limit from boot, and the webhook redelivery bucket, the one
+// bucket Dispatch opens at that count (webhookSweeper) and its NATS grant covers, which the client's
+// keeper raises back to it when a concurrent start or an operator lowered it
+// (bus.WithKeptBuckets). A server with no App key opens no such bucket, and the keeper skips one
+// that does not exist. main and the tests that start Dispatch's stream both take them from here;
+// main adds the process's JetStream API bank.
 func dispatchStreamOptions(boot bootConfig, env settingValues) []bus.ConnectOption {
 	return []bus.ConnectOption{
 		bus.WithEnvironment(env.lookup),
 		bus.WithName("dispatch"),
+		natsInboxPrefix(env),
 		bus.WithReplicas(boot.NATSReplicas),
 		bus.WithStreamMaxBytes(boot.StreamMaxBytes),
 		bus.WithKeptBuckets(bus.WebhookRedeliveryBucket),
 	}
+}
+
+// natsInboxPrefix is DISPATCH_NATS_INBOX_PREFIX as every Dispatch NATS client that sends
+// JetStream API requests takes it, used as written (bus.WithInboxPrefix): the server's publisher
+// and intakes and redeliver-webhooks' client name their request replies under it, so a recorder of
+// $JS.API.> tells this process's requests from another program's. Empty keeps NATS's _INBOX.
+func natsInboxPrefix(env settingValues) bus.DialOption {
+	return bus.WithInboxPrefix(env.get("DISPATCH_NATS_INBOX_PREFIX"))
 }
 
 // serverBus is the options every NATS connection of the server is made with: it connects in the

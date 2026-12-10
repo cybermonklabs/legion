@@ -103,15 +103,22 @@ func prepareStartup() (prepared *startupState) {
 		slog.Error("dispatch: pprof", "error", err)
 		os.Exit(1)
 	}
+	// The registry /metrics serves, with the process's one lifetime and JetStream API bank, before
+	// connectMessageBus starts the first NATS client, whose background connect can send a request at
+	// once (dispatchMetrics); configureRuntime hands this same registry to the API.
+	met, intakeCounts, apiBank := dispatchMetrics()
 	return &startupState{
-		env:         env,
-		boot:        boot,
-		envoyConfig: envoyConfig,
-		serverURL:   serverURL,
-		dataDir:     dataDir,
-		appCfg:      appCfg,
-		ctx:         ctx,
-		cancel:      cancel,
+		env:          env,
+		boot:         boot,
+		envoyConfig:  envoyConfig,
+		serverURL:    serverURL,
+		dataDir:      dataDir,
+		appCfg:       appCfg,
+		ctx:          ctx,
+		cancel:       cancel,
+		met:          met,
+		intakeCounts: intakeCounts,
+		apiBank:      apiBank,
 	}
 }
 

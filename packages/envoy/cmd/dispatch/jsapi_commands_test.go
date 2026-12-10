@@ -1,0 +1,335 @@
+//go:build multiprocess
+
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/jsapitap"
+	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
+)
+
+// countedMode is a command mode that sends JetStream API requests: the row starts it as a real
+// process, on a NATS of its own whose one recorder starts first, with an inbox prefix of its own.
+// serve starts it and returns the read of its /metrics and what ends it.
+type countedMode struct {
+	command string
+	name    string
+	serve   func(t *testing.T, natsURL, prefix string) (scrape func() string, finish func())
+}
+
+// countedModes are every counted command mode, by the command whose build serves it.
+var countedModes = []countedMode{
+	{"github.com/sjawhar/envoy/cmd/listener", "the listener", serveListenerMode},
+	{"github.com/sjawhar/envoy/cmd/dispatch", "Dispatch's server", serveDispatchServer},
+	{"github.com/sjawhar/envoy/cmd/dispatch", "redeliver-webhooks", serveSweepMode(false)},
+	{"github.com/sjawhar/envoy/cmd/dispatch", "redeliver-webhooks --dry-run", serveSweepMode(true)},
+	{"github.com/sjawhar/envoy/cmd/mcp", "envoy-mcp", serveBridgeMode},
+	{"github.com/sjawhar/envoy/cmd/natstail", "natstail", serveTailMode},
+}
+
+// exemptCommands are the other commands under packages/envoy/cmd and packages/envoy/infra/cmd
+// whose builds link internal/bus or nats.go, each with why it counts no JetStream API request.
+var exemptCommands = map[string]string{
+	"github.com/sjawhar/envoy/cmd/dispatch-seed":                     "it seeds Postgres and makes no NATS request",
+	"github.com/sjawhar/envoy/cmd/natsprobe":                         "it is the operator's permission probe, a tool, exempt as such and not as a program that makes no API call: its --publish subject is unrestricted",
+	"github.com/sjawhar/envoy/cmd/envoy-probe":                       "it makes no JetStream API request (bus.Dial, a core subscription and receipt publishes), which its own recorder row, TestTheProbeMakesNoJetStreamAPIRequest, proves",
+	"github.com/sjawhar/envoy/cmd/cipherd":                           "its NATS auth service connects with bus.Dial and is core only",
+	"github.com/sjawhar/envoy/cmd/dispatch-grant":                    "it renders a grant and connects to nothing",
+	"github.com/sjawhar/envoy/infra/cmd/envoy-infra":                 "it renders grants, settings and subjects from internal/bus and connects to no NATS; consumer-name administration is no command mode of it",
+	"github.com/sjawhar/envoy/infra/cmd/pulumi-resource-envoy-infra": "the Pulumi plugin renders the same grants, settings and subjects and connects to no NATS",
+}
+
+// dispatchModesBeforeTheBus are Dispatch's subcommands other than the counted redeliver-webhooks:
+// each branches before the server's bus starts (runSubcommand, from prepareStartup) and connects
+// no NATS client of its own.
+var dispatchModesBeforeTheBus = []string{
+	"backfill-block-ids", "backfill-anchor-blocks", "backfill-graph-store", "restore-answered-asks", "convert-decisions",
+	"rebuild-refs", "census", "versions", "backfill-files", "lens-kind-add", "premortem-convert", "keyword-versions-restore",
+	"stored-order", "delivery-audit", "project-owner", "merge-window-tail", "settings", "routes", "openapi",
+}
+
+// TestEveryCommandThatLinksTheBusIsCountedOrExempt drives each counted command mode as a real
+// process and finds the bank's lifetime and cut series on its /metrics, with every request the
+// server received under the mode's prefix counted there and no request under a prefix no mode
+// names; and it holds every other command that links internal/bus or nats.go, by its build's
+// dependencies, to a named exemption. A command in neither list fails the inventory.
+func TestEveryCommandThatLinksTheBusIsCountedOrExempt(t *testing.T) {
+	t.Parallel()
+	t.Run("inventory", func(t *testing.T) {
+		linked := commandsLinkingTheBus(t)
+		counted := map[string]bool{}
+		for _, mode := range countedModes {
+			counted[mode.command] = true
+		}
+		for command := range linked {
+			reason, exempt := exemptCommands[command]
+			switch {
+			case counted[command] && exempt:
+				t.Errorf("%s is both counted and exempt", command)
+			case counted[command]:
+				t.Logf("counted: %s", command)
+			case exempt:
+				t.Logf("exempt: %s: %s", command, reason)
+			default:
+				t.Errorf("%s links internal/bus or nats.go and is neither counted nor exempt", command)
+			}
+		}
+		for command := range counted {
+			if !linked[command] {
+				t.Errorf("the counted %s links neither internal/bus nor nats.go", command)
+			}
+		}
+		for command := range exemptCommands {
+			if !linked[command] {
+				t.Errorf("the exempt %s links neither internal/bus nor nats.go", command)
+			}
+		}
+		names := make([]string, 0, len(subcommands))
+		for _, sub := range subcommands {
+			names = append(names, sub.name)
+			if sub.name != "redeliver-webhooks" && !slices.Contains(dispatchModesBeforeTheBus, sub.name) {
+				t.Errorf("Dispatch's subcommand %s is neither counted nor exempt", sub.name)
+			}
+		}
+		for _, name := range dispatchModesBeforeTheBus {
+			if !slices.Contains(names, name) {
+				t.Errorf("Dispatch has no subcommand %s", name)
+			}
+		}
+	})
+	if t.Failed() {
+		return
+	}
+	requireDispatchDatabase(t)
+	for i, mode := range countedModes {
+		t.Run(mode.name, func(t *testing.T) {
+			_, natsURL := testnats.Start(t)
+			prefix := "_INBOX_jsapi_command_" + strconv.Itoa(i)
+			recorder := testnats.RecordJSAPI(t, natsURL, prefix)
+			scrape, finish := mode.serve(t, natsURL, prefix)
+			testwait.Until(t, mode.name+"'s first counted JetStream API attempt", func() (string, bool) {
+				body := scrape()
+				return body, familyTotal(readAPICut(t, body).attempts) > 0
+			})
+			read := cutBetweenReads(t, recorder, prefix, scrape)
+			if familyTotal(read.after) == 0 {
+				t.Fatalf("the server received no JetStream API request under %s's prefix %s", mode.name, prefix)
+			}
+			if unattributed := recorder.Subjects()[jsapitap.Unattributed]; len(unattributed) > 0 {
+				t.Fatalf("the server received JetStream API requests under no prefix the row names: %v", unattributed)
+			}
+			t.Logf("%s under %s: lifetime %v, A=%d R=%d F=%d at the cut, the recorder's %d", mode.name, prefix, read.cut.lifetime,
+				familyTotal(read.cut.attempts), familyTotal(read.cut.answers), familyTotal(read.cut.refusals), familyTotal(read.after))
+			finish()
+		})
+	}
+}
+
+// commandsLinkingTheBus is every main package under packages/envoy/cmd and packages/envoy/infra/cmd
+// whose build links internal/bus or nats.go, by import path: go list reads each module's
+// dependencies of each command, and compiles nothing.
+func commandsLinkingTheBus(t *testing.T) map[string]bool {
+	t.Helper()
+	linked := map[string]bool{}
+	for _, module := range []struct{ dir, pattern string }{
+		{testcheckout.Dir(t), "github.com/sjawhar/envoy/cmd/..."},
+		{testcheckout.In(t, filepath.Join("..", "..", "infra")), "github.com/sjawhar/envoy/infra/cmd/..."},
+	} {
+		list := exec.Command("go", "list", "-f", `{{if eq .Name "main"}}{{.ImportPath}}{{range .Deps}} {{.}}{{end}}{{"\n"}}{{end}}`, module.pattern)
+		list.Dir = module.dir
+		out, err := list.Output()
+		if err != nil {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				t.Fatalf("go list %s in %s: %v\n%s", module.pattern, module.dir, err, exit.Stderr)
+			}
+			t.Fatalf("go list %s in %s: %v", module.pattern, module.dir, err)
+		}
+		commands := 0
+		for line := range strings.Lines(string(out)) {
+			fields := strings.Fields(line)
+			if len(fields) == 0 {
+				continue
+			}
+			commands++
+			if slices.Contains(fields[1:], "github.com/sjawhar/envoy/internal/bus") || slices.Contains(fields[1:], "github.com/nats-io/nats.go") {
+				linked[fields[0]] = true
+			}
+		}
+		if commands == 0 {
+			t.Fatalf("UNKNOWN: go list named no command under %s", module.pattern)
+		}
+	}
+	return linked
+}
+
+// jsapiCommandsToken is the /v1 bearer of the listener the command row starts.
+const jsapiCommandsToken = "jsapi-commands-token"
+
+func serveListenerMode(t *testing.T, natsURL, prefix string) (func() string, func()) {
+	listener := listenertest.Start(t, listenertest.Options{NATSURL: natsURL, MachineID: "jsapi-commands", Token: jsapiCommandsToken,
+		Env: []string{"ENVOY_INBOX_PREFIX=" + prefix}})
+	listener.AwaitHealthy(t)
+	t.Logf("the listener: inbox prefix %s; served port %d", prefix, listener.Port)
+	return func() string { return listener.Metrics(t) }, func() { listener.Stopped(t) }
+}
+
+// serveDispatchServer starts Dispatch's server with a GitHub App, so its two delivery intakes
+// connect beside its publisher and the Legion state intake, and returns once both delivery
+// durables are bound.
+func serveDispatchServer(t *testing.T, natsURL, prefix string) (func() string, func()) {
+	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "[]")
+	}})
+	env := githubAppEnv(t, github)
+	env["DISPATCH_NATS_INBOX_PREFIX"] = prefix
+	server := startDispatchProcessWith(t, storetest.Open(t).Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
+	server.waitHealthy(t)
+	for _, durable := range deliveryDurables {
+		server.waitForLog(t, 30*time.Second, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
+	}
+	t.Logf("Dispatch's server: inbox prefix %s; served port %d", prefix, server.port)
+	return func() string { return scrapeMetrics(t, server.url("/metrics")) }, func() {
+		server.Terminate(t)
+		server.WaitExit(t, "SIGTERM")
+	}
+}
+
+func serveSweepMode(dryRun bool) func(t *testing.T, natsURL, prefix string) (func() string, func()) {
+	return func(t *testing.T, natsURL, prefix string) (func() string, func()) {
+		sweep := startHeldSweep(t, natsURL, prefix, dryRun)
+		return func() string { return scrapeMetrics(t, sweep.metrics) }, func() { sweep.finish(t, dryRun) }
+	}
+}
+
+// serveBridgeMode starts envoy-mcp with one scripted MCP server over HTTP, which answers every
+// request with an empty result, and returns once its /healthz answers 200.
+func serveBridgeMode(t *testing.T, natsURL, prefix string) (func() string, func()) {
+	answers := make(chan string, 8)
+	fake := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/sse" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "event: endpoint\ndata: http://%s/message\n\n", r.Host)
+			w.(http.Flusher).Flush()
+			for {
+				select {
+				case answer := <-answers:
+					fmt.Fprintf(w, "event: message\ndata: %s\n\n", answer)
+					w.(http.Flusher).Flush()
+				case <-r.Context().Done():
+					return
+				}
+			}
+		}
+		var request struct {
+			ID int `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode an MCP request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if request.ID != 0 {
+			answers <- fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{}}`, request.ID)
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	_ = fake.Listener.Close()
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.Listener = listener
+	fake.Start()
+	t.Cleanup(fake.Close)
+	config := filepath.Join(t.TempDir(), "bridge.json")
+	if err := os.WriteFile(config, fmt.Appendf(nil, `{"servers":[{"name":"scripted","transport":"http","url":%q,"resources":["demo://one"],"source":"envoy","topic_template":"notifications.team.{name}","uri_pattern":"demo://(?P<name>.+)"}]}`, fake.URL), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-mcp", Dir: filepath.Join("..", "mcp")})
+	for {
+		_, ports, err := testport.LoopbackPorts(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(binary)
+		cmd.Env = []string{"ENVOY_MACHINE_ID=jsapi-commands", "NATS_URLS=" + natsURL, "ENVOY_MCP_CONFIG=" + config, "PORT=" + strconv.Itoa(ports[0]), "ENVOY_INBOX_PREFIX=" + prefix}
+		process := cmdtest.Start(t, "envoy-mcp", cmd)
+		url := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(ports[0]))
+		ready := testwait.Until(t, "envoy-mcp's /healthz to answer 200 or the bridge to report a taken port", func() (bool, bool) {
+			select {
+			case <-process.Exited:
+				if testport.AddressInUse(errors.New(process.Output.String())) {
+					return false, true
+				}
+				t.Fatalf("envoy-mcp exited:\n%s", process.Output.String())
+			default:
+			}
+			request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, url+"/healthz", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := bankScrapes.Do(request)
+			if err != nil {
+				return false, false
+			}
+			response.Body.Close()
+			return response.StatusCode == http.StatusOK, response.StatusCode == http.StatusOK
+		})
+		if !ready {
+			continue
+		}
+		t.Logf("envoy-mcp: inbox prefix %s; served port %d", prefix, ports[0])
+		return func() string { return scrapeMetrics(t, url+"/metrics") }, func() {
+			process.Terminate(t)
+			process.WaitExit(t, "SIGTERM")
+		}
+	}
+}
+
+// serveTailMode starts natstail on a subject nothing publishes to, which waits for its envelope
+// until its timeout, serving its bank on ENVOY_METRICS_ADDR.
+func serveTailMode(t *testing.T, natsURL, prefix string) (func() string, func()) {
+	home := t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, "legion"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "legion", "envoy.json"), fmt.Appendf(nil, `{"envoy":{"natsUrls":[%q]}}`, natsURL), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "natstail", Dir: filepath.Join("..", "natstail")})
+	cmd := exec.Command(binary, "-subject", "notifications.team.jsapi", "-count", "1", "-timeout", "2m")
+	cmd.Dir = home
+	cmd.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "ENVOY_INBOX_PREFIX=" + prefix,
+		"ENVOY_METRICS_ADDR=" + net.JoinHostPort(testport.LoopbackIP().String(), "0")}
+	process := cmdtest.Start(t, "natstail", cmd)
+	process.WaitForOutput(t, "metrics listening on ")
+	metrics := servedMetrics(t, process)
+	t.Logf("natstail: inbox prefix %s; served metrics %s", prefix, metrics)
+	return func() string { return scrapeMetrics(t, metrics) }, func() {
+		process.Terminate(t)
+		process.WaitExit(t, "SIGTERM")
+	}
+}

@@ -7789,25 +7789,40 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 // ───── webhook redelivery ───────────────────────────────────────────────────
 
 // heldRedeliveryProxy stands between the redelivery command and the GitHub webhook fake. It
-// forwards every call but the first redelivery request, which it holds and never forwards: held is
-// closed when that request arrives, and the hold ends when its caller goes away (a killed process)
-// or after githubHoldCap, answered 502 so a process that outlived it records a refusal.
+// forwards every call but the first that holds names, which it holds: held is closed when that
+// call arrives, and the hold ends when the test releases it (Release), which forwards it, when its
+// caller goes away (a killed process), or after githubHoldCap, answered 502 so a process that
+// outlived it records a refusal.
 type heldRedeliveryProxy struct {
-	server *httptest.Server
-	held   chan struct{}
-	once   sync.Once
+	server      *httptest.Server
+	held        chan struct{}
+	release     chan struct{}
+	once        sync.Once
+	releaseOnce sync.Once
 }
 
-func startHeldRedeliveryProxy(t *testing.T, upstream string) *heldRedeliveryProxy {
+// redeliveryRequest names a redelivery request, a run's final GitHub call when it redelivers the
+// one failed delivery it lists.
+func redeliveryRequest(r *http.Request) bool {
+	return r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/attempts")
+}
+
+// deliveriesListing names a listing of the App webhook's deliveries, the final GitHub call of a
+// --dry-run, which requests no redelivery.
+func deliveriesListing(r *http.Request) bool {
+	return r.Method == http.MethodGet && r.URL.Path == "/app/hook/deliveries"
+}
+
+func startHeldRedeliveryProxy(t *testing.T, upstream string, holds func(*http.Request) bool) *heldRedeliveryProxy {
 	t.Helper()
 	target, err := url.Parse(upstream)
 	if err != nil {
 		t.Fatalf("parse the GitHub fake's URL: %v", err)
 	}
 	forward := httputil.NewSingleHostReverseProxy(target)
-	proxy := &heldRedeliveryProxy{held: make(chan struct{})}
+	proxy := &heldRedeliveryProxy{held: make(chan struct{}), release: make(chan struct{})}
 	proxy.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/attempts") {
+		if holds(r) {
 			first := false
 			proxy.once.Do(func() {
 				first = true
@@ -7815,6 +7830,8 @@ func startHeldRedeliveryProxy(t *testing.T, upstream string) *heldRedeliveryProx
 			})
 			if first {
 				select {
+				case <-proxy.release:
+					forward.ServeHTTP(w, r)
 				case <-r.Context().Done():
 				case <-time.After(githubHoldCap):
 					http.Error(w, `{"message":"held by the test"}`, http.StatusBadGateway)
@@ -7828,12 +7845,15 @@ func startHeldRedeliveryProxy(t *testing.T, upstream string) *heldRedeliveryProx
 	return proxy
 }
 
-// startRedeliverWebhooks starts `envoy-dispatch redeliver-webhooks --since 1h` with env, in a home
-// of its own and nothing from the caller's environment.
-func startRedeliverWebhooks(t *testing.T, binary string, env map[string]string) *cmdtest.Process {
+// Release forwards the held call to the GitHub fake, now or as it arrives.
+func (p *heldRedeliveryProxy) Release() { p.releaseOnce.Do(func() { close(p.release) }) }
+
+// startRedeliverWebhooks starts `envoy-dispatch redeliver-webhooks --since 1h` with env and the
+// arguments after it, in a home of its own and nothing from the caller's environment.
+func startRedeliverWebhooks(t *testing.T, binary string, env map[string]string, after ...string) *cmdtest.Process {
 	t.Helper()
 	home := t.TempDir()
-	cmd := exec.Command(binary, "redeliver-webhooks", "--since", "1h")
+	cmd := exec.Command(binary, append([]string{"redeliver-webhooks", "--since", "1h"}, after...)...)
 	cmd.Dir = home
 	environment := map[string]string{"HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home}
 	maps.Copy(environment, env)
@@ -7896,7 +7916,7 @@ func TestAWebhookRedeliveryWhoseProcessDiedAfterItsClaimIsRequestedAgain(t *test
 	webhook := githubapptest.NewWebhook(t, &key.PublicKey, clientID, nil)
 	failed := webhook.Record(githubapptest.Attempt{GUID: "guid-orphaned-claim", Event: "push", Payload: []byte(`{}`)},
 		"", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Minute))
-	proxy := startHeldRedeliveryProxy(t, webhook.URL())
+	proxy := startHeldRedeliveryProxy(t, webhook.URL(), redeliveryRequest)
 	env := githubAppEnv(t, proxy.server.URL)
 	env["DISPATCH_APP_CLIENT_ID"] = clientID
 	env["DISPATCH_APP_PEM_B64"] = base64.StdEncoding.EncodeToString([]byte(pemText))

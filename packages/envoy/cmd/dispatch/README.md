@@ -66,6 +66,19 @@ Each item below names a variable, then its purpose.
   The auth service answers with Dispatch's grant for the account its `BROKER_NATS_SERVICES` entry lists, and that user expires with the token, so the connection moves to a later token ten minutes before the one it presented lapses.
   Either set beside any other NATS credential variable refuses startup naming both.
 
+- `DISPATCH_NATS_INBOX_PREFIX`
+
+  The NATS reply-inbox prefix of every Dispatch NATS client that sends JetStream API requests: the server's publisher, its two delivery intakes and its Legion state intake, and `redeliver-webhooks`' client, each passed it as written (`bus.WithInboxPrefix`).
+  Unset or empty, they keep NATS's `_INBOX`, as the agent conversation relay's core connection always does.
+  Each of those clients counts its requests in the process's one JetStream API bank, which `/metrics` serves (`packages/envoy/docs/architecture.md`, "JetStream API requests"), and a prefix of the process's own lets a recorder of `$JS.API.>` give each request to the process that sent it.
+  Dispatch's NATS grant (`natsgrant.Dispatch`) admits replies under `_INBOX.>` alone, so on a hub that grants it a prefix lies inside it (`_INBOX.<name>`).
+
+- `ENVOY_METRICS_ADDR`
+
+  The `host:port` on which `envoy-dispatch redeliver-webhooks` serves its JetStream API bank at `/metrics` (`internal/metrics.Serve`), from before it opens the database or connects until it returns, its final GitHub call included (Webhook redelivery, below).
+  Port `0` lets the kernel choose, and the run logs `metrics listening on <address>`; unset or empty, it serves none, and an address it cannot bind stops the run before it opens the database.
+  The server does not read it: its bank is on its own `/metrics`.
+
 - `DISPATCH_API_V1_END`
 
   The instant `/api/v1` ends, an RFC 3339 time with its offset, such as `2027-01-01T00:00:00Z`, which the `gcp:Dispatch` component's `apiV1End` input sets (`packages/envoy/infra/README.md`).
@@ -795,6 +808,8 @@ It runs no keeper: the server's keeper raises the bucket back to the server's va
 Run inside the Dispatch container it reaches that deployment's NATS with `ENVOY_ALLOW_REMOTE_NATS=1 envoy-dispatch redeliver-webhooks …`.
 It connects as the nkey user `NATS_NKEY_SEED_FILE` (or `NATS_NKEY_SEED`) names and runs no `!` command, so it never reads `envoy.natsSeed`:
 a run against a NATS that requires a user needs `NATS_NKEY_SEED_FILE`.
+Its client, a `--dry-run`'s too, which still connects and opens the redelivery bucket, counts its JetStream API requests in a bank of the run's own, made with the run's lifetime before it connects, and names its request replies under `DISPATCH_NATS_INBOX_PREFIX` when that is set.
+With `ENVOY_METRICS_ADDR` set, it serves that bank at `/metrics` on the address from before it opens the database until it returns, so the endpoint answers while its final GitHub call is in flight (`packages/envoy/docs/architecture.md`, "JetStream API requests").
 
 ## Closing stale pull requests
 
