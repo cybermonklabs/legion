@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -72,12 +73,12 @@ func newCIRecordRigOf(t *testing.T, ttl time.Duration, verify bool) *ciRecordRig
 	t.Helper()
 	_, uri := testnats.Start(t)
 	conn := testnats.Connect(t, uri)
-	t.Cleanup(conn.Close)
+	testcleanup.Add(t, conn.Close)
 	store, err := cistore.Open(t.Context(), conn, logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(ttl), cistore.WithVerify(verify))
 	if err != nil {
 		t.Fatalf("open the listener's CI store: %v", err)
 	}
-	t.Cleanup(store.StopWatch)
+	testcleanup.Add(t, store.StopWatch)
 	if err := store.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the listener's CI cache is not ready: %v", err)
 	}
@@ -749,7 +750,7 @@ func newCISettlementRigWith(t *testing.T, verification string, options checkStat
 	if err != nil {
 		t.Fatalf("connect the listener's publisher: %v", err)
 	}
-	t.Cleanup(publisher.Close)
+	testcleanup.Add(t, publisher.Close)
 	settlement := &ciSettlementRig{checkStatesRig: rig, publisher: publisher}
 	if options.noSummaryLoop {
 		return settlement
@@ -761,7 +762,7 @@ func newCISettlementRigWith(t *testing.T, verification string, options checkStat
 		cancel()
 		testwait.Receive(t, "the listener's summary loop to stop", done)
 	})
-	t.Cleanup(settlement.stopSummary)
+	testcleanup.Add(t, settlement.stopSummary)
 	return settlement
 }
 
@@ -832,7 +833,7 @@ func (r *ciSettlementRig) runIntake(t *testing.T) {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
 	}
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		cancel()
 		stop()
 	})
@@ -1221,8 +1222,8 @@ func newReconcileStandIn(t *testing.T) (*reconcileStandIn, *githubapp.Client) {
 		}
 		mux.ServeHTTP(w, r)
 	}))
-	t.Cleanup(server.Close)
-	t.Cleanup(g.releaseAll)
+	testcleanup.Add(t, server.Close)
+	testcleanup.Add(t, g.releaseAll)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: fixtureAppPEM(t)}, server.URL)
 	if err != nil {
 		t.Fatalf("the reconcile's GitHub client: %v", err)
@@ -1320,7 +1321,7 @@ func (r *checkStatesRig) reconciler(t *testing.T, client *githubapp.Client, wrap
 	}
 	logger := logging.New("reconcile")
 	requests := cistore.NewVerifyWatch(logger)
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		requests.End(ctx)
@@ -1363,7 +1364,7 @@ func (r *ciRecordRig) writer() *cistore.Writer {
 	}
 	logger := logging.New("reconcile")
 	requests := cistore.NewVerifyWatch(logger)
-	r.t.Cleanup(func() { requests.End(testwait.Context(r.t)) })
+	testcleanup.Add(r.t, func() { requests.End(testwait.Context(r.t)) })
 	writer, err := cistore.OpenWriter(r.conn, js, logger, requests)
 	if err != nil {
 		r.t.Fatalf("open the reconcile's writer: %v", err)
@@ -2503,7 +2504,7 @@ func (r *ciSettlementRig) runWatchOnly(t *testing.T, url string) (clients func()
 		cancel()
 		t.Fatalf("start the intakes with no GitHub App key: %v", err)
 	}
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		cancel()
 		stop()
 	})
@@ -2846,7 +2847,7 @@ func goPass(t *testing.T, reconciler *cireconcile.Reconciler) <-chan struct{} {
 		defer close(done)
 		reconciler.Pass(t.Context())
 	}()
-	t.Cleanup(func() { testwait.Receive(t, "the reconcile pass to stop", done) })
+	testcleanup.Add(t, func() { testwait.Receive(t, "the reconcile pass to stop", done) })
 	return done
 }
 
@@ -2870,7 +2871,7 @@ func goVerify(t *testing.T, reconciler *cireconcile.Reconciler, arrived <-chan s
 			}
 		}
 	}()
-	t.Cleanup(func() { testwait.Receive(t, "the verify pass to stop", done) })
+	testcleanup.Add(t, func() { testwait.Receive(t, "the verify pass to stop", done) })
 	return done
 }
 
@@ -3016,7 +3017,7 @@ func (r *ciSettlementRig) summaryOnFakeClock(t *testing.T) (*clocktest.Fake, *ci
 	if err != nil {
 		t.Fatalf("open the listener on its fake clock: %v", err)
 	}
-	t.Cleanup(listener.StopWatch)
+	testcleanup.Add(t, listener.StopWatch)
 	if err := listener.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the timed listener's cache: %v", err)
 	}
@@ -3024,7 +3025,7 @@ func (r *ciSettlementRig) summaryOnFakeClock(t *testing.T) (*clocktest.Fake, *ci
 	ctx, cancel := context.WithCancel(t.Context())
 	done := cistore.StartSummaryLoop(ctx, listener, r.publisher, 20*time.Millisecond, 20*time.Millisecond,
 		metrics.New().NewGauge("ci_timed_held", "held"), logging.New("timed-listener"))
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		cancel()
 		testwait.Receive(t, "the timed listener to stop", done)
 	})
@@ -3049,7 +3050,7 @@ func (r *ciSettlementRig) oldWebhook(t *testing.T, number int, sha string, id ui
 	if err != nil {
 		t.Fatalf("open a listener with an old webhook clock: %v", err)
 	}
-	t.Cleanup(listener.StopWatch)
+	testcleanup.Add(t, listener.StopWatch)
 	if err := listener.Record(testwait.Context(t), contracts.CIObservation{
 		Owner: ciSettlementOwner, Repo: ciSettlementName, Number: strconv.Itoa(number), SHA: sha,
 		CheckName: checkStatesJob, CheckRunID: id, Status: status, Conclusion: conclusion, ObservedAt: ciRunCompletedAt,

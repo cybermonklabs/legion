@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -811,7 +812,7 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 		gate := &gatedWriter{entered: make(chan struct{}), release: make(chan struct{})}
 		gate.letGo = sync.OnceFunc(func() { close(gate.release) })
 		done := goPass(t, rig.reconciler(t, client, gate.wrap))
-		t.Cleanup(gate.letGo)
+		testcleanup.Add(t, gate.letGo)
 		awaitClosed(t, "the pass's write of H1's record", gate.entered)
 		moved := rig.pushed(t, 70, eachHeadH1, eachHeadH2, rig.issue, time.Now())
 		testwait.Until(t, "the move waiting on the lock of #70's head", func() (int, bool) {

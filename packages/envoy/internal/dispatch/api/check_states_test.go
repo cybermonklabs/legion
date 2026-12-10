@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -89,8 +90,8 @@ func newGitHubTrap(t *testing.T) (*gitHubTrap, string) {
 		trap.mu.Unlock()
 		http.Error(w, `{"message":"the check states settler's GitHub answers no request"}`, http.StatusInternalServerError)
 	}))
-	t.Cleanup(server.Close)
-	t.Cleanup(func() {
+	testcleanup.Add(t, server.Close)
+	testcleanup.Add(t, func() {
 		if logged := trap.logged(); len(logged) > 0 {
 			t.Errorf("the settler's server called GitHub %d times: %v", len(logged), logged)
 		}
@@ -674,7 +675,7 @@ type holdOnce struct {
 
 func newHoldOnce(t *testing.T) *holdOnce {
 	hold := &holdOnce{reached: make(chan struct{}), unblock: make(chan struct{}), ended: t.Context().Done()}
-	t.Cleanup(hold.release)
+	testcleanup.Add(t, hold.release)
 	return hold
 }
 
@@ -711,7 +712,7 @@ func runCheckStatesLoop(t *testing.T, run func(ctx context.Context, wake <-chan 
 		cancel()
 		testwait.Receive(t, "the check states loop to stop", done)
 	})
-	t.Cleanup(stop)
+	testcleanup.Add(t, stop)
 	return stop
 }
 

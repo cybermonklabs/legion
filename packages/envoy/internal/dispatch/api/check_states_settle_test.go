@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -151,7 +152,7 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	if err != nil {
 		t.Fatalf("begin writer 3: %v", err)
 	}
-	t.Cleanup(func() { _ = writer3.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = writer3.Rollback(context.Background()) })
 	writerFail(t, rig, func(ctx context.Context, sql string, args ...any) error {
 		_, err := writer3.Exec(ctx, sql, args...)
 		return err
