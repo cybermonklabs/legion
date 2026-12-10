@@ -1300,13 +1300,21 @@ func (s *server) replyMessage(w http.ResponseWriter, r *http.Request) {
 // a value before the handler runs, so it passes nil. It answers the reply, an answered attempt's
 // stored reply, the failed attempt, a withdrawn attempt as the Stop left it, or the refusal.
 //
-// A reply with a body and no command outcome that names an attempt the session cannot answer -
-// one a Stop withdrew, or another session's that the session may not answer - is answered on the
-// session's latest attempt of the message where that attempt is later than the one named. The
-// CLI's `dispatch message --in-reply-to`, as clients run it, names attempt 1 whatever attempt the
-// session received, and a person's retry after a Stop opens a later attempt, to the same session
-// or to the one the message's route reaches since. An error report and a command outcome come
-// from the plugin, which names the attempt it handled, and keep that attempt.
+// A body reply with ?follow_up=true and no command outcome that names attempt 1, where attempt 1
+// is one a Stop withdrew or another session's that this session may not answer
+// (roleHolderReply.allows), is answered on one of this session's later attempts of the message,
+// where it has one, chosen as the CLI chooses: the attempt it accepted that no Stop withdrew, else
+// its latest that no Stop withdrew, else its latest. That is the request a `dispatch message
+// --in-reply-to` built before the CLI chose the session's own attempt sends whatever attempt the
+// session received, and the one the CLI sends now where its read of the message finds no attempt
+// of this session's; a person's retry after a Stop opens the later attempt, to the same session or
+// to the one the message's route reaches since. A plugin's second answer to attempt 1 carries
+// follow_up=true too, and nothing in the request tells it from the CLI's, so it is answered the
+// same way. Every other reply is judged on the attempt it names alone: one naming a later attempt,
+// which the CLI now chooses and a plugin names for the attempt it handled, one without follow_up,
+// an error report and a command outcome. A session roleHolderReply allows to answer attempt 1 -
+// the role's live holder, or a session that replaced attempt 1's - answers it there, though it
+// holds a later attempt of its own, unless a Stop withdrew attempt 1.
 func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, input messageReplyInput, followUp bool, followUpErr error) {
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -1420,27 +1428,30 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 	}
 	// The attempt a body reply is answered on is chosen here, with no row lock (the doc comment
-	// above says which), and only the attempt chosen is locked below and judged there again: the
-	// route locks one attempt row, after the issue and the message, the order recordWithdrawals
-	// takes them in, so a reply and a Stop never each hold an attempt the other waits for. A
-	// withdrawn attempt that is the session's latest is answered as the Stop left it. A Stop or a
-	// retry that commits between this read and the lock leaves the choice as it is, and the locked
-	// row is judged as it then stands.
+	// above says when and which), and only the attempt chosen is locked below and judged there
+	// again: the route locks one attempt row, after the issue and the message, the order
+	// recordWithdrawals takes them in, so a reply and a Stop never each hold an attempt the other
+	// waits for. Where every later attempt of the session's is withdrawn, the latest is answered as
+	// the Stop left it. A Stop or a retry that commits between this read and the lock leaves the
+	// choice as it is, and the locked row is judged as it then stands.
 	answering := input.Attempt
-	if input.Body != nil && input.CommandOutcome == nil && fitsIntegerColumn(input.Attempt) {
+	if input.Attempt == 1 && followUp && input.Body != nil && input.CommandOutcome == nil {
 		var withdrawn bool
 		var named string
 		var later *int
 		err = tx.QueryRow(r.Context(), `
 			select d.withdrawn_at is not null, d.session_id, (
-				select max(l.attempt) from message_deliveries l
-				where l.message_id = d.message_id and l.session_id = $3 and l.attempt > d.attempt
+				select l.attempt from message_deliveries l
+				where l.message_id = d.message_id and l.session_id = $2 and l.attempt > d.attempt
+				order by (l.accepted_at is not null and l.withdrawn_at is null) desc, (l.withdrawn_at is null) desc,
+					l.attempt desc
+				limit 1
 			)
-			from message_deliveries d where d.message_id = $1 and d.attempt = $2
-		`, message.ID, input.Attempt, actor.ID).Scan(&withdrawn, &named, &later)
+			from message_deliveries d where d.message_id = $1 and d.attempt = 1
+		`, message.ID, actor.ID).Scan(&withdrawn, &named, &later)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
-			// No such attempt: the locked read below answers it.
+			// No attempt 1: the locked read below answers it.
 		case err != nil:
 			s.writeHandlerError(w, r, err)
 			return

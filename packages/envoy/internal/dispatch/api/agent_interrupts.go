@@ -321,8 +321,11 @@ func (s *server) logAgentStop(ctx context.Context, message string, actor model.A
 // withdraw two attempts of one message (a restored attempt 1 and a handed attempt 2), and a
 // repeated pair is read once. An answer that names no attempt, from a plugin built before the
 // field, withdraws the newest attempt to the session at the press, and a repeated message is read
-// once. The result names each message once, at its first place in the answer, however many of its
-// attempts were withdrawn: the live view reads it as a list of messages, as it did before.
+// once; so does an entry the answer names as null (0 in WithdrawnAttempts), an attempt the session
+// does not know, for that entry alone, while every other entry keeps the attempt it names. Where
+// that newest attempt is one another entry names too, it is withdrawn once. The result names each
+// message once, at its first place in the answer, however many of its attempts were withdrawn: the
+// live view reads it as a list of messages, as it did before.
 func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, answer agentstream.InterruptAnswer, press *pressTime) ([]string, withdrawalCounts, error) {
 	ids, named := answer.Withdrawn, answer.WithdrawnAttempts
 	withdrawn := make([]string, 0, len(ids))
@@ -330,10 +333,10 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if len(ids) == 0 {
 		return withdrawn, counts, nil
 	}
-	// A withdrawal is a message and the attempt the answer names of it, 0 where it names none, and
-	// each is read once: by the pair where the answer names attempts, by the message where it does
-	// not. wanted is parallel to valid: the named attempt, or nil where the answer names none, for
-	// which the newest attempt at the press is chosen.
+	// A withdrawal is a message and the attempt the answer names of it, 0 where it names none (no
+	// list, or a null entry), and each distinct pair is read once, which for an answer that names no
+	// attempt is each distinct message. wanted is parallel to valid: the named attempt, or nil where
+	// the answer names none, for which the newest attempt at the press is chosen.
 	type withdrawal struct {
 		id      uuid.UUID
 		attempt int32
@@ -351,7 +354,7 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		}
 		key := withdrawal{id: parsed}
 		var attempt *int32
-		if named != nil {
+		if named != nil && named[i] != 0 {
 			key.attempt, attempt = named[i], &named[i]
 		}
 		if _, duplicate := seen[key]; duplicate {
@@ -439,7 +442,16 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		if !slices.Contains(withdrawn, message.ID) {
 			withdrawn = append(withdrawn, message.ID)
 		}
-		if !alreadyWithdrawn {
+		// A null entry's newest attempt can be one another entry names too (the doc comment
+		// above): its row comes once for each, and it is one withdrawal.
+		repeated := false
+		for j, id := range changeIDs {
+			if id == message.ID && attempts[j] == attempt {
+				repeated = true
+				break
+			}
+		}
+		if !alreadyWithdrawn && !repeated {
 			changes = append(changes, messageEvent(message, "message.withdrawn", actor, model.MessageWithdrawnEventPayload{
 				MessageID: message.ID, Attempt: int(attempt), SessionID: sessionID, Target: target, TurnID: turnID,
 			}))

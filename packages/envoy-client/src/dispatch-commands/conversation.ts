@@ -519,9 +519,13 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
     // No owner beside an `in_reply_to`: `resolveOwnerArguments` left it that way because the
     // caller named only the message it answers, which is a human's direct message to this
     // session - a conversation with no issue to post into. `POST /messages/{id}/reply` is
-    // the route for it, and it names the latest attempt delivered to this session, including a
-    // retry after a Stop. The thread read carries each message's own deliveries.
-    let attempt = 1;
+    // the route for it, and it names this session's attempt of the message: the one it accepted
+    // that no Stop withdrew, which is its turn; else its latest that no Stop withdrew, such as a
+    // retry after a Stop; else its latest. A later attempt that is a card or that a Stop withdrew
+    // is not the one the session answers. The thread read carries each message's own deliveries.
+    let accepted: number | undefined;
+    let open: number | undefined;
+    let latest: number | undefined;
     if (actor.kind === "session") {
       const thread = await client.getMessageThread(inReplyTo, actor.id).catch(() => undefined);
       const message =
@@ -529,12 +533,17 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
           ? thread.message
           : thread?.replies?.find((reply) => reply.id === inReplyTo);
       for (const delivery of message?.deliveries ?? []) {
-        if (delivery.session_id === actor.id && delivery.attempt > attempt)
-          attempt = delivery.attempt;
+        if (delivery.session_id !== actor.id) continue;
+        const withdrawn = delivery.withdrawn_at != null;
+        if (!withdrawn && delivery.accepted_at != null) accepted = delivery.attempt;
+        if (!withdrawn && (open === undefined || delivery.attempt > open)) open = delivery.attempt;
+        if (latest === undefined || delivery.attempt > latest) latest = delivery.attempt;
       }
     }
-    // If the read gives no attempt, 1 still works: Dispatch resolves a body reply naming a
-    // withdrawn or another session's attempt onto this session's latest later attempt.
+    // If the read gives no attempt, 1 still works: Dispatch answers a follow-up body naming
+    // attempt 1, where attempt 1 is withdrawn or another session's, on this session's later
+    // attempt, chosen by the same rule.
+    const attempt = accepted ?? open ?? latest ?? 1;
     // A model calling dispatch_message means to post, so it asks to follow up: once the
     // attempt is answered, Dispatch posts new text as this session's follow-up, threaded
     // under its first reply. The host's automatic BTW answer never asks (delivery.ts), so a

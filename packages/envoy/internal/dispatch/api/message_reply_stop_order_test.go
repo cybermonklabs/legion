@@ -90,13 +90,27 @@ func (w stopOrderWorld) answerRequest(message model.Message, send stopOrderSend,
 // the shared agent token, with fields beside the actor and the attempt in its body.
 func (w stopOrderWorld) answerAs(session string, message model.Message, attempt int, fields map[string]any) *http.Request {
 	w.t.Helper()
+	return w.answerAt("", session, message, attempt, fields)
+}
+
+// followUpAs is answerAs with ?follow_up=true: the request `dispatch message --in-reply-to` sends,
+// naming attempt 1 from a CLI built before it chose the session's own attempt, and the request of
+// a plugin's second answer to an attempt.
+func (w stopOrderWorld) followUpAs(session string, message model.Message, attempt int, fields map[string]any) *http.Request {
+	w.t.Helper()
+	return w.answerAt("?follow_up=true", session, message, attempt, fields)
+}
+
+// answerAt is answerAs with query after the reply route's path.
+func (w stopOrderWorld) answerAt(query, session string, message model.Message, attempt int, fields map[string]any) *http.Request {
+	w.t.Helper()
 	path := "/api/v1/messages/" + message.ID + "/reply"
 	if w.version == 2 {
 		path = "/api/v2/messages/" + message.ID + "/replies"
 	}
 	body := map[string]any{"actor": map[string]any{"kind": "session", "id": session}, "attempt": attempt}
 	maps.Copy(body, fields)
-	request := newDispatchRequest(w.t, http.MethodPost, path, body, "")
+	request := newDispatchRequest(w.t, http.MethodPost, path+query, body, "")
 	request.Header.Set("Authorization", "Bearer agent-token")
 	return request
 }
@@ -347,11 +361,16 @@ func TestAReplyThatCommitsWhileAStopWaitsForTheAttemptWins(t *testing.T) {
 	}
 }
 
-// The CLI's `dispatch message --in-reply-to`, as clients already run it, names attempt 1 whatever
-// attempt its session received. A person's retry of a Send a Stop withdrew opens attempt 2, and the
-// tests below hold the reply route to answering a body reply on the attempt the replying session
-// holds: attempt 2 where it is that session's, attempt 1 as the Stop left it where attempt 1 is
-// the session's latest, and the exact attempt an error report or a command outcome names.
+// A `dispatch message --in-reply-to` built before the CLI chose its session's own attempt names
+// attempt 1, with follow_up=true, whatever attempt its session received, and a person's retry of a
+// Send a Stop withdrew opens a later attempt. The tests below hold the reply route to moving that
+// request alone: a follow-up body naming attempt 1, where attempt 1 is withdrawn or another
+// session's that the replying session may not answer, is answered on that session's later attempt
+// (the one it accepted that no Stop withdrew, else its latest no Stop withdrew, else its latest),
+// and is judged on attempt 1 where it has none. Every other reply is judged on the attempt it
+// names: one naming a later attempt, one without follow_up, an error report, a command outcome,
+// and a follow-up from a session that may answer attempt 1 (roleHolderReply) where no Stop
+// withdrew attempt 1.
 
 // withdrawnSend is alice's direct Send to the Stop's session, which a Stop then withdrew before
 // any accept, as attempt 1 stands after that Stop.
@@ -402,10 +421,32 @@ func requireAsTheStopLeftIt(t *testing.T, got, was model.MessageDelivery) {
 	}
 }
 
+// delivered is alice's direct Send of body to the Stop's session, attempt 1, which no accept took.
+func (w stopOrderWorld) delivered(body string) model.Message {
+	w.t.Helper()
+	created := postAgentMessage(w.t, w.handler, interruptTestSession, map[string]any{"body": body, "delivery": "steer"}, "alice")
+	if created.Code != http.StatusCreated {
+		w.t.Fatalf("send %q: %d %s", body, created.Code, created.Body)
+	}
+	return decodeBody[model.Message](w.t, created)
+}
+
+// seedAttempt adds attempt of message to session, sent, as a person's retry leaves it: the
+// session's accepted turn where accepted, withdrawn by a Stop where withdrawn.
+func (w stopOrderWorld) seedAttempt(message model.Message, attempt int, session string, accepted, withdrawn bool) {
+	w.t.Helper()
+	seedExec(w.t, w.database, fmt.Sprintf("attempt %d of %s to %s", attempt, message.ID, session), `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, accepted_at, accepted_as, withdrawn_at)
+		values ($1, $2, 'steer', $3, 'sent', case when $4::boolean then now() end,
+			case when $4::boolean then 'user_turn' end, case when $5::boolean then now() end)
+	`, message.ID, attempt, session, accepted, withdrawn)
+}
+
 // After a Stop withdrew attempt 1 and the person retried the Send to the same session, that
-// session's reply naming attempt 1 is stored on attempt 2, the attempt it received: 201, attempt
-// 2's reply, and attempt 1 as the Stop left it. The reply's retry, naming attempt 1 again, is
-// answered attempt 2's stored reply.
+// session's follow-up naming attempt 1, the request a CLI built before it chose the session's own
+// attempt sends, is stored on attempt 2, the attempt it received: 201, attempt 2's reply, and
+// attempt 1 as the Stop left it. The reply's retry, naming attempt 1 again, is answered attempt
+// 2's stored reply.
 func TestAReplyNamingAWithdrawnAttemptIsStoredOnTheSessionsRetry(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{1, 2} {
@@ -415,7 +456,7 @@ func TestAReplyNamingAWithdrawnAttemptIsStoredOnTheSessionsRetry(t *testing.T) {
 			w.retriedToTheSession(message)
 
 			reply := httptest.NewRecorder()
-			w.handler.ServeHTTP(reply, w.answerAs(interruptTestSession, message, 1, map[string]any{"body": "The last run passed."}))
+			w.handler.ServeHTTP(reply, w.followUpAs(interruptTestSession, message, 1, map[string]any{"body": "The last run passed."}))
 			if reply.Code != http.StatusCreated {
 				t.Fatalf("reply naming attempt 1: %d %s, want 201 and the reply stored on attempt 2", reply.Code, reply.Body)
 			}
@@ -434,7 +475,7 @@ func TestAReplyNamingAWithdrawnAttemptIsStoredOnTheSessionsRetry(t *testing.T) {
 			}
 
 			again := httptest.NewRecorder()
-			w.handler.ServeHTTP(again, w.answerAs(interruptTestSession, message, 1, map[string]any{"body": "The last run passed."}))
+			w.handler.ServeHTTP(again, w.followUpAs(interruptTestSession, message, 1, map[string]any{"body": "The last run passed."}))
 			if replay := decodeBody[replyRead](t, again); again.Code != http.StatusOK || replay.ID != answer.ID || !replay.Duplicate {
 				t.Fatalf("the reply's retry: %d %s, want 200 and attempt 2's stored reply %s marked duplicate", again.Code, again.Body, answer.ID)
 			}
@@ -444,10 +485,10 @@ func TestAReplyNamingAWithdrawnAttemptIsStoredOnTheSessionsRetry(t *testing.T) {
 
 // After a Stop withdrew attempt 1, the Send's next attempt can go to another session, the one the
 // message's route reaches once the first has ended; attempt 2 here is that retry's row, to a
-// session the listener names as no successor of the first. That session's reply naming attempt 1
-// is stored on its own attempt 2. The first session's late reply naming attempt 1, whose latest
-// attempt of the message is the withdrawn one, is answered 200 that attempt as the Stop left it and
-// stores nothing.
+// session the listener names as no successor of the first. That session's follow-up naming
+// attempt 1 is stored on its own attempt 2. The first session's late follow-up naming attempt 1,
+// whose latest attempt of the message is the withdrawn one, is answered 200 that attempt as the
+// Stop left it and stores nothing.
 func TestAReplyFromTheSessionARetryReachedIsStoredOnItsAttempt(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{1, 2} {
@@ -460,7 +501,7 @@ func TestAReplyFromTheSessionARetryReachedIsStoredOnItsAttempt(t *testing.T) {
 			`, message.ID, otherInterruptTestSession)
 
 			reply := httptest.NewRecorder()
-			w.handler.ServeHTTP(reply, w.answerAs(otherInterruptTestSession, message, 1, map[string]any{"body": "The last run passed."}))
+			w.handler.ServeHTTP(reply, w.followUpAs(otherInterruptTestSession, message, 1, map[string]any{"body": "The last run passed."}))
 			if reply.Code != http.StatusCreated {
 				t.Fatalf("the second session's reply naming attempt 1: %d %s, want 201 and the reply stored on its attempt 2", reply.Code, reply.Body)
 			}
@@ -475,7 +516,7 @@ func TestAReplyFromTheSessionARetryReachedIsStoredOnItsAttempt(t *testing.T) {
 			}
 
 			late := httptest.NewRecorder()
-			w.handler.ServeHTTP(late, w.answerAs(interruptTestSession, message, 1, map[string]any{"body": "A late answer."}))
+			w.handler.ServeHTTP(late, w.followUpAs(interruptTestSession, message, 1, map[string]any{"body": "A late answer."}))
 			if late.Code != http.StatusOK {
 				t.Fatalf("the first session's late reply: %d %s, want 200 and its withdrawn attempt", late.Code, late.Body)
 			}
@@ -489,11 +530,11 @@ func TestAReplyFromTheSessionARetryReachedIsStoredOnItsAttempt(t *testing.T) {
 	}
 }
 
-// The other side of the two tests above: a body reply naming the replying session's own attempt
-// that no Stop withdrew stays on that attempt, even where a later attempt of the message exists.
-// Here the session accepted attempt 1, and the person's retry then opened attempt 2 to the same
-// session as an Aside; the reply naming attempt 1 is stored on attempt 1, and attempt 2 holds no
-// reply. The attempt-order model leaves this case to this test (packages/pi-shared/test/
+// The other side of the two tests above: a follow-up body naming the replying session's own
+// attempt that no Stop withdrew stays on that attempt, even where a later attempt of the message
+// exists. Here the session accepted attempt 1, and the person's retry then opened attempt 2 to the
+// same session as an Aside; the reply naming attempt 1 is stored on attempt 1, and attempt 2 holds
+// no reply. The attempt-order model leaves this case to this test (packages/pi-shared/test/
 // attempt-table.ts, ORDER_BOUNDS: the agent's reply runs only where attempt 1 is withdrawn).
 func TestAReplyNamingAnAttemptNoStopWithdrewStaysOnItAfterARetry(t *testing.T) {
 	t.Parallel()
@@ -517,7 +558,7 @@ func TestAReplyNamingAnAttemptNoStopWithdrewStaysOnItAfterARetry(t *testing.T) {
 			}
 
 			reply := httptest.NewRecorder()
-			w.handler.ServeHTTP(reply, w.answerAs(interruptTestSession, message, 1, map[string]any{"body": "The last run passed."}))
+			w.handler.ServeHTTP(reply, w.followUpAs(interruptTestSession, message, 1, map[string]any{"body": "The last run passed."}))
 			if reply.Code != http.StatusCreated {
 				t.Fatalf("reply naming attempt 1: %d %s, want 201", reply.Code, reply.Body)
 			}
@@ -536,10 +577,11 @@ func TestAReplyNamingAnAttemptNoStopWithdrewStaysOnItAfterARetry(t *testing.T) {
 	}
 }
 
-// An error report and a command outcome name the attempt the plugin handled, and keep it. After a
-// Stop withdrew attempt 1 and the session accepted the retry's attempt 2, an error report naming
-// attempt 1 is answered 200 that attempt as the Stop left it, and a command outcome naming attempt
-// 1, which no accept proves, is refused; attempt 2 holds no failure, reply or command outcome.
+// An error report and a command outcome name the attempt the plugin handled, and keep it, with
+// follow_up or without. After a Stop withdrew attempt 1 and the session accepted the retry's
+// attempt 2, an error report naming attempt 1 is answered 200 that attempt as the Stop left it, and
+// a command outcome naming attempt 1, which no accept proves, is refused; attempt 2 holds no
+// failure, reply or command outcome.
 func TestAnErrorReportOrACommandOutcomeKeepsTheAttemptItNames(t *testing.T) {
 	t.Parallel()
 	w := newStopOrderWorld(t, 1)
@@ -547,19 +589,27 @@ func TestAnErrorReportOrACommandOutcomeKeepsTheAttemptItNames(t *testing.T) {
 	w.retriedToTheSession(message)
 	before := w.attempts(message)[1]
 
-	report := httptest.NewRecorder()
-	w.handler.ServeHTTP(report, w.answerAs(interruptTestSession, message, 1, map[string]any{"error": "The session closed before it read this message."}))
-	if report.Code != http.StatusOK {
-		t.Fatalf("error report naming attempt 1: %d %s, want 200 and attempt 1", report.Code, report.Body)
-	}
-	requireAsTheStopLeftIt(t, decodeBody[model.MessageDelivery](t, report), withdrawn)
+	for _, answer := range []struct {
+		name    string
+		request func(session string, message model.Message, attempt int, fields map[string]any) *http.Request
+	}{
+		{"without follow_up", w.answerAs},
+		{"with follow_up", w.followUpAs},
+	} {
+		report := httptest.NewRecorder()
+		w.handler.ServeHTTP(report, answer.request(interruptTestSession, message, 1, map[string]any{"error": "The session closed before it read this message."}))
+		if report.Code != http.StatusOK {
+			t.Fatalf("error report naming attempt 1 %s: %d %s, want 200 and attempt 1", answer.name, report.Code, report.Body)
+		}
+		requireAsTheStopLeftIt(t, decodeBody[model.MessageDelivery](t, report), withdrawn)
 
-	outcome := httptest.NewRecorder()
-	w.handler.ServeHTTP(outcome, w.answerAs(interruptTestSession, message, 1, map[string]any{
-		"body": "/cost ran in this session and printed nothing.", "command_outcome": model.SessionAnswerCommandRan,
-	}))
-	if got := decodeBody[refusalAnswer](t, outcome); outcome.Code != apicode.ReplyForbidden.V1Status() || got.Code != apicode.ReplyForbidden.V1Name() {
-		t.Fatalf("command outcome naming attempt 1: %d %s, want %d %s", outcome.Code, outcome.Body, apicode.ReplyForbidden.V1Status(), apicode.ReplyForbidden.V1Name())
+		outcome := httptest.NewRecorder()
+		w.handler.ServeHTTP(outcome, answer.request(interruptTestSession, message, 1, map[string]any{
+			"body": "/cost ran in this session and printed nothing.", "command_outcome": model.SessionAnswerCommandRan,
+		}))
+		if got := decodeBody[refusalAnswer](t, outcome); outcome.Code != apicode.ReplyForbidden.V1Status() || got.Code != apicode.ReplyForbidden.V1Name() {
+			t.Fatalf("command outcome naming attempt 1 %s: %d %s, want %d %s", answer.name, outcome.Code, outcome.Body, apicode.ReplyForbidden.V1Status(), apicode.ReplyForbidden.V1Name())
+		}
 	}
 
 	attempts := w.attempts(message)
@@ -572,5 +622,185 @@ func TestAnErrorReportOrACommandOutcomeKeepsTheAttemptItNames(t *testing.T) {
 		select command_outcome from message_deliveries where message_id = $1 and attempt = 2
 	`, message.ID).Scan(&commandOutcome); err != nil || commandOutcome != nil {
 		t.Fatalf("attempt 2's command outcome = %v (%v), want none", commandOutcome, err)
+	}
+}
+
+// requireReplyForbidden fails the test unless response is the 403 REPLY_FORBIDDEN the world's API
+// version gives a session that may not answer the attempt it names.
+func (w stopOrderWorld) requireReplyForbidden(what string, response *httptest.ResponseRecorder) {
+	w.t.Helper()
+	code, status := apicode.ReplyForbidden.V1Name(), apicode.ReplyForbidden.V1Status()
+	if w.version == 2 {
+		code, status = apicode.ReplyForbidden.Name(), apicode.ReplyForbidden.Status()
+	}
+	if got := decodeBody[refusalAnswer](w.t, response); response.Code != status || got.Code != code {
+		w.t.Fatalf("%s: %d %s, want %d %s", what, response.Code, response.Body, status, code)
+	}
+}
+
+// requireNoReplies fails the test unless no attempt of message holds a reply.
+func (w stopOrderWorld) requireNoReplies(what string, message model.Message) {
+	w.t.Helper()
+	for _, attempt := range w.attempts(message) {
+		if attempt.ReplyID != nil {
+			w.t.Fatalf("%s: attempt %d = %+v, want no reply on any attempt", what, attempt.Attempt, attempt)
+		}
+	}
+}
+
+// A follow-up body naming an attempt after the first is judged on that attempt alone, as a
+// plugin names the attempt it handled and the CLI the one it chose: where a Stop withdrew attempt
+// 2 it stores nothing and is answered 200 attempt 2 as the Stop left it, though the replying
+// session holds attempt 3 of the message, which keeps no reply.
+func TestAFollowUpNamingAWithdrawnLaterAttemptStoresNothingAndIsNotMoved(t *testing.T) {
+	t.Parallel()
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			w := newStopOrderWorld(t, version)
+			message, _ := w.withdrawnSend("Please summarise the last run.")
+			w.seedAttempt(message, 2, interruptTestSession, false, true)
+			w.seedAttempt(message, 3, interruptTestSession, false, false)
+			withdrawn := w.attempts(message)[1]
+
+			reply := httptest.NewRecorder()
+			w.handler.ServeHTTP(reply, w.followUpAs(interruptTestSession, message, 2, map[string]any{"body": "The last run passed."}))
+			if reply.Code != http.StatusOK {
+				t.Fatalf("follow-up naming withdrawn attempt 2: %d %s, want 200 and attempt 2 as the Stop left it", reply.Code, reply.Body)
+			}
+			requireAsTheStopLeftIt(t, decodeBody[model.MessageDelivery](t, reply), withdrawn)
+			requireAsTheStopLeftIt(t, w.attempts(message)[1], withdrawn)
+			w.requireNoReplies("after the follow-up naming withdrawn attempt 2", message)
+		})
+	}
+}
+
+// A follow-up body naming another session's attempt after the first, which the replying session
+// may not answer, is refused 403 REPLY_FORBIDDEN on that attempt, though the replying session
+// holds attempt 3 of the message, which keeps no reply.
+func TestAFollowUpNamingAnotherSessionsLaterAttemptIsRefusedAndNotMoved(t *testing.T) {
+	t.Parallel()
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			w := newStopOrderWorld(t, version)
+			message := w.delivered("Please summarise the last run.")
+			w.seedAttempt(message, 2, otherInterruptTestSession, false, false)
+			w.seedAttempt(message, 3, interruptTestSession, false, false)
+
+			reply := httptest.NewRecorder()
+			w.handler.ServeHTTP(reply, w.followUpAs(interruptTestSession, message, 2, map[string]any{"body": "The last run passed."}))
+			w.requireReplyForbidden("a follow-up naming another session's attempt 2", reply)
+			w.requireNoReplies("after the follow-up naming another session's attempt 2", message)
+		})
+	}
+}
+
+// A body reply without follow_up naming attempt 1 is judged on attempt 1, as a plugin's first
+// answer names the attempt it handled, though the replying session holds attempt 2 of the
+// message: where a Stop withdrew attempt 1 it stores nothing and is answered 200 attempt 1 as the
+// Stop left it, and where attempt 1 is another session's that the replying session may not answer
+// it is refused 403 REPLY_FORBIDDEN. Attempt 2 keeps no reply either way.
+func TestABodyReplyWithoutFollowUpNamingTheFirstAttemptIsNotMoved(t *testing.T) {
+	t.Parallel()
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			t.Run("attempt 1 withdrawn", func(t *testing.T) {
+				w := newStopOrderWorld(t, version)
+				message, withdrawn := w.withdrawnSend("Please summarise the last run.")
+				w.retriedToTheSession(message)
+
+				reply := httptest.NewRecorder()
+				w.handler.ServeHTTP(reply, w.answerAs(interruptTestSession, message, 1, map[string]any{"body": "The last run passed."}))
+				if reply.Code != http.StatusOK {
+					t.Fatalf("reply naming withdrawn attempt 1 without follow_up: %d %s, want 200 and attempt 1 as the Stop left it", reply.Code, reply.Body)
+				}
+				requireAsTheStopLeftIt(t, decodeBody[model.MessageDelivery](t, reply), withdrawn)
+				requireAsTheStopLeftIt(t, w.attempts(message)[0], withdrawn)
+				w.requireNoReplies("after the reply naming withdrawn attempt 1", message)
+			})
+			t.Run("attempt 1 another session's", func(t *testing.T) {
+				w := newStopOrderWorld(t, version)
+				message := w.delivered("Please summarise the last run.")
+				w.seedAttempt(message, 2, otherInterruptTestSession, false, false)
+
+				reply := httptest.NewRecorder()
+				w.handler.ServeHTTP(reply, w.answerAs(otherInterruptTestSession, message, 1, map[string]any{"body": "The last run passed."}))
+				w.requireReplyForbidden("a reply naming another session's attempt 1 without follow_up", reply)
+				w.requireNoReplies("after the reply naming another session's attempt 1", message)
+			})
+		})
+	}
+}
+
+// A session the listener names as one that replaced attempt 1's session may answer attempt 1
+// (roleHolderReply), and its follow-up naming attempt 1 is stored there, on the attempt it was
+// handed, though it holds attempt 2 of the message itself, which keeps no reply.
+func TestAFollowUpOnTheFirstAttemptFromASessionThatMayAnswerItStaysThere(t *testing.T) {
+	t.Parallel()
+	const replaced, successor = "ses_moved_a", "ses_moved_b"
+	rig := newRoleRouteReplies(t)
+	message := rig.direct(t, replaced, "Which release carries the fix?")
+	seedExec(t, rig.database, "the successor's own attempt 2", `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
+		values ($1, 2, 'steer', $2, 'sent')
+	`, message.ID, successor)
+	rig.listener.replace(replaced, successor)
+
+	reply := rig.replyMessage(t, message, successor, map[string]any{"body": "Release 4 carries it."}, true)
+	if reply.Code != http.StatusCreated {
+		t.Fatalf("the successor's follow-up naming attempt 1: status=%d body=%s, want 201", reply.Code, reply.Body.String())
+	}
+	answer := decodeBody[roleRouteMessageReply](t, reply)
+	if session, state, replyID := rig.messageAttempt(t, message); session != replaced || state != "sent" || replyID == nil || *replyID != answer.ID {
+		t.Fatalf("attempt 1 after the follow-up = session %s state %s reply %v, want %s's attempt, sent, with reply %s", session, state, replyID, replaced, answer.ID)
+	}
+	var second *string
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		select reply_id::text from message_deliveries where message_id = $1 and attempt = 2
+	`, message.ID).Scan(&second); err != nil || second != nil {
+		t.Fatalf("attempt 2's reply after the follow-up = %v (%v), want none", second, err)
+	}
+}
+
+// A follow-up body naming a withdrawn attempt 1 is stored on the replying session's turn among
+// its later attempts, chosen as the CLI chooses: the attempt it accepted that no Stop withdrew,
+// else its latest that no Stop withdrew. Here that is attempt 2 in each row, whether attempt 3 is
+// withdrawn or a card beside the accepted attempt 2, and where no attempt is accepted and a Stop
+// withdrew attempt 3. Attempt 3 keeps no reply.
+func TestAFollowUpOnAWithdrawnFirstAttemptIsStoredOnTheSessionsTurnAmongItsLaterAttempts(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                       string
+		secondAccepted, thirdStops bool
+	}{
+		{"attempt 2 accepted and attempt 3 withdrawn", true, true},
+		{"attempt 2 accepted and attempt 3 a card", true, false},
+		{"no attempt accepted and attempt 3 withdrawn", false, true},
+	} {
+		for _, version := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%s, v%d", row.name, version), func(t *testing.T) {
+				w := newStopOrderWorld(t, version)
+				message, withdrawn := w.withdrawnSend("Please summarise the last run.")
+				w.seedAttempt(message, 2, interruptTestSession, row.secondAccepted, false)
+				w.seedAttempt(message, 3, interruptTestSession, false, row.thirdStops)
+
+				reply := httptest.NewRecorder()
+				w.handler.ServeHTTP(reply, w.followUpAs(interruptTestSession, message, 1, map[string]any{"body": "The last run passed."}))
+				if reply.Code != http.StatusCreated {
+					t.Fatalf("follow-up naming withdrawn attempt 1: %d %s, want 201 and the reply stored on attempt 2", reply.Code, reply.Body)
+				}
+				answer := decodeBody[model.Message](t, reply)
+				attempts := w.attempts(message)
+				if len(attempts) != 3 {
+					t.Fatalf("attempts after the follow-up = %+v, want three", attempts)
+				}
+				requireAsTheStopLeftIt(t, attempts[0], withdrawn)
+				if second := attempts[1]; second.Attempt != 2 || second.ReplyID == nil || *second.ReplyID != answer.ID {
+					t.Fatalf("attempt 2 after the follow-up = %+v, want reply %s", second, answer.ID)
+				}
+				if third := attempts[2]; third.Attempt != 3 || third.ReplyID != nil {
+					t.Fatalf("attempt 3 after the follow-up = %+v, want no reply", third)
+				}
+			})
+		}
 	}
 }

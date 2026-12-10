@@ -3718,6 +3718,9 @@ const (
 	WriteReceiptUnconfirmed = "unconfirmed"
 )
 
+// WriteReceipts are the native-write receipts a message delivery attempt may hold.
+var WriteReceipts = []string{WriteReceiptPending, WriteReceiptWritten, WriteReceiptUnconfirmed}
+
 // DeliveryStates are the states a comment or message delivery attempt may hold.
 var DeliveryStates = []string{DeliveryStatePending, DeliveryStateSent, DeliveryStateQueued, DeliveryStateFailed}
 

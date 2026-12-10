@@ -417,17 +417,22 @@ export type AgentStreamInterrupt = {
 /**
  * A stop answer on the request's reply subject. It does not repeat the turn id.
  *
- * A stopped answer may carry `withdrawn_attempts`, parallel to `withdrawn`: its i-th number is
- * the attempt of the i-th message the session withdrew, and Dispatch withdraws exactly that
- * attempt. An answer without it, as a plugin built before it sends, has Dispatch withdraw each
- * message's newest attempt to the session at the press; a Dispatch built before it reads it as an
- * extension and does the same. It is forbidden on the other two outcomes, as `withdrawn` is.
+ * A stopped answer may carry `withdrawn_attempts`, parallel to `withdrawn`: its i-th entry is
+ * the attempt of the i-th message the session withdrew, which Dispatch withdraws exactly, or
+ * `null` where the session does not know which attempt of that message it withdrew, for which
+ * Dispatch withdraws the message's newest attempt to the session at the press while every other
+ * entry keeps its attempt. An answer without it, as a plugin built before it sends, has
+ * Dispatch withdraw each message's newest attempt to the session at the press; a Dispatch built
+ * before it reads it as an extension and does the same. A Dispatch whose parser takes whole
+ * numbers alone reads an answer holding `null` as unreadable and records no withdrawal for its
+ * Stop, so a Dispatch that reads `null` deploys before any plugin sends it. The field is forbidden
+ * on the other two outcomes, as `withdrawn` is.
  */
 export type AgentStreamInterruptAnswer = { readonly v: typeof AGENT_STREAM_PROTOCOL } & (
   | {
       readonly outcome: "stopped";
       readonly withdrawn: string[];
-      readonly withdrawn_attempts?: number[];
+      readonly withdrawn_attempts?: (number | null)[];
       readonly reason?: never;
     }
   | {
@@ -504,11 +509,12 @@ function isWithdrawnMessageList(value: unknown): value is string[] {
   return true;
 }
 
-// One attempt for each withdrawn message, each a whole number from 1 to withdrawnAttemptMax, as
-// Go's parseWithdrawnAttempts reads them.
-function isWithdrawnAttemptList(value: unknown, length: number): value is number[] {
+// One entry for each withdrawn message, each a whole number from 1 to withdrawnAttemptMax or null
+// for an attempt the session does not know, as Go's parseWithdrawnAttempts reads them.
+function isWithdrawnAttemptList(value: unknown, length: number): value is (number | null)[] {
   if (!Array.isArray(value) || value.length !== length) return false;
   for (const attempt of value) {
+    if (attempt === null) continue;
     if (
       typeof attempt !== "number" ||
       !Number.isInteger(attempt) ||

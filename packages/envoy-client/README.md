@@ -2672,7 +2672,8 @@ The client validates receipt values when a server supplies them.
 A stored reply, host failure or withdrawal stays authoritative over receipt recovery and expiry without erasing independent receipt evidence.
 
 `dispatch message --in-reply-to <id>` reads the message's conversation before posting a direct reply.
-It names the highest delivery attempt of that message to the replying session, not a later attempt to another session.
-If the read supplies no such attempt, the command names attempt 1: Dispatch resolves a body reply naming a withdrawn or another session's attempt onto the replying session's latest later attempt.
-A withdrawn attempt that is still this session's latest posts nothing, and the command reports that result.
+It names the replying session's attempt of that message: the one it accepted that no Stop withdrew, else its latest that no Stop withdrew, else its latest, never an attempt to another session.
+So a later attempt a Stop withdrew, or a retry's card to the same session, does not take a reply to the attempt the session runs as its turn.
+If the read supplies no such attempt, the command names attempt 1, with `follow_up`: where attempt 1 is withdrawn or another session's, Dispatch answers that reply on the replying session's later attempt by the same rule.
+A reply whose named attempt a Stop withdrew posts nothing, and the command reports that result.
 
