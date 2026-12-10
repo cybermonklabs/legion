@@ -1451,9 +1451,12 @@ func plantConsumerDeletedAndCreated(t *testing.T) {
 	if err != nil || entry.ConsumerStart != info.Config.OptStartSeq {
 		t.Errorf("the full registration stored consumer_start %d, %v; want %d", entry.ConsumerStart, err, info.Config.OptStartSeq)
 	}
-	// The registration names the consumer B's repair made, so A's relay restarts onto it, and its
-	// restart's consumer read is not the heartbeat's (fullThenUnchangedAfterRestart).
-	c.wire.awaitPull(t, s.consumer, c.lastFrom)
+	// A's relay ended its restart after the delete in one of two ways (reapOnSecond): it found the
+	// consumer B's repair made and pulls from it, and this registration restarts nothing; or it
+	// paused, and this registration, which names that consumer, restarts it onto it. The heartbeat
+	// waits for a pull on that consumer, which in the second way follows the restart's consumer
+	// read, so that read is not the heartbeat's; the first way leaves no new pull to wait for.
+	awaitPulled(t, c.a.consumers, []string{s.id})
 	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
 }
 
