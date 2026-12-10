@@ -814,6 +814,8 @@ Untagged 9689e2c5 keeps its own rule: the slot stays in every phase but `done`, 
 The untagged a4afc224, e54a89b1, 99675809, d44d3a69, d9aee5bf, 39b51494, b0cc910f, d86f8de8, 8109a38d, 571f729b and cc5dd886 have 9689e2c5's slot code, so they keep the same rule.
 The untagged e614c109, 59214edf, 7d025708 and 3bab1a8a keep the slot in every phase they have but `done`, and give it back only at `done` or at a leave.
 The untagged 356d642d and 8298fc71 have no frozen slot rule.
+Every untagged build's waiting line holds only tree roots, so under one a member of another issue's tree holds no slot in any phase, and the reader infers none for it where it reads that build's rule (356d642d and 8298fc71 leave the slot unknown); every tagged release, and HEAD, holds a child in its line as a root does.
+Whether the issue is a member at an instant is read from the tree its entry stands in then.
 A build answers no question about a phase its code does not have.
 No read build has `awaiting_children` or `step`; 52b3cf5c, 958173da, bafd3618 and 2d3d7333 have no `awaiting_merge`; e614c109 has no `accepting`; and e614c109, 59214edf, 7d025708, 3bab1a8a, 356d642d and 8298fc71 have no `awaiting_person`.
 So before the first part, a move into or out of such a phase under such a build leaves the slot reading or the start unread, naming the phase and the build: the record's build there is in doubt.

@@ -334,8 +334,11 @@ body: |-
     or under several where some reading answered there, even one later discarded, else nowhere. A
     record build's slot rule is the frozen rule that reads its admission code: untagged 9689e2c5
     its own, which eleven untagged builds with its slot code share; four untagged builds, e614c109
-    among them, keep the slot in every phase they have but done; 356d642d and 8298fc71 have none. A
-    question whose input is a reading the reader could not read stays unread, and where no build
+    among them, keep the slot in every phase they have but done; 356d642d and 8298fc71 have none.
+    Every untagged build's waiting line holds only tree roots, so under one a member of another
+    issue's tree, by the tree its entry stands in, holds no slot, and none is inferred where the
+    reader reads that build's rule; every tagged release holds a child in its line as a root does.
+    A question whose input is a reading the reader could not read stays unread, and where no build
     can be read each such reading is an unreadable input, a work start keeping its segment with
     its start unread. A slot some rule would infer there stays an `unknown` slot span with an
     `unplaced-slot` input until a rule the reader reads gives it back or a slot line, leave or move

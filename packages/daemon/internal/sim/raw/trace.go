@@ -34,13 +34,18 @@ var (
 
 // ruleSpec holds the slot-keeping properties of a recorded release rule needed during trace
 // building (slot inference and worker start determination). personWaitGivesBack: a root waiting
-// on a person gives its slot back even where every other phase keeps one.
+// on a person gives its slot back even where every other phase keeps one. rootsOnly: the rule's
+// waiting line holds only tree roots, so a member of another issue's tree holds no slot in any
+// phase; every tagged release and HEAD hold a child in the line as a root does ("so a child waits
+// in this line as a root does", record/project.go at e9be5bb3 :621-622, 9542c6fb :631-632, 52b3cf5c
+// :928-929, 958173da :929-930, bafd3618 and 2d3d7333 :931-932, HEAD :1522-1523).
 type ruleSpec struct {
 	keepsAllPhases        bool
 	readsReadyMark        bool
 	linkWaitGivesBack     bool
 	childrenWaitGivesBack bool
 	personWaitGivesBack   bool
+	rootsOnly             bool
 }
 
 var (
@@ -58,13 +63,17 @@ var (
 	// awaiting_person (record/record.go:268), and in no other phase or wait, so the ready mark and
 	// a link or children wait give nothing back. Only a root enters awaiting_person
 	// (workflow/awaiting_reconcile.go:46,139,387), and no source of the build names
-	// awaiting_children. Eleven untagged builds share it (historicalReleases).
-	keptUntilDone = ruleSpec{keepsAllPhases: true, personWaitGivesBack: true}
+	// awaiting_children. Its promote gives slots to the waiting line alone (admit/admit.go:1086),
+	// which holds only tree roots (record/project.go:94, claim.IsTreeRoot, claim/tree.go:5): "a
+	// child's tree holds its place, so a child needs none" (record/project.go:39). Eleven untagged
+	// builds share it (historicalReleases).
+	keptUntilDone = ruleSpec{keepsAllPhases: true, personWaitGivesBack: true, rootsOnly: true}
 	// keptToDone is e614c109's, 59214edf's, 7d025708's and 3bab1a8a's: an issue keeps its slot in
 	// every phase of its build but done, and gives it back there or out of the workflow, for no wait
 	// and at no ready mark (historicalReleases). None of the four has awaiting_person, so the rule
-	// answers nothing of a wait on a person.
-	keptToDone = ruleSpec{keepsAllPhases: true}
+	// answers nothing of a wait on a person. Each one's waiting line holds only tree roots
+	// (record/project.go:43, claim.IsTreeRoot).
+	keptToDone = ruleSpec{keepsAllPhases: true, rootsOnly: true}
 )
 
 // ruleSpecFor is the slot-keeping properties of the release rule name, with any `+` parameters.
@@ -329,10 +338,18 @@ func (r *slotReading) carry(reason string) {
 	}
 }
 
-// keeps says whether the slot stays in phase p at at.
+// keeps says whether the slot stays in phase p at at. Where the issue stands in another issue's
+// tree at at (treeOf), it asks of a member: a rule whose waiting line holds only tree roots
+// (ruleSpec.rootsOnly) gives a member no slot in any phase, so none stays.
 func (r *slotReading) keeps(at time.Time, p Phase) bool {
-	return r.ask(at, slotQuestion{what: "whether a slot stays in " + string(p), phase: p,
-		answer: func(rule ruleSpec) bool { return rule.phaseKeepsSlot(p) }, unread: anySlot.phaseKeepsSlot(p)})
+	what := "whether a slot stays in " + string(p)
+	member := treeOf(r.iss, at) != r.iss.key
+	if member {
+		what = "whether a slot of a member of " + treeOf(r.iss, at) + "'s tree stays in " + string(p)
+	}
+	return r.ask(at, slotQuestion{what: what, phase: p,
+		answer: func(rule ruleSpec) bool { return rule.phaseKeepsSlot(p) && !(member && rule.rootsOnly) },
+		unread: anySlot.phaseKeepsSlot(p)})
 }
 
 // readsMark says whether the slot goes back at a merger's ready mark at at.

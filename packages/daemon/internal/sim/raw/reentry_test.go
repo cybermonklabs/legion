@@ -2311,6 +2311,44 @@ func TestANativeLineInsideAStoppedSpanIsReadByTheProcessesThatMayHaveWrittenIt(t
 	}
 }
 
+// A build whose waiting line holds only tree roots (claim.IsTreeRoot), as every untagged build's
+// does, gives a member of another issue's tree no slot in any phase, while v19.49.1 and later hold
+// a child in the line as a root. ACME-1, filed under ACME-9, which holds its own slot, is carried
+// into accepting before the reach and moves back to implementing at 09:40, with no slot line: under
+// untagged 9689e2c5, which keeps a root's slot in every phase, it holds no slot from the reach,
+// known or unknown, while under e9be5bb3 the slot some line never names stands from the reach.
+func TestAReachSlotOfAMemberIsReadByWhetherTheBuildSlotsMembers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, build string
+		want        []window.SlotSpan
+	}{
+		{name: "a build that slots only roots", build: untagged9689},
+		{name: "a build that slots members", build: reentryCommits["legion-v19.49.1"],
+			want: []window.SlotSpan{{Start: mustAt(t, "2001-03-05T09:00:00Z"), Before: true, Inferred: true}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m, boot := lateFirstPart(t, "legion-v20.42.5", reentryCommits["legion-v20.42.5"], "10:30:00")
+			w := lateBuild(t, m, recordOf(t, []string{"06:00:00", "10:30:00", row.build}), map[string]string{
+				RawLogFile: jsonLines(boot,
+					`{"time":"2001-03-05T09:40:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-9","from":"accepting","to":"implementing","trigger":"backward","status":"in_progress"}`),
+				RawEventsDir + "/ACME-9.jsonl": reentryEvent("ACME-9", 1, "06:30:00", "todo", "", reentryPerson, `["legion"]`),
+				RawEventsDir + "/ACME-1.jsonl": reentryEvent("ACME-1", 1, "07:00:00", "todo", "ACME-9", reentryPerson, `[]`),
+				slotCarryTestFile:              jsonLines(slotCarryRecord(t, []string{"ACME-9"}, `{"time":"2001-03-05T06:45:00Z","msg":"admission: slot taken","issue":"ACME-9","slots":1,"cap":4}`)),
+				phaseCarryTestFile:             jsonLines(phaseCarryRecord(`{"time":"2001-03-05T08:40:00Z","msg":"workflow: phase changed","issue":"ACME-1","tree":"ACME-9","from":"reviewing","to":"accepting","trigger":"review_approved","status":"needs_review"}`)),
+			})
+			in := w.Issues["ACME-1"].Timeline
+			if len(in.Entries) != 1 || in.Entries[0].Tree != "ACME-9" {
+				t.Fatalf("entries = %+v; want ACME-1 recorded under ACME-9", in.Entries)
+			}
+			if !reflect.DeepEqual(in.Slots, row.want) {
+				t.Errorf("slots = %+v; want %+v", in.Slots, row.want)
+			}
+		})
+	}
+}
+
 // A slot the daemon gives back at a native release is not inferred again from that release while
 // the merger's ready mark that gave it back still stands. ACME-1 carries a slot and a move into
 // awaiting_merge from before the reach, where 9689e2c5 runs, which gives nothing back at the mark.
@@ -2377,9 +2415,12 @@ func TestAReparentAfterTheRecordAsksEveryCandidateWhetherReadmitRecordsAFormerTr
 		agreed       int
 		refused      string
 	}{
-		// The five readings: that question at 09:41, ACME-9's liveness at ACME-1's record at 09:40
-		// and at ACME-8's at 09:10, and the slot in admitted of ACME-9 at 09:00 and of ACME-8 at 09:10.
-		{name: "builds that agree", parent: "ACME-9", builds: []string{untagged9689, e9be}, agreed: 5},
+		// The four readings: that question at 09:41, ACME-9's liveness at ACME-1's record at 09:40
+		// and at ACME-8's at 09:10, and the slot in admitted of ACME-9 at 09:00. Whether ACME-8, a
+		// member of ACME-9's tree, holds a slot in admitted at 09:10 is no agreement: 9689e2c5's
+		// waiting line holds only tree roots and e9be5bb3's holds a child too, so that reading stays
+		// unread, and no slot rests on it.
+		{name: "builds that agree", parent: "ACME-9", builds: []string{untagged9689, e9be}, agreed: 4},
 		// The two readings: ACME-9's liveness at ACME-1's record and at ACME-8's; 8298fc71 has no
 		// frozen slot rule, so no slot question is read.
 		{name: "builds that differ", parent: "ACME-9", builds: []string{noFrozenSlotRule, lateUntagged}, agreed: 2},
