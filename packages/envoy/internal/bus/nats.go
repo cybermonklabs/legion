@@ -3698,7 +3698,10 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 		return StoredAck{}, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: withMsgID(header, msgID)}
-	if err := c.checkSend(msg); err != nil {
+	countedHeader := maps.Clone(msg.Header)
+	countedHeader.Del(KeptKeepForHeader)
+	countedHeader.Del(KeptKeepKeyHeader)
+	if err := c.checkSend(&nats.Msg{Subject: subject, Data: data, Header: countedHeader}); err != nil {
 		return StoredAck{}, err
 	}
 	return c.sendStoredWithin(ctx, msg)
@@ -3757,7 +3760,10 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 		return StoredAck{}, err
 	}
 	msg := &nats.Msg{Subject: item.Topic, Data: data, Header: withMsgID(header, StoredMsgID(item))}
-	if err := ownTopicTooLarge(int64(len(data)), msg.Header, item.Topic, c.payloadLimit()); err != nil {
+	countedHeader := maps.Clone(msg.Header)
+	countedHeader.Del(KeptKeepForHeader)
+	countedHeader.Del(KeptKeepKeyHeader)
+	if err := ownTopicTooLarge(int64(len(data)), countedHeader, item.Topic, c.payloadLimit()); err != nil {
 		return StoredAck{}, err
 	}
 	if err := checkSubject(item.Topic); err != nil {
