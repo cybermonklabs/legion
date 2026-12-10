@@ -689,12 +689,13 @@ const createIssueOpen: LayoutState = {
 };
 
 // The Inbox's View panel: the shared display menu (`components/DisplayMenu.tsx`), opened from the
-// bar's line or from among More's items (`openDisplayMenu`). On a phone the bar stands under
-// Inbox options, which opens first.
+// bar's line or from among More's items (`openDisplayMenu`). On the phone layout, below the split
+// width, the bar stands under Inbox options, whose sheet holds View's sections themselves and no
+// View trigger (`inbox-filter.ts`'s `phoneOptions`), so opening that sheet opens them.
 const inboxViewOpen: LayoutState = {
   act: async (page) => {
     await showPhoneOptions(page);
-    await openDisplayMenu(page);
+    if (hasReadingPane(page)) await openDisplayMenu(page);
   },
   name: "view-menu",
 };
