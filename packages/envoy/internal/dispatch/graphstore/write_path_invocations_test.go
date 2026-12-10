@@ -170,6 +170,8 @@ type mapDependencyInvocations struct {
 	// which each failure it meets names.
 	initializing *ssa.Function
 
+	// copyIDs is copyStores' scratch: a request's sorted base and value ids.
+	copyIDs []int
 	// counts are the measurements the diagnostic reports.
 	counts mapResolverCounts
 	// trace is a temporary write-path trace, nil unless TestWritePathMapTrace attaches one.
@@ -187,6 +189,9 @@ type mapResolverCounts struct {
 	pruneDropped, pruneKept int
 	// sweeps counts the runs a new taint started again (restart).
 	sweeps int
+	// copiesSkipped counts the callee store copies a summary had completed
+	// already (copyStores).
+	copiesSkipped int
 }
 
 type mapInvocationFailure struct {
@@ -598,6 +603,9 @@ type mapSummary struct {
 	returns    [][]*mapFact
 	stores     []*mapStore
 	storeSet   map[mapStore]bool
+	// copies holds each callee store copy request applyOnce completed into
+	// this summary (copyStores); it lives exactly as long as storeSet.
+	copies map[mapCopyKey][]mapCopyRequest
 	// byBase holds stores by their base, so a read scans only its object's.
 	byBase    map[*mapFact][]*mapStore
 	effects   []*mapEffect
@@ -1235,7 +1243,8 @@ func (resolver *mapDependencyInvocations) summary(fn *ssa.Function) *mapSummary 
 		inputs: len(fn.Params) + len(fn.FreeVars), values: map[ssa.Value][]*mapFact{},
 		tuples: map[ssa.Value][][]*mapFact{}, closures: map[*ssa.MakeClosure][]*mapFact{},
 		storeSet: map[mapStore]bool{}, byBase: map[*mapFact][]*mapStore{}, effectSet: map[mapEffectKey]*mapEffect{},
-		calls: map[ssa.CallInstruction]*mapCallRecord{}, escaped: map[*mapFact]uint8{},
+		copies: map[mapCopyKey][]mapCopyRequest{},
+		calls:  map[ssa.CallInstruction]*mapCallRecord{}, escaped: map[*mapFact]uint8{},
 		returns: make([][]*mapFact, fn.Signature.Results().Len()),
 	}
 	resolver.summaries[fn] = summary
@@ -1283,7 +1292,7 @@ func (resolver *mapDependencyInvocations) summary(fn *ssa.Function) *mapSummary 
 			}
 			// The rest is needed only while the summary is built; what callers
 			// apply is its returns, stores, effects, closures and call records.
-			member.values, member.tuples, member.storeSet, member.effectSet = nil, nil, nil, nil
+			member.values, member.tuples, member.storeSet, member.effectSet, member.copies = nil, nil, nil, nil, nil
 			member.guards, member.reached = nil, nil
 		}
 		resolver.stack = resolver.stack[:summary.index]
@@ -2284,6 +2293,70 @@ func (resolver *mapDependencyInvocations) storeThrough(summary *mapSummary, addr
 			resolver.addStores(summary, address, path, values, guard)
 		}
 	}
+}
+
+// mapCopyKey selects a summary's completed copy requests that may equal one:
+// a hash of its sorted base and value ids, and its exact path, guard and
+// site. A hash selects candidates only; copyStores compares the ids.
+type mapCopyKey struct {
+	hash  uint64
+	path  string
+	guard *mapGuard
+	site  ssa.CallInstruction
+}
+
+// mapCopyRequest is a completed copy request's ids, at their full width: its
+// sorted base ids, then its sorted value ids, bases of them base ids.
+type mapCopyRequest struct {
+	ids   []int
+	bases int
+}
+
+// copyStores is the storeThrough of a callee store applyOnce copies into
+// summary, skipped when summary already completed one with the same bases
+// and values, as sets, the same path, guard and site. That storeThrough added
+// every store and effect the request makes, the sets only grow, and
+// storeThrough changes nothing for what they already hold, so the repeat
+// would change nothing. A request is recorded only once its storeThrough
+// returned. The ids are sorted in a scratch buffer, never in bases or values,
+// so a repeat allocates nothing.
+func (resolver *mapDependencyInvocations) copyStores(summary *mapSummary, bases []*mapFact, path string, values []*mapFact, guard *mapGuard, site ssa.CallInstruction) {
+	if summary.copies == nil {
+		resolver.storeThrough(summary, bases, path, values, guard, site)
+		return
+	}
+	ids := resolver.copyIDs[:0]
+	for _, base := range bases {
+		ids = append(ids, base.id)
+	}
+	slices.Sort(ids)
+	for _, value := range values {
+		ids = append(ids, value.id)
+	}
+	slices.Sort(ids[len(bases):])
+	resolver.copyIDs = ids
+	key := mapCopyKey{hash: mapCopyHash(ids, len(bases)), path: path, guard: guard, site: site}
+	for _, prior := range summary.copies[key] {
+		if prior.bases == len(bases) && slices.Equal(prior.ids, ids) {
+			resolver.counts.copiesSkipped++
+			return
+		}
+	}
+	request := mapCopyRequest{ids: slices.Clone(ids), bases: len(bases)}
+	resolver.storeThrough(summary, bases, path, values, guard, site)
+	summary.copies[key] = append(summary.copies[key], request)
+}
+
+// mapCopyHash mixes the number of base ids and every id, in order, FNV-1a
+// style, one 64-bit id at a time. It may collide; it only selects candidates.
+func mapCopyHash(ids []int, bases int) uint64 {
+	hash := uint64(14695981039346656037) ^ uint64(bases)
+	hash *= 1099511628211
+	for _, id := range ids {
+		hash ^= uint64(id)
+		hash *= 1099511628211
+	}
+	return hash
 }
 
 // mapCanHoldCode reports whether any of facts can be or hold a callable: all
@@ -3778,7 +3851,7 @@ func (resolver *mapDependencyInvocations) applyOnce(ctx *mapApply, callee *mapSu
 			resolver.copying = mapThroughGlobal(stored.base)
 			combined := resolver.both(ctx.guard, guard)
 			copied := resolver.trace.copyBegin(ctx.summary, bases, stored.path, values, combined, ctx.inner)
-			resolver.storeThrough(ctx.summary, bases, stored.path, values, combined, ctx.inner)
+			resolver.copyStores(ctx.summary, bases, stored.path, values, combined, ctx.inner)
 			resolver.trace.copyEnd(copied)
 			resolver.copying = false
 		}
