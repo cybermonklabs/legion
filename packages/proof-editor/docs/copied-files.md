@@ -156,7 +156,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 52. `src/lib.css` holds the rule that ends a peer's caret label at the caret (`.proof-collab-cursor__label--inward`), which `./collab-cursor-plugin` puts on a label that would pass the end of its box.
 
 53. Readings, and the ask node that holds an ask's answer.
-    In `src/block-schema.ts`: the `ask` attribute kind, read through `assertScalarReference` from `./block-pointers` (item 75); a type's `parents`, which `validateBlockSchema` checks, and which put the type in no node group but after the content of each parent it names (`admittedAfterContent`, `typedBlockContent`, `TypedBlockSpecContext`); an attribute whose `markdown` is false, which markdown neither carries nor sets; a server attribute, which holds no default (`writtenDefault`); and a paste of a typed block naming something of another issue than the document's, which is not read as that block (`otherIssueRefusal`, and `blockSchemaPlugins`' `documentRef`).
+    In `src/block-schema.ts`: the `ask` attribute kind, read through `assertScalarReference` from `./block-pointers` (item 78); a type's `parents`, which `validateBlockSchema` checks, and which put the type in no node group but after the content of each parent it names (`admittedAfterContent`, `typedBlockContent`, `TypedBlockSpecContext`); an attribute whose `markdown` is false, which markdown neither carries nor sets; a server attribute, which holds no default (`writtenDefault`); and a paste of a typed block naming something of another issue than the document's, which is not read as that block (`otherIssueRefusal`, and `blockSchemaPlugins`' `documentRef`).
     In `src/typed-block-commands.ts`: `validateValue`'s `ask` case, `dispatchUnlessRefused`'s `otherIssueRefusal`, and a block menu that offers no type naming parents.
     In `src/lib.ts`: the comment on `documentRef` naming `otherIssueRefusal`, and the pass of `documentRef` to `blockSchemaPlugins`.
     In the suites: `src/tests/block-schema.test.ts`'s cases for the ask attribute, the attribute markdown never carries, the reading, the ask or decision holding readings, and the refusal of another issue; and `src/tests/typed-block-commands.test.ts`'s insert case, whose ask holds no `state`.
@@ -250,7 +250,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     In a paragraph outside a table cell, they write a hard break that stands right before inline HTML as the Go renderer writes it: a backslash, a line ending, then the HTML, four spaces past the paragraph's content where either reader opens a block of HTML at the start of the line (micromark, or goldmark's block parser, which Go's reader keeps).
     After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it, except before inline HTML in a heading, where both handlers write as the defaults do.
 
-73. A task item's first paragraph and source lines.
+75. A task item's first paragraph and source lines.
     `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` keeps an `ancestors` stack and calls `taskContinuationLine` from `./task-continuation-line`, Legion's own module, once for a task item's first paragraph.
     It builds the document's LF view once per call with `lineFeedText` from `./line-feeds`, Legion's own module, and converts each tree offset it reads into that view with the view's `at`.
     `taskContinuationLine` takes the view, the paragraph's tree offset and the ancestors, and returns an offset in the view.
@@ -260,15 +260,15 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     They call it only when throwing, so the reported line does not depend on the task extension's line number and costs one document-prefix scan at most.
     `MarkdownNode` carries the list item's `checked` to identify its first paragraph.
 
-74. `src/block-schema.ts` exports `unsupportedDirectiveReason`, the refusal of a paragraph line that `rejectUnsupportedDirectiveSyntax` throws, so that the Markdown writer's escape (`./directive-like-lines`, Legion's own) decides which lines a reader refuses through the reader's own grammar, at no directive around a line.
+76. `src/block-schema.ts` exports `unsupportedDirectiveReason`, the refusal of a paragraph line that `rejectUnsupportedDirectiveSyntax` throws, so that the Markdown writer's escape (`./directive-like-lines`, Legion's own) decides which lines a reader refuses through the reader's own grammar, at no directive around a line.
 
-75. The generic `minutes` attribute kind, with its parser, numeric validator and canonical writer in legion's own `src/minutes-attribute.ts`.
+77. The generic `minutes` attribute kind, with its parser, numeric validator and canonical writer in legion's own `src/minutes-attribute.ts`.
     In `src/block-schema.ts`: `parseAttribute` delegates the kind to that module, the typed-value union admits numbers, `validateBlockSchema` checks numeric defaults, and `attributeText` takes the type and attribute names and delegates minutes for both Markdown and DOM output.
     In `src/typed-block-commands.ts`: `TypedBlockAttributeValue` admits numbers and `validateValue` delegates the kind to the same numeric validator.
     `src/tests/block-schema.test.ts` drives a fixture schema through parsing, editing, JSON, Yjs, Markdown and the DOM copy rules, including zero defaults and refused values.
     Its written-value corpus is `packages/contracts/fixtures/minutes-attribute-values.json`, shared with Go's behavior tests.
 
-76. The scalar `issue` attribute.
+78. The scalar `issue` attribute.
     `src/block-schema.ts`'s `parseAttribute` and `src/typed-block-commands.ts`'s `validateValue` call `assertScalarReference` from legion's own `./block-pointers` for both `ask` and `issue`, which throws the attribute's refusal with the reason `scalarReferenceProblem` gives for an invalid value.
     `scalarReferenceProblem` selects `askReferenceProblem` or `issueReferenceProblem` and keeps the command's non-string refusal.
     Issue scalars accept exactly one canonical `dispatch://<KEY>`, including a different child issue.
