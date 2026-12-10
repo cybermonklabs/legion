@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,6 +39,7 @@ func TestAConsumerAnotherListenerDeletesAndCreatesAgainSendsTheNextHeartbeatToTh
 		{"RepairTargetReplicaFindsNoRecord", func(t *testing.T) { repairRewriteTargetRead(t, natsgo.ErrKeyNotFound) }},
 		{"StopCancelHandsOver", repairRewriteStop},
 		{"DeleteDeadlineHandsOver", repairRewriteDeadline},
+		{"ClosedConnectionHandsOverAfterOneAttempt", repairRewriteClosed},
 		{"UnchangedHeartbeatWinsFirstCAS", repairRewriteRefused},
 		{"AnswerLostAfterCommit", repairRewriteLostAnswer},
 		{"EntryGoneSendsNothing", repairRewriteEntryGone},
@@ -370,6 +372,82 @@ func repairRewriteDeadline(t *testing.T) {
 	r.deleter.rewrites.await(testwait.Context(t))
 	r.requireRewrite(t, "the rewrite handed over at the delete's deadline", 1)
 	r.next(t, "B's delete-deadline handoff", true)
+}
+
+// A delete whose rewrite fails because the connection is closed hands the rewrite to the pending
+// rewrites after that one attempt (rewriteAfterDelete), where trying again at once would spin until
+// the delete's budget ended, writing a line for each attempt. The close comes after a settled
+// repair's fence, as the deadline row's freeze does, so the delete's own first rewrite is the first
+// call made on the closed connection; it is a close and not a freeze, since a closed connection
+// fails each call at once with nats.ErrConnectionClosed, the error the rule reads. The delete runs
+// on a context of the row's own and the delivery's clock does not move, so neither the delete's
+// budget nor the test's bound ends its loop. The wait ends at the delete's return, or at a third
+// failed attempt's line, which only a delete that tries the closed connection again can write: a
+// build without the rule fails there by name, and the deferred cancel of the row's context ends its
+// loop, where the loop would otherwise spin until the test binary's deadline and could exhaust the
+// runner's memory before failing. The rig's rewrites wait on the real clock (wireSessionRewrites),
+// and the row moves them onto its fake, which it never moves, so the pending rewrite's own first
+// attempt, which fails on the same connection, parks in its backoff: the session then has two
+// failed attempts' lines, the delete's one and the pending rewrite's first, and a reading taken
+// while that backoff is still armed cannot race a third. The row ends that rewrite itself with an
+// await whose context has already ended, since the cleanup's stopping would end the backoff and try
+// it again with no wait until its context ended, and it calls nothing else that needs the closed
+// connection.
+func repairRewriteClosed(t *testing.T) {
+	r := newRepairRewriteRow(t, false)
+	rewrites := r.deleter.rewrites
+	rewrites.clock = r.clock
+	fence := newCausePause(t, r.s.id)
+	r.deleter.hooks.afterDeleteRepairFence.set(fence.hold)
+	passCtx, cancelPass := context.WithCancel(context.Background())
+	defer cancelPass()
+	done := r.race(t, passCtx, "sweep", true, nil)
+	if !fence.reachedBefore(t, "the settled repair to end before the first rewrite", done) {
+		t.Fatal("the repair did not reach the fence-end hook")
+	}
+	if _, err := r.a.consumers.Info(testwait.Context(t), r.s.id); err != nil {
+		t.Fatalf("the repair had not recreated the consumer before the close: %v", err)
+	}
+	if r.deleter.logCount(causeFilterUnjudged, r.s.id) != 0 || r.deleter.logCount(fenceExhaustionLine, r.s.id) != 0 {
+		t.Fatal("the repair fence was not settled before the close")
+	}
+	r.deleter.harness.client.Close()
+	fence.release()
+	attempts := testwait.Until(t, "the delete's rewrite on the closed connection to hand over and the delete to return", func() (int, bool) {
+		select {
+		case <-done:
+			return 0, true
+		default:
+		}
+		n := r.deleter.logCount(sessionRewriteRetryLine, r.s.id)
+		return n, n > 2
+	})
+	if attempts > 2 {
+		t.Fatalf("the delete's rewrite wrote %d lines %q naming %s before the delete returned, want at most 2: it tried the closed connection again instead of handing the rewrite over", attempts, sessionRewriteRetryLine, r.s.id)
+	}
+	rewrites.mu.Lock()
+	_, pending := rewrites.pending[r.s.id]
+	rewrites.mu.Unlock()
+	if !pending {
+		t.Fatalf("the delete returned with no rewrite of %s pending, want its rewrite on the closed connection handed over", r.s.id)
+	}
+	backoff := r.clock.Now().Add(rewriteFirstWait)
+	r.clock.AwaitArmedAt(t, "the pending rewrite's backoff after its own first attempt failed on the closed connection", backoff)
+	if n := r.deleter.logCount(sessionRewriteRetryLine, r.s.id); n != 2 {
+		t.Errorf("%d lines %q name %s once the pending rewrite parked, want 2: the delete's one attempt and the pending rewrite's first", n, sessionRewriteRetryLine, r.s.id)
+	}
+	if !slices.ContainsFunc(r.clock.Armed(), backoff.Equal) {
+		t.Errorf("the pending rewrite's backoff to %v left the armed timers %v though the clock stands at %v", backoff, r.clock.Armed(), r.clock.Now())
+	}
+	if n := r.deleter.logCount(sessionRewriteRetryLine, r.s.id); n != 2 {
+		t.Errorf("%d lines %q name %s while the pending rewrite's backoff stands, want still 2", n, sessionRewriteRetryLine, r.s.id)
+	}
+	ended, end := context.WithCancel(context.Background())
+	end()
+	rewrites.await(ended)
+	if n := r.deleter.logCount(sessionRewriteStoppedLine, r.s.id); n != 1 {
+		t.Errorf("the ended await wrote %d lines %q naming %s, want 1 for the pending rewrite it ended", n, sessionRewriteStoppedLine, r.s.id)
+	}
 }
 
 // The frozen client still counts messages nats.go publishes into its socket. The read request
