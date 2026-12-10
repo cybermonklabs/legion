@@ -252,6 +252,14 @@ type causeRigConfig struct {
 	storeOptions   []store.OpenOption
 	sessionOptions []session.SessionRegistryOption
 	knownOptions   []session.KnownSessionsOption
+	// clientURL is where the rig's main client connects, a proxy of the server where a row takes
+	// that connection off NATS alone; empty is the server itself. The session-consumer connection
+	// and the test's view of the consumers stay on the server.
+	clientURL string
+	// interestURL is where a connection of the interest registry's own goes, a proxy of the server
+	// where a row freezes the registry's reads apart from the main client; empty keeps the
+	// registry on the main client's connection.
+	interestURL string
 	// relayClock controls receipt and retry deadlines without shortening production durations.
 	relayClock *clocktest.Fake
 	// grantNow replaces the clock of the delivery's no-grant backoff where set.
@@ -271,8 +279,16 @@ type causeRig struct {
 // binding and relays the sessions it registers.
 func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *causeRig {
 	t.Helper()
-	client := relayRigClient(t, url, cfg.clientOptions...)
-	harness := newListenerDeliveryHarnessWith(t, client, cfg.storeOptions, cfg.sessionOptions...)
+	clientURL := url
+	if cfg.clientURL != "" {
+		clientURL = cfg.clientURL
+	}
+	client := relayRigClient(t, clientURL, cfg.clientOptions...)
+	interests := client.Conn
+	if cfg.interestURL != "" {
+		interests = testnats.Connect(t, cfg.interestURL)
+	}
+	harness := newListenerDeliveryHarnessOver(t, client, interests, cfg.storeOptions, cfg.sessionOptions...)
 	consumers := newSessionConsumerRigOnHarness(t, harness, url, url, nil, nil)
 	met := metrics.New()
 	counters := newProductionCheckCounters(met)
@@ -351,10 +367,16 @@ type causeWire struct {
 	log      []string
 }
 
-func watchCauseWire(t *testing.T, url string) *causeWire {
+// subjects defaults to all JetStream API requests. A row that needs a real no-responders answer
+// observes only the subjects it counts: subscribing to an absent consumer's pull subject would
+// itself supply interest and suppress that answer.
+func watchCauseWire(t *testing.T, url string, subjects ...string) *causeWire {
 	t.Helper()
 	w := &causeWire{conn: testnats.Connect(t, url), messages: make(chan *natsgo.Msg, 1<<16), mark: "causewire.mark." + id.New()}
-	for _, subject := range []string{"$JS.API.>", w.mark} {
+	if len(subjects) == 0 {
+		subjects = []string{"$JS.API.>"}
+	}
+	for _, subject := range append(slices.Clone(subjects), w.mark) {
 		if _, err := w.conn.ChanSubscribe(subject, w.messages); err != nil {
 			t.Fatalf("subscribe the wire reading to %s: %v", subject, err)
 		}
@@ -437,10 +459,10 @@ func newCauseCase(t *testing.T, cfg causeRigConfig) *causeCase {
 	return newCauseCaseOn(t, testnats.URL(t), cfg)
 }
 
-func newCauseCaseOn(t *testing.T, url string, cfg causeRigConfig) *causeCase {
+func newCauseCaseOn(t *testing.T, url string, cfg causeRigConfig, wireSubjects ...string) *causeCase {
 	t.Helper()
 	c := &causeCase{url: url, a: newCauseRig(t, url, true, cfg)}
-	c.wire = watchCauseWire(t, url)
+	c.wire = watchCauseWire(t, url, wireSubjects...)
 	return c
 }
 
@@ -526,29 +548,38 @@ func (c *causeCase) fullThenUnchanged(t *testing.T, s *causeSession, cause strin
 }
 
 // holdBetweenPulls keeps A's relay from hearing B's consumer delete. The server ends the current
-// pull at its normal expiry; the hook then holds the next request until the row ends. No message
-// or reconnect is used to force the gap, since either could restart the consumer and mark A.
-func (c *causeCase) holdBetweenPulls(t *testing.T, s *causeSession) {
+// pull at its normal expiry; the hook then holds the next request until the row ends, or until the
+// row calls the release it answers. No message or reconnect is used to force the gap, since either
+// could restart the consumer and mark A.
+func (c *causeCase) holdBetweenPulls(t *testing.T, s *causeSession) (release func()) {
 	t.Helper()
-	reached, release := make(chan struct{}), make(chan struct{})
-	var held, released sync.Once
+	reached, held := make(chan struct{}), make(chan struct{})
+	var hold, released sync.Once
+	// The hook runs on the relay's goroutine, so it waits on the test's bound without a call that
+	// ends the test there.
+	bound := testwait.Context(t)
 	c.a.hooks.beforeNextPull.set(func(sessionID string) {
 		if sessionID == s.id {
-			held.Do(func() {
+			hold.Do(func() {
 				close(reached)
-				testwait.Receive(t, "the cross-listener row to release the relay's next pull", release)
+				select {
+				case <-held:
+				case <-bound.Done():
+				}
 			})
 		}
 	})
+	release = func() { released.Do(func() { close(held) }) }
 	t.Cleanup(func() {
 		c.a.hooks.beforeNextPull.set(nil)
-		released.Do(func() { close(release) })
+		release()
 	})
 	testwait.Receive(t, "the relay to finish its outstanding pull and hold its next request", reached)
 	testwait.Eventually(t, "no pull request to wait on the session's consumer", func() bool {
 		info, err := c.a.consumers.Info(testwait.Context(t), s.id)
 		return err == nil && info.NumWaiting == 0
 	})
+	return release
 }
 
 // awaitCachedRow waits until rig A's copy of s's interest row holds what holds checks.

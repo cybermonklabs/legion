@@ -4058,7 +4058,16 @@ func newListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptio
 // the routes make reads and arms its tries' deadline on the clock that armed the route's budget.
 func newListenerDeliveryHarnessWith(t *testing.T, client *bus.Client, stores []store.OpenOption, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
 	t.Helper()
-	registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t))}, stores...)...)
+	return newListenerDeliveryHarnessOver(t, client, client.Conn, stores, sessionOptions...)
+}
+
+// newListenerDeliveryHarnessOver is newListenerDeliveryHarnessWith whose interest and role claim
+// registry is opened on interests, a connection of its own, while its session registry and every
+// other part stay on client: a row that freezes the proxy interests goes through makes the
+// registry's reads fail and leaves the session registry's writes up.
+func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests *natsgo.Conn, stores []store.OpenOption, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
+	t.Helper()
+	registry, err := store.Open(t.Context(), interests, append([]store.OpenOption{store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t))}, stores...)...)
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}

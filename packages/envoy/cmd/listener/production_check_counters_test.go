@@ -140,6 +140,52 @@ func (p *bucketWriteProbe) Delete(key string, opts ...nats.DeleteOpt) error {
 }
 func (p *bucketWriteProbe) wrap(kv nats.KeyValue) nats.KeyValue { p.KeyValue = kv; return p }
 
+// A probe's callbacks (beforeUpdate, beforeSend, answer, after and read) run inside the bucket
+// call they wrap, which bus.BoundedOn makes on a goroutine of its own and waits on for its answer,
+// and a seam hook of the session delivery runs wherever the code under test runs it, a clean
+// stop's delete off the handler's goroutine among them. A Fatal there ends that goroutine with no
+// answer sent, and a caller on a held fake clock then waits for good. So each such callback reports
+// a failure with t.Errorf, or as the error it answers where it answers one, and returns.
+
+// putStoredAgain writes key's stored value again through kv, a raw handle, so the key's revision
+// moves under a writer whose compare-and-swap was built on the revision before.
+func putStoredAgain(kv nats.KeyValue, key string) error {
+	entry, err := kv.Get(key)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", key, err)
+	}
+	if _, err := kv.Put(key, entry.Value()); err != nil {
+		return fmt.Errorf("write %s again: %w", key, err)
+	}
+	return nil
+}
+
+// errCallbackStepFailed is what callbackStep answers for a step that failed.
+var errCallbackStepFailed = errors.New("a step a callback ran failed")
+
+// callbackTB is the testing.TB callbackStep hands its step: Fatal, Fatalf and FailNow report the
+// failure on the test and end the step alone, never the goroutine the callback runs on.
+type callbackTB struct{ testing.TB }
+
+func (t callbackTB) Fatal(args ...any)                 { t.Error(args...); t.FailNow() }
+func (t callbackTB) Fatalf(format string, args ...any) { t.Errorf(format, args...); t.FailNow() }
+func (t callbackTB) FailNow()                          { t.Fail(); panic(errCallbackStepFailed) }
+
+// callbackStep runs step, a helper that takes a testing.TB, from a callback that may run off the
+// test goroutine, and answers errCallbackStepFailed where the step failed.
+func callbackStep(t testing.TB, step func(testing.TB)) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if recovered != errCallbackStepFailed {
+				panic(recovered)
+			}
+			err = errCallbackStepFailed
+		}
+	}()
+	step(callbackTB{t})
+	return nil
+}
+
 // stopReportingClock makes the hourly ticker's deferred Stop observable, so a
 // stopped known store proves its held pass returned without releasing the answer.
 type stopReportingClock struct {
@@ -813,6 +859,20 @@ func newCounterTermRig(t *testing.T, owns ...bool) *termWeightRig {
 
 func heartbeatCounterSamples(t *testing.T, met *metrics.Registry) map[string]int64 {
 	t.Helper()
+	values, err := readHeartbeatCounterSamples(met)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return values
+}
+
+func readHeartbeatCounterSamples(met *metrics.Registry) (map[string]int64, error) {
+	recorder := httptest.NewRecorder()
+	met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if recorder.Code != http.StatusOK {
+		return nil, fmt.Errorf("GET /metrics answered %d: %s", recorder.Code, recorder.Body.String())
+	}
+	text := recorder.Body.String()
 	values := map[string]int64{}
 	for field, name := range heartbeatCounterNames {
 		labels := []string{""}
@@ -827,29 +887,59 @@ func heartbeatCounterSamples(t *testing.T, met *metrics.Registry) map[string]int
 			labels = []string{`{kind="renewal"}`, `{kind="gap_mark_set"}`, `{kind="gap_mark_clear"}`}
 		}
 		for _, label := range labels {
-			values[field+label] = termCounter(t, met, name, label)
+			value, err := readTermCounter(text, name, label)
+			if err != nil {
+				return nil, err
+			}
+			values[field+label] = value
 		}
 	}
-	return values
+	return values, nil
 }
 
 func counterSequences(t *testing.T, r *productionCounterRig) [3]uint64 {
 	t.Helper()
+	sequences, err := readCounterSequences(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sequences
+}
+
+// readCounterSequences is the last sequence of the session, interest and known-session streams,
+// in that order, or the stream read that failed.
+func readCounterSequences(r *productionCounterRig) ([3]uint64, error) {
 	var sequences [3]uint64
 	for index, bucket := range []string{bus.SessionBucket, bus.InterestBucket, bus.KnownSessionBucket} {
 		info, err := r.client.JS().StreamInfo("KV_" + bucket)
 		if err != nil {
-			t.Fatal(err)
+			return sequences, fmt.Errorf("read the stream of %s: %w", bucket, err)
 		}
 		sequences[index] = info.State.LastSeq
 	}
-	return sequences
+	return sequences, nil
 }
 
 func startCounterWindow(t *testing.T, r *termWeightRig) *counterWindow {
 	t.Helper()
 	r.resetWrites()
 	return &counterWindow{r: r, counts: heartbeatCounterSamples(t, r.met), sequences: counterSequences(t, r.productionCounterRig)}
+}
+
+// startCounterWindowInHook is startCounterWindow for a seam hook, which may run off the test
+// goroutine: a stream it cannot read is reported, and the window starts from what it read, so the
+// hook returns and the delete it runs inside goes on.
+func startCounterWindowInHook(t *testing.T, r *termWeightRig) *counterWindow {
+	r.resetWrites()
+	sequences, err := readCounterSequences(r.productionCounterRig)
+	if err != nil {
+		t.Errorf("start the counter window in a hook: %v", err)
+	}
+	counts, err := readHeartbeatCounterSamples(r.met)
+	if err != nil {
+		t.Errorf("read counters in a hook: %v", err)
+	}
+	return &counterWindow{r: r, counts: counts, sequences: sequences}
 }
 
 func (w *counterWindow) probes() [3]*bucketWriteProbe {
@@ -977,12 +1067,9 @@ func runRegistrationCounterRows(t *testing.T) {
 				r.knownWrites.beforeUpdate = func(key string) {
 					if key == id {
 						once.Do(func() {
-							entry, err := r.knownRows.Get(id)
-							if err != nil {
-								t.Fatal(err)
-							}
-							if _, err := r.knownRows.Put(id, entry.Value()); err != nil {
-								t.Fatal(err)
+							if err := putStoredAgain(r.knownRows, id); err != nil {
+								t.Errorf("move the known record under the clear: %v", err)
+								return
 							}
 							w.outside[2]++
 						})
@@ -1002,12 +1089,9 @@ func runRegistrationCounterRows(t *testing.T) {
 				r.sessionWrites.beforeUpdate = func(key string) {
 					if key == id {
 						once.Do(func() {
-							entry, err := r.sessions.Get(id)
-							if err != nil {
-								t.Fatal(err)
-							}
-							if _, err := r.sessions.Put(id, entry.Value()); err != nil {
-								t.Fatal(err)
+							if err := putStoredAgain(r.sessions, id); err != nil {
+								t.Errorf("move the entry under the unchanged compare-and-swap: %v", err)
+								return
 							}
 							w.outside[0]++
 						})
@@ -1019,12 +1103,9 @@ func runRegistrationCounterRows(t *testing.T) {
 				r.sessionWrites.after = func(write observedBucketWrite) {
 					if write.key == id {
 						once.Do(func() {
-							entry, err := r.knownRows.Get(id)
-							if err != nil {
-								t.Fatal(err)
-							}
-							if _, err := r.knownRows.Put(id, entry.Value()); err != nil {
-								t.Fatal(err)
+							if err := putStoredAgain(r.knownRows, id); err != nil {
+								t.Errorf("move the known record after the entry write: %v", err)
+								return
 							}
 							w.outside[2]++
 						})
@@ -1192,12 +1273,9 @@ func runRecordCounterRows(t *testing.T) {
 				r.interestWrites.beforeUpdate = func(key string) {
 					if key == id {
 						once.Do(func() {
-							entry, err := r.interests.Get(id)
-							if err != nil {
-								t.Fatal(err)
-							}
-							if _, err := r.interests.Put(id, entry.Value()); err != nil {
-								t.Fatal(err)
+							if err := putStoredAgain(r.interests, id); err != nil {
+								t.Errorf("move the interest row under the unsubscribe: %v", err)
+								return
 							}
 							w.outside[1]++
 						})
@@ -1344,14 +1422,18 @@ func runAbsentRecordCounterRows(t *testing.T) {
 		}
 		w := startCounterWindow(t, r)
 		var once sync.Once
-		r.interestWrites.beforeSend = func(kind, key string) error {
+		r.interestWrites.beforeSend = func(kind, key string) (err error) {
 			if kind == "Delete" && key == id {
 				once.Do(func() {
-					testnats.ServerCopiesKey(t, r.client.Conn, bus.InterestBucket, id, bus.InterestBucket, "ses_counter_source")
-					w.outside[1]++
+					err = callbackStep(t, func(t testing.TB) {
+						testnats.ServerCopiesKey(t, r.client.Conn, bus.InterestBucket, id, bus.InterestBucket, "ses_counter_source")
+					})
+					if err == nil {
+						w.outside[1]++
+					}
 				})
 			}
-			return nil
+			return err
 		}
 		counterAdminDelete(t, r, id)
 		if got := w.sent(1); got != 2 {
@@ -1389,12 +1471,9 @@ func runEdgeCounterRows(t *testing.T) {
 				r.sessionWrites.beforeUpdate = func(key string) {
 					if key == id {
 						once.Do(func() {
-							entry, err := r.sessions.Get(id)
-							if err != nil {
-								t.Fatal(err)
-							}
-							if _, err := r.sessions.Put(id, entry.Value()); err != nil {
-								t.Fatal(err)
+							if err := putStoredAgain(r.sessions, id); err != nil {
+								t.Errorf("move the entry under the edge write: %v", err)
+								return
 							}
 							w.outside[0]++
 						})
@@ -1478,20 +1557,17 @@ func runReapCounterRows(t *testing.T) {
 			}
 			if row.deleteLoses {
 				var once sync.Once
-				r.sessionWrites.beforeSend = func(kind, key string) error {
+				r.sessionWrites.beforeSend = func(kind, key string) (err error) {
 					if kind == "Delete" && key == id {
 						once.Do(func() {
-							entry, err := r.sessions.Get(id)
-							if err != nil {
-								t.Fatal(err)
-							}
-							if _, err := r.sessions.Put(id, entry.Value()); err != nil {
-								t.Fatal(err)
+							if err = putStoredAgain(r.sessions, id); err != nil {
+								t.Errorf("move the entry under the reap's delete: %v", err)
+								return
 							}
 							w.outside[0]++
 						})
 					}
-					return nil
+					return err
 				}
 			}
 			reaped := r.harness.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{Known: r.known, KnownWrites: r.counters.KnownSessionReapWrites})
@@ -1555,9 +1631,10 @@ func runRepairCounterSite(t *testing.T, site string) {
 	var w *counterWindow
 	prepare := func() {
 		if _, err := r.sessions.Put(id, entry.Value()); err != nil {
-			t.Fatal(err)
+			t.Errorf("write the registration the delete races: %v", err)
+			return
 		}
-		w = startCounterWindow(t, r)
+		w = startCounterWindowInHook(t, r)
 		switch site {
 		case "delete target read fails", "delete target finds no record":
 			var once atomic.Bool
@@ -1576,7 +1653,8 @@ func runRepairCounterSite(t *testing.T, site string) {
 				if key == id {
 					once.Do(func() {
 						if _, err := r.sessions.Put(id, entry.Value()); err != nil {
-							t.Fatal(err)
+							t.Errorf("move the entry under the rewrite: %v", err)
+							return
 						}
 						w.outside[0]++
 					})
@@ -1608,10 +1686,12 @@ func runRepairCounterSite(t *testing.T, site string) {
 			if strings.Contains(site, "already created") {
 				want, finding := m.registeredTarget(ctx, r.deps, id, 0)
 				if finding != registeredTargetBuilt {
-					t.Fatalf("target before the competing create = %v", finding)
+					t.Errorf("target before the competing create = %v", finding)
+					return
 				}
 				if _, err := m.consumers.Ensure(ctx, id, want.filter, want.start); err != nil {
-					t.Fatal(err)
+					t.Errorf("create the consumer before the repair: %v", err)
+					return
 				}
 			}
 			if site == "delete Ensure refused" || site == "delete Ensure unanswered" {
@@ -1712,12 +1792,9 @@ func counterFilterCause(t *testing.T, r *termWeightRig, site string, w *counterW
 	case "filter fence out of passes", "filter corrective step fails":
 		var reads atomic.Int64
 		m.afterFilterUpdate = func() {
-			row, err := r.interests.Get(id)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := r.interests.Put(id, row.Value()); err != nil {
-				t.Fatal(err)
+			if err := putStoredAgain(r.interests, id); err != nil {
+				t.Errorf("move the interest row under the filter write: %v", err)
+				return
 			}
 			w.outside[1]++
 			if site == "filter corrective step fails" {
@@ -1799,9 +1876,10 @@ func runCounterZeroRow(t *testing.T) {
 				}
 				r.deps.consumers.beforeConsumerDelete = func(string) {
 					if _, err := r.sessions.Put(id, entry.Value()); err != nil {
-						t.Fatal(err)
+						t.Errorf("write the registration the delete races: %v", err)
+						return
 					}
-					w = startCounterWindow(t, r)
+					w = startCounterWindowInHook(t, r)
 				}
 				r.deps.consumers.deleteConsumer(testwait.Context(t), r.deps, id, nil)
 				finishCounterRewrites(t, r)
