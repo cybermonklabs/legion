@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // firstStartedAgo moves build's dashboard_builds row to a first start ago before the database's
@@ -328,7 +329,7 @@ func TestAPagePublishedByTheStepBeforeItServesRetiresNoLivePage(t *testing.T) {
 					return readiness.CheckAssets(ctx, tx, candidate, assets)
 				})
 				if registration != nil {
-					t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
+					testcleanup.Add(t, func() { _ = registration.Deregister(context.Background()) })
 				}
 				if row.refuse || row.prune {
 					if !errors.Is(err, processes.ErrNotYet) || registration != nil {
