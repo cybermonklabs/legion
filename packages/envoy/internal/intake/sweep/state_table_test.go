@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/hooks"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/lease"
+	"github.com/sjawhar/envoy/internal/intake/proctest"
 	"github.com/sjawhar/envoy/internal/intake/sweep"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -254,7 +255,7 @@ func (r *sweepRig) asked() int {
 // rate limit, on the stores of the declaration on a NATS account of its own, on a fake clock.
 func TestTheSweepStateTable(t *testing.T) {
 	t.Parallel()
-	for _, app := range intaketest.ExampleApps() {
+	for _, app := range proctest.ExampleApps() {
 		t.Run(app.Hook.Owner, func(t *testing.T) {
 			t.Parallel()
 			sweepStateTable(t, app.Hook)

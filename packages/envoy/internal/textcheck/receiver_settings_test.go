@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/intake/processor"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 )
 
@@ -23,19 +22,12 @@ const receiverProgram = "cmd/intake-receiver"
 // names the read reads: a reader that reads a table of its own, or one whose lookup its packages
 // hand on to code that reads names of its own choosing, whose names are then every setting name
 // those packages hand a call (callConstants). A read the walk finds that neither its constants
-// nor this table nor readByHand resolve fails the test, naming it, until it is listed.
+// nor this table nor readByHand resolve fails the test, naming it, until it is listed. The
+// processor's own reader is added to it in processor_settings_test.go.
 var settingsTables = map[string]func(t *testing.T) []string{
 	// Dispatch reads its environment in one place, processSettings, over its settings table and
 	// its removed settings (TestNoReaderBypassesTheSettingsTable).
 	"cmd/dispatch/settings.go os.LookupEnv": dispatchSettings,
-	// The processor reads its own settings from os.Environ.
-	"cmd/intake-processor/main.go os.Environ": func(*testing.T) []string {
-		var names []string
-		for _, setting := range processor.Settings() {
-			names = append(names, setting.Name)
-		}
-		return names
-	},
 	// Every client of the bus hands its connect the lookup (WithEnvironment), which its
 	// credential, its SOCKS5 proxy and its refusal of a remote server read.
 	"internal/bus/nats.go os.LookupEnv": callConstants("internal/bus", "natscred"),

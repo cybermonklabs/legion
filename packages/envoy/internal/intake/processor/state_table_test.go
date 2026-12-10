@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/held"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/processor"
+	"github.com/sjawhar/envoy/internal/intake/proctest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -48,11 +49,11 @@ const (
 // slackEvent is an event_callback whose event_id is slackEventID, Slack's own published body.
 const slackEvent = `{"token":"z26uFbvR1xHJEdHE1OQiO6t8","team_id":"T061EG9RZ","api_app_id":"A0FFV41KK","event":{"type":"app_mention","user":"U061F7AUR","text":"<@U0LAN0Z89> is it everything a river should be?","ts":"1515449522.000016","channel":"C123ABC456","event_ts":"1515449522000016"},"type":"event_callback","event_id":"Ev0PV52K21","event_time":1515449522000016,"authed_users":["U0LAN0Z89"]}`
 
-// stateRig is one row's webhook intake (intaketest.Rig), its durables' acknowledgement wait 1
+// stateRig is one row's webhook intake (proctest.Rig), its durables' acknowledgement wait 1
 // second, so a delivery a killed processor took comes back within the row.
-func stateRig(t *testing.T, options ...intaketest.Option) *intaketest.Rig {
+func stateRig(t *testing.T, options ...intaketest.Option) *proctest.Rig {
 	t.Helper()
-	return intaketest.NewRig(t, append([]intaketest.Option{intaketest.AckWait(time.Second)}, options...)...)
+	return proctest.NewRig(t, append([]intaketest.Option{intaketest.AckWait(time.Second)}, options...)...)
 }
 
 // githubDelivery is a GitHub delivery a row sends: its event, its id and its body.
@@ -118,7 +119,7 @@ func requireStored(t *testing.T, status int, what string) {
 
 // awaitPublished waits until the notification stream holds a message under each of ids, and
 // requires each once.
-func awaitPublished(t *testing.T, rig *intaketest.Rig, ids []string) {
+func awaitPublished(t *testing.T, rig *proctest.Rig, ids []string) {
 	t.Helper()
 	got := testwait.Until(t, fmt.Sprintf("an envelope under each of %q", ids), func() (map[string]int, bool) {
 		published := rig.PublicationIDs(t)
@@ -131,7 +132,7 @@ func awaitPublished(t *testing.T, rig *intaketest.Rig, ids []string) {
 
 // awaitAcknowledged waits until the delivery stream holds no delivery: an interest stream keeps a
 // delivery until its route's durable acknowledges it.
-func awaitAcknowledged(t *testing.T, rig *intaketest.Rig) {
+func awaitAcknowledged(t *testing.T, rig *proctest.Rig) {
 	t.Helper()
 	testwait.Until(t, "every stored delivery acknowledged", func() (uint64, bool) {
 		stored := rig.Stored(t)
@@ -140,7 +141,7 @@ func awaitAcknowledged(t *testing.T, rig *intaketest.Rig) {
 }
 
 // awaitObjects waits until the body store holds n objects, and answers their names.
-func awaitObjects(t *testing.T, rig *intaketest.Rig, n int) []string {
+func awaitObjects(t *testing.T, rig *proctest.Rig, n int) []string {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("%d objects in the body store", n), func() ([]string, bool) {
 		objects := rig.Objects(t)
@@ -266,7 +267,7 @@ func (refusedPublisher) PublishEachWithin(context.Context, contracts.Envelope, f
 // and after its last, a stream that refuses or acknowledges late, copies within and after the
 // duplicate window and after 72 hours, a body that does not decode, an envelope refused for good,
 // and the objects the reclaim keeps. Each row runs a receiver through httptest and processors on a
-// real NATS server, on the stores of the declaration on an account of its own (intaketest.Rig).
+// real NATS server, on the stores of the declaration on an account of its own (proctest.Rig).
 // The row of an object no stored delivery and no held record names is held until the plan gives
 // its reclaim's schedule.
 func TestTheDeliveryStateTable(t *testing.T) {
@@ -290,7 +291,7 @@ func TestTheDeliveryStateTable(t *testing.T) {
 		}
 		require.Contains(t, string(stored.Data), d.id, "the stored delivery does not carry the sender's id in its content")
 		require.Empty(t, rig.Objects(t), "a small body was stored as an object")
-		rig.StartProcessor(t, intaketest.ProcessorSetup{})
+		rig.StartProcessor(t, proctest.ProcessorSetup{})
 		awaitPublished(t, rig, d.publicationIDs(t))
 		awaitAcknowledged(t, rig)
 	})
@@ -304,7 +305,7 @@ func TestTheDeliveryStateTable(t *testing.T) {
 		objects := rig.Objects(t)
 		require.Len(t, objects, 1, "the 2xx came before the body store held the body")
 		requireObjectOf(t, objects[0], d)
-		rig.StartProcessor(t, intaketest.ProcessorSetup{})
+		rig.StartProcessor(t, proctest.ProcessorSetup{})
 		awaitPublished(t, rig, d.publicationIDs(t))
 		awaitAcknowledged(t, rig)
 		awaitObjects(t, rig, 0)
@@ -320,7 +321,7 @@ func TestTheDeliveryStateTable(t *testing.T) {
 		want := contracts.GithubCIObservations(ciEvent, body, "")
 		require.NotEmpty(t, want, "the CI fixture maps to no observation")
 		requireStored(t, send(t, at, d), "the CI delivery")
-		rig.StartProcessor(t, intaketest.ProcessorSetup{})
+		rig.StartProcessor(t, proctest.ProcessorSetup{})
 		awaitAcknowledged(t, rig)
 		require.Equal(t, want, rig.CI.Runs(), "the observations the processor recorded before it acknowledged")
 	})
@@ -339,7 +340,7 @@ func TestTheDeliveryStateTable(t *testing.T) {
 			ids = append(ids, bus.ForwardMsgID(item.DedupeKey, item.Topic))
 		}
 		require.NotEmpty(t, ids)
-		rig.StartProcessor(t, intaketest.ProcessorSetup{})
+		rig.StartProcessor(t, proctest.ProcessorSetup{})
 		awaitPublished(t, rig, ids)
 		awaitAcknowledged(t, rig)
 	})
@@ -353,7 +354,7 @@ func TestTheDeliveryStateTable(t *testing.T) {
 		require.Zero(t, rig.Stored(t), "the stream holds a delivery the killed receiver never stored")
 		first := awaitObjects(t, rig, 1)
 		requireStored(t, send(t, rig.StartReceiver(t, intaketest.ReceiverSetup{}), d), "GitHub's redelivery")
-		rig.StartProcessor(t, intaketest.ProcessorSetup{})
+		rig.StartProcessor(t, proctest.ProcessorSetup{})
 		awaitPublished(t, rig, d.publicationIDs(t))
 		awaitAcknowledged(t, rig)
 		require.Equal(t, first, awaitObjects(t, rig, 1), "the processor deleted another attempt's object, or not its own")
@@ -369,7 +370,7 @@ func TestTheDeliveryStateTable(t *testing.T) {
 		requireStored(t, send(t, again, d), "GitHub's redelivery within the window")
 		require.Equal(t, int64(1), intaketest.Count(again.Metrics, receiver.DeliveriesMetric, map[string]string{"route": "github", "outcome": "duplicate"}))
 		require.Equal(t, uint64(1), rig.Stored(t), "the redelivery within the window added a copy")
-		rig.StartProcessor(t, intaketest.ProcessorSetup{})
+		rig.StartProcessor(t, proctest.ProcessorSetup{})
 		awaitPublished(t, rig, d.publicationIDs(t))
 		awaitAcknowledged(t, rig)
 	})
@@ -385,11 +386,11 @@ func TestTheDeliveryStateTable(t *testing.T) {
 			requireStored(t, send(t, rig.StartReceiver(t, intaketest.ReceiverSetup{}), d), "the delivery")
 			stop := 2
 			stopped, publisher := stopping(stop, publishBefore)
-			first := rig.StartProcessor(t, intaketest.ProcessorSetup{Holder: "processor-a", Publisher: publisher})
+			first := rig.StartProcessor(t, proctest.ProcessorSetup{Holder: "processor-a", Publisher: publisher})
 			testwait.Receive(t, "the processor to reach its envelope "+fmt.Sprint(stop), stopped.reached)
 			first.Kill(t)
 			require.Equal(t, uint64(1), rig.Stored(t), "the killed processor acknowledged the delivery")
-			rig.StartProcessor(t, intaketest.ProcessorSetup{Holder: "processor-b"})
+			rig.StartProcessor(t, proctest.ProcessorSetup{Holder: "processor-b"})
 			awaitPublished(t, rig, d.publicationIDs(t))
 			awaitAcknowledged(t, rig)
 		})
@@ -418,7 +419,7 @@ func TestTheDeliveryStateTable(t *testing.T) {
 		require.Equal(t, http.StatusServiceUnavailable, status, "a delivery stored after its bound was answered %d", status)
 		testwait.Until(t, "the late delivery stored", func() (uint64, bool) { n := rig.Stored(t); return n, n == 1 })
 		awaitObjects(t, rig, 1)
-		rig.StartProcessor(t, intaketest.ProcessorSetup{})
+		rig.StartProcessor(t, proctest.ProcessorSetup{})
 		awaitPublished(t, rig, d.publicationIDs(t))
 		awaitAcknowledged(t, rig)
 		awaitObjects(t, rig, 0)
@@ -435,7 +436,7 @@ func TestTheDeliveryStateTable(t *testing.T) {
 		require.Equal(t, int64(1), intaketest.Count(at.Metrics, receiver.DeliveriesMetric, map[string]string{"route": "github", "outcome": "duplicate"}))
 		require.Equal(t, uint64(1), rig.Stored(t))
 		require.Equal(t, first, awaitObjects(t, rig, 1), "the copy's object outlived its duplicate answer, or the first's went")
-		rig.StartProcessor(t, intaketest.ProcessorSetup{})
+		rig.StartProcessor(t, proctest.ProcessorSetup{})
 		awaitPublished(t, rig, d.publicationIDs(t))
 		awaitAcknowledged(t, rig)
 		awaitObjects(t, rig, 0)
@@ -458,7 +459,7 @@ func TestTheDeliveryStateTable(t *testing.T) {
 		requireStored(t, send(t, at, d), "the copy after the window")
 		require.Equal(t, uint64(2), rig.Stored(t), "the copy after the window is not stored again")
 		require.Len(t, rig.Objects(t), 2)
-		rig.StartProcessor(t, intaketest.ProcessorSetup{})
+		rig.StartProcessor(t, proctest.ProcessorSetup{})
 		awaitPublished(t, rig, d.publicationIDs(t))
 		awaitAcknowledged(t, rig)
 		awaitObjects(t, rig, 0)
@@ -471,7 +472,7 @@ func TestTheDeliveryStateTable(t *testing.T) {
 		at := rig.StartReceiver(t, intaketest.ReceiverSetup{})
 		d := twoEnvelopes(t, "a1d2c3e4-0000-4000-8000-000000000013")
 		requireStored(t, send(t, at, d), "the delivery")
-		running := rig.StartProcessor(t, intaketest.ProcessorSetup{})
+		running := rig.StartProcessor(t, proctest.ProcessorSetup{})
 		awaitPublished(t, rig, d.publicationIDs(t))
 		awaitAcknowledged(t, rig)
 		time.Sleep(window + 500*time.Millisecond) // The stream's own duplicate window, on its clock.
@@ -488,10 +489,9 @@ func TestTheDeliveryStateTable(t *testing.T) {
 		at := rig.StartReceiver(t, intaketest.ReceiverSetup{Clock: clocktest.New(stored)})
 		d := twoEnvelopes(t, "a1d2c3e4-0000-4000-8000-000000000014")
 		requireStored(t, send(t, at, d), "the delivery")
-		late := rig.StartProcessor(t, intaketest.ProcessorSetup{Clock: clocktest.New(stored.Add(processor.LateCopyAge + time.Minute))})
+		late := rig.StartProcessor(t, proctest.ProcessorSetup{Clock: clocktest.New(stored.Add(processor.LateCopyAge + time.Minute))})
 		awaitAcknowledged(t, rig)
-		headers := intaketest.GitHubHeaders(intaketest.FirstApp.Hook)
-		hook := delivery.HookLabel(headers["X-GitHub-Hook-Installation-Target-Type"], headers["X-GitHub-Hook-ID"])
+		hook := delivery.HookLabel(proctest.GitHubHeaders(proctest.FirstApp.Hook)["X-GitHub-Hook-ID"])
 		require.Equal(t, int64(1), intaketest.Count(late.Metrics, processor.LateCopiesMetric, map[string]string{"hook": hook}),
 			"%s:\n%s", processor.LateCopiesMetric, late.Metrics.Text(processor.LateCopiesMetric))
 	})
@@ -501,7 +501,7 @@ func TestTheDeliveryStateTable(t *testing.T) {
 		rig := stateRig(t)
 		d := githubDelivery{event: twoEnvelopesEvent, id: "a1d2c3e4-0000-4000-8000-000000000015", body: []byte("this body is not JSON {")}
 		requireStored(t, send(t, rig.StartReceiver(t, intaketest.ReceiverSetup{}), d), "the delivery whose body does not decode")
-		running := rig.StartProcessor(t, intaketest.ProcessorSetup{})
+		running := rig.StartProcessor(t, proctest.ProcessorSetup{})
 		awaitAcknowledged(t, rig)
 		require.Equal(t, int64(1), intaketest.Count(running.Metrics, processor.ProcessedMetric, map[string]string{"route": "github", "outcome": processor.Malformed}))
 		require.Zero(t, intaketest.Count(running.Metrics, processor.ProcessedMetric, map[string]string{"route": "github", "outcome": processor.Processed}))
@@ -514,7 +514,7 @@ func TestTheDeliveryStateTable(t *testing.T) {
 		rig := stateRig(t)
 		d := twoEnvelopes(t, "a1d2c3e4-0000-4000-8000-000000000016")
 		requireStored(t, send(t, rig.StartReceiver(t, intaketest.ReceiverSetup{}), d), "the delivery")
-		running := rig.StartProcessor(t, intaketest.ProcessorSetup{Publisher: refusedForGood})
+		running := rig.StartProcessor(t, proctest.ProcessorSetup{Publisher: refusedForGood})
 		awaitAcknowledged(t, rig)
 		require.Equal(t, []string{held.Key(delivery.GitHub, d.id)}, rig.HeldKeys(t), "the delivery was acknowledged with no held record")
 		require.Equal(t, int64(1), intaketest.Count(running.Metrics, processor.ProcessedMetric, map[string]string{"route": "github", "outcome": processor.Held}))
@@ -526,7 +526,7 @@ func TestTheDeliveryStateTable(t *testing.T) {
 		stored := time.Now()
 		d := large(t, twoEnvelopes(t, "a1d2c3e4-0000-4000-8000-000000000017"))
 		requireStored(t, send(t, rig.StartReceiver(t, intaketest.ReceiverSetup{}), d), "the delivery, which waits in a backlog")
-		backlog := rig.NewProcessor(t, intaketest.ProcessorSetup{Clock: clocktest.New(stored.Add(2 * processor.ReclaimAge))})
+		backlog := rig.NewProcessor(t, proctest.ProcessorSetup{Clock: clocktest.New(stored.Add(2 * processor.ReclaimAge))})
 		deleted, err := backlog.Reclaim(t.Context())
 		require.NoError(t, err)
 		require.Zero(t, deleted, "the reclaim deleted the object of a delivery that waits in a backlog")
@@ -539,11 +539,11 @@ func TestTheDeliveryStateTable(t *testing.T) {
 		stored := time.Now()
 		d := large(t, twoEnvelopes(t, "a1d2c3e4-0000-4000-8000-000000000018"))
 		requireStored(t, send(t, rig.StartReceiver(t, intaketest.ReceiverSetup{}), d), "the delivery")
-		holding := rig.StartProcessor(t, intaketest.ProcessorSetup{Publisher: refusedForGood})
+		holding := rig.StartProcessor(t, proctest.ProcessorSetup{Publisher: refusedForGood})
 		awaitAcknowledged(t, rig)
 		holding.Kill(t)
 		require.Len(t, rig.HeldKeys(t), 1)
-		later := rig.NewProcessor(t, intaketest.ProcessorSetup{Clock: clocktest.New(stored.Add(2 * processor.ReclaimAge))})
+		later := rig.NewProcessor(t, proctest.ProcessorSetup{Clock: clocktest.New(stored.Add(2 * processor.ReclaimAge))})
 		deleted, err := later.Reclaim(t.Context())
 		require.NoError(t, err)
 		require.Zero(t, deleted, "the reclaim deleted the object a held record names")

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/lease"
 	"github.com/sjawhar/envoy/internal/intake/processor"
+	"github.com/sjawhar/envoy/internal/intake/proctest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -34,7 +35,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func openHeld(t *testing.T, rig *intaketest.Rig, clk *clocktest.Fake) *held.Store {
+func openHeld(t *testing.T, rig *proctest.Rig, clk *clocktest.Fake) *held.Store {
 	t.Helper()
 	kv, err := bus.OpenKeyValue(t.Context(), rig.Conn, rig.JS, bus.IntakeHeldBucket)
 	require.NoError(t, err)
@@ -43,13 +44,13 @@ func openHeld(t *testing.T, rig *intaketest.Rig, clk *clocktest.Fake) *held.Stor
 	return s
 }
 
-func timerFor(t *testing.T, rig *intaketest.Rig, store *held.Store, clk *clocktest.Fake, publish func(context.Context, delivery.Delivery) error) *held.Timer {
+func timerFor(t *testing.T, rig *proctest.Rig, store *held.Store, clk *clocktest.Fake, publish func(context.Context, delivery.Delivery) error) *held.Timer {
 	t.Helper()
 	timer, _ := timerWithMetrics(t, rig, store, clk, publish)
 	return timer
 }
 
-func timerWithMetrics(t *testing.T, rig *intaketest.Rig, store *held.Store, clk *clocktest.Fake, publish func(context.Context, delivery.Delivery) error) (*held.Timer, *metrics.Registry) {
+func timerWithMetrics(t *testing.T, rig *proctest.Rig, store *held.Store, clk *clocktest.Fake, publish func(context.Context, delivery.Delivery) error) (*held.Timer, *metrics.Registry) {
 	t.Helper()
 	client, err := bus.Connect([]string{rig.URL}, bus.WithStreamMessageReads())
 	require.NoError(t, err)
@@ -85,7 +86,7 @@ func newGrantedRig(t *testing.T) *grantedRig {
 	testnats.CreateKeyValueOn(t, admin, &nats.KeyValueConfig{Bucket: bus.CIStateBucket, Storage: nats.FileStorage, TTL: 7 * 24 * time.Hour})
 	_, err = js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.github.>", "notifications.slack.>"}, Storage: nats.FileStorage, Duplicates: contracts.DeliveryDuplicateWindow})
 	require.NoError(t, err)
-	rig := &intaketest.Rig{URL: server.AdminURL, Conn: admin, JS: js, Logs: &logtest.Buffer{}, CI: &intaketest.CIRecords{}}
+	rig := &proctest.Rig{Rig: &intaketest.Rig{URL: server.AdminURL, Conn: admin, JS: js, Logs: &logtest.Buffer{}}, CI: &proctest.CIRecords{}}
 	h := &heldRig{Rig: rig, receiver: rig.StartReceiver(t, intaketest.ReceiverSetup{})}
 	return &grantedRig{heldRig: h, server: server, public: public, seed: seed, grant: grant}
 }
@@ -206,7 +207,7 @@ func TestADeliveryRefusedForGoodIsHeldBeforeItsAcknowledgement(t *testing.T) {
 				rig.server.Regrant(t, testnats.GrantedUser{Public: rig.public, Grant: renderGrant(rig.grant)})
 			}
 			due := rig.records(t)[0].NextTry.Add(2 * held.LeaseTerm)
-			repairedProcessor := rig.NewProcessor(t, intaketest.ProcessorSetup{Clock: clocktest.New(due)})
+			repairedProcessor := rig.NewProcessor(t, proctest.ProcessorSetup{Clock: clocktest.New(due)})
 			report, err := repairedProcessor.TryHeld(t.Context())
 			require.NoError(t, err)
 			require.Equal(t, 1, report.Published)
@@ -251,7 +252,7 @@ func TestTheCapOfHeldDeliveriesThenAHealthyOneIsProcessed(t *testing.T) {
 		}
 		sendRoute(t, rig, route, "healthy-"+string(route))
 	}
-	running := rig.StartProcessor(t, intaketest.ProcessorSetup{Publisher: publisher, Clock: clocktest.New(time.Now())})
+	running := rig.StartProcessor(t, proctest.ProcessorSetup{Publisher: publisher, Clock: clocktest.New(time.Now())})
 	// This is the load check's five-second completion guard, not a sleep
 	// used to order operations. Each route must actually publish its healthy id.
 	bound, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -395,7 +396,7 @@ func TestARepairedHeldRecordWaitsBehindNoUnrepairedOne(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, report.Leased)
 		sendRoute(t, rig, delivery.Slack, "from-another-process")
-		other := rig.StartProcessor(t, intaketest.ProcessorSetup{Holder: "another-process", Publisher: refused, Clock: clk})
+		other := rig.StartProcessor(t, proctest.ProcessorSetup{Holder: "another-process", Publisher: refused, Clock: clk})
 		rig.awaitHeld(t, 1)
 		other.Kill(t)
 		records := rig.records(t)
@@ -480,7 +481,7 @@ func TestARepairedHeldRecordWaitsBehindNoUnrepairedOne(t *testing.T) {
 		// This is a different processor and store handle, not the holder's
 		// local wake channel. Its new record must be found by a complete read.
 		sendRoute(t, rig, delivery.GitHub, "healthy-during-slow-tries")
-		other := rig.StartProcessor(t, intaketest.ProcessorSetup{Holder: "holding-during-slow-tries", Publisher: refused, Clock: clk})
+		other := rig.StartProcessor(t, proctest.ProcessorSetup{Holder: "holding-during-slow-tries", Publisher: refused, Clock: clk})
 		rig.awaitHeld(t, 2*held.ConcurrentTriesPerRoute+1)
 		other.Kill(t)
 		var due time.Time
@@ -552,7 +553,7 @@ func TestAFullHeldBucketStopsTheRouteAndDropsNothing(t *testing.T) {
 		rig.send(t, fmt.Sprintf("full-%d", i), intaketest.GitHubFixture(t, heldFixture))
 	}
 	clk := clocktest.New(time.Now())
-	running := rig.StartProcessor(t, intaketest.ProcessorSetup{Publisher: refused, Clock: clk})
+	running := rig.StartProcessor(t, proctest.ProcessorSetup{Publisher: refused, Clock: clk})
 	testwait.Until(t, "route stopped at its full bound", func() (string, bool) {
 		text := rig.Logs.String()
 		return text, strings.Contains(text, "intake route stopped: held bucket full")
@@ -574,7 +575,7 @@ func TestAHeldRecordReadsTheSameInTheTimerAndTheAdminPortAsItWasWritten(t *testi
 	original := delivery.Delivery{Route: delivery.GitHub, Attempt: "attempt", Hook: "hook", Event: heldEvent, SenderID: "every field \x00\xff", Received: clk.Now(), Digest: strings.Repeat("a", 64), Size: 4, Body: []byte{0, 1, 2, 255}}
 	_, err := store.Hold(t.Context(), original, "the whole reason")
 	require.NoError(t, err)
-	adminReader := rig.NewProcessor(t, intaketest.ProcessorSetup{Clock: clk})
+	adminReader := rig.NewProcessor(t, proctest.ProcessorSetup{Clock: clk})
 	admin, err := adminReader.HeldRecords(t.Context())
 	require.NoError(t, err)
 	require.Len(t, admin, 1)
@@ -654,7 +655,7 @@ func TestAHeldBacklogPastTheTimersCapacityKeepsDueOrderAndReportsItsLag(t *testi
 			return false
 		}
 		// The admin port's reader, on a clock of its own: it arms nothing on the timer's.
-		admin := rig.NewProcessor(t, intaketest.ProcessorSetup{Clock: clocktest.New(base)})
+		admin := rig.NewProcessor(t, proctest.ProcessorSetup{Clock: clocktest.New(base)})
 		requireKept := func(what string) {
 			t.Helper()
 			records, err := admin.HeldRecords(t.Context())

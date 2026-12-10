@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/held"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/processor"
+	"github.com/sjawhar/envoy/internal/intake/proctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -42,16 +43,16 @@ func (refusedPublisher) PublishEachWithin(context.Context, contracts.Envelope, f
 // refused is a ProcessorSetup's publisher that takes the processor's own out of the path.
 func refused(processor.Publisher) processor.Publisher { return refusedPublisher{} }
 
-// heldRig is one row's webhook intake (intaketest.Rig) with its receiver, its durables'
+// heldRig is one row's webhook intake (proctest.Rig) with its receiver, its durables'
 // acknowledgement wait 1 second.
 type heldRig struct {
-	*intaketest.Rig
+	*proctest.Rig
 	receiver *intaketest.Receiver
 }
 
 func newHeldRig(t *testing.T, options ...intaketest.Option) *heldRig {
 	t.Helper()
-	rig := intaketest.NewRig(t, append([]intaketest.Option{intaketest.AckWait(time.Second)}, options...)...)
+	rig := proctest.NewRig(t, append([]intaketest.Option{intaketest.AckWait(time.Second)}, options...)...)
 	return &heldRig{Rig: rig, receiver: rig.StartReceiver(t, intaketest.ReceiverSetup{})}
 }
 
@@ -121,7 +122,7 @@ func (r *heldRig) errorLines() []map[string]any {
 // unacknowledged, logged at ERROR once and counted, and its freeing; and the route's bound of
 // unacknowledged deliveries filled with such deliveries, which stops the route and drops nothing.
 // Each row runs a receiver and processors on a real NATS server, on the stores of the declaration
-// on an account of its own (intaketest.Rig), the processors' timers on fake clocks.
+// on an account of its own (proctest.Rig), the processors' timers on fake clocks.
 func TestTheHeldRecordStateTable(t *testing.T) {
 	t.Parallel()
 
@@ -132,7 +133,7 @@ func TestTheHeldRecordStateTable(t *testing.T) {
 		body := intaketest.GitHubFixture(t, heldFixture)
 		rig.send(t, id, body)
 		now := time.Now()
-		running := rig.StartProcessor(t, intaketest.ProcessorSetup{Publisher: refused, Clock: clocktest.New(now)})
+		running := rig.StartProcessor(t, proctest.ProcessorSetup{Publisher: refused, Clock: clocktest.New(now)})
 		rig.awaitHeld(t, 1)
 		records := rig.records(t)
 		require.Len(t, records, 1)
@@ -158,7 +159,7 @@ func TestTheHeldRecordStateTable(t *testing.T) {
 		// GitHub sends the held delivery again after the stream's duplicate window.
 		"a copy of a held delivery arrives": func(t *testing.T, rig *heldRig, id string, body []byte) {
 			rig.send(t, id, body)
-			holding := rig.StartProcessor(t, intaketest.ProcessorSetup{Holder: "first", Publisher: refused})
+			holding := rig.StartProcessor(t, proctest.ProcessorSetup{Holder: "first", Publisher: refused})
 			rig.awaitHeld(t, 1)
 			holding.Kill(t)
 			time.Sleep(1500 * time.Millisecond) // The stream's own duplicate window, on its clock.
@@ -173,7 +174,7 @@ func TestTheHeldRecordStateTable(t *testing.T) {
 			stored(t, rig, id, body)
 			before := rig.revision(t, id)
 			require.Equal(t, uint64(1), rig.Stored(t), "the delivery is not waiting in its durable")
-			rig.StartProcessor(t, intaketest.ProcessorSetup{Holder: "second", Publisher: refused})
+			rig.StartProcessor(t, proctest.ProcessorSetup{Holder: "second", Publisher: refused})
 			rig.awaitHeld(t, 1)
 			require.Equal(t, before, rig.revision(t, id), "the copy of a held delivery wrote its record again")
 		})
@@ -184,12 +185,12 @@ func TestTheHeldRecordStateTable(t *testing.T) {
 		rig := newHeldRig(t)
 		rig.send(t, "b1d2c3e4-0000-4000-8000-000000000004", intaketest.GitHubFixture(t, heldFixture))
 		clock := clocktest.New(time.Now())
-		holding := rig.StartProcessor(t, intaketest.ProcessorSetup{Publisher: refused, Clock: clock})
+		holding := rig.StartProcessor(t, proctest.ProcessorSetup{Publisher: refused, Clock: clock})
 		rig.awaitHeld(t, 1)
 		// Drive passes explicitly below; do not race the production timer when
 		// advancing the same fake clock to its due time.
 		holding.Kill(t)
-		timer := rig.NewProcessor(t, intaketest.ProcessorSetup{Publisher: refused, Clock: clock})
+		timer := rig.NewProcessor(t, proctest.ProcessorSetup{Publisher: refused, Clock: clock})
 		var last time.Duration
 		for try := 1; try <= 20; try++ {
 			record := rig.records(t)[0]
@@ -222,12 +223,12 @@ func TestTheHeldRecordStateTable(t *testing.T) {
 		padded, err := json.Marshal(body)
 		require.NoError(t, err)
 		rig.send(t, id, padded)
-		holding := rig.StartProcessor(t, intaketest.ProcessorSetup{Holder: "refusing", Publisher: refused})
+		holding := rig.StartProcessor(t, proctest.ProcessorSetup{Holder: "refusing", Publisher: refused})
 		rig.awaitHeld(t, 1)
 		holding.Kill(t)
 		require.Len(t, rig.Objects(t), 1, "the held delivery's object went")
 		record := rig.records(t)[0]
-		repaired := rig.NewProcessor(t, intaketest.ProcessorSetup{Holder: "repaired", Clock: clocktest.New(record.NextTry.Add(held.LeaseTerm + time.Second))})
+		repaired := rig.NewProcessor(t, proctest.ProcessorSetup{Holder: "repaired", Clock: clocktest.New(record.NextTry.Add(held.LeaseTerm + time.Second))})
 		report, err := repaired.TryHeld(t.Context())
 		require.NoError(t, err)
 		require.Equal(t, 1, report.Published)
@@ -248,13 +249,13 @@ func TestTheHeldRecordStateTable(t *testing.T) {
 		t.Parallel()
 		rig := newHeldRig(t)
 		rig.send(t, "b1d2c3e4-0000-4000-8000-000000000006", intaketest.GitHubFixture(t, heldFixture))
-		holding := rig.StartProcessor(t, intaketest.ProcessorSetup{Holder: "refusing", Publisher: refused})
+		holding := rig.StartProcessor(t, proctest.ProcessorSetup{Holder: "refusing", Publisher: refused})
 		rig.awaitHeld(t, 1)
 		holding.Kill(t)
 		due := rig.records(t)[0].NextTry.Add(held.LeaseTerm + time.Second)
 		first, second := clocktest.New(due), clocktest.New(due)
-		a := rig.NewProcessor(t, intaketest.ProcessorSetup{Holder: "processor-a", Publisher: refused, Clock: first})
-		b := rig.NewProcessor(t, intaketest.ProcessorSetup{Holder: "processor-b", Publisher: refused, Clock: second})
+		a := rig.NewProcessor(t, proctest.ProcessorSetup{Holder: "processor-a", Publisher: refused, Clock: first})
+		b := rig.NewProcessor(t, proctest.ProcessorSetup{Holder: "processor-b", Publisher: refused, Clock: second})
 		report, err := a.TryHeld(t.Context())
 		require.NoError(t, err)
 		require.True(t, report.Leased)
@@ -279,7 +280,7 @@ func TestTheHeldRecordStateTable(t *testing.T) {
 		t.Parallel()
 		rig := newHeldRig(t, intaketest.HeldLimit(1<<10))
 		rig.send(t, "b1d2c3e4-0000-4000-8000-000000000007", intaketest.GitHubFixture(t, heldFixture))
-		running := rig.StartProcessor(t, intaketest.ProcessorSetup{Publisher: refused})
+		running := rig.StartProcessor(t, proctest.ProcessorSetup{Publisher: refused})
 		full := map[string]string{"store": bus.IntakeHeldBucket}
 		testwait.Until(t, "two refusals of the full held bucket counted", func() (int64, bool) {
 			n := intaketest.Count(running.Metrics, processor.StoreFullMetric, full)
@@ -298,7 +299,7 @@ func TestTheHeldRecordStateTable(t *testing.T) {
 		for i := 1; i <= 3; i++ {
 			rig.send(t, fmt.Sprintf("b1d2c3e4-0000-4000-8000-00000000010%d", i), intaketest.GitHubFixture(t, heldFixture))
 		}
-		rig.StartProcessor(t, intaketest.ProcessorSetup{Publisher: refused})
+		rig.StartProcessor(t, proctest.ProcessorSetup{Publisher: refused})
 		lines := testwait.Until(t, "the line that says the route stopped", func() ([]map[string]any, bool) {
 			lines := rig.errorLines()
 			return lines, len(lines) > 0 && lines[len(lines)-1]["route"] == string(delivery.GitHub)

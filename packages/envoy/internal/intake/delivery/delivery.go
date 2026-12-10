@@ -98,7 +98,7 @@ func Durable(route Route) string {
 // delivery and counts the delivery under it, and the processor looks it up on its hook list; the
 // target type is no part of it, and the receiver's "intake stored" line carries
 // X-GitHub-Hook-Installation-Target-Type and X-GitHub-Hook-ID apart, as GitHub sent them.
-func HookLabel(targetType, hookID string) string { return hookID }
+func HookLabel(hookID string) string { return hookID }
 
 // InlineLimit is the largest body a stored delivery carries inline; a larger one is an object.
 const InlineLimit = 512 << 10
@@ -109,8 +109,8 @@ type Delivery struct {
 	Route Route
 	// Attempt is the id the receiver made for the request that stored it.
 	Attempt string
-	// Hook is the hook label the receiver gave it: GitHub's
-	// X-GitHub-Hook-Installation-Target-Type and X-GitHub-Hook-ID of a signed request.
+	// Hook is the hook label the receiver gave it (HookLabel): the bare X-GitHub-Hook-ID of a
+	// signed GitHub request, with no target type; empty for a Slack event.
 	Hook string
 	// Event is GitHub's X-GitHub-Event, or Slack's event type.
 	Event string

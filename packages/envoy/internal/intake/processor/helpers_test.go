@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
+	"github.com/sjawhar/envoy/internal/intake/proctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -75,7 +76,7 @@ func tokenKey(route delivery.Route, senderID, topic string) string {
 
 // requireEachOnce requires that the notification stream holds exactly ids, each under one
 // message.
-func requireEachOnce(t testing.TB, rig *intaketest.Rig, ids []string) {
+func requireEachOnce(t testing.TB, rig *proctest.Rig, ids []string) {
 	t.Helper()
 	got := rig.PublicationIDs(t)
 	for _, id := range ids {
@@ -91,14 +92,14 @@ func afterTheWindow(window time.Duration) {
 }
 
 // awaitStored waits until the delivery stream holds n deliveries.
-func awaitStored(t testing.TB, rig *intaketest.Rig, n uint64) {
+func awaitStored(t testing.TB, rig *proctest.Rig, n uint64) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%d deliveries stored", n), func() (uint64, bool) { got := rig.Stored(t); return got, got == n })
 }
 
 // notificationWindow shortens ENVOY_NOTIFICATIONS' duplicate window to window, so a row can stand
 // a copy past the 72 hours the stream remembers a publication id for.
-func notificationWindow(t testing.TB, rig *intaketest.Rig, window time.Duration) {
+func notificationWindow(t testing.TB, rig *proctest.Rig, window time.Duration) {
 	t.Helper()
 	info, err := rig.JS.StreamInfo(bus.Stream)
 	require.NoError(t, err)
@@ -109,7 +110,7 @@ func notificationWindow(t testing.TB, rig *intaketest.Rig, window time.Duration)
 }
 
 // storedMsgIDs is the Nats-Msg-Id of each message the notification stream holds, in stream order.
-func storedMsgIDs(t testing.TB, rig *intaketest.Rig) []string {
+func storedMsgIDs(t testing.TB, rig *proctest.Rig) []string {
 	t.Helper()
 	var ids []string
 	for _, msg := range rig.Published(t) {

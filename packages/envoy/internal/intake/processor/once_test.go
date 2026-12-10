@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/processor"
+	"github.com/sjawhar/envoy/internal/intake/proctest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
@@ -65,7 +66,7 @@ func TestAnEnvelopeKeyIsTheListenersWhereverItFits(t *testing.T) {
 		}
 	}
 	sendAll("sent to intake")
-	rig.StartProcessor(t, intaketest.ProcessorSetup{})
+	rig.StartProcessor(t, proctest.ProcessorSetup{})
 	awaitAcknowledged(t, rig)
 	requireEachOnce(t, rig, want)
 
@@ -87,7 +88,7 @@ func TestTheTokenKeyNeverMeetsAListenerKey(t *testing.T) {
 	window := time.Second
 	rig := stateRig(t, intaketest.DuplicateWindow(window))
 	at := rig.StartReceiver(t, intaketest.ReceiverSetup{})
-	rig.StartProcessor(t, intaketest.ProcessorSetup{})
+	rig.StartProcessor(t, proctest.ProcessorSetup{})
 	topic := slackTopic(t)
 	// framing is what nats.go writes around the one header of a webhook envelope's publish: the
 	// version line, Nats-Msg-Id's name, its colon and space, its line end, and the blank line that
@@ -151,7 +152,7 @@ func TestALateRedeliveryPublishesNoNewEnvelope(t *testing.T) {
 	t.Run("envelopes", func(t *testing.T) {
 		t.Parallel()
 		rig := stateRig(t, intaketest.DuplicateWindow(window))
-		running := rig.StartProcessor(t, intaketest.ProcessorSetup{})
+		running := rig.StartProcessor(t, proctest.ProcessorSetup{})
 		d := twoEnvelopes(t, "a1d2c3e4-0000-4000-8000-000000000201")
 		eventID := "Ev0LATEREDELIVERY"
 		want := d.publicationIDs(t)
@@ -174,7 +175,7 @@ func TestALateRedeliveryPublishesNoNewEnvelope(t *testing.T) {
 	t.Run("the record's revisions and settled answers", func(t *testing.T) {
 		t.Parallel()
 		rig := stateRig(t, intaketest.DuplicateWindow(window))
-		rig.StartProcessor(t, intaketest.ProcessorSetup{Fold: true})
+		rig.StartProcessor(t, proctest.ProcessorSetup{Fold: true})
 		d := githubDelivery{event: ciEvent, id: "a1d2c3e4-0000-4000-8000-000000000202", body: intaketest.GitHubFixture(t, ciFixture)}
 		head := ciHead(t, d)
 		var settled uint64
@@ -208,7 +209,7 @@ func TestALateCopyIsPublishedAgainAndCounted(t *testing.T) {
 	at := rig.StartReceiver(t, intaketest.ReceiverSetup{})
 	d := twoEnvelopes(t, "a1d2c3e4-0000-4000-8000-000000000301")
 	requireStored(t, send(t, at, d), "the first copy")
-	prompt := rig.StartProcessor(t, intaketest.ProcessorSetup{Holder: "prompt"})
+	prompt := rig.StartProcessor(t, proctest.ProcessorSetup{Holder: "prompt"})
 	awaitPublished(t, rig, d.publicationIDs(t))
 	awaitAcknowledged(t, rig)
 	prompt.Kill(t)
@@ -217,14 +218,13 @@ func TestALateCopyIsPublishedAgainAndCounted(t *testing.T) {
 	afterTheWindow(window)
 	stored := time.Now()
 	requireStored(t, send(t, at, d), "the second copy")
-	late := rig.StartProcessor(t, intaketest.ProcessorSetup{Holder: "late", Clock: clocktest.New(stored.Add(processor.LateCopyAge + time.Minute))})
+	late := rig.StartProcessor(t, proctest.ProcessorSetup{Holder: "late", Clock: clocktest.New(stored.Add(processor.LateCopyAge + time.Minute))})
 	awaitAcknowledged(t, rig)
 	got := rig.PublicationIDs(t)
 	for _, id := range d.publicationIDs(t) {
 		require.Equal(t, 2, got[id], "the late copy's envelope %s is stored %d times, want once more", id, got[id])
 	}
-	headers := intaketest.GitHubHeaders(intaketest.FirstApp.Hook)
-	hook := delivery.HookLabel(headers["X-GitHub-Hook-Installation-Target-Type"], headers["X-GitHub-Hook-ID"])
+	hook := delivery.HookLabel(proctest.GitHubHeaders(proctest.FirstApp.Hook)["X-GitHub-Hook-ID"])
 	require.Equal(t, int64(1), intaketest.Count(late.Metrics, processor.LateCopiesMetric, map[string]string{"hook": hook}),
 		"%s:\n%s", processor.LateCopiesMetric, late.Metrics.Text(processor.LateCopiesMetric))
 }

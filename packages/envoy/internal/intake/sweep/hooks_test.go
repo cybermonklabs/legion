@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/intake/hooks"
-	"github.com/sjawhar/envoy/internal/intake/intaketest"
+	"github.com/sjawhar/envoy/internal/intake/proctest"
 	"github.com/sjawhar/envoy/internal/intake/sweep"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -19,10 +19,10 @@ import (
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
 // exampleHooks is the example hooks of each kind the hook list can name, example hooks and no real
-// one: an App's are intaketest's two example Apps, each of which an installation could configure
+// one: an App's are proctest's two example Apps, each of which an installation could configure
 // alone. A kind the hooks package declares later fails the walk below until it has an entry here.
 var exampleHooks = map[hooks.Kind][]hooks.Hook{
-	hooks.App:          {intaketest.FirstApp.Hook, intaketest.SecondApp.Hook},
+	hooks.App:          {proctest.FirstApp.Hook, proctest.SecondApp.Hook},
 	hooks.Repository:   {{Kind: hooks.Repository, Owner: "example-org/example-repo", ID: "600000001", Profile: "intake-example-repository-hook"}},
 	hooks.Organization: {{Kind: hooks.Organization, Owner: "example-org", ID: "700000001", Profile: "intake-example-organization-hook"}},
 }
@@ -70,7 +70,7 @@ func TestEveryConfiguredHookHasASweep(t *testing.T) {
 					}
 					for name, list := range map[string]hooks.List{
 						"alone":                     exampleList(t, hook),
-						"beside the configured App": exampleList(t, intaketest.FirstApp.Hook, hook),
+						"beside the configured App": exampleList(t, proctest.FirstApp.Hook, hook),
 					} {
 						sweeps, err := sweep.Plan(list)
 						require.Error(t, err, "the processor starts on a list that names a %s hook %s, which has no sweep", kind, name)
@@ -92,7 +92,7 @@ func TestEveryConfiguredHookHasASweep(t *testing.T) {
 // webhook id. The control is each example App alone.
 func TestTheProcessorRefusesASecondAppOnItsHookList(t *testing.T) {
 	t.Parallel()
-	first, second := intaketest.FirstApp.Hook, intaketest.SecondApp.Hook
+	first, second := proctest.FirstApp.Hook, proctest.SecondApp.Hook
 	for _, order := range []struct{ kept, extra hooks.Hook }{
 		{kept: first, extra: second},
 		{kept: second, extra: first},
@@ -108,7 +108,7 @@ func TestTheProcessorRefusesASecondAppOnItsHookList(t *testing.T) {
 			require.Empty(t, sweeps)
 		})
 	}
-	for _, app := range intaketest.ExampleApps() {
+	for _, app := range proctest.ExampleApps() {
 		t.Run("control: "+app.Hook.Owner+" alone", func(t *testing.T) {
 			t.Parallel()
 			sweeps, err := sweep.Plan(exampleList(t, app.Hook))
@@ -128,7 +128,7 @@ func TestTheProcessorRefusesASecondAppOnItsHookList(t *testing.T) {
 // that writes either id under a name the format does not have.
 func TestTheHookListKeepsTheWebhookIDApartFromTheAppID(t *testing.T) {
 	t.Parallel()
-	first, second := intaketest.FirstApp.Hook, intaketest.SecondApp.Hook
+	first, second := proctest.FirstApp.Hook, proctest.SecondApp.Hook
 	for _, app := range []hooks.Hook{first, second} {
 		require.NotEqual(t, app.ID, app.AppID, "the example App %s's webhook id is its App id, so no row tells them apart", app.Owner)
 	}
@@ -155,7 +155,7 @@ func TestTheHookListKeepsTheWebhookIDApartFromTheAppID(t *testing.T) {
 	t.Run("a delivery from each App carries its webhook id as the hook id and its App id as the target id", func(t *testing.T) {
 		t.Parallel()
 		for _, app := range []hooks.Hook{first, second} {
-			headers := intaketest.GitHubHeaders(app)
+			headers := proctest.GitHubHeaders(app)
 			require.Equal(t, app.ID, headers["X-GitHub-Hook-ID"], "the hook id of %s's delivery", app.Owner)
 			require.Equal(t, app.AppID, headers["X-GitHub-Hook-Installation-Target-ID"], "the target id of %s's delivery", app.Owner)
 			require.Equal(t, "integration", headers["X-GitHub-Hook-Installation-Target-Type"], "the target type of %s's delivery", app.Owner)
@@ -167,7 +167,7 @@ func TestTheHookListKeepsTheWebhookIDApartFromTheAppID(t *testing.T) {
 		list := exampleList(t, first, second, exampleHooks[hooks.Repository][0])
 		for _, app := range []hooks.Hook{first, second} {
 			require.Equal(t, app.ID, sweep.HookLabel(app), "%s's hook label", app.Owner)
-			found, ok := list.Lookup(intaketest.GitHubHeaders(app)["X-GitHub-Hook-ID"])
+			found, ok := list.Lookup(proctest.GitHubHeaders(app)["X-GitHub-Hook-ID"])
 			require.True(t, ok, "the hook of %s's delivery is not on the list", app.Owner)
 			require.Equal(t, app, found, "the hook of %s's delivery", app.Owner)
 		}
@@ -219,10 +219,10 @@ func TestTheHookListRefusesAnUnknownKind(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			list, err := hooks.Parse([]byte(`{"hooks": [` + appEntry(intaketest.FirstApp.Hook) + `, ` + entry + `]}`))
+			list, err := hooks.Parse([]byte(`{"hooks": [` + appEntry(proctest.FirstApp.Hook) + `, ` + entry + `]}`))
 			require.Error(t, err, "the list was read with %s", name)
 			require.Contains(t, err.Error(), "example-enterprise", "the refusal names the entry")
-			require.NotContains(t, err.Error(), intaketest.FirstApp.Hook.Owner, "the refusal names the well-formed entry")
+			require.NotContains(t, err.Error(), proctest.FirstApp.Hook.Owner, "the refusal names the well-formed entry")
 			if name == "a kind the list does not name" {
 				require.Contains(t, err.Error(), `kind "enterprise"`, "the refusal names the kind")
 			}
@@ -247,9 +247,9 @@ func TestTheHookListRefusesAnUnknownKind(t *testing.T) {
 // (space, tab, carriage return and line feed) before and after it.
 func TestTheHookListRefusesAnythingAfterItsOneObject(t *testing.T) {
 	t.Parallel()
-	list := `{"hooks": [` + appEntry(intaketest.FirstApp.Hook) + `]}`
+	list := `{"hooks": [` + appEntry(proctest.FirstApp.Hook) + `]}`
 	for name, data := range map[string]string{
-		"a second hook list":      list + "\n" + `{"hooks": [` + appEntry(intaketest.SecondApp.Hook) + `]}`,
+		"a second hook list":      list + "\n" + `{"hooks": [` + appEntry(proctest.SecondApp.Hook) + `]}`,
 		"a second empty object":   list + "{}",
 		"a word after the object": list + " trailing",
 		"a stray closing brace":   list + "}",
@@ -270,6 +270,6 @@ func TestTheHookListRefusesAnythingAfterItsOneObject(t *testing.T) {
 		t.Parallel()
 		read, err := hooks.Parse([]byte(" \t\r\n" + list + " \t\r\n"))
 		require.NoError(t, err)
-		require.Equal(t, hooks.List{intaketest.FirstApp.Hook}, read)
+		require.Equal(t, hooks.List{proctest.FirstApp.Hook}, read)
 	})
 }

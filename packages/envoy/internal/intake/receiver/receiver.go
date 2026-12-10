@@ -247,7 +247,7 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 			refuse(BadSignature, nil)
 			return
 		}
-		hook = delivery.HookLabel(request.Header.Get("X-GitHub-Hook-Installation-Target-Type"), request.Header.Get("X-GitHub-Hook-ID"))
+		hook = delivery.HookLabel(request.Header.Get("X-GitHub-Hook-ID"))
 	} else if !verify.Slack(r.config.SlackSecret, body, request.Header.Get("X-Slack-Request-Timestamp"), request.Header.Get("X-Slack-Signature"), r.config.Clock.Now()) {
 		refuse(BadSignature, nil)
 		return

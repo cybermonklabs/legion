@@ -299,7 +299,7 @@ func TestEveryRefusalReasonIsCountedAndLogged(t *testing.T) {
 
 				hook := receiver.UnverifiedHook
 				if provoke.signed && route.Route == delivery.GitHub {
-					hook = delivery.HookLabel(request.Header.Get("X-GitHub-Hook-Installation-Target-Type"), request.Header.Get("X-GitHub-Hook-ID"))
+					hook = delivery.HookLabel(request.Header.Get("X-GitHub-Hook-ID"))
 				}
 				refusal := map[string]string{"route": string(route.Route), "reason": string(reason)}
 				if route.Route == delivery.GitHub || !provoke.signed {

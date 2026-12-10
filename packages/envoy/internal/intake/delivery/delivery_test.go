@@ -25,11 +25,11 @@ const slackEvent = `{"token":"z26uFbvR1xHJEdHE1OQiO6t8","team_id":"T061EG9RZ","a
 
 // hook is the hook label the rows' GitHub deliveries carry, an App's webhook's; repositoryHook
 // and organizationHook are those of a repository's and an organization's hook, as the receiver
-// labels a signed request from each (X-GitHub-Hook-Installation-Target-Type, X-GitHub-Hook-ID).
+// labels a signed request from each: its bare X-GitHub-Hook-ID, whatever its target type.
 var (
-	hook             = delivery.HookLabel("integration", "500000001")
-	repositoryHook   = delivery.HookLabel("repository", "600000001")
-	organizationHook = delivery.HookLabel("organization", "700000001")
+	hook             = delivery.HookLabel("500000001")
+	repositoryHook   = delivery.HookLabel("600000001")
+	organizationHook = delivery.HookLabel("700000001")
 )
 
 // rig is a NATS account of a test's own holding the stores of the declaration.

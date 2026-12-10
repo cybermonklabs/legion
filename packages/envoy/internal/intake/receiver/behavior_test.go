@@ -272,6 +272,11 @@ func TestAnUnsignedRequestAddsNoHookLabel(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, answer.Code)
 	require.NotContains(t, string(rig.registry.Text(receiver.DeliveriesMetric, receiver.RefusalsMetric)), "an-attacker-label")
 	require.NotContains(t, rig.logs.String(), "an-attacker-label")
+	signed := intaketest.GitHubRequest(t, "/webhook/github", "push", "signed-hook", []byte(`{}`), map[string]string{"X-GitHub-Hook-ID": "a-signed-hook", "X-GitHub-Hook-Installation-Target-Type": "organization"})
+	require.Equal(t, http.StatusOK, rig.serve(signed).Code)
+	require.Equal(t, int64(1), intaketest.Count(rig.registry, receiver.DeliveriesMetric, map[string]string{"route": "github", "hook": "a-signed-hook", "outcome": "stored"}),
+		"a signed request is not counted under its bare X-GitHub-Hook-ID:\n%s", rig.registry.Text(receiver.DeliveriesMetric))
+	require.NotContains(t, string(rig.registry.Text(receiver.DeliveriesMetric, receiver.RefusalsMetric)), "organization", "a hook label holds the request's target type")
 }
 
 func TestEachStoredGitHubDeliveryIsLoggedWithItsHook(t *testing.T) {
@@ -306,7 +311,7 @@ func TestEveryIntakeMetricHasTheNameAndLabelsTheSpecGives(t *testing.T) {
 	rig.serve(signedRequest(t, delivery.GitHub, "/webhook/github", []byte(`{}`)))
 	rig.serve(badlySigned[delivery.Slack](t, "/webhook/slack", []byte(slackEvent), true))
 	text := string(rig.registry.Text(receiver.DeliveriesMetric, receiver.RefusalsMetric, receiver.AnswerSecondsMetric))
-	require.Contains(t, text, `envoy_intake_deliveries_total{route="github",hook="`+intaketest.FirstApp.Hook.ID+`",outcome="stored"} 1`)
+	require.Contains(t, text, `envoy_intake_deliveries_total{route="github",hook="`+intaketest.FirstAppHookID+`",outcome="stored"} 1`)
 	require.Contains(t, text, `envoy_intake_refusals_total{route="slack",hook="unverified",reason="bad_signature"} 1`)
 	require.Contains(t, text, `envoy_intake_answer_seconds_count{route="github"} 1`)
 	require.Contains(t, text, `envoy_intake_answer_seconds_count{route="slack"} 1`)
@@ -378,8 +383,8 @@ func TestTheReceiverStoresDuplicateAndArbitraryIDs(t *testing.T) {
 	}
 }
 
-// The receiver side is asserted before the real processor starts. This remains red until the
-// processor implements storage-to-publication, rather than substituting a fake processing loop.
+// The receiver stores both deliveries, each under its own route. The processor's test of the same
+// name also processes both (internal/intake/processor).
 func TestEqualIdsOnTheTwoRoutesAreBothStored(t *testing.T) {
 	t.Parallel()
 	rig, served := realReceiver(t, nil)
@@ -387,5 +392,9 @@ func TestEqualIdsOnTheTwoRoutesAreBothStored(t *testing.T) {
 	body := []byte(strings.Replace(slackEvent, "Ev0PV52K21", "equal", 1))
 	require.Equal(t, http.StatusOK, served.serve(intaketest.SlackRequest(t, "/webhook/slack", body, time.Now())).Code)
 	require.Equal(t, uint64(2), rig.Stored(t))
-	awaitProcessed(t, rig)
+	for _, route := range delivery.Routes() {
+		d, err := delivery.Read(testnats.Context(t), intaketest.Take(t, rig.JS, route, 1)[0], nil)
+		require.NoError(t, err)
+		require.Equal(t, "equal", d.SenderID, "the delivery stored on %s", route)
+	}
 }

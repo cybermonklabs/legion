@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/bodies"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
+	"github.com/sjawhar/envoy/internal/intake/proctest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -35,7 +36,7 @@ type objectCalls struct {
 
 // recordObjectCalls records the purges of bucket's stream and the delete markers written to its
 // meta subjects, from now until the test ends.
-func recordObjectCalls(t testing.TB, rig *intaketest.Rig, bucket string) *objectCalls {
+func recordObjectCalls(t testing.TB, rig *proctest.Rig, bucket string) *objectCalls {
 	t.Helper()
 	conn := testnats.Connect(t, rig.URL)
 	calls := &objectCalls{}
@@ -156,7 +157,7 @@ func TestADeleteIsTwoPurgesAndLeavesNothing(t *testing.T) {
 		d := large(t, twoEnvelopes(t, "a1d2c3e4-0000-4000-8000-000000001202"))
 		requireStored(t, send(t, rig.StartReceiver(t, intaketest.ReceiverSetup{}), d), "the large delivery")
 		name := awaitObjects(t, rig, 1)[0]
-		rig.StartProcessor(t, intaketest.ProcessorSetup{})
+		rig.StartProcessor(t, proctest.ProcessorSetup{})
 		awaitAcknowledged(t, rig)
 		awaitObjects(t, rig, 0)
 		calls.awaitTwoPurges(t, bus.IntakeBodiesBucket, name)

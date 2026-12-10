@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/processor"
+	"github.com/sjawhar/envoy/internal/intake/proctest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -42,7 +43,7 @@ func TestAMalformedBodyIsAcknowledgedAndCountedApart(t *testing.T) {
 	}
 	_, err := rig.JS.Publish(delivery.Subject(delivery.GitHub, "no-receiver-stored-this", "attempt0"), []byte("no stored delivery"))
 	require.NoError(t, err)
-	running := rig.StartProcessor(t, intaketest.ProcessorSetup{})
+	running := rig.StartProcessor(t, proctest.ProcessorSetup{})
 	awaitAcknowledged(t, rig)
 	require.Equal(t, int64(3), intaketest.Count(running.Metrics, processor.ProcessedMetric, map[string]string{"route": "github", "outcome": processor.Malformed}))
 	require.Zero(t, intaketest.Count(running.Metrics, processor.ProcessedMetric, map[string]string{"outcome": processor.Processed}), "a malformed delivery was counted processed")
@@ -85,7 +86,7 @@ func TestTheProcessorGivesTheListenersEnvelopes(t *testing.T) {
 	}
 	rig := stateRig(t)
 	at := rig.StartReceiver(t, intaketest.ReceiverSetup{})
-	rig.StartProcessor(t, intaketest.ProcessorSetup{})
+	rig.StartProcessor(t, proctest.ProcessorSetup{})
 	for _, fixture := range fixtures {
 		d := githubDelivery{event: fixture.event, id: "golden-" + fixture.name, body: intaketest.GitHubFixture(t, fixture.name+".json")}
 		requireStored(t, send(t, at, d), fixture.name)
@@ -140,7 +141,7 @@ func TestASlackEventIsNotDelayedByAGitHubBacklog(t *testing.T) {
 	rig := stateRig(t, intaketest.Unacknowledged(delivery.GitHub, 2))
 	at := rig.StartReceiver(t, intaketest.ReceiverSetup{})
 	held := githubHeld{released: make(chan struct{})}
-	running := rig.StartProcessor(t, intaketest.ProcessorSetup{Publisher: func(under processor.Publisher) processor.Publisher {
+	running := rig.StartProcessor(t, proctest.ProcessorSetup{Publisher: func(under processor.Publisher) processor.Publisher {
 		held.under = under
 		return held
 	}})
@@ -171,7 +172,7 @@ func TestASlackEventIsNotDelayedByAGitHubBacklog(t *testing.T) {
 
 // objectSubjects is each subject of the body store bucket's stream and the messages it holds: its
 // chunk subjects and its meta subjects.
-func objectSubjects(t testing.TB, rig *intaketest.Rig, bucket string) map[string]uint64 {
+func objectSubjects(t testing.TB, rig *proctest.Rig, bucket string) map[string]uint64 {
 	t.Helper()
 	info, err := rig.JS.StreamInfo("OBJ_"+bucket, &natsgo.StreamInfoRequest{SubjectsFilter: "$O." + bucket + ".>"})
 	require.NoError(t, err)
@@ -187,7 +188,7 @@ func TestALargeBodyIsDeletedOnceItsDeliveryIsProcessed(t *testing.T) {
 	d := large(t, twoEnvelopes(t, "a1d2c3e4-0000-4000-8000-000000000801"))
 	requireStored(t, send(t, rig.StartReceiver(t, intaketest.ReceiverSetup{}), d), "the large delivery")
 	requireObjectOf(t, awaitObjects(t, rig, 1)[0], d)
-	running := rig.StartProcessor(t, intaketest.ProcessorSetup{})
+	running := rig.StartProcessor(t, proctest.ProcessorSetup{})
 	awaitPublished(t, rig, d.publicationIDs(t))
 	awaitAcknowledged(t, rig)
 	awaitObjects(t, rig, 0)
@@ -196,7 +197,7 @@ func TestALargeBodyIsDeletedOnceItsDeliveryIsProcessed(t *testing.T) {
 }
 
 // readObject is the body the object name of the body store holds, read whole.
-func readObject(t testing.TB, rig *intaketest.Rig, name string) []byte {
+func readObject(t testing.TB, rig *proctest.Rig, name string) []byte {
 	t.Helper()
 	store, err := rig.JS.ObjectStore(bus.IntakeBodiesBucket)
 	require.NoError(t, err)
@@ -236,7 +237,7 @@ func TestADuplicateOfAPendingLargeDeliveryKeepsTheFirstBody(t *testing.T) {
 		sum := sha256.Sum256(body)
 		require.Equal(t, d.digest(), hex.EncodeToString(sum[:]), "the object %s does not read back whole", name)
 	}
-	rig.StartProcessor(t, intaketest.ProcessorSetup{})
+	rig.StartProcessor(t, proctest.ProcessorSetup{})
 	awaitPublished(t, rig, d.publicationIDs(t))
 	awaitAcknowledged(t, rig)
 	awaitObjects(t, rig, 0)
@@ -251,12 +252,12 @@ func TestAFullStoreWriteOfTheProcessorIsCountedByStore(t *testing.T) {
 		store   string
 		options []intaketest.Option
 		fold    bool
-		fill    func(t *testing.T, rig *intaketest.Rig) (free func())
+		fill    func(t *testing.T, rig *proctest.Rig) (free func())
 		d       func(t *testing.T) githubDelivery
 	}{
 		{
 			store: bus.Stream,
-			fill: func(t *testing.T, rig *intaketest.Rig) func() {
+			fill: func(t *testing.T, rig *proctest.Rig) func() {
 				// notifications.github.> is a subject the notification stream captures.
 				return fillStream(t, rig, bus.Stream, "notifications.github.intake-fill", 256<<10)
 			},
@@ -264,9 +265,9 @@ func TestAFullStoreWriteOfTheProcessorIsCountedByStore(t *testing.T) {
 		},
 		{
 			store:   bus.CIStateBucket,
-			options: []intaketest.Option{intaketest.CIStateLimit(256 << 10)},
+			options: []intaketest.Option{proctest.CIStateLimit(256 << 10)},
 			fold:    true,
-			fill: func(t *testing.T, rig *intaketest.Rig) func() {
+			fill: func(t *testing.T, rig *proctest.Rig) func() {
 				return fillStream(t, rig, "KV_"+bus.CIStateBucket, "$KV."+bus.CIStateBucket+".intake-fill", 0)
 			},
 			d: func(t *testing.T) githubDelivery {
@@ -280,7 +281,7 @@ func TestAFullStoreWriteOfTheProcessorIsCountedByStore(t *testing.T) {
 			free := c.fill(t, rig)
 			d := c.d(t)
 			requireStored(t, send(t, rig.StartReceiver(t, intaketest.ReceiverSetup{}), d), "the delivery")
-			running := rig.StartProcessor(t, intaketest.ProcessorSetup{Fold: c.fold})
+			running := rig.StartProcessor(t, proctest.ProcessorSetup{Fold: c.fold})
 			testwait.Until(t, "two refusals of the full store "+c.store+" counted", func() (int64, bool) {
 				n := intaketest.Count(running.Metrics, processor.StoreFullMetric, map[string]string{"store": c.store})
 				return n, n >= 2
@@ -299,7 +300,7 @@ func TestAFullStoreWriteOfTheProcessorIsCountedByStore(t *testing.T) {
 
 // fillStream gives stream a byte limit of limit, where limit is above 0, fills it to that limit
 // through subject (testnats.FillStream), and answers a function that frees it, raising its limit.
-func fillStream(t *testing.T, rig *intaketest.Rig, stream, subject string, limit int64) (free func()) {
+func fillStream(t *testing.T, rig *proctest.Rig, stream, subject string, limit int64) (free func()) {
 	t.Helper()
 	info, err := rig.JS.StreamInfo(stream)
 	require.NoError(t, err)

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/processor"
+	"github.com/sjawhar/envoy/internal/intake/proctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -75,7 +76,7 @@ func actionsSuite(t testing.TB) []byte {
 // whole process shares, at its buffer.
 func TestTheProcessorLogsEachAlertLineOnceAtErrorThenWarn(t *testing.T) {
 	window := time.Second
-	rig := intaketest.NewRig(t, intaketest.DuplicateWindow(window))
+	rig := proctest.NewRig(t, intaketest.DuplicateWindow(window))
 	previous := log.Writer()
 	log.SetOutput(rig.Logs)
 	t.Cleanup(func() { log.SetOutput(previous) })
@@ -89,7 +90,7 @@ func TestTheProcessorLogsEachAlertLineOnceAtErrorThenWarn(t *testing.T) {
 		refused: map[string]bool{"github." + refusedGitHub.id: true, "slack." + refusedSlack: true},
 		failing: map[string]bool{"github." + failedGitHub.id: true, "slack." + failedSlack: true},
 	}
-	rig.StartProcessor(t, intaketest.ProcessorSetup{
+	rig.StartProcessor(t, proctest.ProcessorSetup{
 		Clock: clocktest.New(time.Now()),
 		CI:    refusingFold{},
 		Publisher: func(under processor.Publisher) processor.Publisher {

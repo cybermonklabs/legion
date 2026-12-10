@@ -1,9 +1,10 @@
 //go:build unix
 
 // Package intaketest is the test support webhook intake's packages share: the stores a test makes
-// from stores.Declared on a NATS account of its own, a signed GitHub or Slack request, the example
-// hook list, and the rig that runs a receiver and processors on those stores. A test of a package
-// under internal/intake takes these rather than writing them again.
+// from stores.Declared on a NATS account of its own, a signed GitHub or Slack request from the
+// example Apps, and the rig that runs receivers on those stores. A test of a package under
+// internal/intake takes these rather than writing them again; the processor's test support
+// (proctest) builds its rig, its processors and its hook list on them.
 package intaketest
 
 import (
@@ -48,16 +49,6 @@ func DuplicateWindow(window time.Duration) Option {
 func HeldLimit(bytes int64) Option {
 	return func(store *stores.Store) {
 		if store.KeyValue != nil && store.KeyValue.Bucket == bus.IntakeHeldBucket {
-			store.KeyValue.MaxBytes = bytes
-		}
-	}
-}
-
-// CIStateLimit is the byte limit of the CI fold's bucket envoy_ci_state, which the rig makes beside
-// the declaration's stores (NewRig), so a test can fill it.
-func CIStateLimit(bytes int64) Option {
-	return func(store *stores.Store) {
-		if store.KeyValue != nil && store.KeyValue.Bucket == bus.CIStateBucket {
 			store.KeyValue.MaxBytes = bytes
 		}
 	}

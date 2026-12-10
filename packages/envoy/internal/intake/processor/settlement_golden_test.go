@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
+	"github.com/sjawhar/envoy/internal/intake/proctest"
 )
 
 var updateGoldens = flag.Bool("update", false, "update golden files")
@@ -35,7 +36,7 @@ func TestEveryReaderOfTheSettlementDecodesTheFieldsItReads(t *testing.T) {
 	d := githubDelivery{event: ciEvent, id: "a1d2c3e4-0000-4000-8000-000000001301", body: intaketest.GitHubFixture(t, ciFixture)}
 	h := ciHead(t, d)
 	requireStored(t, send(t, rig.StartReceiver(t, intaketest.ReceiverSetup{}), d), "the check run")
-	rig.StartProcessor(t, intaketest.ProcessorSetup{Fold: true})
+	rig.StartProcessor(t, proctest.ProcessorSetup{Fold: true})
 	settled := awaitSettlements(t, rig, h, 1)[0]
 	require.NoError(t, settled.Validate(), "the processor's settlement is no valid envelope")
 	var payload map[string]json.RawMessage

@@ -45,6 +45,7 @@ go_test(
         "//packages/envoy/internal/intake/hooks",
         "//packages/envoy/internal/intake/intaketest",
         "//packages/envoy/internal/intake/lease",
+        "//packages/envoy/internal/intake/proctest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
