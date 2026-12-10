@@ -1090,11 +1090,14 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 // A document the server cannot read (ErrDocumentUnloadable, ErrDocOutsideSchema) or that has no
 // stored state has no block to show, so its latest version's markdown is indexed with no blocks.
 //
-// A previously unlisted mention takes the publication event this transaction appends. Its
-// provenance stays at the version, and its tuple's cause stays at the version's own event.
+// A previously unlisted mention takes the publication event this transaction appends for it. A
+// pass that leaves no such mention, and states no tuple at that event, appends none
+// (latePublicationStamps, statesAtLatePublication). Its provenance stays at the version, and its
+// tuple's cause stays at the version's own event.
 //
 // The transaction reads, extracts and plans the whole index before its first write (queueWrites),
-// so it holds a transaction id only for the index's statements and the commit. Its re-read of the
+// so it holds a transaction id only for the index's statements, the one read after them that
+// decides its publication, its publication's statements and the commit. Its re-read of the
 // owed row takes no row lock. Every writer of a revision of document_block_versions - a version's
 // own index, the trigger a version insert fires, the backfill - holds the document owner's lock,
 // taken above, so no pass states a version between this read and the fence. Four writers of the
@@ -1192,8 +1195,21 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 			return false, false, err
 		}
 	}
-	// The version's event remains the cause of the index's facts. Publication is independent:
-	// every late pass appends its own event before any statement names store.LatestEventID.
+	// The version's event remains the cause of the index's facts. Publication is independent: the
+	// pass appends a references.published event of its own, and queues its stamp, where either of
+	// two things holds once the index's writes have run. A row of the document in refs or
+	// block_refs still has no source_seq (latePublicationStamps), and the stamp gives it the
+	// event's id. Or a tuple the pass states takes that event as its legacy_source_seq
+	// (graphstore.LatestEvent, statesAtLatePublication), which its statement names as
+	// store.LatestEventID. The planner leaves such a tuple's block_refs row null for the stamp, so
+	// the row read finds it, except on a first index of a link whose target another block already
+	// held: the plan gives that link the event, while the insert copies the position of the
+	// document's refs row into its row (refs' planBlockRefs and queueBlockRefs). The tuple
+	// condition puts the event before that tuple too, so no statement names store.LatestEventID
+	// without this transaction's event before it. A pass where neither holds has no mention to
+	// publish, so it appends no event, queues no stamp and publishes nothing. The index's writes
+	// therefore run first, as a batch of their own, and the event, the stamp and the tuples follow
+	// the read in a second, the event first.
 	eventID, err := versionEventID(queued, tx, owner, document.id, version)
 	if err != nil {
 		return false, false, err
@@ -1203,25 +1219,32 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if err != nil {
 		return false, false, err
 	}
+	if err := ledger.runQueue(ctx, nil); err != nil {
+		return false, false, err
+	}
+	publishes, err := latePublicationStamps(queued, tx, document.id, publicationSeq)
+	if err != nil {
+		return false, false, err
+	}
+	publishes = publishes || statesAtLatePublication(stated)
 	payload := model.ReferencesPublishedEventPayload{ArtifactID: document.id, Version: version}
 	if eventID != graphstore.NoEvent {
 		payload.VersionEventID = &eventID
 	}
 	var published model.Event
 	if err := write(queued, tx, func(b *store.WriteBatch) error {
-		if err := s.events.QueueAppend(b, model.Event{
-			Type: "references.published", Actor: model.Actor{Kind: "system", ID: "block-index"},
-			Payload: payload,
-		}, func(event model.Event) { published = event }); err != nil {
-			return err
+		if publishes {
+			if err := s.events.QueueAppend(b, model.Event{
+				Type: "references.published", Actor: model.Actor{Kind: "system", ID: "block-index"},
+				Payload: payload,
+			}, func(event model.Event) { published = event }); err != nil {
+				return err
+			}
+			queueLatePublication(b, document.id, publicationSeq)
 		}
-		queueLatePublication(b, document.id, publicationSeq)
 		graphstore.QueueCaused(b, stated, eventID)
 		return nil
 	}); err != nil {
-		return false, false, err
-	}
-	if err := ledger.runQueue(ctx, nil); err != nil {
 		return false, false, err
 	}
 	if s.afterBlockIndexWrite != nil {
@@ -1232,8 +1255,44 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if err := tx.Commit(ctx); err != nil {
 		return false, false, err
 	}
-	s.events.Publish(published)
+	if publishes {
+		s.events.Publish(published)
+	}
 	return true, false, nil
+}
+
+// latePublicationStamps reports whether the publication stamp a late pass queues
+// (queueLatePublication) gives at least one row a source_seq. The stamp runs at every position
+// but graphstore.NoEvent, which only the version-event control passes, and it fills the rows of
+// the document in refs and block_refs that have no source_seq. So the answer is whether such a
+// row exists once the pass's index writes have run. The read uses the stamp's own predicates
+// (refs.QueueStamp), in the pass's transaction, after those writes and before the stamp, under
+// the document owner's lock the pass holds. No statement between them writes either table, so
+// the rows it finds are the rows the stamp updates.
+func latePublicationStamps(ctx context.Context, tx pgx.Tx, artifactID string, publicationSeq int64) (bool, error) {
+	if publicationSeq == graphstore.NoEvent {
+		return false, nil
+	}
+	var unpublished bool
+	if err := tx.QueryRow(ctx, `
+		select exists (select 1 from refs where from_kind = 'artifact' and from_id = $1 and source_seq is null)
+		    or exists (select 1 from block_refs where artifact_id = $2 and source_seq is null)
+	`, artifactID, artifactID).Scan(&unpublished); err != nil {
+		return false, fmt.Errorf("read whether %s holds a reference with no publication position: %w", artifactID, err)
+	}
+	return unpublished, nil
+}
+
+// statesAtLatePublication reports whether a tuple of stated takes the late pass's own publication
+// event as its legacy_source_seq (graphstore.LatestEvent): its statement names that event as
+// store.LatestEventID, so the pass must append the event before it.
+func statesAtLatePublication(stated graphstore.Uncaused) bool {
+	for _, tuple := range stated.Tuples {
+		if tuple.LegacySourceSeq != nil && *tuple.LegacySourceSeq == graphstore.LatestEvent {
+			return true
+		}
+	}
+	return false
 }
 
 // versionEventID is the id of the event that recorded version: its artifact.version, or for
@@ -1242,7 +1301,8 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 // without the block index wrote and nothing else named.
 //
 // It is read before the index pass because its facts keep this event as their cause. The
-// pass's own publication event supplies source_seq independently, after the index is queued.
+// pass's own publication event, where it appends one, supplies source_seq independently, after
+// the index's writes have run.
 func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int) (int64, error) {
 	var eventID int64
 	err := tx.QueryRow(ctx, `
