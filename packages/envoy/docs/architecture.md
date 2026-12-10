@@ -870,8 +870,8 @@ The census also needs its store in the private bucket `envoy_census` ("The censu
 The census durable uses JetStream's pinned-client priority policy: `PriorityPolicy: pinned_client`, one priority group, `census`, and a `PinnedTTL` of 30 s (a test build sets `-X main.censusPinnedTTLBuild=<d>`, at least 3 s).
 The server gives every message to the one pinned listener, and pins another when that one stops pulling or when the consumer's leader moves.
 That listener is the one that counts, with no lease of its own: `natsgrant.Listener` already holds the consumer calls the census makes.
-A listener knows it holds the count when the pin id of its census messages (`Nats-Pin-Id`) equals the pinned client id that a read of the census durable's info gives (`priority_groups[].pinned_client_id`, `SessionConsumers.CensusInfo`), and only then does it count the floors of "Service durables".
-It reads the durable's info, not its entry in the consumer list, which a hub whose servers for the census are all down answers as `missing`.
+A listener knows it holds the count when the pin id of its census messages (`Nats-Pin-Id`) equals the `priority_groups[].pinned_client_id` of the census's own entry in the consumer list, and only then does it count the floors of "Service durables".
+A list read that names the census `missing` gives no entry to compare, so that read counts no floor.
 
 The census holds at most 256 unacknowledged messages (`MaxAckPending`), and its `AckWait` equals its `PinnedTTL`, since a change of pin delivers nothing again: a batch its holder did not acknowledge comes back to the next holder at about the time the pin moves.
 The holder fetches at most 256 messages at a time with `Fetch`, and asks the server to wait at most a third of `PinnedTTL` (`FetchMaxWait`).

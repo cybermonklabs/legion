@@ -2225,16 +2225,15 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 	}
 }
 
-// A read of the session consumers goes on past a page the server could read none of. A hub whose
-// consumer leaders do not answer within its wait names each of them missing and reads none
+// The census's read of the consumer list goes on past a page the server could read none of. A hub
+// whose consumer leaders do not answer within its wait names each of them missing and reads none
 // (nats-server v2.15.1 server/jetstream_cluster.go, jsClusteredConsumerListRequest): the stand-in
 // below answers each consumer-list request with that server's own answer type
-// (JSApiConsumerListResponse), over 600 session consumers in name order whose second page of 256
-// the server could not read. The read lists every session consumer of the first and the third
-// page and none of the second, and asks for each page at the offset past every name the page
-// before held, read or missing. It runs on a server with no JetStream, so the stand-in is the one
-// that answers.
-func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testing.T) {
+// (JSApiConsumerListResponse), over 600 consumers in name order whose second page of 256 the server
+// could not read. The read lists every consumer of the first and the third page, names each of the
+// second missing, and asks for each page at the offset past every name the page before held, read
+// or missing. It runs on a server with no JetStream, so the stand-in is the one that answers.
+func TestTheConsumerListReadsPastAPageWhoseConsumersAreAllMissing(t *testing.T) {
 	t.Parallel()
 	server := testnats.StartWithoutJetStream(t)
 	stand, err := nats.Connect(server.URL(), nats.Name(t.Name()+"-stand-in"))
@@ -2298,19 +2297,27 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 	}
 	t.Cleanup(consumers.Close)
 
-	listed, err := consumers.ListSessionConsumers(testwait.Context(t))
+	list, err := consumers.ListConsumers(testwait.Context(t))
 	if err != nil {
-		t.Fatalf("list the session consumers: %v", err)
+		t.Fatalf("list the consumers: %v", err)
+	}
+	read := map[string]bool{}
+	for _, info := range list.Consumers {
+		read[info.Name] = true
+	}
+	named := map[string]bool{}
+	for _, name := range list.Missing {
+		named[name] = true
 	}
 	var wrong []string
 	for i, name := range names {
-		if _, ok := listed[strings.TrimPrefix(name, sessionConsumerPrefix)]; ok == missing(i) {
+		if read[name] == missing(i) || named[name] != missing(i) {
 			wrong = append(wrong, name)
 		}
 	}
-	if len(wrong) != 0 || len(listed) != total-pageSize {
-		t.Errorf("the list holds %d session consumers, wrong about %d of them (the first %q), want the %d of the first and the third page alone",
-			len(listed), len(wrong), wrong[:min(len(wrong), 3)], total-pageSize)
+	if len(wrong) != 0 || len(list.Consumers) != total-pageSize || len(list.Missing) != pageSize {
+		t.Errorf("the list read %d consumers and named %d missing, wrong about %d of them (the first %q), want the %d of the first and the third page read and the %d of the second missing",
+			len(list.Consumers), len(list.Missing), len(wrong), wrong[:min(len(wrong), 3)], total-pageSize, pageSize)
 	}
 	asked.Lock()
 	defer asked.Unlock()

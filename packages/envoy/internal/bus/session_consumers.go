@@ -1065,8 +1065,8 @@ func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (co
 // missing and is not read. So each page starts past every name the page before held, read or
 // missing, and the read ends once that passes the server's count, or at a page that held no name:
 // a page whose consumers are all missing ends nothing. A page the server refuses, or that does not
-// come, fails the whole read, so no list a page left out of is returned. It is the one paging of
-// the list, for ListSessionConsumers and ListConsumers alike.
+// come, fails the whole read, so no list a page left out of is returned. It is ListConsumers'
+// paging; ListSessionConsumers pages with a loop of its own.
 func (s *SessionConsumers) listConsumers(ctx context.Context, read func(*jetstream.ConsumerInfo)) (missing []string, offline map[string]string, err error) {
 	seen := map[string]bool{}
 	for offset := 0; ; {
@@ -1105,21 +1105,26 @@ func (s *SessionConsumers) listConsumers(ctx context.Context, read func(*jetstre
 }
 
 // ListSessionConsumers reads every session consumer the stream holds, by session id, with the
-// paged consumer list (listConsumers), so a listener that starts relaying every session at once
-// reads them in a few requests rather than one info each (KeepListed). A session consumer the
-// server names missing is not in the map, since the server read no position of it: its relay reads
-// its own consumer, and the sweep reaches it at a later pass. A list the NATS user may not make is
-// ErrConsumerNotGranted.
+// paged consumer list ($JS.API.CONSUMER.LIST; nats-server v2.10.29 answers 256 consumers a page),
+// so a listener that starts relaying every session at once reads them in a few requests rather
+// than one info each (KeepListed). A list the NATS user may not make is ErrConsumerNotGranted.
 func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string]*jetstream.ConsumerInfo, error) {
 	listed := map[string]*jetstream.ConsumerInfo{}
-	if _, _, err := s.listConsumers(ctx, func(info *jetstream.ConsumerInfo) {
-		if sessionID, ok := strings.CutPrefix(info.Name, sessionConsumerPrefix); ok {
-			listed[sessionID] = info
+	for offset := 0; ; {
+		page, err := s.listConsumerPage(ctx, offset)
+		if err != nil {
+			return nil, err
 		}
-	}); err != nil {
-		return nil, err
+		for _, info := range page.Consumers {
+			if sessionID, ok := strings.CutPrefix(info.Name, sessionConsumerPrefix); ok {
+				listed[sessionID] = info
+			}
+		}
+		offset += len(page.Consumers)
+		if len(page.Consumers) == 0 || offset >= page.Total {
+			return listed, nil
+		}
 	}
-	return listed, nil
 }
 
 // KeepListed is RestartAtFloor of sessionID's consumer, as info (ListSessionConsumers) listed it,
