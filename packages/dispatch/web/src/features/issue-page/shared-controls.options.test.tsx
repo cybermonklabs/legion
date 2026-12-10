@@ -16,6 +16,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   act,
   type BoundFunctions,
+  // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for a blur while the window has no focus, which user-event has no form for
   fireEvent,
   type queries,
   type RenderResult,

@@ -18,6 +18,7 @@ import {
   QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
+// biome-ignore lint/style/noRestrictedImports: the composer's own form submit, and the presses a held clock delivers inside one `act`
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
@@ -69,8 +70,6 @@ import {
   composedBroadcast,
 } from "./broadcast-plan";
 import { messageDeliveryFields } from "./delivery-fixture";
-
-// biome-ignore lint/style/noRestrictedImports: the composer's own form submit, and the presses a held clock delivers inside one `act`
 
 // The live view and the broadcast page are lazy routes of the app, and the margin a lazy part of
 // its shell (`MarginColumn.tsx`). No row here reads the margin or a broadcast page, and a load

@@ -1,6 +1,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { appKeymap } from "@legion/design/shell/keymap";
+// biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste does not carry
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
@@ -19,8 +20,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { quotableSelection } from "../threads/quote-reply";
 import { AskCard } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
-
-// biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste does not carry
 
 // The ask card's controls and layout: one split button whose menu holds the card's other
 // actions in three groups with their keys, the rewrite's one badge, whose turn it is only where

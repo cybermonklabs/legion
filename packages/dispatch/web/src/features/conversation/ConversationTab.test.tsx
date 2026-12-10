@@ -5,6 +5,7 @@ import { thePageLeftItThere } from "@legion/design/shell/readers-place";
 import { jump, settle } from "@legion/design/testing/fake-clock";
 import { installResizeObserver } from "@legion/design/testing/scroll-box";
 import { type MutationKey, QueryClientProvider, useQuery } from "@tanstack/react-query";
+// biome-ignore lint/style/noRestrictedImports: the two clicks of one same-tick double press, which user-event cannot fire inside a single task
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
@@ -61,8 +62,6 @@ import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
 import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
 import { threadReplySendKey } from "./usePhoneThread";
-
-// biome-ignore lint/style/noRestrictedImports: the two clicks of one same-tick double press, which user-event cannot fire inside a single task
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.

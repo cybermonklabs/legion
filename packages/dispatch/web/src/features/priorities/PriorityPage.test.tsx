@@ -5,6 +5,7 @@ import { jump, onFakeClock, settle } from "@legion/design/testing/fake-clock";
 import { afterFrameAndTasks } from "@legion/design/testing/frames";
 import { pickNamed } from "@legion/design/testing/list-picks";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+// biome-ignore lint/style/noRestrictedImports: the click below leaves the page with the focus still in the title's field, which user-event has no form for: its click moves the focus first, and the field's blur would write before the page goes.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
@@ -42,8 +43,6 @@ import { writesOf } from "../writes/write-store";
 import { SAVE_AFTER_MS } from "./InPlaceField";
 import { PriorityPage } from "./PriorityPage";
 import { PRIORITIES_PATH } from "./priority-routes";
-
-// biome-ignore lint/style/noRestrictedImports: the click below leaves the page with the focus still in the title's field, which user-event has no form for: its click moves the focus first, and the field's blur would write before the page goes.
 
 /** Where a link or a key the page follows lands: the address, which a test reads. */
 function Landed() {

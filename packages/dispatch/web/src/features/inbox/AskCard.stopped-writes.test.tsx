@@ -1,6 +1,7 @@
 import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
 import { realClock, tick } from "@legion/design/testing/fake-clock";
 import { userOnFakeClock } from "@legion/design/testing/user";
+// biome-ignore lint/style/noRestrictedImports: the pastes below carry a file, which user-event has no form for
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
@@ -23,8 +24,6 @@ import {
   renderCard,
   thread,
 } from "./ask-card-fixture";
-
-// biome-ignore lint/style/noRestrictedImports: the pastes below carry a file, which user-event has no form for
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.

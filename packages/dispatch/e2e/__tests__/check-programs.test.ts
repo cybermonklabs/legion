@@ -61,11 +61,7 @@ const clean: Tree = {
   "packages/proof-editor/src/editor.ts": "export const editor = 1;\n",
   "packages/design/BUILD.bazel": build(
     target("typecheck"),
-    target(
-      "consumer_typecheck",
-      'directory = "packages/design/consumer"',
-      'script = "typecheck"'
-    )
+    target("consumer_typecheck", 'directory = "packages/design/consumer"', 'script = "typecheck"')
   ),
   "packages/design/package.json": json({ scripts: { typecheck: "tsc --noEmit -p ." } }),
   "packages/design/tsconfig.json": json({

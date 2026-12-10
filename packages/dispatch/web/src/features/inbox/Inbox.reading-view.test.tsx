@@ -13,6 +13,7 @@ import { afterFrameAndTasks } from "@legion/design/testing/frames";
 import { type FocusMove, watchMoves } from "@legion/design/testing/laid-out-rows";
 import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import type { QueryClient } from "@tanstack/react-query";
+// biome-ignore lint/style/noRestrictedImports: this file keeps the motion hold's bare pointermove over the hidden list and its pointerleave, which user-event has no form for: its hover sends a fixed mouse sequence to a row, which the list's hand would hold.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
@@ -52,8 +53,6 @@ import {
   shortRow,
   soon,
 } from "./inbox-page-fixture";
-
-// biome-ignore lint/style/noRestrictedImports: this file keeps the motion hold's bare pointermove over the hidden list and its pointerleave, which user-event has no form for: its hover sends a fixed mouse sequence to a row, which the list's hand would hold.
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.

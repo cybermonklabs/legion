@@ -16,6 +16,7 @@ import {
   QueryClientProvider,
   QueryObserver,
 } from "@tanstack/react-query";
+// biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, an IME composition key, an edit into the control a send holds read-only, the same-batch pairs inside act, and the hand-made beforeinput an edit's blocks are followed by
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
@@ -83,8 +84,6 @@ import { composerNameOf } from "./composer-names";
 import { EDIT_READ_FAILED } from "./composer-words";
 import { MentionComposer, type OutlineLook } from "./MentionComposer";
 import { unsentDraftsOf } from "./unsent-drafts";
-
-// biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, an IME composition key, an edit into the control a send holds read-only, the same-batch pairs inside act, and the hand-made beforeinput an edit's blocks are followed by
 
 /** What each attempt of a send is held to, beside the request it carries: its deadline and the
  *  key that names the press, sent as `Idempotency-Key`. */

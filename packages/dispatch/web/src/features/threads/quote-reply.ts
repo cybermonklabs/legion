@@ -4,6 +4,13 @@
 // open, and takes the words as a Markdown quote of the Markdown that draws them
 // (`selection-markdown.ts`), at the end of what it holds, with the cursor on the empty line under
 // it.
+import {
+  type KeyBinding,
+  type KeymapScope,
+  takesText,
+  useKeymap,
+} from "@legion/design/shell/keymap";
+import { placeInView } from "@legion/design/shell/readers-place";
 import { hashKey, type MutationKey } from "@tanstack/react-query";
 import {
   type RefObject,
@@ -15,8 +22,6 @@ import {
   useState,
 } from "react";
 
-import { placeInView } from "@legion/design/shell/readers-place";
-import { type KeyBinding, type KeymapScope, takesText, useKeymap } from "@legion/design/shell/keymap";
 import { selectionMarkdown } from "./selection-markdown";
 
 /**

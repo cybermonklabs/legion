@@ -8,6 +8,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+// biome-ignore lint/style/noRestrictedImports: user-event cannot send bare travel, a cancelled touch, or a move with its settle timer held.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -32,8 +33,6 @@ import {
   selectedIds,
   shortRow,
 } from "./inbox-page-fixture";
-
-// biome-ignore lint/style/noRestrictedImports: user-event cannot send bare travel, a cancelled touch, or a move with its settle timer held.
 
 // The column draws its question through the shared renderer, whose Markdown engine loads lazily,
 // and the rows run in random order, so the file loads the engine before its first row.

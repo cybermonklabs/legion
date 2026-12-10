@@ -1,11 +1,10 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { userOnFakeClock } from "@legion/design/testing/user";
+// biome-ignore lint/style/noRestrictedImports: bare movement, interruption, detached-node and same-task release/click probes need raw events.
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRef } from "react";
 import { useMotionHold } from "./motion-hold";
-
-// biome-ignore lint/style/noRestrictedImports: bare movement, interruption, detached-node and same-task release/click probes need raw events.
 
 /**
  * `card` is what the one hover card is doing while the harness renders: none, the card a
