@@ -1260,13 +1260,13 @@ func samePullRequest(got, want PullRequest) bool {
 		reflect.DeepEqual(got.SettledHeads, want.SettledHeads)
 }
 
-// A production check is one record per closed issue, every field read back as written — the role
-// that works it, the wake it named, and the look id of its current look with the look and the
-// check instance that id was made for, and the generation it opened in, among them — with its null
-// columns (the wake times, the close, the outcome, the look id's and the generation) absent until
-// written; it is keyed by its issue, so a second write of the same issue replaces the first. The
-// open lists leave a closed check out, OpenProductionChecksOfTree those of other trees too, and
-// both order by the open.
+// A production check is one record per issue and opening, every field read back as written — the role
+// that works it, the wake it named, the look id of its current look with the look and the check
+// instance that id was made for, the generation it opened in, and the closes that still owe a
+// judgement, in order, among them — with its null columns (the wake times, the close, the outcome,
+// the look id's and the generation) absent until written; it is keyed by its issue and opening,
+// so a second write of the same check replaces the first. The open lists leave a closed check out,
+// OpenProductionChecksOfTree those of other trees too, and both order by the open.
 func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -1293,10 +1293,19 @@ func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) 
 		// two, here or in scanProductionCheck, reads this check back wrong.
 		RelookSeq: 9, Generation: 7,
 	}
+	// done still owes the close-wait-no-result judgement of two closes, each with its own time,
+	// outcome, generation, merge commit and entry into verifying, and neither at the close the check
+	// stands at, so a swap of the two closes, of a close's two times, or of closed_at and a close's
+	// time reads it back wrong.
+	notRun, entered := closed.Add(-time.Hour), opened.Add(-2*time.Hour)
 	done := ProductionCheck{
 		Issue: other.Key, Project: "LEGION", Tree: other.Key, Repo: "sjawhar/legion", Number: 1310, MergeSHA: "e5f6a7", Role: claim.RoleImplementer,
 		OpenedAt: opened.Add(-time.Hour), BoundAt: opened.Add(335 * time.Hour), Looks: 1,
 		LastWakeKind: "merge", LastWakeAt: &opened, ClosedAt: &closed, Outcome: CheckRecorded,
+		OwedCloses: []OwedClose{
+			{ClosedAt: notRun, Outcome: CheckNotRun, Generation: 3, MergeSHA: "c3d4e5", Entered: entered},
+			{ClosedAt: closed.Add(-time.Minute), Outcome: CheckRecorded, Generation: 4, MergeSHA: "e5f6a7", Entered: entered.Add(time.Minute)},
+		},
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []Issue{root, child, other} {
@@ -1355,7 +1364,11 @@ func sameProductionCheck(got *ProductionCheck, want ProductionCheck) bool {
 		sameInstant(got.WakeAt, want.WakeAt) && got.Last == want.Last &&
 		sameInstant(got.ClosedAt, want.ClosedAt) && got.Outcome == want.Outcome && got.FailedLooks == want.FailedLooks &&
 		got.LookID == want.LookID && got.LookIDLook == want.LookIDLook && got.LookIDOpenedAt.Equal(want.LookIDOpenedAt) &&
-		got.OpenedGeneration == want.OpenedGeneration && got.RelookSeq == want.RelookSeq && got.Generation == want.Generation && got.Task == want.Task
+		got.OpenedGeneration == want.OpenedGeneration && got.RelookSeq == want.RelookSeq && got.Generation == want.Generation && got.Task == want.Task &&
+		slices.EqualFunc(got.OwedCloses, want.OwedCloses, func(got, want OwedClose) bool {
+			return got.ClosedAt.Equal(want.ClosedAt) && got.Outcome == want.Outcome && got.Generation == want.Generation &&
+				got.MergeSHA == want.MergeSHA && got.Entered.Equal(want.Entered)
+		})
 }
 
 // sameInstant is whether two optional times are both absent or name the same instant.
@@ -3092,7 +3105,7 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 		"plan_tasks":        {"issue", "generation", "task", "plan_version", "block_text", "needs", "part_of", "parent_ref", "owner_role", "merges", "steps_by_default", "state", "stopped_reason", "running_kind", "position", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "branch", "join_conflicts", "hold_reason", "children_wait_start", "children_wait_task", "children_wait_reason", "step_wait", "step_wait_since", "start_reason", "step_wait_from", "start_report", "start_task", "start_moved_back", "children_wait_readmission", "start_readmission"},
 		"plan_steps":        {"issue", "generation", "task", "position", "role", "type", "agent_key", "agent"},
 		"plan_key_names":    {"issue", "name", "agent_key", "generation"},
-		"production_checks": {"issue", "project", "tree", "repo", "pr_number", "merge_sha", "opened_at", "bound_at", "role", "looks", "look_open", "look_wake_at", "last_wake_kind", "last_wake_detail", "last_wake_at", "wake_at", "last", "closed_at", "outcome", "failed_looks", "look_id", "look_id_look", "look_id_opened_at", "opened_generation", "relook_seq", "generation", "task"},
+		"production_checks": {"issue", "project", "tree", "repo", "pr_number", "merge_sha", "opened_at", "bound_at", "role", "looks", "look_open", "look_wake_at", "last_wake_kind", "last_wake_detail", "last_wake_at", "wake_at", "last", "closed_at", "outcome", "failed_looks", "look_id", "look_id_look", "look_id_opened_at", "opened_generation", "relook_seq", "generation", "task", "owed_closes"},
 		"defects": {"id", "issue", "generation", "kind", "text", "role", "head", "check_block", "result_id", "reported_at", "carried_by", "merged_at",
 			"withdrawn_at", "withdraw_reason"},
 		"close_reads":  {"issue", "generation", "read_at", "failure", "answer", "recorded_at"},

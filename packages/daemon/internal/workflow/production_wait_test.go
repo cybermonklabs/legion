@@ -327,7 +327,8 @@ func TestAProductionCheckFailStartsTheNextChange(t *testing.T) {
 }
 
 // The last look's pending closes the check not_run: the issue stays in verifying, and the owning
-// architect is told once, close-wait-no-result, with the check that has no pass.
+// architect is told once, close-wait-no-result, at the first read after the close, with the check
+// that has no pass.
 func TestAProductionCheckNotRunHoldsTheCloseAndTellsTheOwner(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -341,6 +342,7 @@ func TestAProductionCheckNotRunHoldsTheCloseAndTellsTheOwner(t *testing.T) {
 		t.Fatalf("the check after the last look's pending = %+v, want it closed not_run", check)
 	}
 	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
 	notices := noticesOfKind(t, rig.pool, waitRoot, "close-wait-no-result")
 	if len(notices) != 1 || !strings.Contains(notices[0].Reason, "not_run") || !strings.Contains(notices[0].Reason, "c-after") {
 		t.Fatalf("close-wait-no-result notices = %+v, want one naming not_run and c-after", notices)

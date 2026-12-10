@@ -2975,6 +2975,30 @@ type ProductionCheck struct {
 	// names the run the check opened in. It is zero for a check an older binary opened or wrote,
 	// until RepairOpenChecks gives an open check one; a closed check of that binary keeps zero.
 	OpenedGeneration uint64
+	// OwedCloses is each close of the check whose close-wait-no-result judgement is still owed,
+	// oldest first: workflow's checkClosed appends one at each close while the check's issue waits
+	// in verifying. workflow's closeNoResultAtRead takes a close out at the first usable read made
+	// after it, in the transaction that queues its notice where one is due, and drops, unjudged, a
+	// close made in an earlier entry into verifying than the issue's newest. A further look that
+	// reopens the check (workflow's lookAfterNotRun, lookAfterNotRunRead) leaves the list as it
+	// stands, and that look's own close appends its own. An older binary names no such column: it
+	// judged each of its own closes when the close happened, its write of a check leaves the
+	// column as it stands, and a check it inserts has none.
+	OwedCloses []OwedClose
+}
+
+// OwedClose is one close of a production check whose close-wait-no-result judgement is still owed
+// (ProductionCheck.OwedCloses), with the facts that judgement reads, kept apart from the check's
+// ClosedAt and Outcome, which a further look clears: when the check closed, its outcome, and the
+// generation and merge commit it closed at, which the notice names. Entered is the issue's entry
+// into verifying the close was made in (StoredWait.Entered): only a read of that same entry
+// judges the close.
+type OwedClose struct {
+	ClosedAt   time.Time    `json:"closedAt"`
+	Outcome    CheckOutcome `json:"outcome"`
+	Generation uint64       `json:"generation"`
+	MergeSHA   string       `json:"merge,omitempty"`
+	Entered    time.Time    `json:"entered"`
 }
 
 // Open says whether the check is still open: no look has closed it.
