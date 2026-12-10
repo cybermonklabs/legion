@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -238,6 +239,11 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		ghBudgetResponse(w, err)
 		return
 	}
+	if err := ghRelayReplayable(upstream); err != nil {
+		reservation.finish(0)
+		r.failed(upstream, err)
+		panic(http.ErrAbortHandler)
+	}
 	cache := r.owner.cache.request(upstream, r.owner.call.cacheError)
 	if upstream.Context().Err() != nil {
 		reservation.finish(0)
@@ -311,6 +317,35 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	for name, values := range response.Trailer {
 		w.Header()[name] = values
 	}
+}
+
+// gh's GraphQL queries are kilobytes; its largest REST body, an issue or pull request body GitHub caps
+// at 65,536 characters, is at most 393,216 bytes of 6-byte JSON escapes. A larger body (an upload) streams.
+const ghRelayReplayBound = 1 << 20
+
+// ghRelayReplayable reads a body of up to ghRelayReplayBound bytes whole and sets GetBody, so that
+// Go's HTTP/2 transport can send the request again after the server refused its stream
+// (REFUSED_STREAM) or closed the connection before processing it (GOAWAY). A longer body streams:
+// the bytes already read go first, then the rest. A request with no body is left as it is.
+func ghRelayReplayable(request *http.Request) error {
+	if request.Body == nil || request.Body == http.NoBody || request.ContentLength > ghRelayReplayBound {
+		return nil
+	}
+	read, err := io.ReadAll(io.LimitReader(request.Body, ghRelayReplayBound+1))
+	if err != nil {
+		return fmt.Errorf("read gh's request body: %w", err)
+	}
+	if len(read) > ghRelayReplayBound {
+		request.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(read), request.Body), request.Body}
+		return nil
+	}
+	request.ContentLength = int64(len(read))
+	request.Body = io.NopCloser(bytes.NewReader(read))
+	request.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(read)), nil }
+	return nil
 }
 
 func ghRelayStripHopHeaders(header http.Header) {

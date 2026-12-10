@@ -2,7 +2,9 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"io"
@@ -14,10 +16,15 @@ import (
 	"os/exec"
 	ossignal "os/signal"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/hpack"
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/cipheraddr"
@@ -120,12 +127,19 @@ func TestTheRelayTakesItsProxyAndRootsFromGhsEnvironment(t *testing.T) {
 // the connection's context, so a missing client cancellation cannot pass as a timeout.
 func ghRelayUpstream(t *testing.T, handler http.HandlerFunc) (*httptest.Server, string) {
 	t.Helper()
+	server := httptest.NewUnstartedServer(handler)
+	return server, ghRelayStartTLS(t, server)
+}
+
+// ghRelayStartTLS starts server over TLS on the per-test loopback address, and answers the path
+// of a file that holds its certificate, the roots ghRelayPeer's child trusts.
+func ghRelayStartTLS(t *testing.T, server *httptest.Server) string {
+	t.Helper()
+	_ = server.Listener.Close()
 	listener, err := testnats.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewUnstartedServer(handler)
-	_ = server.Listener.Close()
 	server.Listener = listener
 	server.StartTLS()
 	t.Cleanup(server.Close)
@@ -133,7 +147,7 @@ func ghRelayUpstream(t *testing.T, handler http.HandlerFunc) (*httptest.Server, 
 	if err := os.WriteFile(roots, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return server, roots
+	return roots
 }
 
 func ghRelayPeer(t *testing.T, roots string) (*ghRelays, string) {
@@ -515,6 +529,209 @@ func TestEveryRelayEntryRejectsTheCallersTrustOverrides(t *testing.T) {
 			}
 			if len(proxy.relayTake()) != 0 {
 				t.Fatal("a caller-selected CA exposed the token")
+			}
+		})
+	}
+}
+
+// ghRelayH2Stream is one request stream the HTTP/2 upstream read to its end.
+type ghRelayH2Stream struct {
+	method, path string
+	body         []byte
+}
+
+// ghRelayH2Upstream is an HTTP/2 upstream over TLS that writes its frames itself
+// (golang.org/x/net/http2's Framer), so that it can refuse a stream as GitHub's server may and
+// net/http's server never does: it resets each of its first refused request streams with
+// RST_STREAM REFUSED_STREAM once it has read that stream's whole body, and answers every later
+// stream 200 with answer. Its TLS offers h2 alone, and net/http's server hands it each connection
+// (TLSNextProto). streams answers every request stream it read, in order.
+func ghRelayH2Upstream(t *testing.T, refused int, answer string) (upstream *httptest.Server, roots string, streams func() []ghRelayH2Stream) {
+	t.Helper()
+	var mu sync.Mutex
+	var read []ghRelayH2Stream
+	ended := func(stream ghRelayH2Stream) (refuse bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		read = append(read, stream)
+		return len(read) <= refused
+	}
+	upstream = httptest.NewUnstartedServer(http.NotFoundHandler())
+	upstream.TLS = &tls.Config{NextProtos: []string{http2.NextProtoTLS}}
+	upstream.Config.TLSNextProto = map[string]func(*http.Server, *tls.Conn, http.Handler){
+		http2.NextProtoTLS: func(_ *http.Server, conn *tls.Conn, _ http.Handler) { ghRelayH2Serve(conn, ended, answer) },
+	}
+	roots = ghRelayStartTLS(t, upstream)
+	return upstream, roots, func() []ghRelayH2Stream {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(read)
+	}
+}
+
+// ghRelayH2Serve speaks HTTP/2 on conn until the client closes it. ended is handed each request
+// stream once its body has ended, and answers whether that stream is refused.
+func ghRelayH2Serve(conn net.Conn, ended func(ghRelayH2Stream) bool, answer string) {
+	preface := make([]byte, len(http2.ClientPreface))
+	if _, err := io.ReadFull(conn, preface); err != nil || string(preface) != http2.ClientPreface {
+		return
+	}
+	framer := http2.NewFramer(conn, conn)
+	framer.ReadMetaHeaders = hpack.NewDecoder(4096, nil)
+	var block bytes.Buffer
+	encoder := hpack.NewEncoder(&block)
+	open := map[uint32]*ghRelayH2Stream{}
+	end := func(id uint32) error {
+		stream := open[id]
+		delete(open, id)
+		if ended(*stream) {
+			return framer.WriteRSTStream(id, http2.ErrCodeRefusedStream)
+		}
+		block.Reset()
+		for _, field := range []hpack.HeaderField{{Name: ":status", Value: "200"},
+			{Name: "content-type", Value: "application/json"}, {Name: "content-length", Value: strconv.Itoa(len(answer))}} {
+			if err := encoder.WriteField(field); err != nil {
+				return err
+			}
+		}
+		if err := framer.WriteHeaders(http2.HeadersFrameParam{StreamID: id, BlockFragment: block.Bytes(), EndHeaders: true}); err != nil {
+			return err
+		}
+		return framer.WriteData(id, true, []byte(answer))
+	}
+	if framer.WriteSettings() != nil {
+		return
+	}
+	for {
+		frame, err := framer.ReadFrame()
+		if err != nil {
+			return
+		}
+		switch f := frame.(type) {
+		case *http2.SettingsFrame:
+			if !f.IsAck() {
+				err = framer.WriteSettingsAck()
+			}
+		case *http2.PingFrame:
+			if !f.IsAck() {
+				err = framer.WritePing(true, f.Data)
+			}
+		case *http2.MetaHeadersFrame:
+			open[f.StreamID] = &ghRelayH2Stream{method: f.PseudoValue("method"), path: f.PseudoValue("path")}
+			if f.StreamEnded() {
+				err = end(f.StreamID)
+			}
+		case *http2.DataFrame:
+			stream := open[f.StreamID]
+			if stream == nil {
+				return
+			}
+			stream.body = append(stream.body, f.Data()...)
+			// The bytes go back to the connection's window, and to the stream's while it is open,
+			// so a body past the first 65,535 bytes keeps coming.
+			if n := uint32(len(f.Data())); n > 0 {
+				err = framer.WriteWindowUpdate(0, n)
+				if err == nil && !f.StreamEnded() {
+					err = framer.WriteWindowUpdate(f.StreamID, n)
+				}
+			}
+			if err == nil && f.StreamEnded() {
+				err = end(f.StreamID)
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// ghRelayFailures is what the relays recorded of their failed upstream requests.
+func ghRelayFailures(relays *ghRelays) []string {
+	relays.mu.Lock()
+	defer relays.mu.Unlock()
+	return slices.Clone(relays.failures)
+}
+
+// GitHub's HTTP/2 server may refuse a stream with RST_STREAM REFUSED_STREAM, which says it
+// processed none of it. Go's HTTP/2 transport then sends the request again by itself, but only
+// when it can replay the body: without GetBody, a POST (every GraphQL read is one) fails with
+// "http2: Transport: cannot retry err [...] after Request.Body was written".
+func TestTheRelayResendsAPostWhoseStreamTheUpstreamRefused(t *testing.T) {
+	t.Parallel()
+	const query = `{"query":"query { viewer { login } }"}`
+	const answer = `{"data":{"viewer":{"login":"octocat"}}}`
+	upstream, roots, streams := ghRelayH2Upstream(t, 1, answer)
+	relays, config := ghRelayPeer(t, roots)
+	request, err := http.NewRequest(http.MethodPost, upstream.URL+"/graphql", strings.NewReader(query))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	_, received := ghRelayStartRequest(t, config, request)
+	got := testwait.Receive(t, "the relay's answer to a POST whose first stream the upstream refused", received)
+	if got.err != nil {
+		t.Fatalf("gh read no answer to a POST whose first stream the upstream refused: %v; the relay recorded %q", got.err, ghRelayFailures(relays))
+	}
+	if got.response.StatusCode != http.StatusOK || string(got.body) != answer {
+		t.Errorf("gh read %d %q, want the answer to the second stream: 200 %q", got.response.StatusCode, got.body, answer)
+	}
+	seen := streams()
+	if len(seen) != 2 {
+		t.Fatalf("the upstream read %d streams of the POST, want 2: the refused one and its resend", len(seen))
+	}
+	for i, stream := range seen {
+		if stream.method != http.MethodPost || stream.path != "/graphql" || string(stream.body) != query {
+			t.Errorf("stream %d of the POST was %s %s with body %q, want POST /graphql with gh's body %q", i+1, stream.method, stream.path, stream.body, query)
+		}
+	}
+}
+
+// A body past the relay's replay bound (ghRelayReplayBound, 1 MiB) is not held whole. With its
+// length unknown, the relay sends the bytes it read up to the bound first and then the rest of
+// gh's body; with a Content-Length past the bound, it reads none of it ahead. Either way the
+// upstream reads every byte in order, in one stream.
+func TestTheRelayStreamsABodyPastItsReplayBoundWhole(t *testing.T) {
+	t.Parallel()
+	// 2 MiB and 7 bytes, each byte its offset's low bits mixed with its higher ones, so that a
+	// byte out of place compares unequal.
+	body := make([]byte, 2<<20+7)
+	for i := range body {
+		body[i] = byte(i ^ i>>8 ^ i>>16)
+	}
+	for _, row := range []struct {
+		name  string
+		known bool
+	}{{"with its length unknown", false}, {"with its Content-Length", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const answer = `{"id":1}`
+			upstream, roots, streams := ghRelayH2Upstream(t, 0, answer)
+			relays, config := ghRelayPeer(t, roots)
+			request, err := http.NewRequest(http.MethodPost, upstream.URL+"/upload", bytes.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !row.known {
+				request.ContentLength = -1 // request.Write sends it chunked.
+			}
+			_, received := ghRelayStartRequest(t, config, request)
+			got := testwait.Receive(t, "the relay's answer to a body past its replay bound", received)
+			if got.err != nil {
+				t.Fatalf("gh read no answer to a body past the replay bound: %v; the relay recorded %q", got.err, ghRelayFailures(relays))
+			}
+			if got.response.StatusCode != http.StatusOK || string(got.body) != answer {
+				t.Errorf("gh read %d %q, want 200 %q", got.response.StatusCode, got.body, answer)
+			}
+			seen := streams()
+			if len(seen) != 1 {
+				t.Fatalf("the upstream read %d streams of the body, want 1", len(seen))
+			}
+			if read := seen[0].body; !bytes.Equal(read, body) {
+				at := 0
+				for at < min(len(read), len(body)) && read[at] == body[at] {
+					at++
+				}
+				t.Errorf("the upstream read %d bytes of gh's %d, the first that differs at offset %d", len(read), len(body), at)
 			}
 		})
 	}
