@@ -149,6 +149,9 @@ cp "$CAPTURE_OUT/413-forward-too-large.json" \
 It takes the listener's commit and optional answer ids.
 With none it attempts every confirming-listener answer, but a run passes only where each
 fixture's listener matches its rule, so use explicit ids for this mixed-provenance set.
+Against the confirming listener both size answers are mismatches: its physical 413 lacks
+`its headers included`, so the relay-room search stops at its upper input (below), and the run
+still makes every later answer it was given before it exits 1.
 To recapture a historical answer, name only that answer and the listener its rule pins;
 `504-receipt-timeout` still uses `d05a4bb416e691aafc56df0016894fd367116e2a`.
 It builds `packages/envoy/cmd/listener` at the supplied commit in a worktree of its own,
@@ -182,11 +185,12 @@ subtest of the fixture's id with `-test.v` over a directory that holds that fixt
 `LEGION_TEST_PUBLISH_FIXTURES` names, and writes its judgment to `logs/<id>.judged.log` in
 `CAPTURE_WORK`. The fixture passes only where the binary exits 0 and prints the `--- PASS` line
 of the test and of that subtest, so a test renamed, or a subtest filter that matches nothing, fails
-it. The script exits 0 when every fixture passed; 1 when one did not, or a capture wrote none,
-after it has written every fixture it could (a listener that answers `400-forward-refused`, an
-answer the list does not hold, is one); 2 when it refuses to start: no listener commit, no
-`CAPTURE_RUN`, or a change under `packages/daemon` or `packages/envoy`; and, when a step of the run
-fails, 1 where the script stops the run itself, else the status of the command that failed.
+it. The script exits 0 when every fixture passed; 1 when one did not, a capture wrote none, or the
+relay-room search met an answer it cannot use (below), after it has written every fixture it could
+(a listener that answers `400-forward-refused`, an answer the list does not hold, is one); 2 when
+it refuses to start: no listener commit, no `CAPTURE_RUN`, or a change under `packages/daemon` or
+`packages/envoy`; and, when a step of the run fails, such as a server that does not start within
+its bound, 1 where the script stops the run itself, else the status of the command that failed.
 
 ### Relay-room sizing evidence
 
@@ -199,6 +203,14 @@ The refusal must name the relay frame: the listener checks physical publish size
 room, so a generic `max payload` 413 is not sufficient.
 It publishes the adjacent smaller input again and requires 200 to `ses_capture_holder`, then
 makes the final capture under its registered answer id.
+Where an answer of the search is not the one it needs, the script records `413-forward-relay-room`
+as a mismatch, prints that probe's answer, whose fixture stays in its probe directory, and writes
+no fixture of that id.
+Such an answer is an ordinary input or adjacent smaller input that is not a new forward to the
+live holder, an upper input that is not the physical 413, a probe that is neither a new forward
+nor a 413, or a first refused size whose 413 does not name the relay frame.
+The run then makes every later answer it was given, and exits 1.
+A probe for which the capture program writes no answer stops the run, as a failed step does.
 
 Every probe and the final capture uses a fresh six-digit row.
 Reusing a successful key can return the confirmed forward's 200 before a new forward-size check;

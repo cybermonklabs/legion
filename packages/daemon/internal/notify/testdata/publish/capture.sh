@@ -11,9 +11,9 @@
 #
 #   CAPTURE_RUN=<run> capture.sh <listener commit> [<answer id>...]
 #
-# With no answer id it makes every answer of a listener that confirms a role message before it
-# answers. 504-receipt-timeout is the answer of an older listener, which waits for its holder's
-# receipt, and is made only when it is named:
+# With no answer id it attempts every confirming-listener answer in its list, retaining
+# mismatches and continuing to later answers. 504-receipt-timeout is an older listener's answer
+# and is attempted only when named:
 #
 #   capture.sh 69d535656cbbd4b0138e0e5fd0f265ccd727a8bf 413-forward-too-large 413-forward-relay-room
 #   capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
@@ -42,10 +42,12 @@
 # built once from this checkout, runs TestEveryAnswerOfThePublishRouteHasACapturedFixture's subtest
 # of the fixture's id over a directory that holds that fixture alone, and the fixture passes only
 # where the binary exits 0 and prints the PASS line of that test and of that subtest (judge). The
-# run exits 0 when every fixture passed; 1 when one did not, or a capture wrote none, after it has
-# written every fixture it could; 2 when it refuses to start (no listener commit, no CAPTURE_RUN, or
-# a change under packages/daemon or packages/envoy); and, when a step of the run fails, 1 where the
-# script stops the run itself (die), else the status of the command that failed (set -e).
+# run exits 0 when every fixture passed; 1 when one did not, a capture wrote none, or the
+# relay-room search met an answer it cannot use (relay_band_answer), after it has written every
+# fixture it could; 2 when it refuses to start (no listener commit, no CAPTURE_RUN, or a change
+# under packages/daemon or packages/envoy); and, when a step of the run fails, such as a server
+# that does not start within its bound, 1 where the script stops the run itself (die), else the
+# status of the command that failed (set -e).
 set -euo pipefail
 
 usage() {
@@ -417,6 +419,10 @@ authorization {
 # caller owns the row counter and probe directory; all rows, including the final capture's, have
 # six digits so each forward's dedupe key and stored headers keep the same serialized length.
 # A fresh row is essential: a confirmed key can return 200 before the forward's size check.
+# It leaves the answer's status in probe_status, except a 200 that is not a new forward to the
+# live holder, which it leaves as 200-not-new, so no caller takes it as accepted; every other
+# answer is its caller's to judge. It stops the run (die) only where its rows run out or the
+# capture program wrote no answer.
 relay_band_probe() {
 	local bytes=$1 out
 	relay_row=$((relay_row + 1))
@@ -431,53 +437,78 @@ relay_band_probe() {
 	jq -r --arg row "$relay_row" --arg bytes "$bytes" \
 		'[$row, $bytes, .response.status, .request.body_sha256] | @tsv' \
 		"$probe_dir/probe.json" >>"$band/answers.tsv"
-	case "$probe_status" in
-	200)
+	if [ "$probe_status" = 200 ]; then
 		jq -e '.response.body | fromjson |
 			.holder == "ses_capture_holder" and .holder_state == "live" and (has("duplicate") | not)' \
 			"$probe_dir/probe.json" >/dev/null ||
-			die "the relay-band probe was not a new forward to the live holder: $probe_dir"
-		;;
-	413) ;;
-	*) die "the relay-band probe answered $probe_status, not 200 or 413: $probe_dir" ;;
-	esac
+			probe_status=200-not-new
+	fi
+}
+
+# relay_band_mismatch <probe directory> <what the search needed> records 413-forward-relay-room
+# as a mismatch where an answer of the search is not the one it needs: it prints that probe's
+# answer, whose fixture stays in the probe directory, as expect prints a fixture's, and adds the
+# id to mismatched, so the run goes on to every later answer and exits 1 at its end.
+relay_band_mismatch() {
+	echo "capture.sh: MISMATCH: 413-forward-relay-room: $2; $1 answered $(jq -c '.response | {status, body}' "$1/probe.json" 2>/dev/null | cut -c1-800)"
+	mismatched+=(413-forward-relay-room)
 }
 
 # relay_band_answer bisects real Publisher/listener exchanges, from an ordinary 200 to the
 # existing physical-413 input. Above its original length, -task-bytes adds one ASCII byte to
 # the notice's task and therefore to the serialized forward; no envelope or header is rebuilt
 # here. The first refused byte must name the relay frame, whose check follows the physical
-# check, and the adjacent smaller input must still reach this same live holder.
+# check, and the adjacent smaller input must still reach this same live holder. It first removes
+# the fixture of 413-forward-relay-room from CAPTURE_OUT, as capture does. Where an answer is not
+# the one the search needs, such as an older listener's physical 413, whose error lacks "its
+# headers included", it records the mismatch (relay_band_mismatch), captures nothing under that
+# id and returns, so main_answers goes on to its later answers.
 relay_band_answer() {
 	local low=0 high=$((1536 * 1024)) mid relay_row=800000
 	local band probe_dir probe_status refused
+	rm -f "$out/413-forward-relay-room.json" "$out/413-forward-relay-room.request.json.gz"
 	band=$(mktemp -d "$work/relay-band.XXXXXX")
 	printf 'row\ttask_bytes\n' >"$band/inputs.tsv"
 	printf 'row\ttask_bytes\tstatus\tbody_sha256\n' >"$band/answers.tsv"
 	relay_band_probe "$low"
-	[ "$probe_status" = 200 ] || die "the ordinary relay-band input was not accepted: $probe_dir"
+	if [ "$probe_status" != 200 ]; then
+		relay_band_mismatch "$probe_dir" "the ordinary input of $low task bytes was not a new forward to the live holder"
+		return 0
+	fi
 	relay_band_probe "$high"
-	jq -e '.response.status == 413 and
+	if ! jq -e '.response.status == 413 and
 		(.response.body | fromjson | .error | contains("bytes, its headers included, against the server'\''s max payload of"))' \
-		"$probe_dir/probe.json" >/dev/null ||
-		die "the relay-band upper input was not the physical 413: $probe_dir"
+		"$probe_dir/probe.json" >/dev/null; then
+		relay_band_mismatch "$probe_dir" "the upper input of $high task bytes was not the physical 413"
+		return 0
+	fi
 	refused=$probe_dir
 	while [ $((high - low)) -gt 1 ]; do
 		mid=$(((low + high) / 2))
 		relay_band_probe "$mid"
-		if [ "$probe_status" = 200 ]; then
-			low=$mid
-		else
+		case "$probe_status" in
+		200) low=$mid ;;
+		413)
 			high=$mid
 			refused=$probe_dir
-		fi
+			;;
+		*)
+			relay_band_mismatch "$probe_dir" "the input of $mid task bytes was neither a new forward to the live holder nor a 413"
+			return 0
+			;;
+		esac
 	done
-	jq -e '.response.status == 413 and
+	if ! jq -e '.response.status == 413 and
 		(.response.body | fromjson | .error | contains("which reaches a session in a relay frame of"))' \
-		"$refused/probe.json" >/dev/null ||
-		die "the first refused task byte was not the relay-room 413: $refused"
+		"$refused/probe.json" >/dev/null; then
+		relay_band_mismatch "$refused" "the first refused input, $high task bytes, was not the relay-room 413"
+		return 0
+	fi
 	relay_band_probe "$low"
-	[ "$probe_status" = 200 ] || die "the adjacent smaller relay-band input was not accepted: $probe_dir"
+	if [ "$probe_status" != 200 ]; then
+		relay_band_mismatch "$probe_dir" "the adjacent smaller input of $low task bytes was not a new forward to the live holder"
+		return 0
+	fi
 	relay_row=$((relay_row + 1))
 	[ "$relay_row" -le 999999 ] || die "the relay-band capture exhausted its six-digit rows"
 	printf 'accepted_task_bytes\t%s\nrefused_task_bytes\t%s\naccepted_probe\t%s\nrefused_probe\t%s\ncapture_row\t%s\n' \
