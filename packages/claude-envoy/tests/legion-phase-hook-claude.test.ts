@@ -228,7 +228,8 @@ afterEach(async () => {
 
 // Every row keeps its own guard, 180 s, above the command's, and declares it for its waits
 // (`useRowGuard`), so each wait ends at the row's deadline under that guard.
-beforeEach(() => useRowGuard(180_000))
+const ROW_TIMEOUT_MS = 180_000
+beforeEach(() => useRowGuard(ROW_TIMEOUT_MS))
 
 /** One hook Claude Code ran, as its `--debug` log records it: the matcher it logs the hook under
  * (`PostToolUse:Bash`), the event, and the answer it parsed out of the hook's output. */
@@ -651,7 +652,7 @@ test.skipIf(claude === undefined)(
     expect(run.daemonPaths).toContain("/legion/v1/claims/owed")
     expect(run.daemonPaths).not.toContain("/legion/v1/state")
   },
-  180_000,
+  ROW_TIMEOUT_MS,
 )
 
 test.skipIf(claude === undefined)(
@@ -698,7 +699,7 @@ test.skipIf(claude === undefined)(
     })
     expect(run.stopHookActive.slice(-2)).toEqual(["false", "true"])
   },
-  180_000,
+  ROW_TIMEOUT_MS,
 )
 
 // A turn that ends while a background task of the worker's own is still running is a
@@ -754,5 +755,5 @@ test.skipIf(claude === undefined)(
       lastMessage: "WAITING on nothing more.",
     })
   },
-  180_000,
+  ROW_TIMEOUT_MS,
 )

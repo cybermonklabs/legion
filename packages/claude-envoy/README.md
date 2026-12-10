@@ -503,7 +503,7 @@ After A unloads, every observed plugin process, including standbys, must exit wi
 its `SessionEnd` hook, before teardown stops any process.
 The `stopped` case runs four times on each version, and all four runs must pass: each of two orders once as it is and once Held.
 The After-the-owner order starts B only after A's first turn ends and an owner entry is published.
-The Together order starts B before A's first prompt and gives both first prompts at once; on 0.164.0, 0.170.0 and 0.171.0 it first waits up to ten seconds for both threads' plugin servers to publish live entries.
+The Together order starts B before A's first prompt and gives both first prompts at once; on 0.164.0, 0.170.0 and 0.171.0 it first waits, to the row's deadline that the check's `--timeout` sets, for both threads' plugin servers to publish live entries, and fails naming both servers if either has no live entry then.
 A Held run builds the plugin with one change of the test's own: each separate standby (`--codex-standby`) waits until the shared app server has exited before it does anything else, and the run says so before its threads start.
 Each run then runs `codex app-server daemon stop`.
 Within ten seconds of the app server's exit, neither thread may be in either roster, and every plugin process, including standbys, must have exited, before teardown stops any process.
@@ -512,8 +512,12 @@ It prints the start of each `SessionEnd` hook that ran, the time the app server 
 It reads both rosters the moment it reads the app server's exit and prints whether each thread was still listed then.
 For each DELETE of a thread's session, it prints when, relative to the stop and the exit, and the plugin process that sent it: a plugin server, or a standby (`--codex-standby`), named as the waiting standby when it had published its entry before the stop and as the late standby when it started after the exit.
 A Together run confirms its order when live entries of two of the case's plugin servers (on 0.164.0, 0.170.0 and 0.171.0, each thread's own) were in place before the first thread record was written.
-A Together run always runs the stop and its check, so a thread still listed after the stop fails it whatever its order.
+A Together run runs the stop and its check whether or not it confirms its order, so a thread still listed after the stop fails it whatever its order.
 A Together attempt that passes its checks but cannot confirm its order is UNKNOWN, and the run makes another attempt.
+It cannot confirm its order when it reads no thread record of the case in `codex-sessions/<app server pid>/` before the stop.
+On 0.164.0, 0.170.0 and 0.171.0 it also cannot when both threads name one plugin server, or when a thread's own server had no live entry in place before the first thread record was written.
+There, a live entry still missing at the row's deadline does not make the attempt UNKNOWN: it fails the case at the wait before the first prompts.
+On 0.172.0, 0.173.0 and 0.174.0 it also cannot when fewer than two plugin servers had live entries in place before the first thread record was written.
 A thread counts as listed at the exit when it is in the listener's `GET /v1/sessions` then, because Dispatch's list is a copy that lags it.
 On every version, a Held attempt that passes its checks with no thread listed at the exit is UNKNOWN, and the run makes another attempt.
 An app server still running ten seconds after the stop is Codex's own hang: the case stops it by its PID, prints that attempt as UNKNOWN and makes another attempt, and a second hang leaves the run UNKNOWN.

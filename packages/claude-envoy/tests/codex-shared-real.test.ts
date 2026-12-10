@@ -122,7 +122,7 @@ const titleLog = join(work, "title-requests.jsonl")
  *  `absent` wait this way: their 10 s (`bound`) is the product's own limit for a thread to reach
  *  both rosters and to leave them, and each asserts the delay it measured. A model request the
  *  stand-in failed to answer ends the wait at once with its error. */
-async function until<T>(
+async function withinProductBound<T>(
   what: string,
   deadline: number,
   read: () => T | undefined | Promise<T | undefined>,
@@ -702,8 +702,8 @@ interface TeardownProcess {
   readonly codexHome: string | undefined
 }
 
-// Cleanup uses neither until() nor untilFound(): a failed model request ends both at once, and it
-// must not prevent stopping owned processes.
+// Cleanup uses neither withinProductBound() nor untilFound(): a failed model request ends both
+// at once, and it must not prevent stopping owned processes.
 function teardownProcess(pid: number): TeardownProcess | undefined {
   if (!Number.isInteger(pid) || pid <= 0) throw new Error(`invalid cleanup PID ${pid}`)
   try {
@@ -970,7 +970,7 @@ async function auxiliaryTitleRequest(request: ModelRequest) {
 }
 
 async function listed(id: string, promptAt: number, sharedDirectory?: string) {
-  const rows = await until(
+  const rows = await withinProductBound(
     `${id} on the listener and Agents page within 10 s`,
     promptAt + bound,
     async () => {
@@ -1000,7 +1000,7 @@ async function listed(id: string, promptAt: number, sharedDirectory?: string) {
 }
 
 async function absent(id: string, endedAt: number, other?: string) {
-  await until(`${id} to leave both rosters within 10 s`, endedAt + bound, async () => {
+  await withinProductBound(`${id} to leave both rosters within 10 s`, endedAt + bound, async () => {
     const { listener, agents } = await roster()
     return (
       [listener, agents].every(
