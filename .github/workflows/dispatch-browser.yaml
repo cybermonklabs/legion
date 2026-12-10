@@ -693,13 +693,13 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
     env:
       BAZEL_UNIT: dispatch-browser/embedder
-      BAZEL_TARGETS: >-
-        //.github/ci/jobs:dispatch-browser_steps
-        //packages/dispatch:e2e_embedder
+      BAZEL_TARGETS: //packages/dispatch:e2e_embedder
       BAZEL_UNIT_2: dispatch-browser-pr/embedder
-      BAZEL_TARGETS_2: >-
-        //.github/ci/jobs:dispatch-browser-pr_steps
-        //packages/dispatch:e2e_embedder
+      BAZEL_TARGETS_2: //packages/dispatch:e2e_embedder
+      BAZEL_UNIT_3: dispatch-browser/step-files
+      BAZEL_TARGETS_3: //.github/ci/jobs:dispatch-browser_steps
+      BAZEL_UNIT_4: dispatch-browser-pr/step-files
+      BAZEL_TARGETS_4: //.github/ci/jobs:dispatch-browser-pr_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -774,6 +774,16 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: ${{ inputs.job }}
+      # Keep both callers' static checks independent of the embedder's connection-count output.
+      # Keep the direct/nightly path unchanged: this step needs nonempty changes.
+      - name: Check the job step files with Bazel
+        if: inputs.ci-ok-changes != '' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['step-files'] != null)
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: ${{ inputs.job }}
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: step-files
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
