@@ -151,10 +151,9 @@ var autovacuumBlockedModes = []string{"ShareUpdateExclusiveLock", "ShareLock", "
 // has one of two causes, which the error names with the remedy of each. Either the statement that
 // locks it has a form touched.go's patterns do not read: add the form to them, and a row to
 // TestTouchedTablesFindsEveryStatementFormTheMigrationsUse. Or the patterns read the statement and
-// firstLockNames does not add the table it locks, as it does not add a table whose foreign key
-// references one that a truncate … cascade empties or a drop table … cascade drops: add that
-// table in firstLockNames. Either way the runner takes no first lock on it, and the statement can
-// wait behind a routine autovacuum of it. A table the migration creates is not held to this: no
+// firstLockNames, whose doc lists the tables it leaves out, does not add the table it locks: add
+// that table in firstLockNames. Either way the runner takes no first lock on it, and the statement
+// can wait behind a routine autovacuum of it. A table the migration creates is not held to this: no
 // autovacuum can hold it before the migration runs, and the first lock skips it too. The check
 // applies the migration's text itself, not through Locking.Exec, whose own first lock would show
 // in pg_locks as the very lock the check looks for.
@@ -273,7 +272,7 @@ func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Mi
 	}
 	if len(missed) > 0 {
 		name := slices.Sorted(maps.Keys(missed))[0]
-		return fmt.Errorf("migration %s locks %s in %s, which an autovacuum blocks, and pgmigrate.FirstLockTables does not answer %s for it: the runner takes no first lock on %s, so the migration's statement can wait behind a routine autovacuum of it; either the patterns in touched.go do not read the statement's form, and then add the form to them and a row to TestTouchedTablesFindsEveryStatementFormTheMigrationsUse, or they read the statement and firstLockNames in touched.go does not add %s, as it does not add a table whose foreign key references one that a cascading truncate or drop table reaches, and then add %s in firstLockNames",
+		return fmt.Errorf("migration %s locks %s in %s, which an autovacuum blocks, and pgmigrate.FirstLockTables does not answer %s for it: the runner takes no first lock on %s, so the migration's statement can wait behind a routine autovacuum of it; either the patterns in touched.go do not read the statement's form, and then add the form to them and a row to TestTouchedTablesFindsEveryStatementFormTheMigrationsUse, or they read the statement and firstLockNames in touched.go, whose doc lists the tables it leaves out, does not add %s, and then add %s in firstLockNames",
 			migration.Name, name, strings.Join(missed[name], " and "), name, name, name, name)
 	}
 	if err := tx.Commit(ctx); err != nil {
