@@ -595,8 +595,9 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // delivery behind one waits behind it (sendable); reconciled answers them in order once it ends.
 // A line that names no legacy UUID waits so too where a queued exact line names its UUID as its
 // legacy UUID, and the loaded snapshot decides it as it decides a line that comes later: a row of
-// its own answers it taken, a line of its own queued ahead of the exact line keeps it beside that
-// line, and otherwise the exact line, which came first, has claimed its UUID, so it is superseded.
+// its own answers it taken, a line of its own queued ahead of the exact line has it refused as
+// already waiting beside that line, and otherwise the exact line, which came first, has claimed its
+// UUID, so it is superseded.
 func (b *bridge) deliver(d delivery) {
 	if d.uuid != "" {
 		if b.native != nil {

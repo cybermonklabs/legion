@@ -270,10 +270,11 @@ func (b *bridge) legacyWrite(m string, earlier []delivery) string {
 // records a row whose UUID matches uuid in all but its low 31 bits, another attempt's row of the
 // same message after a restart (familyOf). Its one caller, answeredNatively, asks only once a
 // snapshot is loaded and nothing holds uuid itself: a row or a line of uuid answers the line
-// first. By then every exact line in the queue has claimed its legacy UUID: one that came before
-// the first snapshot loaded claimed it, or was refused, as the read that loaded it ended, before
-// any line behind it was decided (reconciled). So a line of uuid that came after an exact line is
-// superseded, and the exact line, which came first, is never left beside a write of uuid.
+// first. By then every exact line ahead of it in the queue has claimed its legacy UUID: one that
+// came before the first snapshot loaded claimed it, or was refused, as the read that loaded it
+// ended, before any line behind it was decided (reconciled). So a line of uuid that came after an
+// exact line is superseded, and the exact line, which came first, is never left beside a write of
+// uuid.
 func (b *bridge) superseded(uuid string) string {
 	if _, claimed := b.claimed[uuid]; claimed {
 		return "an attempt's line named " + uuid + " as its legacy UUID first"
