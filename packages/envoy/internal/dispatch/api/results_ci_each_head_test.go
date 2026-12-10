@@ -221,7 +221,7 @@ func TestACheckCIProvesDerivesAResultAtEachOpenHead(t *testing.T) {
 			handler.ServeHTTP(response, request)
 			close(answered)
 		}()
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			ciAwait(t, "the results read to stop after cancellation", answered)
 		})
 		ciAwait(t, "H2's read to reach GitHub", held.entered)
