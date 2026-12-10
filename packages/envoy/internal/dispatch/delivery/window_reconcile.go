@@ -132,10 +132,11 @@ type WindowReconcile struct {
 	// approvalCheck is the deployment's approval check (WithApprovalCheck), Name "" for none, and
 	// selection what the list and the direct read ask of each pull request: windowPullSelection,
 	// and GitHub's runs of that check where one is configured (windowApprovalCheckSelection).
-	approvalCheck      mergewindow.ApprovalCheck
-	selection          string
-	mergeableReadSince time.Time
-	mergeableMore      bool
+	approvalCheck       mergewindow.ApprovalCheck
+	selection           string
+	mergeableReadSince  time.Time
+	mergeableLiveWindow time.Duration
+	mergeableMore       bool
 }
 
 // NewWindowReconcile builds the reconcile of repos. A nil logger is the default logger. Its

@@ -244,7 +244,7 @@ func TestStaleMergeabilityReadsAreBoundedAndOldestFirst(t *testing.T) {
 	if err := r.pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&started); err != nil {
 		t.Fatal(err)
 	}
-	r.WithMergeableReadSince(started)
+	r.WithMergeableReadSince(started, 15*time.Second)
 	fake.mu.Lock()
 	fake.failListOf = "acme/widgets"
 	fake.mu.Unlock()
@@ -276,4 +276,77 @@ func TestStaleMergeabilityReadsAreBoundedAndOldestFirst(t *testing.T) {
 	if fake.directReads != 2 {
 		t.Fatalf("freshness queries=%d, want two bounded alias batches", fake.directReads)
 	}
+}
+
+func TestMergeableRefreshCountsOnlyLivePrintBarriers(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	pull := windowTestPull(7, "main")
+	pull["mergeable"] = "MERGEABLE"
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{pull}
+	fake.direct[7] = pull
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var pairRead, newerBarrier time.Time
+	if err := r.pool.QueryRow(t.Context(), `
+		select mergeable_read_at, clock_timestamp() from pull_request_window_facts
+		where repo = 'acme/widgets' and number = 7`).Scan(&pairRead, &newerBarrier); err != nil {
+		t.Fatal(err)
+	}
+	if !pairRead.Before(newerBarrier) {
+		t.Fatal("control: the pair must predate the peer's barrier")
+	}
+	var expired string
+	if err := r.pool.QueryRow(t.Context(), `
+		insert into server_processes (instance, signing_keys, heartbeat_at)
+		values (gen_random_uuid(), '{key}', clock_timestamp() - interval '1 hour')
+		returning instance::text`).Scan(&expired); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(t.Context(), `
+		insert into server_process_mergeable_barriers (instance, read_since) values ($1, $2)`,
+		expired, newerBarrier); err != nil {
+		t.Fatal(err)
+	}
+	// This newer live process is off and therefore has no barrier registration.
+	if _, err := r.pool.Exec(t.Context(), `
+		insert into server_processes (instance, signing_keys) values (gen_random_uuid(), '{key}')`); err != nil {
+		t.Fatal(err)
+	}
+	r.WithMergeableReadSince(pairRead.Add(-time.Second), time.Minute)
+	requireReads := func(want int) {
+		t.Helper()
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		if fake.directReads != want {
+			t.Fatalf("mergeability reads=%d, want %d", fake.directReads, want)
+		}
+	}
+	if err := r.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	requireReads(0)
+	if _, err := r.pool.Exec(t.Context(), `update server_processes set heartbeat_at = clock_timestamp() where instance = $1`, expired); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	requireReads(1)
+	if _, err := r.pool.Exec(t.Context(), `delete from server_processes where instance = $1`, expired); err != nil {
+		t.Fatal(err)
+	}
+	// An orphan left by an earlier binary's delete must not act as a live barrier.
+	if _, err := r.pool.Exec(t.Context(), `
+		update pull_request_window_facts set mergeable_read_at = $1
+		where repo = 'acme/widgets' and number = 7`, pairRead); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	requireReads(1)
 }

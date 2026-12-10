@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -133,7 +134,7 @@ func TestMergeBotBootBarrierIsScopedToPrint(t *testing.T) {
 			}
 			transport := &mergeableBootTransport{}
 			client := h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}))
-			reconcile := delivery.NewWindowReconcile(database.Pool, client, h.CI, repos, nil).WithMergeableReadSince(since)
+			reconcile := delivery.NewWindowReconcile(database.Pool, client, h.CI, repos, nil).WithMergeableReadSince(since, processes.LiveWindow)
 			if err := reconcile.Refresh(t.Context()); err != nil {
 				t.Fatal(err)
 			}

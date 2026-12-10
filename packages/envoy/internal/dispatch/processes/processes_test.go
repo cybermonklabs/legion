@@ -1235,3 +1235,57 @@ func TestNarrowingKeywordVersionsNamesTheLiveProcessesOfThisBuild(t *testing.T) 
 			ids, registration.ID, earlier, lapsed)
 	}
 }
+
+func TestMergeableBarrierFollowsRegistryAdmissionAndCleanup(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	var since time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&since); err != nil {
+		t.Fatal(err)
+	}
+	registration, err := Register(t.Context(), database.Pool, Instance{
+		Commit: "print", SigningKeys: []string{"shared-test-key"}, MergeableReadSince: since,
+		Clock: clocktest.Held(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
+	requireBarrier := func(want bool) {
+		t.Helper()
+		var count int
+		var got *time.Time
+		if err := database.Pool.QueryRow(t.Context(), `
+			select count(*), max(read_since) from server_process_mergeable_barriers where instance = $1`,
+			registration.ID).Scan(&count, &got); err != nil {
+			t.Fatal(err)
+		}
+		if (count == 1) != want || want && (got == nil || !got.Equal(since)) {
+			t.Fatalf("barrier rows=%d cutoff=%v; want present=%t cutoff=%v", count, got, want, since)
+		}
+	}
+	requireBarrier(true)
+	if _, err := database.Pool.Exec(t.Context(), `delete from server_process_mergeable_barriers where instance = $1`, registration.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `update server_processes set heartbeat_at = clock_timestamp() - interval '1 hour' where instance = $1`, registration.ID); err != nil {
+		t.Fatal(err)
+	}
+	if refusal, err := registration.renew(t.Context()); refusal != nil || err != nil {
+		t.Fatalf("re-admission: refusal=%v error=%v", refusal, err)
+	}
+	requireBarrier(true)
+	if err := registration.Deregister(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	requireBarrier(false)
+	// An earlier prune knows no feature row. The live join ignores its orphan, and a new prune
+	// removes it without requiring a foreign-key lock on the page-read registry.
+	if _, err := database.Pool.Exec(t.Context(), `insert into server_process_mergeable_barriers (instance, read_since) values ($1, $2)`, registration.ID, since); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prune(t.Context(), database.Pool); err != nil {
+		t.Fatal(err)
+	}
+	requireBarrier(false)
+}

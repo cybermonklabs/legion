@@ -865,8 +865,11 @@ The process's evaluator snapshot accepts an affirmative pair only if `mergeable_
 Only the new mergeability reader writes that column, with its query's own database-clock start in the same statement as the pair.
 An old pod's `UNKNOWN` write and unrelated writes that advance the row's `updated_at` cannot establish fresh evidence.
 Missing or older read times become unknown to the bot; the window's conflict policy does not acquire a new hold.
+Normal server registration publishes each print process's exact cutoff in `server_process_mergeable_barriers`.
+That feature row uses the existing `server_processes` heartbeat and live window, with no second heartbeat.
+The evaluator keeps its own cutoff; a reconcile holder selects against the newest cutoff of any live print process, or its own if later.
 Before unbounded list/review work, each reconcile pass or refresh reads at most 20 stale current-head candidates, oldest dedicated read time first.
-For C stable stale candidates, the bound is `ceil(C/20)` successful lease passes, at boot and every five minutes, each with a four-minute deadline.
+For C stable stale candidates after the newest live cutoff, the bound for every live evaluator is `ceil(C/20)` successful lease passes on the five-minute cadence, each with a four-minute deadline.
 Pending batches use the existing two-second wake gap to finish sooner; no new worker or timer is added.
 This bound assumes GitHub/database availability and no event fencing the selected read; a failed or fenced read remains unknown.
 With every repository off, no barrier clock is read, the window's MERGEABLE answer stays unchanged, and no targeted stale-mergeability reads run.

@@ -1,5 +1,6 @@
 -- 20261210061216_pull_request_window_mergeable_read_at.up.sql — provenance for a mergeability read.
 -- replaces: 20261210061216_pull_request_window_mergeable_read_at.up.sql sha256:522e4da9564fad206188ba6f4937c37720b4792d38f1dad608d5636e72592ce7
+-- replaces: 20261210061216_pull_request_window_mergeable_read_at.up.sql sha256:be7fdf2438515c476f6224e4f2ab1c27819c9daa254b946b15e250feb55f5c4d
 --
 -- A head/base-branch pair alone is not safe across mixed binaries. An older writer does not
 -- clear the affirmative pair on UNKNOWN. Unrelated facts writes advance updated_at, so that
@@ -11,11 +12,13 @@
 -- start. With every repository off, snapshots remain unchanged and no targeted freshness read
 -- runs. Normal mergeability reads keep stamping this column in every mode.
 --
--- With this barrier enabled, the existing reconcile reads at most 20 oldest stale current-head
--- candidates before its other work in each pass or refresh. New reads stamp the candidates, so
--- C stable candidates are reached within ceil(C/20) successful passes. A complete pass is due at
--- boot and every five minutes, with a four-minute deadline. Refresh wakes can read them sooner.
--- GitHub/database errors or an event fencing the read leave the head unknown, never fresh.
+-- The registry records each live print process's cutoff in server_process_mergeable_barriers.
+-- The evaluator keeps its own cutoff. The reconcile selects against the greatest of its own
+-- cutoff and the newest cutoff whose server_processes heartbeat is live. An earlier reconcile
+-- holder therefore repairs evidence for a later evaluator. Each pass reads at most 20 oldest
+-- stale candidates first, so C stable candidates need ceil(C/20) successful five-minute passes
+-- after the newest live cutoff. The four-minute deadline and earlier refresh wakes are unchanged.
+-- GitHub/database errors and event-fenced reads remain unknown, never fresh.
 --
 -- This is additive rather than a replacement identity for the earlier pair migration: accepting
 -- that migration's earlier text would not add this column to a database that already ran it.

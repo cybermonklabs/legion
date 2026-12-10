@@ -2,15 +2,19 @@ package mergebot_test
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestMergeBotReadySurvivesMainMovingAfterThePullRequestPush(t *testing.T) {
@@ -102,7 +106,7 @@ func TestMergeBotRequiresAMergeableReadSinceProcessStart(t *testing.T) {
 		t.Fatalf("stale affirmative pair was admitted after an unrelated write: %+v", groups)
 	}
 	refresh := delivery.NewWindowReconcile(w.h.Store.Pool, w.h.GitHubClient(), w.h.CI, []string{mergewindowtest.Repo}, nil).
-		WithMergeableReadSince(started)
+		WithMergeableReadSince(started, processes.LiveWindow)
 	if err := refresh.Refresh(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -112,5 +116,89 @@ func TestMergeBotRequiresAMergeableReadSinceProcessStart(t *testing.T) {
 	last := groups[len(groups)-1]
 	if !slices.Equal(botMembers(last), []int{1}) || len(last.LeftOut) != 0 {
 		t.Fatalf("fresh new-binary mergeability read did not restore H: %+v", last)
+	}
+}
+
+func TestOlderReconcilerRefreshesForTheNewestLiveEvaluator(t *testing.T) {
+	t.Parallel()
+	w := newBotWindow(t, mergebot.ModePrint)
+	databaseTime := func() time.Time {
+		t.Helper()
+		var at time.Time
+		if err := w.h.Store.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	registerReplica := func(name string, since time.Time) {
+		t.Helper()
+		registration, err := processes.Register(t.Context(), w.h.Store.Pool, processes.Instance{
+			Commit: name, SigningKeys: []string{"same-test-fingerprint"}, MergeableReadSince: since,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := registration.Deregister(ctx); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	startedA := databaseTime()
+	registerReplica("reconciler A", startedA)
+	reconcileA := delivery.NewWindowReconcile(w.h.Store.Pool, w.h.GitHubClient(), w.h.CI, []string{mergewindowtest.Repo}, nil).
+		WithMergeableReadSince(startedA, processes.LiveWindow)
+	leases := storetest.Leases(t, w.h.Store.Pool)
+	// A keeps the actual reconcile lease while B later evaluates under the independent window
+	// lease. A's successful read between their starts must be refreshed for B, not just for A.
+	ran := duty.Exclusive(t.Context(), slog.Default(), leases, "merge-window-reconcile", time.Time{}, 0, func(ctx context.Context) {
+		if err := reconcileA.Refresh(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var between time.Time
+		if err := w.h.Store.Pool.QueryRow(ctx, `
+			select mergeable_read_at from pull_request_window_facts where repo = $1 and number = 1`,
+			mergewindowtest.Repo).Scan(&between); err != nil {
+			t.Fatal(err)
+		}
+		startedB := databaseTime()
+		if between.Before(startedA) || !between.Before(startedB) {
+			t.Fatalf("control: read %v must stand between A=%v and B=%v", between, startedA, startedB)
+		}
+		registerReplica("evaluator B", startedB)
+		loaderB := delivery.NewAttributor(refs.Renames{}).WithMergeWindow([]string{mergewindowtest.Repo}).WithMergeableReadSince(startedB)
+		w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+			return loaderB.LoadWindowSnapshot(ctx, w.h.Store.Pool, repo, now)
+		}
+		w.h.Pass()
+		w.bot.Step(ctx)
+		groups := w.groups(t)
+		if len(groups) != 1 || len(groups[0].Members) != 0 || len(groups[0].LeftOut) != 1 ||
+			groups[0].LeftOut[0].Reason != mergebot.LeftOutNotMergeable {
+			t.Fatalf("B must reject A's pre-B observation: %+v", groups)
+		}
+		if err := reconcileA.Refresh(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var refreshed time.Time
+		if err := w.h.Store.Pool.QueryRow(ctx, `
+			select mergeable_read_at from pull_request_window_facts where repo = $1 and number = 1`,
+			mergewindowtest.Repo).Scan(&refreshed); err != nil {
+			t.Fatal(err)
+		}
+		if refreshed.Before(startedB) {
+			t.Fatalf("A's batch ignored B's live cutoff: read=%v A=%v B=%v", refreshed, startedA, startedB)
+		}
+		w.h.Pass()
+		w.bot.Step(ctx)
+		last := w.groups(t)
+		if !slices.Equal(botMembers(last[len(last)-1]), []int{1}) || len(last[len(last)-1].LeftOut) != 0 {
+			t.Fatalf("B did not accept A's post-B observation: %+v", last)
+		}
+	})
+	if !ran {
+		t.Fatal("control: A did not take the reconcile lease")
 	}
 }
