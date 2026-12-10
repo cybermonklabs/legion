@@ -80,13 +80,38 @@ def go_environment() -> dict:
 
 
 def go(module: Path, args: list, **env) -> str:
-    """The output of a go command run in the module, so with its own toolchain, with `env` added
-    to the environment (GOOS and GOARCH, for a listing of another platform)."""
-    result = subprocess.run(["go", *args], cwd=module, env={**os.environ, **env}, capture_output=True, text=True)
+    """The output of a go command run in the module, so with its own toolchain, under
+    go_environment() with `env` added (GOOS and GOARCH, for a listing of another platform): a
+    caller's GOTOOLCHAIN=local with an older go first on PATH, or a caller's GOFLAGS, then changes
+    no set. go_environment() drops setup-go's GOTOOLCHAIN=local too, so where go.work or go.mod
+    asks for a newer go than the one installed, the first go command here downloads that
+    toolchain. go's standard error therefore goes to this script's as go writes it, so a download
+    that stalls is named while it waits; standard output is kept."""
+    result = subprocess.run(["go", *args], cwd=module, env={**go_environment(), **env},
+                            stdout=subprocess.PIPE, text=True)
     if result.returncode != 0:
-        raise SystemExit(f"go_build_tags.py: in {module}, go {' '.join(args[:3])} ... failed: "
-                         f"{' '.join(result.stderr.split())[:500]}")
+        raise SystemExit(f"go_build_tags.py: in {module}, go {' '.join(args[:3])} ... exited "
+                         f"{result.returncode}; its standard error is above")
     return result.stdout
+
+
+_TOOLCHAINS: dict = {}
+
+
+def toolchain_go(module: Path) -> str:
+    """The go binary of the toolchain the module selects, resolved once per module.
+
+    Resolve it with `go env GOROOT` under go_environment() and the machine's cache and proxy.
+    A bootstrap go can then fetch the version go.work or go.mod names before a listing sets
+    GOPROXY=off. Run that listing with the resolved binary under GOTOOLCHAIN=local, so it
+    neither switches toolchain nor fetches one. If the root names no go binary, use PATH's go.
+    """
+    key = str(module.resolve())
+    if key not in _TOOLCHAINS:
+        root = go(module, ["env", "GOROOT"]).strip()
+        exe = Path(root) / "bin" / "go" if root else None
+        _TOOLCHAINS[key] = str(exe) if exe and exe.is_file() else "go"
+    return _TOOLCHAINS[key]
 
 
 def platforms(module: Path) -> tuple:

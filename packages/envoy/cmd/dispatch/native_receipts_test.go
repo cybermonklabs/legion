@@ -15,11 +15,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Boot the real production emitter, make an installation request, drain it, then
-// run the documented direct-binary reader on those receipts and the shared inputs.
+// Boot the actual linker-stamped Dispatch on a real database so its production emitter must
+// write an open receipt with that revision. One installation REST request supplies an exact
+// caller/credential/API total. Wait for the sampled pass, then terminate and drain the process:
+// its production shutdown must write the matching close receipt, not a test-made substitute.
+// Run the built github-native-cost command on that stream and the shared manifest/membership
+// inputs to require PASS and exactly one attempt, including both bounds.
 func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	t.Parallel()
+	// stepDone logs how long the step it names took: from the previous call, or from here for the
+	// first. The steps run back to back, so their times add up to the test's own, and its events
+	// (go test -json, as CI records them) show where that time goes.
+	stepStart := time.Now()
+	stepDone := func(name string) {
+		now := time.Now()
+		t.Logf("step %q took %v", name, now.Sub(stepStart).Round(time.Millisecond))
+		stepStart = now
+	}
 	database := storetest.Open(t)
+	stepDone("database clone")
 	fixture := filepath.Join("..", "..", "githubrate", "testdata", "native")
 	var manifest githubrate.NativeManifest
 	var membership githubrate.NativeMembership
@@ -39,14 +53,25 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	_, base := newRateReadingGitHub(t, reset, reset, rateInstallation{id: 101, owner: "acme", repository: "acme/widgets",
 		coreUsed: 1, coreLimit: 5000, graphQLUsed: 1, graphQLLimit: 5000,
 		permissions: map[string]string{"metadata": "read", "contents": "read", "pull_requests": "read"}})
+	env := githubAppEnv(t, base)
+	// The shutdown tests' probe setting shortens the shutdown's pause between two checks that no
+	// pool connection is in use (shutdownProbes), and changes no receipt: main's deferred
+	// ReceiptStream().Close() still writes the close receipt.
+	env["DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT"] = quickShutdownProbe.String()
+	stepDone("fixtures, GitHub stand-in and App key")
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Binary: cmdtest.BuildStamped(t, "envoy-dispatch-nats-down", natsDownCommit), Env: githubAppEnv(t, base),
+		Binary: cmdtest.BuildStamped(t, "envoy-dispatch-nats-down", natsDownCommit), Env: env,
 	})
+	stepDone("process start: slot, connection ceiling, stamped build, exec")
 	process.waitHealthy(t)
+	stepDone("boot to healthy")
 	process.call(t, http.MethodGet, "/api/github/rest/repos/acme/widgets/pulls/1", "", http.StatusOK)
+	stepDone("API request")
 	serverReading(t, process, "the initial sampled pass to finish before shutdown", func(map[string]any) bool { return true })
+	stepDone("sampled pass")
 	process.Terminate(t)
 	process.WaitExit(t, "draining native receipts")
+	stepDone("terminate and drain")
 	raw := process.Output.String()
 	var opened, closed githubrate.Receipt
 	for _, line := range strings.Split(raw, "\n") {
@@ -86,7 +111,9 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "emitted.jsonl"), []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
-	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "github-native-cost", Dir: "../github-native-cost"})
+	stepDone("parse receipts, write reader inputs")
+	binary := cmdtest.BuildCommand(t, nativeReceiptReaderCommand())
+	stepDone("reader build wait")
 	path := filepath.Join(dir, "manifest.json")
 	body, err := exec.Command(binary, "--manifest", path).Output()
 	if err != nil {
@@ -108,4 +135,11 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	if !found {
 		t.Fatalf("real API request missing or mixed with another caller: %s", body)
 	}
+	stepDone("reader run")
+}
+
+// nativeReceiptReaderCommand is shared with the selected smoke's early build so both requests
+// join the same cmdtest memo entry.
+func nativeReceiptReaderCommand() cmdtest.Command {
+	return cmdtest.Command{Name: "github-native-cost", Dir: "../github-native-cost"}
 }

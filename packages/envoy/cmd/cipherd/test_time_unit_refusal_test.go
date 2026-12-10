@@ -252,7 +252,7 @@ func assertBrokerRefusesRows(t *testing.T, binary, storeName string, storeEnv fu
 func startRefusedBroker(t *testing.T, binary string, env []string) (exit int, output string) {
 	t.Helper()
 	ran := runAtStart(t, "the broker", binary, refusedBrokerEnv(t, env))
-	return ran.exit, ran.stdout + ran.stderr
+	return ran.exit, ran.output()
 }
 
 // agentSecretsRefusesTheTestTimeUnit runs cli, the ordinary agent-secrets, as each row's renewer,
@@ -373,6 +373,10 @@ func startNotLiveBroker(t *testing.T) *notLiveBroker {
 type ranAtStart struct {
 	exit           int
 	stdout, stderr string
+}
+
+func (r ranAtStart) output() string {
+	return r.stdout + r.stderr
 }
 
 // runAtStart runs binary with args and env under the shared wait's bound (testwait.Context). A
