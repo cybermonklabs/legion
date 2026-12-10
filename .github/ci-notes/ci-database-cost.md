@@ -12,7 +12,9 @@ The wrapper writes one JSON row for each binary: its package's directory, its pi
 Each `.github/actions/bazel-test` step of such a job names `.github/scripts/go-cpu-exec.py` in its `go-cpu-exec` input, and Bazel runs every test of that step under it (`--run_under=<wrapper> --bazel`).
 In that form the wrapper writes a row for each `rules_go` test executable alone, naming the package of the target Bazel runs as its cwd and `go test`'s name for that package's binary, so the readers read a Bazel run's rows as they read `go test`'s; a harness or a Bun test runs with no row.
 The rows go to `$RUNNER_TEMP/go-test-events/cpu/<id>.json` through `GO_CPU_DIR`.
-The wrapper simultaneously feeds the binary's `-test.v=test2json` stdout/stderr stream to `go tool test2json -t -p <import path>` and forwards each channel's original bytes on that channel.
+Before Bazel starts, the action prepares and resolves the pinned Go's standard converter with `go tool -n test2json`, then passes its absolute executable path as `GO_CPU_TEST2JSON`, a Bazel test-environment input.
+The wrapper simultaneously feeds the binary's `-test.v=test2json` stdout/stderr stream to that executable with `-t -p <import path>` and forwards each channel's original bytes on that channel.
+It never invokes the Go driver inside the sandbox, whose build cache is read-only.
 It waits for the converter's initial `start` event before starting the binary, outside the binary's measured wall window.
 The live output is `$RUNNER_TEMP/go-test-events/live/<id>.jsonl`, where `<id>` is the CPU row id and the binary's `GO_CPU_PARENT`.
 Each line is a standard Go event, including native per-test RFC 3339 nanosecond `Time`, `Action`, `Package`, `Test`, `Elapsed` and `Output` where test2json emits them.
@@ -299,10 +301,11 @@ The unverified 18.7 bookworm package and the later snapshot remain excluded.
 Every unknown build, location, outcome or strategy remains a labelled gap.
 
 The source-bound no-server table is `.github/scripts/database_cost_no_server.json`, reviewed with the refusal table.
-It gives four more exact readings, each only at a pin its entry names and only where every hash it binds holds there.
-First, a binary with no request evidence reads 0 requests when its entry shows three things at the run's pin: its test binary links no `testdbcost`; its test files hold no connection call (no `Connect`, `sql.Open`, pgx or pool call, and no call into a linked package beyond constants and types); and no `init` in a module package it links opens a connection.
-The entry binds each of its test files by SHA-256 and gives the reason in words.
+It gives five more exact readings, each only at a pin its entry names and only where every hash it binds holds there.
+First, a binary with no request evidence reads 0 requests when its entry shows three things at the run's pin: its test binary links no `testdbcost`; its test files hold no connection call (no `Connect`, `sql.Open`, pgx or pool call, and no call into a linked package beyond constants and types), with two allowances whose entry binds each named function by hash at the pin — a parse-only pgx function from the closed list `pgx.ParseConfig`, `pgxpool.ParseConfig` and `pgconn.ParseConfig`, and a call into a function of a linked package whose transitive reach, read and listed, holds no connection call, no statement and no pool or connection constructor; and neither a package-level variable initializer nor an `init` function of any package it links, with their transitive work, opens a connection or sends a statement (initialization whose reach is unresolved keeps the entry a gap).
+The entry binds each of its test files by SHA-256 and gives the reason in words (`.github/scripts/database_cost.py#binary_holds`).
 Those files must be the package's every `_test.go` file, so an added test file gives nothing too.
+A widened entry also binds every non-test `.go` file of each linked repository package (`linked`), every reachable function body (`reach`), and any called parse-only function by its module's `go.sum` content line (`parsers`), and the reader refuses any connecting call, statement, pool or connection constructor, or unresolved initialization reach, and any blank or dot import in a test file or a linked file, even one with no work the reading reaches (`.github/scripts/database_cost.py#links_hold`).
 The binary still needs its wrapper observation and must have recorded no span.
 Other binaries' requests on each of its servers then read `<requests>, with row <id> at 0 (exact: database_cost_no_server.json <entry>, no server)` (`.github/scripts/database_cost.py#no_server_binary`).
 Second, a drop span reads as work on no server, with no request and no failed outcome, when its entry shows two things.
@@ -338,17 +341,27 @@ The row is given only where an entry names a target of the package in that job (
 Each other target of the package there reads `not read`, naming why: no entry names the job and target, its plan refuses the entry, the entry names no pin of the run, or the hash of a path it binds differs.
 A job's missing go-test-events artifact is no lack where every result of every Go target of a listed package it ran is read so, since R2 needs no events of a target of an unlisted package (`.github/scripts/database_cost_bazel.py#job_gaps`).
 The method names each job whose rows come from a `test.xml`, and whether its missing artifact stays a lack.
+Fifth, a create span that names no server, of a build that a rename turns into a final name, is on the server of the test that owns that final name ("build owner"), when a `build_owners` entry shows three things at the run's pin.
+The helper that made the build renames it to that final name, with its bodies bound by hash and holding the create and rename keys as string literals (`.github/scripts/database_cost.py#build_holds`).
+In the same binary, a test-owned span of that final name after the build's create establishes its server.
+No other server holds a database of that final name within the binary's run window: every observation of that final name in the window, and any prior un-dropped lifetime of it in the job, must lie on that same server (`.github/scripts/database_cost.py#holds_final_in_window`).
+Only a drop statement that the reader reads as successful, with no gap in its outcome or interval (`.github/scripts/database_cost.py#statement_operations`), ends such a prior lifetime: an inconsistent, malformed or missing outcome or interval leaves it possibly held, and the create stays a gap.
+The build create and its successful rename both receive that server so the build's lifetime moves to the final name (`.github/scripts/database_cost.py#build_owner_servers`).
+Otherwise the create stays a gap.
+For a serverless renamed-build create, the single-service fallback applies only when complete own-server coverage and timing prove that no own server could host the create throughout its possible operation interval (`.github/scripts/database_cost.py#server_of_spans`).
 An entry names each pin it holds at with the hashes derived from that pin's own Git objects, and a run, by its jobs' `head_sha`, is checked only against its own pin's.
 Its bound files, and the search, are read at that pin alone (`.github/scripts/database_cost.py#pin_source`): the pin's Git objects where the git repository at `--repo` holds that commit, else the plain tree at `--repo` only where every run the invocation reads (`--into`, `--second`, each `--before` and `--after`) has that one `head_sha`.
 So a caller passes as `--repo` a git repository that holds each pin's commit, or, for an invocation whose runs are all of one pin, that pin's own tree.
 An invocation that reads runs of two pins with a plain tree gets no reading from the table: the T1 whole-trial command, which reads `b78cebbc` and `181946b2` with one `--repo`, needs a git repository holding both commits.
 An entry whose bound hash differs at the run's pin gives nothing, and every case it does not name stays a gap.
-The entries are the T1 pins' alone, `b78cebbc` before and `181946b2` after: the `fixtureenv` binary; the fakes `statementOutcomeAdmin` and `heldDropAdmin`, each tied by its `writes` diagnostic; and `storetest`'s server by `DISPATCH_TEST_DATABASE_URL`, for the spans of `storetest.serverTemplate`, `storetest.makeTemplate`, `storetest.clone`, `storetest.invalidTemplate` and `storetest.dropThenForce` in `internal/dispatch/api`'s test binary.
+The entries are the T1 pins' alone, `b78cebbc` before and `181946b2` after: the `fixtureenv` and `explaintest` binaries; the fakes `statementOutcomeAdmin` and `heldDropAdmin`, each tied by its `writes` diagnostic; `storetest`'s server by `DISPATCH_TEST_DATABASE_URL`, for the spans of `storetest.serverTemplate`, `storetest.makeTemplate`, `storetest.clone`, `storetest.invalidTemplate` and `storetest.dropThenForce` in `internal/dispatch/api`'s test binary; and cipher `storetest`'s template build owner, for `cipher.storetest.template` builds renamed by `cipher.storetest.rename` in `internal/cipher/store/storetest`.
 The daemon's `testdb.go` is another blob at each of those pins, while every body the fake entries bind in it is the same at both.
 So are storetest.go, server_template.go and envoy's testdb.go.
 Every body the `storetest` entry binds in them is the same at both pins but `createTestDatabase`, `makeTemplate` and `templateConn.makeBuild`, whose create spans name `strategy=wal_log` on the after side, and the entry binds each pin's own hash of those three.
 At both pins the search finds the same four setters, each in a `_test.go` file of another package: `os.Clearenv` twice in the daemon's `launcher`, a `Setenv` in `tools/models/internal/runner`, and a child's environment in `storetest`'s own tests.
 `api.test` links `storetest`, but a `_test.go` file is compiled only into its own package's test binary, so `api.test` links none of these four files.
+At both pins `explaintest` binds its four test files, its two non-test files (`explaintest.go` and `batch.go`) and its 17 reachable JSON-parsing helpers, with identical hashes at both pins; `testpool` holds no entry because its `copy_policy_test.go` reaches `pgxpool.NewWithConfig`, a pool constructor.
+At both pins cipher `storetest`'s build-owner entry binds `makeTemplateOn` (same hash at both pins) and `makeBuild` (each pin's own hash, since `181946b2` names `strategy=wal_log`).
 No entry names the head of #7215, which holds neither fake.
 The table holds no `unset_jobs` entry.
 

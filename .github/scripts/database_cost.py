@@ -167,14 +167,22 @@ or explicitly mapped pinned image, SQLSTATE, file, routine and ereport START lin
 database_cost_pg_sites.json. Missing outcomes, unknown strategies, builds or locations are gaps.
 Historical successful envelopes remain readable; historical failed envelopes establish no zero.
 
-A source-bound table beside it, database_cost_no_server.json, reviewed with it, gives four more
+A source-bound table beside it, database_cost_no_server.json, reviewed with it, gives five more
 exact readings. First, a binary with no request evidence reads 0 requests when its entry shows
 three things at the run's pin: its test binary links no testdbcost; its test files hold no
 connection call (no Connect, sql.Open, pgx or pool call, and no call into a linked package beyond
-constants and types); and no init in a module package it links opens a connection. The entry binds
-each of its test files by SHA-256 (they must be the package's every _test.go file) and gives the
-reason in words. Such a binary still needs its wrapper observation and must have recorded no span;
-it then adds 0 to other binaries' requests on every server, which name it: `<requests>, with row
+constants and types), with two allowances whose entry binds each named function by hash at the
+pin — a pgx function that only parses from the closed list pgx.ParseConfig, pgxpool.ParseConfig
+and pgconn.ParseConfig (bound by its module's go.sum line), and a call into a function of a
+linked package whose transitive reach, read and listed, holds no connection call, no statement and
+no pool or connection constructor; and neither a package-level variable initializer nor an init
+function of any package it links, with their transitive work, opens a connection or sends a
+statement (initialization whose reach is unresolved keeps the entry a gap). The entry binds each
+of its test files by SHA-256 (they must be the package's every _test.go file), and for a widened
+entry every non-test .go file of each linked repository package and each reached function body,
+and gives the reason in words. Such a binary still needs its wrapper observation and must have
+recorded no span; it then adds 0 to other binaries' requests on every server, which name it:
+`<requests>, with row
 <id> at 0 (exact: database_cost_no_server.json <entry>, no server)`. Second, a drop span reads as
 work on no server, with no request and no failed outcome, when its entry shows two things. The
 first is that the span is tied to a named fake: by its own `writes` diagnostic naming a fake
@@ -234,6 +242,18 @@ refuses, one that names no pin of the run, one whose bound hash differs (with it
 hit, or its test.xml. A job's missing go-test-events artifact is no lack where every result of
 every Go target of a listed package it ran is read so, and the method names each job whose rows
 come from a test.xml.
+Fifth, "build owner": a create span that names no server, of a build that a rename turns into a
+final name, is on the server of the test that owns that final name, when a `build_owners` entry
+shows three things at the run's pin: the helper that made the build renames it to that final name
+(the helper bodies bound by hash, holding the create and rename keys as string literals); in the
+same binary, a test-owned span of that final name after the build's create establishes its server;
+and no other server holds a database of that final name within the binary's run window (every
+observation of that final name in the window, and any prior un-dropped lifetime of it in the job,
+lies on that same server). The rename receives the same server so the build's lifetime moves to
+the final name. Otherwise the create stays a gap. For a serverless renamed-build create, the
+single-service fallback applies only when complete own-server coverage and timing prove that no
+own server could host the create throughout its possible operation interval; otherwise this
+reading must establish its server, or the create stays a gap.
 
 An entry names each pin it holds at with the hashes of that pin's own source, and a run is checked
 only against its own pin's: its jobs' head_sha. Its bound files, and the search, are read at that
@@ -245,9 +265,10 @@ tree's pin, and an invocation that reads runs of two pins (a cut's two sides) wi
 no reading from the table. An entry whose bound hash differs at the run's pin gives nothing, and
 every case it does not name stays a gap.
 
-Explicit span servers, unique own-server windows, a single established service, or the third
-reading's variable identify the server. Ambiguity never selects the first service or a lifetime on
-another server.
+Explicit span servers, unique own-server windows, a single established service (guarded for
+serverless renamed-build creates by complete own-server coverage and timing), the third reading's
+variable, or the fifth reading's build owner identify the server. Ambiguity never selects the
+first service or a lifetime on another server.
 Other binaries' requests are finite L–U: operations wholly inside the union window contribute
 to L and U; edge-straddling operations only to U. Each physical statement counts once across
 that union. Equal bounds are labelled exact. PostgreSQL records no internal request instant,
@@ -2347,8 +2368,7 @@ class Users:
         self.repo = repo
         self.full_populations: dict[str, "Users"] = {}
         # Read only the existing inventory generator's declared module scope, never run it.
-        scope = re.search(r"(?m)^modules=\(([\w./ -]+)\)$", repo.text(".github/scripts/database-users.sh") or "")
-        self.inventory_scope = set(scope[1].split()) if scope else set()
+        self.inventory_scope = set(inventory_scope(repo))
         try:
             data = Path(path).read_bytes()
         except OSError as error:
@@ -2499,9 +2519,21 @@ def row_service(row: dict | None) -> str:
     return AMBIGUOUS_SERVER if entries and len(entries) > 1 else "not read: no established server"
 
 
+def create_interval(span: dict) -> tuple[float, float]:
+    """A create span's possible operation interval: its envelope, widened to any valid statement interval."""
+    lo, hi = span["start"], span_end(span)
+    for entry in (span.get("attrs") or {}).get("statements") or ():
+        if (isinstance(entry, dict) and number(entry.get("stmt_start"))
+                and number(entry.get("stmt_seconds")) and entry["stmt_seconds"] >= 0):
+            lo = min(lo, entry["stmt_start"])
+            hi = max(hi, entry["stmt_start"] + entry["stmt_seconds"])
+    return lo, hi
+
+
 def server_of_spans(execution: Execution) -> dict[int, str]:
     """Use actual own-read intervals, not the later server_reading line's start."""
     windows: dict[str, list] = defaultdict(list)
+    own_seen: set[str] = set()
     owners: dict[str, set[str]] = defaultdict(set)
     for span in execution.spans:
         attrs = span.get("attrs") or {}
@@ -2512,17 +2544,25 @@ def server_of_spans(execution: Execution) -> dict[int, str]:
             phase = attrs.get("phase")
             interval = read_interval(attrs.get("reading") or {})
             boundary = (interval[1] if phase == "before" else interval[0]) if interval and not span.get("error") else None
-            windows[str(attrs["server"])].append((phase, boundary, test))
-    own = {}
-    own_tests = {owner for marks in windows.values() for _, _, owner in marks}
+            outer = (interval[0] if phase == "before" else interval[1]) if interval and not span.get("error") else None
+            server = str(attrs["server"])
+            own_seen.add(server)
+            windows[server].append((phase, boundary, test, outer))
+        elif str(attrs.get("server") or "").startswith("own:"):
+            own_seen.add(str(attrs["server"]))
+    own, own_span = {}, {}
+    own_tests = {owner for marks in windows.values() for _, _, owner, _ in marks}
     for server, marks in windows.items():
         befores, afters = ([mark for mark in marks if mark[0] == phase] for phase in SERVICE_PHASES)
         if (len(befores) == len(afters) == 1 and number(befores[0][1]) and number(afters[0][1])
                 and befores[0][1] <= afters[0][1] and server != "own:unread"):
             own[server] = (befores[0][1], afters[0][1], befores[0][2])
+            own_span[server] = (befores[0][3], afters[0][3])
     service, out = row_service(execution.row), {}
     services = service_keys(execution.row)
     by_variable: dict[str, str] | None = None
+    renamed = {attrs["old_db"] for entry in execution.spans
+               if entry.get("kind") == "rename" and (attrs := entry.get("attrs") or {}).get("old_db") and attrs.get("new_db")}
     for span in execution.spans:
         attrs = span.get("attrs") or {}
         if attrs.get("server"):
@@ -2542,6 +2582,11 @@ def server_of_spans(execution: Execution) -> dict[int, str]:
             key = "not read: no established own-server read window"
         else:
             key = service
+            if key.startswith("service:") and span.get("kind") == "create" and attrs.get("db") in renamed:
+                lo, hi = create_interval(span)
+                if (len(own) != len(own_seen)
+                        or any(intersects(lo, hi, [bounds]) for bounds in own_span.values())):
+                    key = "not read: renamed build has possible own-server work"
             if key == AMBIGUOUS_SERVER:
                 if by_variable is None:
                     by_variable = variable_servers(execution)
@@ -2644,10 +2689,11 @@ def operation_gap(operation: dict, reason: str) -> str:
 
 # ---------------------------------------------------------------- the source-bound no-server table
 
-# database_cost_no_server.json, reviewed with database_cost_pg_sites.json, gives four exact readings: two
+# database_cost_no_server.json, reviewed with database_cost_pg_sites.json, gives five exact readings: two
 # of work that reached no server (K3 of the plan), the server, by a named environment variable, of a span
-# that names none in a row of two or more service entries, and the row, read from a Bazel test.xml, of a
-# package a job with no test database and no go test events ran. Each entry names the pins it holds at
+# that names none in a row of two or more service entries, the row, read from a Bazel test.xml, of a
+# package a job with no test database and no go test events ran, and the server, by build owner, of a
+# serverless renamed-build create. Each entry names the pins it holds at
 # and binds its source by SHA-256, read at the run's pin through --repo (pin_source). An entry whose pin
 # the run is not, or whose bound hash differs there, gives nothing, and every case no entry names stays a
 # gap.
@@ -2692,9 +2738,9 @@ def pin_source(repo: Repo, head: str, rel: str) -> bytes | None:
         return None
 
 
-def pin_test_files(repo: Repo, head: str, directory: str) -> list[str] | None:
-    """Every _test.go file of directory at the run's pin, read as pin_source reads a file, or None where
-    the pin is not read there."""
+def pin_go_files(repo: Repo, head: str, directory: str, tests: bool) -> list[str] | None:
+    """Every _test.go file of directory at the run's pin (tests), or every other .go file of it, read as
+    pin_source reads a file, or None where the pin is not read there."""
     if pin_commit(repo, head):
         done = git_at(repo, "ls-tree", "-z", "--full-name", head, "--", f"{directory}/")
         if done.returncode:
@@ -2708,7 +2754,12 @@ def pin_test_files(repo: Repo, head: str, directory: str) -> list[str] | None:
             return None
     else:
         return None
-    return sorted(name for name in names if name.endswith("_test.go"))
+    return sorted(name for name in names if name.endswith(".go") and name.endswith("_test.go") == tests)
+
+
+def pin_test_files(repo: Repo, head: str, directory: str) -> list[str] | None:
+    """Every _test.go file of directory at the run's pin (pin_go_files)."""
+    return pin_go_files(repo, head, directory, True)
 
 
 def go_code(text: str) -> str:
@@ -2753,14 +2804,14 @@ def go_statement_ends(code: str, newline: int) -> bool:
             and (line[-1].isalnum() or line[-1] in "_\"'`)]}" or line.endswith(("++", "--"))))
 
 
-def go_declarations(code: str) -> dict[str, tuple[int, int] | None]:
-    """Each top-level declaration of Go code that go_code blanked, by name, with its span from the start
-    of its line. A func (Type.Method for a method) or type runs to its closing brace, or to the end of
-    its line where its top level holds no brace, outside any raw string literal. A const or var spec runs
-    to the end of the line where its statement ends (go_statement_ends), so past every raw string literal
-    of it; each name of a const or var group maps to the whole group, to its closing parenthesis. A name
-    declared twice, or one with no end, maps to None."""
-    found: dict[str, tuple[int, int] | None] = {}
+def go_declared(code: str) -> list[tuple[list[str], int, int | None]]:
+    """Each top-level declaration of Go code that go_code blanked, in its order: the names it declares and its
+    span from the start of its line, its end None where it has none. A func (Type.Method for a method) or
+    type runs to its closing brace, or to the end of its line where its top level holds no brace, outside any
+    raw string literal. A const or var spec runs to the end of the line where its statement ends
+    (go_statement_ends), so past every raw string literal of it; a const or var group runs to its closing
+    parenthesis and declares the names of each of its specs."""
+    declared = []
     for match in GO_DECLARATION.finditer(code):
         depth, end, names = 0, None, []
         if match[4] is None:
@@ -2810,8 +2861,18 @@ def go_declarations(code: str) -> dict[str, tuple[int, int] | None]:
                 elif char == "\n" and depth == 0 and go_statement_ends(code, index):
                     end = index
                     break
+        declared.append((names, match.start(), end))
+    return declared
+
+
+def go_declarations(code: str) -> dict[str, tuple[int, int] | None]:
+    """Each top-level declaration of Go code that go_code blanked, by name, with its span (go_declared): each
+    name of a const or var group maps to the whole group. A name declared twice, or one with no end, maps to
+    None."""
+    found: dict[str, tuple[int, int] | None] = {}
+    for names, start, end in go_declared(code):
         for name in names:
-            found[name] = None if name in found or end is None else (match.start(), end)
+            found[name] = None if name in found or end is None else (start, end)
     return found
 
 
@@ -2842,12 +2903,189 @@ def bound_bodies(repo: Repo, head: str, group: dict[str, dict[str, str]]) -> dic
 
 
 def binary_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
-    """Whether the test files a `binaries` entry binds for this pin are the package's every _test.go file
-    at the pin, each of its SHA-256 there, so an added, removed or changed test file gives nothing."""
+    """Whether a `binaries` entry holds at the pin by what it binds for this pin: the test files are the
+    package's every _test.go file at the pin, each of its SHA-256 there, so an added, removed or changed test
+    file gives nothing; and, where the binding names what the binary links (`linked`), links_hold."""
     files = pin_test_files(repo, head, entry["package"])
     return files == sorted(binding["test_files"]) and all(
         (data := pin_source(repo, head, rel)) is not None and hashlib.sha256(data).hexdigest() == digest
-        for rel, digest in binding["test_files"].items())
+        for rel, digest in binding["test_files"].items()) and links_hold(repo, head, binding, entry)
+
+
+# The pgx functions that only parse a connection string and open nothing, which the widened first reading lets
+# a test file or a function it reaches call where the entry binds each by its module's go.sum line at the pin
+# (`parsers`): by its import path and name, its module.
+PARSE_ONLY = {"github.com/jackc/pgx/v5.ParseConfig": "github.com/jackc/pgx/v5",
+              "github.com/jackc/pgx/v5/pgxpool.ParseConfig": "github.com/jackc/pgx/v5",
+              "github.com/jackc/pgx/v5/pgconn.ParseConfig": "github.com/jackc/pgx/v5"}
+# The database and network packages whose connect, open, dial and new functions open a connection or build a
+# pool or a connection, by import path or its prefix. A test file of the widened first reading calls no pgx
+# function but PARSE_ONLY's.
+CONNECTING_PACKAGES = ("database/sql", "net", "github.com/jackc/")
+CONNECTING_FUNCTION = re.compile(r"(?:Connect|Open|New|Dial)")
+PGX_PACKAGES = "github.com/jackc/"
+# A method call that opens or uses a connection, whatever its receiver: a connect, an acquire, a statement, a
+# transaction or a ping.
+GO_CONNECTING_METHOD = re.compile(r"\.\s*(?:Connect|Acquire|Exec|Query|SendBatch|Prepare|CopyFrom|Begin|Ping)\w*\s*\(")
+# The calls of Go code that go_code blanked: a bare name's (a function of the code's own package, a builtin or a
+# conversion), a qualified one's (an imported package's function, or a method of a named value), and each
+# method's, whatever its receiver.
+GO_PLAIN_CALL = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*\(")
+GO_QUALIFIED_CALL = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*\(")
+GO_METHOD_CALL = re.compile(r"\.\s*([A-Za-z_]\w*)\s*\(")
+# Pure standard-library functions permitted inside a package-level var initializer or init function of a
+# linked package without making its initialization reach unresolved.
+PURE_INIT_CALLS = frozenset({"errors.New", "fmt.Errorf", "regexp.MustCompile", "strings.NewReplacer",
+                             "time.Date", "time.FixedZone"})
+GO_BUILTINS = frozenset({"append", "cap", "clear", "close", "complex", "copy", "delete", "imag", "len",
+                         "make", "max", "min", "new", "panic", "print", "println", "real", "recover",
+                         "bool", "byte", "complex64", "complex128", "error", "float32", "float64",
+                         "int", "int8", "int16", "int32", "int64", "rune", "string",
+                         "uint", "uint8", "uint16", "uint32", "uint64", "uintptr"})
+GO_KEYWORDS = frozenset({"break", "case", "chan", "const", "continue", "default", "defer", "else",
+                         "fallthrough", "for", "func", "go", "goto", "if", "import", "interface", "map",
+                         "package", "range", "return", "select", "struct", "switch", "type", "var"})
+
+
+def go_imports(text: str) -> dict[str, str]:
+    """Each import of a Go file, by the name its code calls it by, to its path: its alias, else its path's
+    last element, or the one before it where that is a major version (`pgx` of github.com/jackc/pgx/v5)."""
+    code, imports = go_code(text), {}
+    for found in re.finditer(r"(?m)^import\b[ \t]*(\()?", code):
+        stop = code.find(")" if found[1] else "\n", found.end())
+        stop = len(code) if stop < 0 else stop
+        for spec in re.finditer(r'(?:([\w.]+)[ \t]+)?("[^"\n]*")', code[found.end():stop]):
+            start, end = (found.end() + index for index in spec.span(2))
+            path = text[start + 1:end - 1]
+            parts = path.split("/")
+            name = spec[1] or (parts[-2] if len(parts) > 1 and re.fullmatch(r"v\d+", parts[-1]) else parts[-1])
+            imports[name] = path
+    return imports
+
+
+def inventory_scope(repo: Repo) -> list[str]:
+    """The module directories database-users.sh reads (its modules), from the tree at --repo, never run."""
+    scope = re.search(r"(?m)^modules=\(([\w./ -]+)\)$", repo.text(".github/scripts/database-users.sh") or "")
+    return scope[1].split() if scope else []
+
+
+def repository_package(repo: Repo, path: str) -> str | None:
+    """The directory of the repository's package of an import path, a package of one of the modules of
+    inventory_scope; None for any other path (the standard library's, another module's)."""
+    for directory in inventory_scope(repo):
+        module = repo.module(directory)
+        if module and (path == module[1] or path.startswith(module[1] + "/")):
+            return posixpath.normpath(posixpath.join(module[0], path[len(module[1]):].lstrip("/")))
+    return None
+
+
+def links_hold(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
+    """The widened first reading's checks, at the pin, of what a `binaries` entry's test binary links and
+    calls, where its binding names them (`linked`; an entry that names none reads as its words say). Each
+    repository package the binary links, its own among them (`linked`), is bound by each of its non-test .go
+    files' SHA-256, and they are its every such file; every repository package a bound file imports is one of
+    them, and none is testdbcost. The work that may run is read through the calls of Go code that go_code
+    blanked: the whole of each test file, each package-level var declaration and init function of each linked
+    file, and each function they reach (`reach`, bound as bodies says). That work holds no method call that
+    connects, acquires, runs a statement, begins a transaction or pings, and no connect, open, dial or new
+    function of a database or network package (CONNECTING_PACKAGES); a test file calls no pgx function, and
+    any work no pgx function, but a PARSE_ONLY one bound by its module's go.sum line (`parsers`); and each
+    function of a linked package it calls by name, qualified name or method name (any method of that name) is
+    bound in reach, so that initialization or a call whose reach is not read keeps the entry a gap. So does a
+    blank or dot import in any test file or linked file, refused before any work is read: the reading follows
+    neither the imported package's initialization nor its unqualified names."""
+    linked = binding.get("linked")
+    if linked is None:
+        return True
+    if entry["package"] not in linked:
+        return False
+    texts = {}
+    for directory, files in linked.items():
+        if posixpath.basename(directory) == "testdbcost" or pin_go_files(repo, head, directory, False) != sorted(files):
+            return False
+        for rel, digest in files.items():
+            data = pin_source(repo, head, rel)
+            if data is None or hashlib.sha256(data).hexdigest() != digest:
+                return False
+            texts[rel] = data.decode("utf-8", "replace")
+    tests = {rel: pin_source(repo, head, rel).decode("utf-8", "replace") for rel in binding["test_files"]}
+    imports = {rel: go_imports(text) for rel, text in (*texts.items(), *tests.items())}
+    if any("." in imported or "_" in imported for imported in imports.values()):
+        return False
+    reach = bound_bodies(repo, head, binding.get("reach", {}))
+    if reach is None or any(rel not in texts for rel in reach):
+        return False
+    bound = {(posixpath.dirname(rel), name) for rel, (_, spans, _) in reach.items() for *_, name in spans}
+    functions: dict[str, set[str]] = defaultdict(set)
+    methods: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    for rel, text in texts.items():
+        code = go_code(text)
+        for names, start, _ in go_declared(code):
+            if code.startswith("func", start):
+                for name in names:
+                    functions[posixpath.dirname(rel)].add(name)
+                    if "." in name:
+                        methods[name.partition(".")[2]].add((posixpath.dirname(rel), name))
+    module = repo.module(entry["package"])
+    sums = pin_source(repo, head, posixpath.join(module[0], "go.sum")) if module else None
+    lines = set(sums.decode("utf-8", "replace").split("\n")) if sums is not None else set()
+    parsers = binding.get("parsers", {})
+    if any(name not in PARSE_ONLY or line not in lines or line.split()[:1] != [PARSE_ONLY[name]]
+           or len(line.split()) != 3 or line.split()[1].endswith("/go.mod") for name, line in parsers.items()):
+        return False
+
+    def work_holds(rel: str, code: str, start: int, end: int, test: bool, init_work: bool = False) -> bool:
+        directory, imported = posixpath.dirname(rel), imports[rel]
+        if GO_CONNECTING_METHOD.search(code, start, end):
+            return False
+        for found in GO_QUALIFIED_CALL.finditer(code, start, end):
+            path = imported.get(found[1])
+            if path is None:
+                if init_work:
+                    return False
+                continue
+            package, name = repository_package(repo, path), f"{path}.{found[2]}"
+            if package is not None:
+                if package not in linked or (found[2] in functions[package] and (package, found[2]) not in bound):
+                    return False
+            elif name in PARSE_ONLY:
+                if name not in parsers:
+                    return False
+            elif init_work:
+                if name not in PURE_INIT_CALLS:
+                    return False
+            elif (path.startswith(CONNECTING_PACKAGES) and CONNECTING_FUNCTION.match(found[2])) or (
+                    test and path.startswith(PGX_PACKAGES)):
+                return False
+        for found in GO_PLAIN_CALL.finditer(code, start, end):
+            if found[1] in GO_KEYWORDS:
+                continue
+            if found[1] in functions[directory]:
+                if (directory, found[1]) not in bound:
+                    return False
+            elif init_work and found[1] not in GO_BUILTINS:
+                return False
+        return all(owner in bound for found in GO_METHOD_CALL.finditer(code, start, end) for owner in methods[found[1]])
+
+    for rel, text in tests.items():
+        code = go_code(text)
+        if not work_holds(rel, code, 0, len(code), True):
+            return False
+    for rel, text in texts.items():
+        code = go_code(text)
+        for names, start, end in go_declared(code):
+            if code.startswith("var", start):
+                if end is None or not work_holds(rel, code, start, end, False, init_work=True):
+                    return False
+            elif names == ["init"] and code.startswith("func", start):
+                body = code.find("{", start, end) if end is not None else -1
+                if end is None or body < 0 or not work_holds(rel, code, body, end, False, init_work=True):
+                    return False
+    for rel, (code, spans, _) in reach.items():
+        if not all(work_holds(rel, code, start, end, False) for start, end, _ in spans):
+            return False
+    return all(repository_package(repo, path) in (None, *linked) for imported in imports.values()
+               for path in imported.values())
 
 
 def constructs(code: str, start: int, end: int, name: str) -> bool:
@@ -2922,11 +3160,14 @@ def bound(repo: Repo, head: object, entry: dict, holds) -> bool:
 
 def no_server_binary(execution: Execution) -> str | None:
     """K3's first reading: the id of the `binaries` entry that reads this binary, which has no request
-    evidence, as 0 requests on every server, or None. The entry shows at the run's pin (its jobs'
-    head_sha) that its test binary links no testdbcost, that its test files hold no connection call
-    and that no init of a module package it links opens a connection, and binds each of its test
-    files. The binary still needs its wrapper observation (a row with its postgres list), and one
-    that recorded any span is no binary with no request evidence."""
+    evidence, as 0 requests on every server, or None. The entry holds at the run's pin (its jobs'
+    head_sha) as binary_holds reads it: it binds each of its test files, and where it binds what the
+    binary links (`linked`, with `reach` and `parsers`), links_hold reads there that the binary links no
+    testdbcost, that its test files and the functions they reach hold no connection call, that no test or
+    linked file holds a blank or dot import, and that no package-level var initializer or init function of a
+    package it links, with what it reaches, opens a connection or leaves its reach unresolved; an entry that
+    binds no `linked` reads as its words say. The binary still needs its wrapper observation (a row with its
+    postgres list), and one that recorded any span is no binary with no request evidence."""
     row = execution.row
     if execution.spans or not row or not isinstance(row.get("postgres"), list):
         return None
@@ -3132,6 +3373,120 @@ def variable_servers(execution: Execution) -> dict[str, str]:
             for key in entry["keys"]:
                 given[key].add(service)
     return {key: services.pop() for key, services in given.items() if len(services) == 1}
+
+
+def build_holds(repo: Repo, head: str, binding: dict, entry: dict) -> bool:
+    """Whether a build-owner entry's bound helpers hold at the pin and record its create and rename keys.
+    The reviewed bodies show that the helper creates the build and renames it on the same connection."""
+    bodies = bound_bodies(repo, head, binding["bodies"])
+    return bodies is not None and all(
+        any(go_literal(text, code, start, end, key) for code, spans, text in bodies.values()
+            for start, end, _ in spans) for key in (entry["create_key"], entry["rename_key"]))
+
+
+def holds_final_in_window(final: str, server: str, window: list[tuple[float, float]], rename: dict,
+                          known: dict[Execution, dict[int, str]]) -> bool:
+    """Whether any span of the job shows another server (or an unestablished server) holding database final
+    during window: either a span naming final as db, old_db or new_db intersecting window on another or
+    unknown server, or a lifetime of final opened before window on another or unknown server that no
+    successful drop or rename on that server ended before window. A drop ends it only by a statement that
+    statement_operations reads as successful with no gap and no timing gap: an inconsistent or malformed
+    outcome or interval, or none, leaves the lifetime possibly held."""
+    start = min(a for a, _ in window)
+    prior = []
+    for peer, servers in known.items():
+        for span in peer.spans:
+            if span is rename:
+                continue
+            attrs = span.get("attrs") or {}
+            if final not in (attrs.get("db"), attrs.get("old_db"), attrs.get("new_db")):
+                continue
+            other = servers[span["_index"]]
+            if intersects(span["start"], span_end(span), window):
+                if not same_server(other, server):
+                    return True
+            elif span["start"] < start and not same_server(other, server):
+                prior.append((span_end(span), span["_index"], span, other, peer))
+    prior.sort(key=lambda item: item[:2])
+    ended = {(peer, operation["span"]["_index"])
+             for peer in {item[4] for item in prior if item[2].get("kind") == "drop"}
+             for operation in statement_operations(peer, known[peer])
+             if operation["kind"] == "drop" and operation["success"] is True
+             and not (operation["gap"] or operation["timing_gap"])}
+    held: dict[str, bool] = {}
+    for _, _, span, other, peer in prior:
+        attrs = span.get("attrs") or {}
+        kind, inst = span.get("kind"), server_instance(other)
+        if inst is None:
+            if kind != "drop":
+                return True
+            continue
+        if kind == "drop":
+            if (peer, span["_index"]) in ended:
+                held[inst] = False
+        elif kind == "rename":
+            if attrs.get("old_db") == final and span.get("error") is False:
+                held[inst] = False
+            if attrs.get("new_db") == final and span.get("error") is not True:
+                held[inst] = True
+        elif kind in ("create", "prepare", "migrate", "seed"):
+            held[inst] = True
+    return any(held.values())
+
+
+def build_owner_servers(execution: Execution, known: dict[Execution, dict[int, str]]) -> dict[int, str]:
+    """The fifth reading, build owner: attribute a serverless build create and its successful rename only
+    through a bound helper and a later test-owned span of the final name on one established server. Every
+    other observation of that final name in this binary's window, and any prior un-dropped lifetime of it in
+    the job, must establish that same physical server (holds_final_in_window). An unknown observation, two
+    servers, no later owner, an unsuccessful or non-unique rename, or conflicting entries gives nothing. The
+    create's name alone never selects a server, and the rename receives the same server so only its
+    established lifetime can move."""
+    repo, head = execution.job.plan.repo, execution.job.head_sha
+    entries = [entry for entry in NO_SERVER.get("build_owners", [])
+               if execution.package in {repo.import_path(path) for path in entry["test_binaries"]}
+               and bound(repo, head, entry, build_holds)]
+    if not entries:
+        return {}
+    window = binary_window(execution)
+    if not window:
+        return {}
+    given: dict[int, set[str]] = defaultdict(set)
+    for create in execution.spans:
+        attrs = create.get("attrs") or {}
+        if (create.get("kind") != "create" or attrs.get("server") or attrs.get("reused") or not attrs.get("db")
+                or not known[execution][create["_index"]].startswith("not read")):
+            continue
+        for entry in entries:
+            if create.get("key") != entry["create_key"]:
+                continue
+            renames = [span for span in execution.spans
+                       if span.get("kind") == "rename" and span.get("key") == entry["rename_key"]
+                       and span.get("pid") == create.get("pid") and span.get("error") is False
+                       and span["start"] >= span_end(create) - EPS
+                       and (span.get("attrs") or {}).get("old_db") == attrs["db"]
+                       and (span.get("attrs") or {}).get("new_db")]
+            if len(renames) != 1:
+                continue
+            rename = renames[0]
+            final = rename["attrs"]["new_db"]
+            owners = {known[execution][span["_index"]] for span in execution.spans
+                      if span is not rename and span.get("test")
+                      and final in ((span.get("attrs") or {}).get("db"), (span.get("attrs") or {}).get("old_db"),
+                                    (span.get("attrs") or {}).get("new_db"))
+                      and span["start"] >= span_end(create) - EPS
+                      and intersects(span["start"], span_end(span), window)}
+            if len(owners) != 1:
+                continue
+            server = next(iter(owners))
+            if server_instance(server) is None or holds_final_in_window(final, server, window, rename, known):
+                continue
+            explicit = (rename.get("attrs") or {}).get("server")
+            if explicit and not same_server(known[execution][rename["_index"]], server):
+                continue
+            given[create["_index"]].add(server)
+            given[rename["_index"]].add(server)
+    return {index: next(iter(servers)) for index, servers in given.items() if len(servers) == 1}
 
 
 def unset_refusal(plan: JobPlan) -> str | None:
@@ -3419,8 +3774,10 @@ def same_server(first: str | None, second: str | None) -> bool:
 def compute_job_lifetimes(executions: list[Execution]) -> None:
     """One attribution for every statement across the job, on its established server only."""
     events = []
+    known = {execution: server_of_spans(execution) for execution in executions}
     for execution in executions:
-        servers = server_of_spans(execution)
+        servers = known[execution].copy()
+        servers.update(build_owner_servers(execution, known))
         servers.update({index: NO_SERVER_PREFIX + entry for index, entry in no_server_spans(execution).items()})
         execution.operations = statement_operations(execution, servers)
         execution.operation_hull = ((min(op["start"] for op in execution.operations), max(op["end"] for op in execution.operations))
@@ -4859,12 +5216,17 @@ class Document:
             "later error. Failed attempts are zero only at an exact source-bound build and ereport start site in "
             "`database_cost_pg_sites.json`. Its source binding is separate from the three runtime refusal observations.",
             "",
-            "Beside those zeros, `database_cost_no_server.json`, reviewed with it, gives four source-bound readings, "
+            "Beside those zeros, `database_cost_no_server.json`, reviewed with it, gives five source-bound readings, "
             "each only at a pin its entry names and where every hash it binds holds at that pin. A binary with no "
             "request evidence reads 0 requests when its entry shows three things at the run's pin: its test binary "
             "links no testdbcost; its test files hold no connection call (no Connect, sql.Open, pgx or pool call, and "
-            "no call into a linked package beyond constants and types); and no init in a module package it links "
-            "opens a connection. Other binaries' requests name that entry beside its 0. A drop span reads as work on "
+            "no call into a linked package beyond constants and types), with two allowances whose entry binds each "
+            "named function by hash at the pin — a parse-only pgx function from the closed list pgx.ParseConfig, "
+            "pgxpool.ParseConfig and pgconn.ParseConfig, and a call into a function of a linked package whose "
+            "transitive reach, read and listed, holds no connection call, no statement and no pool or connection "
+            "constructor; and neither a package-level variable initializer nor an init function of any package it "
+            "links, with their transitive work, opens a connection or sends a statement (initialization whose reach "
+            "is unresolved keeps the entry a gap). Other binaries' requests name that entry beside its 0. A drop span reads as work on "
             "no server, with no request and no failed outcome, when its entry shows two things: the span is tied to a "
             "named fake, by its own `writes` diagnostic naming a fake Execer type at a pin whose recorder writes it, "
             "or by a real (not a synctest bubble's virtual) time inside a named test's run window in the binary's go "
@@ -4896,6 +5258,15 @@ class Document:
             "read `not read`. Each other target of the package in that job reads `not read`, naming why no entry holds "
             "there: none names the job and target, the plan refuses it, it names no pin of the run, or the hash of a "
             "path it binds differs.",
+            "",
+            "Its fifth reading, \"build owner\": a create span that names no server, of a build that a rename turns "
+            "into a final name, is on the server of the test that owns that final name, when a `build_owners` entry "
+            "shows three things at the run's pin: the helper that made the build renames it to that final name, with "
+            "its bodies bound by hash; in the same binary, a test-owned span of that final name after the build's "
+            "create establishes its server; and no other server holds a database of that final name within the "
+            "binary's run window. Otherwise the create stays a gap. For a serverless renamed-build create, the "
+            "single-service fallback applies only when complete own-server coverage and timing prove that no own "
+            "server could host the create throughout its possible operation interval.",
             "",
             *self.xml_jobs_text(),
             "Other binaries' requests are L–U over each server's union window: wholly inside contributes to both "
