@@ -286,6 +286,21 @@ test("text typed over Select All comes back selected on Ctrl+Z", async () => {
   expect(box().value).toBe("");
 });
 
+test("a deletion of a selection is a step of its own, apart from the text typed after it", async () => {
+  const user = userEvent.setup();
+  render(<Page />);
+  await user.click(box());
+  await user.keyboard("old words{Control>}a{/Control}{Delete}new");
+  expect(box().value).toBe("new");
+
+  await user.keyboard(UNDO);
+  expect(box().value).toBe("");
+  expect(selection(box())).toEqual([0, 0]);
+  await user.keyboard(UNDO);
+  expect(box().value).toBe("old words");
+  expect(selection(box())).toEqual([0, 9]);
+});
+
 test("the browser's own Undo and Redo are cancelled and answered from the box's history", async () => {
   const user = userEvent.setup();
   render(<Page />);
@@ -382,4 +397,44 @@ test("two boxes of one draft keep one history, whose newest step either box take
   expect(selection(card)).toEqual([2, 2]);
   await user.keyboard(UNDO);
   expect([card.value, margin.value]).toEqual(["", ""]);
+});
+
+// WebKit sends its own Undo to the box of its last native edit, which can be the other box of a
+// shared draft than the one the reader is in. The write-back is a native edit, which edits the
+// box that holds the focus and moves the focus to the box it is given, so this row gives the page
+// the browser's `insertText` command, which happy-dom lacks.
+test("the browser's Undo sent to the other box of a shared draft writes into the box the reader is in", async () => {
+  const insertText = (_command: string, _ui: boolean, text?: string): boolean => {
+    const field = document.activeElement;
+    if (!(field instanceof HTMLTextAreaElement)) return false;
+    const { selectionEnd, selectionStart, value } = field;
+    const next = value.slice(0, selectionStart) + (text ?? "") + value.slice(selectionEnd);
+    // Written as the browser writes it, past React's record of the value, so the host hears it.
+    fireEvent.input(field, { inputType: "insertText", target: { value: next } });
+    const caret = selectionStart + (text ?? "").length;
+    field.setSelectionRange(caret, caret);
+    return true;
+  };
+  Object.defineProperty(document, "execCommand", { configurable: true, value: insertText });
+  try {
+    const user = userEvent.setup();
+    render(<SharedDraft />);
+    const card = box("Card");
+    const margin = box("Margin");
+    await user.click(card);
+    await user.keyboard("abc");
+    await user.click(margin);
+
+    const undo = new InputEvent("beforeinput", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "historyUndo",
+    });
+    expect(fireEvent(card, undo)).toBe(false);
+    expect([card.value, margin.value]).toEqual(["", ""]);
+    expect(margin).toHaveFocus();
+    expect(selection(margin)).toEqual([0, 0]);
+  } finally {
+    Reflect.deleteProperty(document, "execCommand");
+  }
 });

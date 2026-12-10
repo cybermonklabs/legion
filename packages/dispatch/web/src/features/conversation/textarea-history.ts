@@ -262,13 +262,18 @@ class BoxHistory {
     );
   }
 
-  /** Runs `action` and writes what it restores back into the box. A box that takes no typing
-   *  takes no undo either. */
+  /** Runs `action` and writes what it restores back into the box the reader is in: this box, or
+   *  another box of the same draft where that one holds the focus, since WebKit sends its own
+   *  Undo and Redo to the box of its last native edit, which need not be the box the reader is
+   *  in. A box that takes no typing takes no undo either. */
   private answer(action: UndoAction): void {
-    if (refusesTyping(this.node)) return;
+    const active = this.node.ownerDocument.activeElement;
+    let target: BoxHistory = this;
+    for (const box of this.model.boxes) if (box.node === active) target = box;
+    if (refusesTyping(target.node)) return;
     const { history } = this.model;
     const restored = action === "undo" ? history.undo() : history.redo();
-    if (restored !== null) this.writeBack(restored);
+    if (restored !== null) target.writeBack(restored);
   }
 
   private writeBack({ end, start, text }: TextSnapshot): void {
@@ -345,11 +350,16 @@ class BoxHistory {
     const type = event instanceof InputEvent ? event.inputType : "";
     const { history } = this.model;
     const native = nativeEditInProgress();
-    const ownStep = native || OWN_STEP_INPUTS[type] === true;
     // An edit of the app's own selected the stretch it writes before writing it, and Chromium and
     // Firefox send it no `beforeinput`: its undo puts back where the reader left the caret.
     const before = native ? this.rest : (this.before ?? this.rest);
     this.before = undefined;
+    // A deletion of a selection is a step of its own, as every browser keeps it, so the text typed
+    // after it is a run of its own whose undo leaves the box as the deletion left it.
+    const ownStep =
+      native ||
+      OWN_STEP_INPUTS[type] === true ||
+      (type.startsWith("delete") && before.start !== before.end);
     const composes = this.composes(event);
     if (composes) this.composition ??= ++compositions;
     else this.composition = undefined;
