@@ -1172,14 +1172,6 @@ const quickFillRelease = 90 * time.Millisecond
 // decide it at either length.
 const quickShutdownProbe = 120 * time.Millisecond
 
-// quickShutdownSlack is what the row below allows past its drain and its probes: the shutdown's
-// fixed part on this real binary - the signal reaching the process, the document service returning
-// with no room to settle, the waits between the drain and the first probe, and the exit after the
-// warning. The rule that sizes it is twice the largest fixed part 20 runs of the row measure, and
-// at least 250 ms: two Jobs of 20 runs on CI's runner size (4 CPU) exited 594 to 597 ms after the
-// signal, a fixed part of at most 7 ms past the drain and the probes, so the floor holds.
-const quickShutdownSlack = 250 * time.Millisecond
-
 // A database that stops answering - a failover, a partition - holds every connection waiting on it,
 // and closing the pool waits for every connection in use. Here that is an issue create's: it waits
 // in Postgres on another writer's lock on its project's row when the relay stops forwarding, so
@@ -1187,17 +1179,24 @@ const quickShutdownSlack = 250 * time.Millisecond
 // document service starts one HTTP drain (quickHTTPDrain here) after the signal, with no document
 // to settle: the issue it would create has none yet. The keyword fill runs, as in a deployment, and
 // its release of its hold on the frozen database (quickFillRelease here) ends inside that drain; the
-// shutdown waits for it (waitBackground) before it probes, so a release that outlasted the drain
-// and the slack, or never ended, would hold the exit past the bound. Dispatch then gives up on the
-// connection when silentProbes health probes in a row, each within quickShutdownProbe here and an
-// eighth of it apart, have failed with no connection taken back meanwhile, so it exits well inside a
-// runtime's grace period instead of being killed, and says why. The row waits for the process's
-// exit, and logs the signal's time beside the process's WARN lines, each with its own time, so a run
-// reads the time from the signal to the drain's line, from it to the warning, and from the warning
-// to the exit.
+// shutdown waits for it (waitBackground) before it probes, so a release that never ended would hold
+// the exit until the row's wait for it gives up. Dispatch then gives up on the connection when
+// silentProbes health probes in a row, each within quickShutdownProbe here and an eighth of it
+// apart, have failed with no connection taken back meanwhile, so it exits instead of being killed,
+// and says why. The row waits for the process's exit, and logs the signal's time beside the
+// process's WARN lines, each with its own time, so a run reads the time from the signal to the
+// drain's line, from it to the warning, and from the warning to the exit. It judges none of those
+// spans: the exit, the reap and this test's own scheduling all stretch under load, on a correct
+// product.
+//
+// What the row judges is the moment the stop decides to exit, on the product's own clock
+// (requireShutdownDecidesByTheExitDeadline): the same stop, run in this process by shutdown on a
+// clocktest.Fake with a deployment's drain and probes, decides once silentProbes probes have failed,
+// and must decide by the exit deadline, stopGrace less shutdownExitReserve, which leaves the process
+// its reserve to close NATS and exit in before the runtime's kill.
 func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break (the shutdown budget the
-	// exit is compared against, with quickShutdownSlack of slack).
+	// Not parallel: it replaces the process's default logger (logtest.SetDefault, in
+	// requireShutdownDecidesByTheExitDeadline).
 	ctx := context.Background()
 	database := storetest.Open(t)
 	relay := startDatabaseRelay(t, database.Pool.Config().ConnString())
@@ -1234,16 +1233,7 @@ func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testin
 	relay.freeze()
 	signalled := process.Terminate(t)
 	process.WaitExit(t, "SIGTERM with the database unanswering")
-	exited := time.Since(signalled)
-	t.Logf("SIGTERM at %s; exited %v after it", signalled.Format(time.RFC3339Nano), exited)
-	// The request in flight holds the HTTP drain for its whole share, and the keyword fill's release
-	// ends inside it; then the document service returns at once with no room to settle, and each
-	// failed probe takes its quickShutdownProbe and the pause after it, as the process sets them
-	// (shutdownProbes). quickShutdownSlack is the rest of the exit on this real binary.
-	probes := shutdownProbes(quickShutdownProbe)
-	if bound := quickHTTPDrain + silentProbes*(probes.probeTimeout+probes.pause) + quickShutdownSlack; exited > bound {
-		t.Errorf("Dispatch exited %v after SIGTERM with the database unanswering, want within %v", exited, bound)
-	}
+	t.Logf("SIGTERM at %s; exited %v after it", signalled.Format(time.RFC3339Nano), time.Since(signalled))
 	output := process.Output.String()
 	if !strings.Contains(output, `msg="dispatch: settle documents with requests still in flight"`) {
 		t.Errorf("the issue create was not in flight when the document service started")
@@ -1255,6 +1245,147 @@ func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testin
 		if strings.Contains(line, "level=WARN") {
 			t.Logf("Dispatch logged: %s", line)
 		}
+	}
+	requireShutdownDecidesByTheExitDeadline(t)
+}
+
+// requireShutdownDecidesByTheExitDeadline runs the stop of the row above in this process, on a
+// clocktest.Fake, and requires it to decide to exit by the exit deadline that serveUntilStopped
+// arms, stopGrace less shutdownExitReserve after the stop begins. A request in flight holds the
+// HTTP drain and a connection of the pool shutdown watches, through a relay that has frozen
+// (relayedPool), as the issue create holds Dispatch's: the pool pings every connection it hands
+// out, so the request's connection is held by a ping the frozen database never answers. shutdown
+// runs a deployment's drain (httpDrainBeforeDocuments) and probes (shutdownProbes(0)), every wait
+// of both on the fake, and the row moves the fake to each deadline once shutdown has armed it: the
+// drain's share, then each probe's bound and the pause after each failed probe but the last. It
+// never moves the fake to the document service's timeout, which shutdown arms when the drain's
+// share ends and holds until it returns: the service has no room to settle, and returns without
+// waiting on it. So the moment shutdown returns is the sum of the waits it armed, which no load
+// stretches. The row requires that shutdown had not returned before each of those waits was armed,
+// that it returned once the last probe failed, that it returned by the exit deadline, and that it
+// said why it exits.
+func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	pool, relay := relayedPool(t)
+	// A shared connection, opened through the relay before it freezes, for the request to take.
+	if _, err := pool.Exec(ctx, "select 1"); err != nil {
+		t.Fatalf("open a shared connection through the relay: %v", err)
+	}
+	documentService := docs.New(docs.Deps{Store: &store.Store{Pool: pool}, Events: events.NewBroker()})
+	relay.freeze()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen for the request in flight: %v", err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = pool.Exec(r.Context(), "select 1")
+	})}
+	// Close cleans up even if the row fails before shutdown starts. Unlike httptest.Server.Close,
+	// it does not wait for the handler blocked on the frozen database.
+	t.Cleanup(func() { _ = server.Close() })
+	go func() { _ = server.Serve(listener) }()
+	go func() {
+		// This request fails when the row's cleanup closes the server. Its result is not this
+		// row's.
+		if response, err := http.Post("http://"+listener.Addr().String()+"/", "text/plain", nil); err == nil {
+			_ = response.Body.Close()
+		}
+	}()
+	// Nothing else takes a connection of the shared pool, so one in use is the request's.
+	waitForAConnectionInUse(t, pool, "the request in flight taking the shared connection")
+
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+	// A fixed moment: nothing the shutdown arms on the fake is compared with the wall clock.
+	began := time.Date(2026, time.November, 17, 9, 0, 0, 0, time.UTC)
+	fake := clocktest.New(began)
+	exitDeadline := began.Add(stopGrace - shutdownExitReserve)
+	probes := shutdownProbes(0)
+	probes.clock = fake
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		shutdown(fake, server, documentService, pool, func() {}, func() {}, func() {}, nil, httpDrainBeforeDocuments, exitDeadline, probes)
+	}()
+	// step waits until shutdown has armed a wait due at at, what it is, and moves the fake there; a
+	// shutdown that returned first fails the row at once.
+	step := func(what string, at time.Time) {
+		t.Helper()
+		if awaitArmedUnlessReturned(t, fake, done, fmt.Sprintf("the shutdown to arm %s, %v after it began, on the fake clock", what, at.Sub(began)), at) {
+			t.Fatalf("the shutdown returned %v after it began, before it armed %s", fake.Now().Sub(began), what)
+		}
+		fake.Set(at)
+	}
+	// The request holds the drain for its whole share. The first probe follows the document
+	// service's return at once; each probe fails at its bound through the frozen relay, and the
+	// pause after it precedes the next.
+	at := began.Add(httpDrainBeforeDocuments)
+	step("the HTTP drain's share", at)
+	for probe := 1; probe <= silentProbes; probe++ {
+		if probe > 1 {
+			at = at.Add(probes.pause)
+			step(fmt.Sprintf("the pause after probe %d", probe-1), at)
+		}
+		at = at.Add(probes.probeTimeout)
+		step(fmt.Sprintf("probe %d's bound", probe), at)
+	}
+	testwait.Receive(t, fmt.Sprintf("the shutdown's return once probe %d failed", silentProbes), done)
+	decided := fake.Now().Sub(began)
+	t.Logf("the shutdown decided to exit %v after it began, on its clock", decided)
+	if bound := exitDeadline.Sub(began); decided > bound {
+		t.Errorf("the shutdown decided to exit %v after it began with the database unanswering, want by %v: stopGrace (%v) less shutdownExitReserve (%v), the reserve the process keeps to close NATS and exit in",
+			decided, bound, stopGrace, shutdownExitReserve)
+	}
+	if !strings.Contains(logged.String(), `msg="dispatch: settle documents with requests still in flight"`) {
+		t.Errorf("the request was not in flight when the drain's share ended:\n%s", logged.String())
+	}
+	requireSaysTheDatabaseStoppedAnswering(t, logged.String(), "the shutdown did not say it exits")
+}
+
+// awaitArmedUnlessReturned waits until the code under test has armed a wait due at at on fake, what
+// it is, or has returned (returned closed), and reports whether it returned. It reads returned after
+// it reads what is armed, so a wait it saw armed is one that code still waits on; its caller fails
+// the row at once, with its own text, when the code returned first.
+func awaitArmedUnlessReturned(t *testing.T, fake *clocktest.Fake, returned <-chan struct{}, what string, at time.Time) bool {
+	t.Helper()
+	type reading struct {
+		armed    []time.Time
+		returned bool
+	}
+	read := testwait.Until(t, what, func() (reading, bool) {
+		armed := fake.Armed()
+		select {
+		case <-returned:
+			return reading{armed: armed, returned: true}, true
+		default:
+		}
+		return reading{armed: armed}, slices.ContainsFunc(armed, at.Equal)
+	})
+	return read.returned
+}
+
+// waitForAConnectionInUse waits until a connection of pool is in use, what it is: the caller's
+// taker, where nothing else takes a connection of pool.
+func waitForAConnectionInUse(t *testing.T, pool *store.Pool, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (store.ConnectionUse, bool) {
+		use := pool.Use()
+		return use, use.InUse > 0
+	})
+}
+
+// requireSaysTheDatabaseStoppedAnswering requires one line of logged to say that the stop gives up
+// because the database stopped answering, after silentProbes failed probes; didNotSay opens the
+// failure. Both must be on the same line, so the text is split here: logtest.Buffer.Lines joins
+// every line that holds a substring, and would take the count from another line.
+func requireSaysTheDatabaseStoppedAnswering(t *testing.T, logged, didNotSay string) {
+	t.Helper()
+	failedProbes := fmt.Sprintf("failed_probes=%d", silentProbes)
+	if !slices.ContainsFunc(strings.Split(logged, "\n"), func(line string) bool {
+		return strings.Contains(line, "once the database stopped answering") && strings.Contains(line, failedProbes)
+	}) {
+		t.Errorf("%s after %d failed probes because the database stopped answering:\n%s", didNotSay, silentProbes, logged)
 	}
 }
 
@@ -1375,10 +1506,7 @@ func TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering(t *
 		}
 		taken <- err
 	}()
-	testwait.Until(t, "the late taker taking the idle shared connection", func() (store.ConnectionUse, bool) {
-		use := pool.Use()
-		return use, use.InUse > 0
-	})
+	waitForAConnectionInUse(t, pool, "the late taker taking the idle shared connection")
 
 	logged := capturedLog(t)
 	start := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
@@ -1391,20 +1519,13 @@ func TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering(t *
 		closePool(pool, bounds)
 	}()
 	// awaitArmed waits until closePool has armed a timer due at at on the fake, with failed probes
-	// failed so far. It reads whether closePool has returned after it reads what is armed, so a
-	// timer it saw armed is one closePool still waits on, and a closePool that returned instead
-	// fails the row at once, naming how many probes it gave up after.
+	// failed so far; a closePool that returned instead fails the row at once, naming how many probes
+	// it gave up after.
 	awaitArmed := func(what string, at time.Time, failed int) {
 		t.Helper()
-		testwait.Until(t, what+" armed on the fake clock for "+at.Format(time.RFC3339Nano), func() ([]time.Time, bool) {
-			armed := fake.Armed()
-			select {
-			case <-returned:
-				t.Fatalf("closePool returned after %d failed probes, want it to wait until %d had failed", failed, silentProbes)
-			default:
-			}
-			return armed, slices.ContainsFunc(armed, at.Equal)
-		})
+		if awaitArmedUnlessReturned(t, fake, returned, what+" armed on the fake clock for "+at.Format(time.RFC3339Nano), at) {
+			t.Fatalf("closePool returned after %d failed probes, want it to wait until %d had failed", failed, silentProbes)
+		}
 	}
 	// Each probe comes after a pause of bounds.pause and fails at bounds.probeTimeout through the
 	// frozen relay, so the fake moves to each deadline in turn. The pause after the first and the
@@ -1424,12 +1545,7 @@ func TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering(t *
 		t.Errorf("the late taker's connection came back (%v), want it held by the frozen database", err)
 	default:
 	}
-	failedProbes := fmt.Sprintf("failed_probes=%d", silentProbes)
-	if !slices.ContainsFunc(strings.Split(logged.String(), "\n"), func(line string) bool {
-		return strings.Contains(line, "once the database stopped answering") && strings.Contains(line, failedProbes)
-	}) {
-		t.Errorf("closePool did not say it gave up after %d failed probes because the database stopped answering:\n%s", silentProbes, logged.String())
-	}
+	requireSaysTheDatabaseStoppedAnswering(t, logged.String(), "closePool did not say it gave up")
 }
 
 // databaseRelay forwards Dispatch's database connections to the test's Postgres until frozen, and
@@ -2184,7 +2300,7 @@ type streamEnd struct {
 // closes when the test ends.
 func (p *dispatchProcess) openLiveEvents(t *testing.T) *gws.Conn {
 	t.Helper()
-	conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live", http.Header{
+	conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{
 		"X-Dispatch-User": {dispatchTestLogin},
 	})
 	if err != nil {
