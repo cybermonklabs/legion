@@ -192,7 +192,7 @@ describe("sameoutput metadata", () => {
         suite.run(root, ["--check"]),
         `forbidden ${list}`,
         `${list} row ${TS}#Old`,
-        "sameoutput"
+        "a register list cannot name a sameoutput file; only its metadata may name the old declaration"
       );
     }, 120_000);
   }
@@ -205,7 +205,7 @@ describe("sameoutput metadata", () => {
       suite.run(root, ["--check"]),
       "forbidden sibling-file row",
       `copies row ${GO}#Old`,
-      "sameoutput"
+      "a register list cannot name a sameoutput file; only its metadata may name the old declaration"
     );
   }, 120_000);
 });
