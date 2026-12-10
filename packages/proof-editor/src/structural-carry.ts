@@ -120,9 +120,9 @@ export interface CarryPlan {
   /** The unit block ids of the pending records this transaction's paste took. */
   readonly taken: readonly string[];
   /**
-   * For each replaced element whose trimmed middle needs a table above `ALIGNMENT_BOUND` entries,
-   * or one the platform cannot allocate, the tokens of that middle, the element's and its
-   * target's: the element took the fallback, and the page reports it.
+   * For each replaced element that took the fallback, the tokens of its trimmed middle, the
+   * element's and its target's: its whole table and its trimmed middle's both need more than
+   * `ALIGNMENT_BOUND` entries, or the platform cannot allocate its table. The page reports it.
    */
   readonly fallbacks: readonly (readonly [number, number])[];
 }
@@ -388,8 +388,8 @@ interface AlignedUnit extends AlignmentInput {
   /** The replacer's characters the page's logged deletes in the unit explain, to delete. */
   readonly deletes: readonly CarryDelete[];
   /**
-   * For a unit that took the fallback above the alignment's size bound, the tokens of its trimmed
-   * middle and of its target's: its matches are then the trimmed pairs alone.
+   * For a unit that took the fallback, the tokens of its trimmed middle and of its target's: its
+   * matches are then the trimmed pairs alone.
    */
   readonly fallback: readonly [number, number] | undefined;
 }
@@ -709,10 +709,12 @@ class Carry {
   /**
    * The alignment of a unit's characters as they stood before it was replaced with its target's,
    * then of the page's logged deletes in the unit with the replacer's characters the first
-   * alignment left over (section "The boundary and the alignment"). The common prefix and suffix
-   * (`trimTokens`) are matched pair by pair, and the table aligns only the middle between them.
+   * alignment left over (section "The boundary and the alignment"). A unit whose whole table
+   * holds at most `ALIGNMENT_BOUND` entries is aligned whole, untrimmed, so the trim changes no
+   * result there. Above the bound, the common prefix and suffix (`trimTokens`) are matched pair
+   * by pair, and the table aligns only the middle between them.
    *
-   * A middle whose table would hold more than `ALIGNMENT_BOUND` entries, or one the platform
+   * A middle whose table would hold more than `ALIGNMENT_BOUND` entries, or a table the platform
    * cannot allocate, takes the fallback: the trimmed pairs are the unit's only matches. Its copy's
    * clock and its evidence then come from those pairs and from the origins of the replacer's
    * items, and `lostRuns` carries the page's own characters of the middle above the boundary
@@ -723,18 +725,17 @@ class Carry {
    */
   private align(input: AlignmentInput): AlignedUnit {
     const { logged, replacer, target, targetTokens, tokens } = input;
-    const { prefix, suffix } = trimTokens(tokens, targetTokens);
-    const middle = tokens.length - prefix - suffix;
-    const targetMiddle = targetTokens.length - prefix - suffix;
+    const whole = (tokens.length + 1) * (targetTokens.length + 1) <= ALIGNMENT_BOUND;
+    let { prefix, suffix } = whole ? { prefix: 0, suffix: 0 } : trimTokens(tokens, targetTokens);
+    let middle = tokens.length - prefix - suffix;
+    let targetMiddle = targetTokens.length - prefix - suffix;
     const matches = new Int32Array(tokens.length).fill(-1);
-    for (let at = 0; at < prefix; at++) matches[at] = at;
-    for (let at = 1; at <= suffix; at++) matches[tokens.length - at] = targetTokens.length - at;
     let fallback = (middle + 1) * (targetMiddle + 1) > ALIGNMENT_BOUND;
     if (!fallback && middle > 0 && targetMiddle > 0) {
       try {
         const inner = alignTokens(
-          tokens.slice(prefix, prefix + middle),
-          targetTokens.slice(prefix, prefix + targetMiddle),
+          whole ? tokens : tokens.slice(prefix, prefix + middle),
+          whole ? targetTokens : targetTokens.slice(prefix, prefix + targetMiddle),
           replacer
         );
         inner.forEach((index, at) => {
@@ -744,6 +745,14 @@ class Carry {
         fallback = true;
       }
     }
+    if (fallback && whole) {
+      // The platform could not allocate the whole element's table: the trimmed pairs stand alone.
+      ({ prefix, suffix } = trimTokens(tokens, targetTokens));
+      middle = tokens.length - prefix - suffix;
+      targetMiddle = targetTokens.length - prefix - suffix;
+    }
+    for (let at = 0; at < prefix; at++) matches[at] = at;
+    for (let at = 1; at <= suffix; at++) matches[tokens.length - at] = targetTokens.length - at;
     if (!fallback) carryWork.alignments += 1;
     let copyClock = this.elementClock(target, replacer);
     for (const index of matches) {

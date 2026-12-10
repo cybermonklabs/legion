@@ -2,9 +2,10 @@
  * The token alignment of the structural carry (./structural-carry.ts, section "The boundary and
  * the alignment" of its plan): a replaced unit's characters as they stood before the transaction,
  * aligned with its target's after it, and the replacer's characters the page's logged deletes in
- * the unit explain. The common prefix and suffix are trimmed first, as diff libraries do, and only
- * the middle between them is aligned by the table. It reads no Yjs document: the planner hands it
- * the tokens it read.
+ * the unit explain. An element whose whole table is above the size bound has its common prefix
+ * and suffix trimmed first, as diff libraries do, and only the middle between them is aligned by
+ * the table; within the bound the table aligns the whole element, so the trim changes no result
+ * there. It reads no Yjs document: the planner hands it the tokens it read.
  */
 
 import type { ItemId, ItemRange } from "./item-ranges";
@@ -16,12 +17,13 @@ import type { ItemId, ItemRange } from "./item-ranges";
 export const WILDCARD = "";
 
 /**
- * The most entries one alignment's table may hold: (m+1)·(n+1) for the trimmed middle of a unit,
- * m tokens, and of its target, n tokens (`trimTokens`), so 999 characters on each side is at the
- * bound and 1,000 on each side (1,002,001) is past it. The planner allocates no table for an
- * element whose middle needs a larger one: that element takes the fallback, whose matches are the
- * trimmed pairs alone, which keeps one alignment short and the apply of an update clear of a
- * failed allocation.
+ * The most entries one alignment's table may hold: (m+1)·(n+1) for a unit of m tokens and its
+ * target of n, so 999 characters on each side is at the bound and 1,000 on each side (1,002,001)
+ * is past it. The planner aligns an element within the bound whole, untrimmed. Past it, the
+ * planner trims the common prefix and suffix (`trimTokens`) and holds the middle's table to the
+ * same bound; it allocates no table for an element whose middle needs a larger one: that element
+ * takes the fallback, whose matches are the trimmed pairs alone, which keeps one alignment short
+ * and the apply of an update clear of a failed allocation.
  */
 export const ALIGNMENT_BOUND = 1_000_000;
 
@@ -138,8 +140,12 @@ function gapOf(
 /**
  * How many tokens `unit` and `target` share at their start, and then at their end, by content, a
  * wildcard matching any key: the common prefix pairs unit token i with target token i, and the
- * common suffix pairs them counted from the ends. The planner counts these pairs as matches and
- * aligns only the middle between them, the part the size bound applies to.
+ * common suffix pairs them counted from the ends. Neither ends inside a run of one repeated key
+ * that goes on into the middle on either side: each backs off to the start of that run, so that
+ * the alignment's own preference rules, not the trim, choose which of those equal characters
+ * match (case 1, a third writer's duplicate character, at the trim's edge). The planner trims
+ * only an element whose whole table is above `ALIGNMENT_BOUND`: it counts these pairs as matches
+ * and aligns only the middle between them, the part the size bound then applies to.
  */
 export function trimTokens(
   unit: readonly UnitToken[],
@@ -148,12 +154,33 @@ export function trimTokens(
   const shorter = Math.min(unit.length, target.length);
   let prefix = 0;
   while (prefix < shorter && matchable(unit[prefix], target[prefix])) prefix++;
+  // Back off while the prefix's last run goes on into the middle: the unit token after it has its
+  // key, or the target token after it can be matched with it.
+  while (prefix > 0) {
+    const edge = unit[prefix - 1];
+    const goesOn =
+      (prefix < unit.length && unit[prefix].key === edge.key) ||
+      (prefix < target.length && matchable(edge, target[prefix]));
+    if (!goesOn) break;
+    while (prefix > 0 && unit[prefix - 1].key === edge.key) prefix--;
+  }
   let suffix = 0;
   while (
     suffix < shorter - prefix &&
     matchable(unit[unit.length - 1 - suffix], target[target.length - 1 - suffix])
   ) {
     suffix++;
+  }
+  // The same for the suffix's first run, against the tokens before it that are in the middle.
+  while (suffix > 0) {
+    const edge = unit[unit.length - suffix];
+    const unitBefore = unit.length - suffix - 1;
+    const targetBefore = target.length - suffix - 1;
+    const goesOn =
+      (unitBefore >= prefix && unit[unitBefore].key === edge.key) ||
+      (targetBefore >= prefix && matchable(edge, target[targetBefore]));
+    if (!goesOn) break;
+    while (suffix > 0 && unit[unit.length - suffix].key === edge.key) suffix--;
   }
   return { prefix, suffix };
 }
@@ -175,8 +202,8 @@ const DIAGONAL = 3;
  * lowest clocks; then the replacer's characters matched with the lowest clocks. Among equal
  * alignments it matches each character as early in the unit as it can. Answers, for each unit
  * token, the index of the target token it is matched to, or -1. Its table holds
- * `(unit.length + 1) * (target.length + 1)` entries: the planner hands it the middle `trimTokens`
- * leaves, and holds that table to `ALIGNMENT_BOUND`.
+ * `(unit.length + 1) * (target.length + 1)` entries: the planner hands it a whole element within
+ * `ALIGNMENT_BOUND`, or above it the middle `trimTokens` leaves, and holds that table to the bound.
  */
 export function alignTokens(
   unit: readonly UnitToken[],

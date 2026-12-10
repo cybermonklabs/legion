@@ -1380,9 +1380,7 @@ describe("the cases the rules decide wrongly", () => {
     page.receive(carol.flush());
     alice.receive(page.flush()).write(tab(b));
     page.receive(alice.flush());
-    // The common prefix pairs the page's y with the copy's y, so the page's y is matched and not
-    // carried; Carol's y, which Alice never saw, is lost as at `main`.
-    expect(resultText(page, watch, b)).toBe("By");
+    expect(resultText(page, watch, b)).toBe("Byy");
   });
 
   test("case 2: a delete by the writer merged with its replacement comes back", () => {
@@ -2941,6 +2939,29 @@ describe("the alignment table's size bound", () => {
       expect(textOf(elementById(carried(planned), unit))).toBe(`K${base}${added}`);
     });
   }
+
+  test("case 1 inside an element whose whole table is above the bound: the trim stops short of the repeated y, so both copies of y read as at its own size", () => {
+    const text = `B${"a".repeat(998)}`;
+    const list = seed(`- A\n- ${text}\n`);
+    const b = textblockId(list.doc, text);
+    const page = new Writer(PAGE, list);
+    const watch = watchCarry(page.doc);
+    const alice = new Writer(ALICE, list);
+    const carol = new Writer(CAROL, list);
+    page.write(typing(b, "y"));
+    carol.write(typing(b, "y"));
+    page.receive(carol.flush());
+    alice.receive(page.flush()).write(tab(b));
+    resetCarryWork();
+    page.receive(alice.flush());
+    // The page's 1,001 characters against the copy's 1,000 need more than the bound, so the
+    // element trims. A greedy prefix would end on the page's y, paired with the copy's y; the
+    // trim backs off the run of y on both ends, and the table aligns y, y against y.
+    expect(1_002 * 1_001).toBeGreaterThan(ALIGNMENT_BOUND);
+    expect(watch.fallbacks).toEqual([]);
+    expect(carryWork.alignments).toBe(1);
+    expect(resultText(page, watch, b)).toBe(`${text}yy`);
+  });
 });
 
 describe("the fallback above the alignment's size bound", () => {
@@ -3048,11 +3069,18 @@ describe("the fallback above the alignment's size bound", () => {
       .write(tab(v));
     page.receiveMerged(alice.flush());
     expect(watch.fallbacks).toEqual([[1_001, 1_001]]);
-    expect(watch.plans).toEqual([]);
-    expect(textOf(elementById(page.doc, v))).toBe(
+    // The page's document once its plan, if it made one, is written.
+    const [planned] = watch.plans;
+    const result = planned === undefined ? page.doc : carried(planned);
+    expect(textOf(elementById(result, v))).toBe(
       `${"a".repeat(250)}z${"a".repeat(250)}z${"a".repeat(499)}`
     );
-    const zs = liveCharacters(page.doc, v).filter(({ text: character }) => character === "z");
-    expect(zs.map(({ id }) => id.client)).toEqual([ALICE, ALICE]);
+    // Each z is an item of Alice's copy, whose text starts at her clock 5, by its id: her own z at
+    // 250, then the copy of the z the page deleted, at 501, which comes back.
+    expect(liveCharacters(result, v).filter(({ text: character }) => character === "z")).toEqual([
+      { id: { client: ALICE, clock: 255 }, text: "z" },
+      { id: { client: ALICE, clock: 506 }, text: "z" },
+    ]);
+    expect(watch.plans).toEqual([]);
   });
 });
