@@ -16,12 +16,15 @@ internal/dispatch/cipher internal/cipher/oauthwire dispatch-cipher-published-onl
 internal/dispatch/cipher internal/cipher/wire dispatch-cipher-published-only INFRA-6724
 internal/dispatch/cipher internal/ciphertoken dispatch-cipher-published-only INFRA-6724
 internal/dispatch/cireconcile internal/dispatch/delivery dispatch-module-order-checks INFRA-7508
+internal/dispatch/decisionread internal/dispatch/displaymodel dispatch-module-order-graph INFRA-7499
 internal/dispatch/decisionread internal/dispatch/model dispatch-module-order-graph INFRA-7499
 internal/dispatch/delivery internal/cipher/oauthwire dispatch-cipher-published-only INFRA-6724
+internal/dispatch/delivery internal/dispatch/displaymodel dispatch-module-order-deploys INFRA-7505
 internal/dispatch/delivery internal/dispatch/model dispatch-module-order-deploys INFRA-7505
 internal/dispatch/delivery internal/dispatch/specresults dispatch-module-order-deploys INFRA-7505
 internal/dispatch/delivery/deliveryseed internal/dispatch/model dispatch-module-order-deploys INFRA-7505
 internal/dispatch/docs internal/dispatch/asks dispatch-module-order-documents INFRA-7506
+internal/dispatch/docs internal/dispatch/displaymodel dispatch-module-order-documents INFRA-7501
 internal/dispatch/docs internal/dispatch/model dispatch-module-order-documents INFRA-7501
 internal/dispatch/docs internal/dispatch/pmdoc/pmdoctest/crafted dispatch-test-support-from-tests-only INFRA-7487
 internal/dispatch/embedqueue internal/dispatch/model dispatch-module-order-search INFRA-7510
@@ -58,6 +61,7 @@ internal/dispatch/prioritystore internal/dispatch/model dispatch-module-order-gr
 internal/dispatch/redeliver internal/dispatch/githubapp dispatch-module-order-platform INFRA-7487
 internal/dispatch/redeliver internal/dispatch/githubapp/ratelimit dispatch-module-order-platform INFRA-7487
 internal/dispatch/redeliver internal/dispatch/githubreads dispatch-module-order-platform INFRA-7487
+internal/dispatch/refs internal/dispatch/displaymodel dispatch-module-order-graph INFRA-7499
 internal/dispatch/refs internal/dispatch/model dispatch-module-order-graph INFRA-7499
 internal/dispatch/routes internal/ciphertoken dispatch-cipher-published-only INFRA-6724
 internal/dispatch/routes internal/dispatch/agentstream dispatch-module-order-platform INFRA-7489
