@@ -55,6 +55,7 @@ const (
 	passAtUnheaded = "k1's pass at a commit no head names"
 	passAtSecond   = "k1's pass at a second commit no head names"
 	passAtLinked   = "k1's pass at a commit of the linked repository no head names"
+	trunkAtLinked  = "k5's pass at a commit of the linked repository no head names"
 )
 
 // notKnownResult and notKnownPass are the answers a read that could not learn a commit's pull
@@ -607,6 +608,52 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 		})
 	})
 
+	t.Run("the read of a linked repository answers 500, so its result reads unknown for read_failed naming it and every other result no basis names reads unknown naming none, each check whose heads its discovery could add to reads the same, and the read after GitHub recovers asks that repository again", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.linksTools(t)
+			rig.recordUnheaded(t)
+			rig.recordLinked(t)
+			repository := parityLinkedCall(parityRepository)
+			rig.github.answer(repository, discoveryServerError)
+			read, asked := rig.read(t, caller, "the read whose read of the linked repository GitHub answers 500")
+			wantAsked(t, asked, repository, 1)
+			wantAsked(t, asked, pullsKey(parityLinkedRepo, linkedUnheadedCommit), 0)
+			rig.wantStands(t, read, "k1", passAtLinked, notKnownResult+" of "+parityLinkedRepo)
+			notKnown(t, rig, read, head)
+			rig.github.answer(repository, linkedRepositoryAnswered)
+			read, asked = rig.read(t, caller, "the read once GitHub answers the linked repository again")
+			wantAsked(t, asked, repository, 1)
+			wantAsked(t, asked, pullsKey(parityLinkedRepo, linkedUnheadedCommit), 1)
+			rig.wantStands(t, read, "k1", passAtLinked, model.CommitOtherCommit+" of "+parityLinkedRepo)
+			keptAnswer(t, rig, read, head)
+		})
+	})
+
+	t.Run("the read of a linked repository answers 500, so a default_branch result at a commit of it reads unknown for read_failed naming it, not repository_unreadable, and the read after GitHub recovers places it at another commit of that repository", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig := newDiscoveryRig(t, appKey, "FDL")
+			rig.upload(t, siblingChecks+"\n"+afterMergeAndDefaultChecks)
+			storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
+			rig.linksTools(t)
+			rig.record(t, trunkAtLinked, "k5", "pass", linkedUnheadedCommit)
+			if repo := storedCommitRepo(t, rig.stack.rig.database, model.CheckResult{ID: rig.ids[trunkAtLinked]}); repo == nil || *repo != parityLinkedRepo {
+				t.Fatalf("%s is stored as of %v, want %s", trunkAtLinked, repo, parityLinkedRepo)
+			}
+			repository := parityLinkedCall(parityRepository)
+			rig.github.answer(repository, discoveryServerError)
+			read, asked := rig.read(t, caller, "the read whose read of the linked repository GitHub answers 500")
+			wantAsked(t, asked, repository, 1)
+			rig.wantStands(t, read, "k5", trunkAtLinked, notKnownResult+" of "+parityLinkedRepo)
+			rig.github.answer(repository, linkedRepositoryAnswered)
+			read, asked = rig.read(t, caller, "the read once GitHub answers the linked repository again")
+			wantAsked(t, asked, repository, 1)
+			rig.wantStands(t, read, "k5", trunkAtLinked, model.CommitOtherCommit+" of "+parityLinkedRepo)
+		})
+	})
+
 	t.Run("control: a repository the App cannot read keeps repository_unreadable", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
@@ -1120,6 +1167,10 @@ func deletedForkPull(number int, head, title string) string {
 // parityRepositoryAnswered is GitHub answering the read of parityRepo as the stand-in's script
 // does: its name and its default branch, main.
 var parityRepositoryAnswered = discoveryAnswered(fmt.Sprintf(`{"full_name":%q,"default_branch":"main"}`, parityRepo))
+
+// linkedRepositoryAnswered is GitHub answering the read of parityLinkedRepo as the stand-in's script
+// does once it holds that repository (parityGitHub.linksTo): its name and its default branch, main.
+var linkedRepositoryAnswered = discoveryAnswered(fmt.Sprintf(`{"full_name":%q,"default_branch":"main"}`, parityLinkedRepo))
 
 // read is one read of the rig's issue's results by caller, at the clock's moment, and the requests
 // it made of the stand-in, by key.
