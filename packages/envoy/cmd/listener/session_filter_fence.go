@@ -308,12 +308,6 @@ const (
 	filterAfterTakeover               = "role takeover"
 )
 
-// unanswered reports whether the bus could not answer a call because its connection was
-// reconnecting or was lost before the reply came.
-func unanswered(err error) bool {
-	return errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrRequestLostWithConnection)
-}
-
 // storedFilterWrite holds the filter of sessionID's consumer to the topics the bucket's newest
 // row holds, every pass of it fenced on the revision that row was read at (fenceFilterWrite,
 // storedFilterStep). after names what the write follows, for the log.
@@ -449,4 +443,11 @@ func consumerCallAnswered(err error) bool {
 		errors.Is(err, bus.ErrConsumerNotGranted) ||
 		errors.Is(err, bus.ErrSessionConsumerNotFound) ||
 		errors.Is(err, bus.ErrNoSessionConsumerName)
+}
+
+// unanswered reports whether a call brought no answer because its connection was reconnecting
+// or lost the request. A timeout or ended context is not enough: its error chain must contain
+// bus.ErrReconnecting or bus.ErrRequestLostWithConnection.
+func unanswered(err error) bool {
+	return errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrRequestLostWithConnection)
 }

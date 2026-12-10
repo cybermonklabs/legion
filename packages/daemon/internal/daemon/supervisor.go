@@ -105,15 +105,14 @@ func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 	return s.supervisedMachine(token)
 }
 
-// claimInTurn names a claim of issue other than except whose agent is in a turn now, or is about
-// to be, for the adoption a phase task makes of the working copy an issue's roles share
-// (supervise's Deps.IssueInTurn). A claim counts when its published state is StateWorking, a turn
-// in flight, and when its machine has a send in flight (supervise.ClaimView.SendInFlight): the
-// prompt that starts that turn is on its way and the adoption it goes behind may be rewriting the
-// shared working copy at this moment, which is the very thing this answer guards. Without it two
-// phase tasks to two roles of one issue each read the other as idle and adopt together
-// (dispatch://INFRA-314), and a turn's end wakes a held claim whose own next send has already
-// started.
+// claimInTurn names a claim of issue other than except whose turn or send holds a phase task's
+// adoption of the working copy the issue's roles share (supervise's Deps.IssueInTurn). An
+// architect's live turn does not hold adoption: it can supervise the phase while its worker runs.
+// Every other role's StateWorking does hold it. Every role's send in flight still holds it
+// (supervise.ClaimView.SendInFlight): the prompt is on its way and the adoption it goes behind may
+// be rewriting the shared working copy now. Without that guard two phase tasks to two roles of one
+// issue each read the other as idle and adopt together, and a turn's end
+// wakes a held claim whose own next send has already started.
 //
 // It reads each machine's published claim rather than any record of turns kept beside them, and
 // it iterates the lock-free snapshot of the machines (supervised) rather than taking s.mu:
@@ -130,7 +129,7 @@ func (s *supervisor) claimInTurn(issue string, except claim.Token) (claim.Token,
 		if view.Token == except || view.Issue != issue {
 			continue
 		}
-		if view.State == supervise.StateWorking || view.SendInFlight {
+		if view.SendInFlight || (view.Role != claim.RoleArchitect && view.State == supervise.StateWorking) {
 			return view.Token, true
 		}
 	}
