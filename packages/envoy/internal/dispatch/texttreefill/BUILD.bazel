@@ -8,8 +8,10 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/versions",
@@ -23,7 +25,9 @@ go_test(
     srcs = ["texttreefill_test.go"],
     embed = [":texttreefill"],
     deps = [
+        "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/texttrees",

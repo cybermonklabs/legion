@@ -134,8 +134,8 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v1/issues/{key}/map", class: noVersion, handler: "(*server).getIssueMap"},
 	{route: "GET /api/v1/issues/{key}/messages", class: noVersion, handler: "(*server).listIssueMessages"},
 	{route: "GET /api/v1/issues/{key}/messages/{id}", class: noVersion, handler: "(*server).getMessage"},
-	// Calls refs.ExcerptedNodes -> resolveNodes -> loadArtifactNodes/loadBlockNodes/loadAskNodes (v.authors, v.created_at) and loadReasoningNodes -> pinnedParentSQL (max(v.number)); a block's excerpt is document_blocks.excerpt.
-	{route: "GET /api/v1/issues/{key}/proposed", class: versionMetadata, handler: "(*server).listIssueProposed"},
+	// Calls refs.ExcerptedNodes -> resolveNodes -> loadArtifactNodes/loadBlockNodes/loadAskNodes (v.authors, v.created_at) and loadReasoningNodes -> pinnedParentSQL (max(v.number)); a block's excerpt is document_blocks.excerpt. With Dispatch-Trees: 1, proposedFootnotes -> calledFootnotes reads the latest text of each document an excerpt that calls a footnote is cut from (documentVersionAt -> TextWithToken -> storedText) and parses it after its admission (footnoteParseOf).
+	{route: "GET /api/v1/issues/{key}/proposed", class: parsesStoredVersion, handler: "(*server).listIssueProposed"},
 	// Handler calls issueReferenceMembers -> loadArtifactsByRefKey (named columns, versionColumns/versions.SizeOf) and returns member versions' sizes.
 	{route: "GET /api/v1/issues/{key}/references", class: returnsVersionText, handler: "(*server).getIssueReferences"},
 	{route: "GET /api/v1/issues/{key}/results", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listCheckResults"},
@@ -299,6 +299,8 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/messages/{id}/corrections", class: noVersion, handler: "(*server).listMessageCorrectionsV2"},
 	{route: "GET /api/v2/near-copy-checks/{id}", class: noVersion, handler: "(*server).getNearCopyCheckV2"},
 	{route: "GET /api/v2/nodes", class: noVersion, handler: "(*server).listPersonNodesV2"},
+	// getOpenAPIV2 writes the OpenAPI document servedOpenAPI.load renders once from the mounted route declarations (renderV2OpenAPIDocument) and reads no table.
+	{route: "GET /api/v2/openapi", class: noVersion, handler: "(*server).getOpenAPIV2"},
 	{route: "GET /api/v2/priorities", class: noVersion, handler: "(*server).listPrioritiesV2"},
 	{route: "GET /api/v2/priorities/{id}/acts", class: noVersion, handler: "(*server).listPriorityActsV2"},
 	{route: "GET /api/v2/projects", class: noVersion, handler: "(*server).listProjectsV2"},

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // declaredNewerElement is a typed block this build's manifest does not know
@@ -514,7 +515,7 @@ func declaredStoredText(t *testing.T) {
 			handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 				broken = &invalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), invalid: make(map[string]bool)}
 				service = docs.New(docs.Deps{Store: database, Persistence: broken, Settle: time.Hour, Identity: headerIdentity(database)})
-				t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+				testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 				return service
 			})
 			issue := createInteractionIssue(t, handler, "SVT", "Stored text over a history that does not load", "The spec.\n")
