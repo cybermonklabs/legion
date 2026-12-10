@@ -27,7 +27,7 @@ type Json = RouteSchema["schema"];
  *  before it reads none of them, so ignores them. Any other property the base does not declare is
  *  one the head renamed, or added without naming it here. */
 const ADDED: Record<"v1" | "v2", Readonly<Record<string, readonly string[]>>> = {
-  v1: { MyAnswerRow: ["event_id", "through_token", "waiting_on_person"] },
+  v1: { MyAnswerRow: ["event_id", "through_token", "waiting_on_person", "project", "root"] },
   v2: {},
 };
 
@@ -134,6 +134,17 @@ describe.each(["v1", "v2"] as const)("the %s answers read", (version) => {
       return answer !== null && typeof answer === "object" && "act" in answer;
     });
     expect(token).toBeDefined();
+    if (version === "v1") {
+      expect(
+        rows.some((row) => typeof row.project === "string" && typeof row.root === "string")
+      ).toBe(true);
+    } else {
+      for (const row of rows) {
+        for (const property of ADDED.v1.MyAnswerRow ?? []) {
+          expect(row).not.toHaveProperty(property);
+        }
+      }
+    }
   });
 
   test("the head's recorded answer is an answer of the head's own schema", () => {

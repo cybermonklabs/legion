@@ -44,6 +44,8 @@ type doneRow struct {
 	EventID         *int64     `json:"event_id"`
 	ThroughToken    *doneToken `json:"through_token"`
 	WaitingOnPerson *string    `json:"waiting_on_person"`
+	Project         *string    `json:"project"`
+	Root            *string    `json:"root"`
 	Answer          *struct {
 		At       time.Time `json:"at"`
 		Selected []string  `json:"selected"`
@@ -244,9 +246,28 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 		}
 	}
 
-	// /api/v2 stands at its freeze: its answers read lists the same rows with none of the three
-	// properties /api/v1 alone carries, so a client that refuses a property its schema does not
-	// declare reads it as before.
+	// The history narrowing and the exact-answer metadata describe the same recorded answer.
+	filtered := dispatchRequest(t, handler, http.MethodGet,
+		"/api/v1/me/answers?project=DONE&root="+issue.Key+"&through_token=owner-proxy", nil, "alice")
+	if filtered.Code != http.StatusOK {
+		t.Fatalf("read filtered answers: status=%d body=%s", filtered.Code, filtered.Body.String())
+	}
+	filteredPage := decodeBody[donePage](t, filtered)
+	if filteredPage.Total != 1 || len(filteredPage.Rows) != 1 {
+		t.Fatalf("filtered history = %+v, want only the owner-proxy answer", filteredPage)
+	}
+	filteredRow := doneRowOf(t, filteredPage, approveAsk, "answer")
+	requireEventID(t, "the filtered answer", filteredRow, *approveRow.EventID)
+	requireThroughToken(t, "the filtered answer", filteredRow, "session-owner-proxy", "owner-proxy",
+		[]string{model.ScopePerson, model.ScopeApprove})
+	if filteredRow.Project == nil || *filteredRow.Project != "DONE" ||
+		filteredRow.Root == nil || *filteredRow.Root != issue.Key {
+		t.Fatalf("filtered answer context = project %v root %v, want DONE and %s",
+			filteredRow.Project, filteredRow.Root, issue.Key)
+	}
+
+	// V2 stands at its freeze: it lists the same items without any v1-only context or answer
+	// metadata, so a client that refuses undeclared properties reads it as before.
 	v2 := dispatchRequest(t, handler, http.MethodGet, "/api/v2/me/answers?limit=200", nil, "alice")
 	if v2.Code != http.StatusOK {
 		t.Fatalf("read alice's answers on /api/v2: status=%d body=%s", v2.Code, v2.Body.String())
@@ -261,7 +282,7 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 		t.Fatalf("/api/v2 lists %d of alice's answers and replies, want the %d /api/v1 lists", len(v2Page.Items), len(page.Rows))
 	}
 	for _, item := range v2Page.Items {
-		for _, property := range []string{"event_id", "through_token", "waiting_on_person"} {
+		for _, property := range []string{"event_id", "through_token", "waiting_on_person", "project", "root"} {
 			if _, carried := item[property]; carried {
 				t.Fatalf("an item of /api/v2's answers read carries %s, which only /api/v1 carries: %s", property, v2.Body.String())
 			}

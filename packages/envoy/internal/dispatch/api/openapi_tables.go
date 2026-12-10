@@ -42,11 +42,8 @@ var schemaNames = map[reflect.Type]string{
 	// what the TypeScript OpenAskOwner says. This one carries the issue's assignee besides, so the
 	// two are not one schema.
 	reflect.TypeOf(openAskOwner{}): "OpenAskItemOwner",
-	// A GET /api/v2/me/answers item and its page, against model.MyAnswerRow, the GET
-	// /api/v1/me/answers row that carries the item beside the properties /api/v1 alone carries.
-	// Each document declares one of the two under the name MyAnswerRow, the name both versions'
-	// TypeScript consumers import, and the /api/v2 page keeps the name PageOfMyAnswerRow it had
-	// before the item was split out of the row.
+	// Both documents keep the published names. The v1 row adds optional history context and
+	// answer marks; the closed v2 item and page reflect only the frozen shared fields.
 	reflect.TypeOf(model.MyAnswerItem{}):       "MyAnswerRow",
 	reflect.TypeOf(page[model.MyAnswerItem]{}): "PageOfMyAnswerRow",
 

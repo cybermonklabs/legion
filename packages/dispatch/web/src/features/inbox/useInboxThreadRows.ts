@@ -8,7 +8,14 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type RefObject, useCallback, useMemo, useSyncExternalStore } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 
 import {
   dismissedThreadsQuery,
@@ -26,6 +33,7 @@ import { useMotionHold } from "./motion-hold";
 /** The Inbox read's answer where it holds no thread, which the route sends as `rows: null`: one
  *  array, so the motion hold is handed the same one on every render. */
 const NO_THREADS: readonly MyReplyRow[] = [];
+const NO_ROWS: readonly InboxListRow[] = [];
 
 /** Done's Agree marks as its reads of them answered: the reader's own marks, by the event id of
  *  the answer each endorses - a mark written through a personal token (`through_token`) is the
@@ -72,7 +80,7 @@ function marksByAnswer(
 /** The thread side of the Inbox: the rows it lists, the mark a write over that list carries, and
  *  the page behind **Show more** where the list is paged. */
 export interface InboxThreadRows {
-  /** Whether pointer motion is still holding back the latest list response. */
+  /** Whether a list hold is still keeping back the latest rows or completed outcome. */
   readonly adopting: boolean;
   /** The read mark of the list read these rows came from, which **Mark all read** and a
    *  **Select all** dismiss both carry. */
@@ -85,11 +93,9 @@ export interface InboxThreadRows {
    *  page is in, and a count counts those pages while **Show more** has more to read. A list
    *  narrowed to asks lists no thread whatever the read says, so its none is the answer. */
   readonly answered: boolean;
-  /** Whether the list draws every thread row it will draw from this read: the read of the list
-   *  showing has settled with an error, or with rows the pointer hold has handed on (`rows`), or
-   *  this list reads none - asks only, or a principal that is no person. A read that lands while
-   *  a pointer travels over the list is not drawn until the pointer settles, and until then the
-   *  list holds none of its rows. */
+  /** Whether the list draws the completed outcome of its thread read: its rows or refusal have
+   *  passed the list holds. A list that reads none - asks only, or a principal that is no person -
+   *  is ready without a query. */
   readonly ready: boolean;
   /** Whether the read of the list showing - the Inbox read, or the Dismissed view's paged read -
    *  stands refused: the newest of its fetches to settle failed after its retries, so the list
@@ -119,6 +125,15 @@ export interface InboxThreadRows {
   /** In Done, the reader's Agree marks on the asks it has loaded, and whether they are all read
    *  (`DoneMarks`); none, all known, in every other view. */
   readonly marks: DoneMarks;
+}
+
+/** A completed read's rows and metadata, adopted together so neither a first refusal nor its
+ *  replacement can change the list before its rows are drawn. Undefined rows are still unknown,
+ *  not an answer of no threads. */
+interface ThreadOutcome {
+  readonly rows: readonly InboxListRow[] | undefined;
+  readonly ready: boolean;
+  readonly refused: boolean;
 }
 
 /** What picks each thread read out of a client's query cache: the Inbox read, and the Dismissed
@@ -326,36 +341,44 @@ export function useInboxThreadRows({
     [threads.data]
   );
   const read = done ? doneRead?.rows : inboxRows;
-  // A refetch can land while a pointer travels between rows; adopt it once that pointer settles.
-  const adopted = useMotionHold(read, listRef);
+  const adoptedRows = useMotionHold(read, listRef);
   const reads = human && !asksOnly;
-  const refused = reads && (done ? dismissedRefused : threadsRefused);
+  const readRefused = reads && (done ? dismissedRefused : threadsRefused);
+  const fetched = done
+    ? (dismissed.isFetched || dismissed.isError) && (answers.isFetched || answers.isError)
+    : threads.isFetched;
+  const outcome = useMemo<ThreadOutcome | undefined>(
+    () =>
+      read === undefined && !fetched && !readRefused
+        ? undefined
+        : { rows: read, ready: fetched, refused: readRefused },
+    [read, fetched, readRefused]
+  );
+  // A refusal and its replacement travel through the same list holds as their rows.
+  const committedOutcome = useRef<ThreadOutcome | undefined>(undefined);
+  const shownOutcome = useMotionHold(
+    read !== adoptedRows ? committedOutcome.current : outcome,
+    listRef
+  );
+  useLayoutEffect(() => {
+    committedOutcome.current = shownOutcome;
+  }, [shownOutcome]);
+  const listed = asksOnly ? NO_ROWS : (shownOutcome?.rows ?? NO_ROWS);
   const behind = doneRead?.behind;
   const more = behind === "answers" ? answers : dismissed;
   return {
-    adopting: read !== adopted,
-    answered: asksOnly || adopted !== undefined,
+    adopting: read !== adoptedRows || outcome !== shownOutcome,
+    answered: asksOnly || shownOutcome?.rows !== undefined,
     answersError: done && answers.isError ? answers.error : undefined,
     dismissedError: done && dismissed.isError ? dismissed.error : undefined,
-    // The mark of the read these rows came from: Done's is its dismissed read's first page's, the
-    // one snapshot that read's cursor walks on from, which a Move to Inbox of the whole narrowing
-    // carries.
+    // Done's dismissed read supplies the snapshot a Move to Inbox narrowing carries.
     asOf: done ? pages?.[0]?.as_of : threads.data?.as_of,
     marks,
-    // A settled read whose rows the hold still keeps back is not ready: the hold's first value
-    // is the `undefined` from before the read landed. A read that answered no rows at all (`rows:
-    // null`) has nothing to keep back.
-    ready:
-      !reads ||
-      (done
-        ? (dismissed.isFetched || dismissed.isError) &&
-          (answers.isFetched || answers.isError) &&
-          ((dismissed.isError && answers.isError) || adopted !== undefined)
-        : threads.isFetched && (threads.isError || read === undefined || adopted !== undefined)),
-    refused,
-    rows: asksOnly ? [] : (adopted ?? []),
+    ready: !reads || shownOutcome?.ready === true,
+    refused: reads && shownOutcome?.refused === true,
+    rows: listed,
     nextCursor:
-      done && read === adopted && !more.isFetching
+      done && read === shownOutcome?.rows && !more.isFetching
         ? behind === "answers"
           ? `answers:${answerPages?.at(-1)?.offset ?? 0}`
           : (pages?.at(-1)?.next_cursor ?? undefined)

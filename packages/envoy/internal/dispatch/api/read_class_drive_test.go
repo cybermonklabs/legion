@@ -217,6 +217,7 @@ var readRowDrives = map[string]rowDrive{
 		alsoStatement: gateVersionProbe},
 	"GET /api/v1/me/answers":    {target: "/api/v1/me/answers", statement: statementOf(`\bwith\s+answered\s+as\b`)},
 	"GET /api/v1/me/agreements": {target: "/api/v1/me/agreements", statement: statementOf(`\bfrom\s+answer_agreements\s+g\b`)},
+	"GET /api/v1/me/reviews":    {target: "/api/v1/me/reviews", statement: statementOf(`\bfrom\s+artifact_reviews\s+review\b`)},
 	"GET /api/v1/me/replies": {target: "/api/v1/me/replies?state=inbox", statement: statementOf(`\bfrom\s+user_threads\s+u\b`),
 		alsoStatement: gateVersionProbe,
 		volatile:      []volatileMember{{"as_of", readTime}}},

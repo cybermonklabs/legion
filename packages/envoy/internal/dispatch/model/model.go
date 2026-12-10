@@ -3334,23 +3334,20 @@ type MyAnswerItem struct {
 	Reply        *MyAnswerReply     `json:"reply,omitempty"`
 }
 
-// MyAnswerRow is one row of GET /api/v1/me/answers: the item both versions carry and three
-// properties /api/v1 alone carries, which the Inbox's Done view and its agree mark read.
-// /api/v2 stands at its freeze, so its answers read carries the item alone.
+// MyAnswerRow is the v1 history row: the frozen shared item, optional issue context and the
+// answer marks the Inbox's Done view reads. V2 carries MyAnswerItem alone.
 type MyAnswerRow struct {
 	MyAnswerItem
-	// EventID is, on an answer row, the id of the ask.answered event that records the answer:
-	// the one event of that answer every read of a person's answers keeps, the earliest of its
-	// repeats. An agree mark names the answer by it (PUT /api/v1/asks/{id}/agreement). Absent on
-	// a reply row.
+	Project string `json:"project,omitempty"`
+	Root    string `json:"root,omitempty"`
+	// EventID identifies the earliest ask.answered event that records this answer. An agree
+	// mark names that exact answer by its event. Absent on a reply row.
 	EventID *int64 `json:"event_id,omitempty"`
-	// ThroughToken names the personal token an answer row's answer was made through, read from
-	// the act its event's actor records; absent on an answer the person gave in the browser, on
-	// one whose act names no personal token, and on a reply row.
+	// ThroughToken is the personal token recorded by the answer event's act. It is absent on
+	// a browser answer, an act that names no personal token, and a reply row.
 	ThroughToken *MyAnswerToken `json:"through_token,omitempty"`
-	// WaitingOnPerson is the person the row's ask waits on now, by the one rule every read of
-	// that person shares: the person it was handed to, else its issue's assignee, else its
-	// project's default assignee.
+	// WaitingOnPerson is the current explicit recipient, else the issue assignee, else the
+	// project's default assignee, by the same rule every ask read shares.
 	WaitingOnPerson string `json:"waiting_on_person,omitempty"`
 }
 
@@ -3415,6 +3412,31 @@ type MyAgreementsResponse struct {
 	Total  int              `json:"total"`
 	Limit  int              `json:"limit"`
 	Offset int              `json:"offset"`
+}
+
+// MyReviewDocument identifies the document a direct review was given on.
+type MyReviewDocument struct {
+	ID      string `json:"id"`
+	Project string `json:"project"`
+	Slug    string `json:"slug"`
+	Name    string `json:"name"`
+}
+
+// MyReviewRow is a person's document review made without an approval ask.
+type MyReviewRow struct {
+	ArtifactReview
+	Document MyReviewDocument `json:"document"`
+	Ref      string           `json:"ref"`
+	Project  string           `json:"project,omitempty"`
+	Root     string           `json:"root,omitempty"`
+}
+
+// MyReviewsResponse is one offset page of direct document reviews.
+type MyReviewsResponse struct {
+	Rows   []MyReviewRow `json:"rows"`
+	Total  int           `json:"total"`
+	Limit  int           `json:"limit"`
+	Offset int           `json:"offset"`
 }
 
 // MyReplyReply is the newest write someone else made in a thread on the Replies page: a reply (a

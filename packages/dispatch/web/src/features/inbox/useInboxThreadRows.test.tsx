@@ -11,7 +11,9 @@
 
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: adoption must follow a bare outside pointerup, without user-event's mouseup or click.
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
 
 import { correction, correctionFeed, DELETION } from "../../__tests__/correction-feed";
@@ -27,6 +29,7 @@ import {
 import type { MyAnswersResponse, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import type { InboxShow } from "../refs/routes";
 import { replyRow } from "../threads/replies-fixture";
+import { holdThreadsRead } from "./inbox-page-fixture";
 import { rowId } from "./list-row";
 import { ThreadTitle } from "./ThreadTitle";
 import { useInboxThreadRows } from "./useInboxThreadRows";
@@ -74,12 +77,18 @@ let renders = 0;
 
 /** One of the reader's two lists: its thread rows by id, under a list that says whether its read
  *  stands refused (`data-refused`). */
-function Harness({ show }: { show: InboxShow }): ReactNode {
+function Harness({ asksOnly = false, show }: { asksOnly?: boolean; show: InboxShow }): ReactNode {
   renders += 1;
   const listRef = useRef<HTMLUListElement>(null);
-  const threads = useInboxThreadRows({ asksOnly: false, keptAt: NO_KEPT, listRef, show });
+  const threads = useInboxThreadRows({ asksOnly, keptAt: NO_KEPT, listRef, show });
   return (
-    <ul data-refused={String(threads.refused)} ref={listRef}>
+    <ul
+      data-adopting={String(threads.adopting)}
+      data-answered={String(threads.answered)}
+      data-ready={String(threads.ready)}
+      data-refused={String(threads.refused)}
+      ref={listRef}
+    >
       {threads.rows.map((row) => (
         <li data-inbox-row={rowId(row)} key={rowId(row)} />
       ))}
@@ -320,6 +329,150 @@ test("a thread row whose refetch fails after its post's edit and delete reads as
   } finally {
     view.unmount();
     feed.restore();
+    client.clear();
+  }
+});
+
+test("a first refusal and the first rows after it adopt their readiness and refusal with the rows", async () => {
+  const threads = holdThreadsRead();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Harness show="inbox" />
+    </QueryClientProvider>
+  );
+  try {
+    const list = screen.getByRole("list");
+    await userEvent.setup().pointer({ keys: "[MouseLeft>]", target: list });
+    await threads.refuse(new ApiError(404, { code: "SOURCE_NOT_FOUND", error: "test refusal" }));
+    await waitFor(() => expect(list).toHaveAttribute("data-adopting", "true"));
+    expect(list).toHaveAttribute("data-ready", "false");
+    expect(list).toHaveAttribute("data-answered", "false");
+    expect(drawn()).toEqual({ refused: "false", rows: [] });
+
+    // Release outside without a click; user-event's release also clicks the common ancestor.
+    fireEvent.pointerUp(document.body);
+    await waitFor(() => expect(list).toHaveAttribute("data-adopting", "false"));
+    expect(list).toHaveAttribute("data-ready", "true");
+    expect(list).toHaveAttribute("data-answered", "false");
+    expect(drawn()).toEqual({ refused: "true", rows: [] });
+
+    const fresh = threads.nextRead();
+    await userEvent.setup().pointer({ keys: "[MouseLeft>]", target: list });
+    let refetched = Promise.resolve();
+    await act(async () => {
+      refetched = client.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey });
+      await fresh.requested;
+    });
+    await threads.land([replyRow("c1")]);
+    await act(() => refetched);
+    expect(list).toHaveAttribute("data-adopting", "true");
+    expect(list).toHaveAttribute("data-ready", "true");
+    expect(list).toHaveAttribute("data-answered", "false");
+    expect(drawn()).toEqual({ refused: "true", rows: [] });
+
+    // Release outside without a click; user-event's release also clicks the common ancestor.
+    fireEvent.pointerUp(document.body);
+    await waitFor(() => expect(drawn()).toEqual({ refused: "false", rows: ["reply:c1"] }));
+    expect(list).toHaveAttribute("data-adopting", "false");
+    expect(list).toHaveAttribute("data-ready", "true");
+    expect(list).toHaveAttribute("data-answered", "true");
+  } finally {
+    view.unmount();
+    threads.restore();
+    client.clear();
+  }
+});
+
+test.each([
+  { asksOnly: true, person: true },
+  { asksOnly: false, person: false },
+])(
+  "a list with person=$person and asksOnly=$asksOnly is ready without a thread query",
+  async ({ asksOnly, person }) => {
+    const read = spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage([]));
+    const signIn = spyOn(api, "whoAmI").mockRejectedValue(
+      new ApiError(401, { error: "not a person" })
+    );
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    if (person) {
+      client.setQueryData(whoAmIQuery().queryKey, {
+        event_head: "0",
+        kind: "user",
+        login: "alice",
+      });
+    }
+    const view = render(
+      <QueryClientProvider client={client}>
+        <Harness asksOnly={asksOnly} show="inbox" />
+      </QueryClientProvider>
+    );
+    try {
+      if (!person) {
+        await waitFor(() =>
+          expect(client.getQueryState(whoAmIQuery().queryKey)?.status).toBe("error")
+        );
+      }
+      expect(screen.getByRole("list")).toHaveAttribute("data-ready", "true");
+      expect(screen.getByRole("list")).toHaveAttribute("data-adopting", "false");
+      expect(drawn()).toEqual({ refused: "false", rows: [] });
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      read.mockRestore();
+      signIn.mockRestore();
+      client.clear();
+    }
+  }
+);
+
+test("Done adopts a refused dismissed read and its replacement with the combined rows", async () => {
+  const threads = holdThreadsRead("dismissed");
+  restores.push(spyOn(api, "listMyAnswers").mockResolvedValue(NO_ANSWERS));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Harness show="done" />
+    </QueryClientProvider>
+  );
+  try {
+    const list = screen.getByRole("list");
+    await userEvent.setup().pointer({ keys: "[MouseLeft>]", target: list });
+    await threads.refuse(new ApiError(503, { code: "TEST_REFUSED", error: "test refusal" }));
+    await waitFor(() => expect(list).toHaveAttribute("data-adopting", "true"));
+    expect(list).toHaveAttribute("data-ready", "false");
+    expect(drawn()).toEqual({ refused: "false", rows: [] });
+
+    fireEvent.pointerUp(document.body);
+    await waitFor(() => expect(list).toHaveAttribute("data-adopting", "false"));
+    expect(list).toHaveAttribute("data-ready", "true");
+    expect(list).toHaveAttribute("data-answered", "true");
+    expect(drawn()).toEqual({ refused: "true", rows: [] });
+
+    const fresh = threads.nextRead();
+    fireEvent.pointerMove(list);
+    await userEvent.setup().pointer({ keys: "[MouseLeft>]", target: list });
+    let refetched = Promise.resolve();
+    await act(async () => {
+      refetched = client.invalidateQueries({ queryKey: dismissedThreadsQuery().queryKey });
+      await fresh.requested;
+    });
+    await threads.land([replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" })]);
+    await act(() => refetched);
+    expect(list).toHaveAttribute("data-adopting", "true");
+    expect(list).toHaveAttribute("data-ready", "true");
+    expect(drawn()).toEqual({ refused: "true", rows: [] });
+
+    fireEvent.pointerUp(document.body);
+    await waitFor(() => expect(drawn()).toEqual({ refused: "false", rows: ["reply:c1"] }));
+    expect(list).toHaveAttribute("data-adopting", "false");
+  } finally {
+    view.unmount();
+    threads.restore();
     client.clear();
   }
 });
