@@ -1554,18 +1554,21 @@ func (d *daemon) stop() {
 }
 
 // replySpare is how long before the test binary's deadline a reply waited for under replyContext
-// stops being waited for: half of testwait's margin. Every testwait wait gives up at that margin,
-// 30 s before the deadline, and asks its question once more as it does, so a question that is a
-// request must still be answered then: a request that ended with the waits would fail its test as
-// a request error from inside the wait, and the wait's own failure, which names what it waited
-// for, would never be written. Ending 15 s before the deadline still leaves the failure and the
-// cleanups time to run before Go's alarm.
+// stops being waited for: half of testwait's largest margin, 30 s. Every testwait wait gives up
+// testwait's margin, the smaller of 30 s and a quarter of -timeout, before the deadline, and asks
+// its question once more as it does, so a question that is a request must still be answered then:
+// a request that ended with the waits would fail its test as a request error from inside the
+// wait, and the wait's own failure, which names what it waited for, would never be written. A
+// reply ends after every testwait wait has given up only when the test binary's -timeout is more
+// than 60 s. Ending 15 s before the deadline still leaves the failure and the cleanups time to run
+// before Go's alarm.
 const replySpare = 15 * time.Second
 
 // replyContext is the context one request or read a test makes of a server it started (a daemon,
 // an Envoy listener, a scratch Dispatch, a database) waits for its reply under: until replySpare
-// before the test binary's deadline, at no span of its own, and with no end under -timeout 0. That
-// is after every testwait wait has given up at its 30 s margin, so the last question of a poll
+// before the test binary's deadline, at no span of its own, and with no end under -timeout 0. When
+// the test binary's -timeout is more than 60 s, that is after every testwait wait has given up at
+// testwait's margin, the smaller of 30 s and a quarter of -timeout, so the last question of a poll
 // that gives up is still answered, and the poll fails with its own line. How long a reply takes is
 // no subject of the tests that send them; a reply that never comes still fails the test by name
 // before Go's alarm. It reads only t's deadline and fails nothing itself, so a goroutine other than

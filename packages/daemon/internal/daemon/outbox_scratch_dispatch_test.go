@@ -887,7 +887,7 @@ func (d *scratchDispatch) stop() bool {
 // createScratchDispatchIssue creates the project LEGION on the scratch Dispatch at baseURL and one
 // root issue of it carrying labels, as the person, and answers its key: an issue labelled legion
 // is one Legion runs, whose spec Dispatch lets only a person or an architect it names write. Each
-// reply, its body included, is waited for under replyContext, cancelled once both bodies are read.
+// reply, its body included, is waited for under replyContext, cancelled when the function returns.
 func createScratchDispatchIssue(t *testing.T, baseURL string, labels ...string) string {
 	t.Helper()
 	replies, cancel := replyContext(t)

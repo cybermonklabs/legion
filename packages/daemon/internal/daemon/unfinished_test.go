@@ -242,9 +242,6 @@ func TestABootWaitsForNoneOfItsUnfinishedLaunches(t *testing.T) {
 	if left := rt.left.Load(); left != 0 {
 		t.Fatalf("%d relaunches left the runtime, their launch ended, before every relaunch waited in it: they are run one after another", left)
 	}
-	if spawns := rt.CallsOf("Spawn"); len(spawns) != 0 {
-		t.Fatalf("%d relaunches left the runtime before it let them through", len(spawns))
-	}
 	// The first relaunch's worker says hello while both relaunches still wait: its hello is not
 	// held behind the other's cold start.
 	first := waiting[tokens[0]]

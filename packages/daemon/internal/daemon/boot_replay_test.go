@@ -386,7 +386,8 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 		var address string
 		for ; address == ""; time.Sleep(5 * time.Millisecond) {
 			if time.Now().After(answerBy) {
-				// The daemon never built its stream; the wait for the shims' answers fails the test.
+				// The daemon never built its stream, so it never serves: startDaemonLogging fails the
+				// test, which never reaches the wait for the shims' answers.
 				return
 			}
 			record.mu.Lock()

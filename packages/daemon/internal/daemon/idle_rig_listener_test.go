@@ -125,7 +125,8 @@ func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.Fi
 	}()
 	// Every request the rig makes of the listener carries replyContext's context and no timeout of
 	// the rig's own, so a listener a loaded machine answers late is answered, and a wait that asks
-	// the listener as it gives up still has its answer.
+	// the listener as it gives up still has its answer when the test binary's -timeout is more than
+	// 60 s.
 	replies, cancelReplies := replyContext(t)
 	t.Cleanup(cancelReplies)
 	l := &idleRigListener{t: t, url: "http://127.0.0.1:" + fmt.Sprint(port), ctx: replies, socket: socket, logs: logs, cmd: cmd, port: port}
