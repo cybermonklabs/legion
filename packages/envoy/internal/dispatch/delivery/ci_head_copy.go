@@ -692,6 +692,32 @@ func MarkCIHeadsAsked(ctx context.Context, q dbWriter, heads []CIHead, now time.
 	return nil
 }
 
+// markCIHeadAsked records now before sending head's ask and returns its previous nullable
+// asked_at in the same statement. The pool commits the write before the ask can reach intake.
+func markCIHeadAsked(ctx context.Context, q dbWriter, head CIHead, now time.Time) (pgtype.Timestamptz, error) {
+	var previous pgtype.Timestamptz
+	if err := q.QueryRow(ctx, `
+		update ci_heads as head set asked_at = $3
+		from ci_heads as previous
+		where head.repo = $1 and head.head_sha = $2
+			and previous.repo = head.repo and previous.head_sha = head.head_sha
+		returning previous.asked_at`, head.Repo, head.HeadSHA, now).Scan(&previous); err != nil {
+		return previous, fmt.Errorf("record the ask of intake for CI head %s@%s: %w", head.Repo, head.HeadSHA, err)
+	}
+	return previous, nil
+}
+
+// restoreCIHeadAsk restores previous after a failed ask, only while head's asked_at is still
+// this attempt's now. A newer ask keeps its timestamp, and previous can restore a null.
+func restoreCIHeadAsk(ctx context.Context, q dbWriter, head CIHead, now time.Time, previous pgtype.Timestamptz) error {
+	if _, err := q.Exec(ctx, `
+		update ci_heads set asked_at = $4
+		where repo = $1 and head_sha = $2 and asked_at = $3`, head.Repo, head.HeadSHA, now, previous); err != nil {
+		return fmt.Errorf("restore the previous ask of intake for CI head %s@%s: %w", head.Repo, head.HeadSHA, err)
+	}
+	return nil
+}
+
 // CIHeadCounts are the copy's heads that a backfill pass logs: Enrolled, the heads a results read
 // enrolled; Held, the heads that hold a revision; and Waiting, the enrolled heads that hold none
 // and were enrolled more than CIHeadLateAfter before the count.

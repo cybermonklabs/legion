@@ -739,6 +739,83 @@ func TestAFailedAskIsLoggedAndAskedAgainAtTheNextPass(t *testing.T) {
 	}
 }
 
+// TestAFailedAskRestoresItsPreviousRecord checks the durable record after a failed send.
+// A failed or cancelled send restores a null or due previous asked_at. A newer timestamp
+// recorded before the failed send returns survives the old attempt's restore.
+func TestAFailedAskRestoresItsPreviousRecord(t *testing.T) {
+	t.Parallel()
+	previous := ciBackfillStart.Add(-2 * time.Hour)
+	newer := ciBackfillStart.Add(time.Minute)
+	for _, tc := range []struct {
+		name         string
+		previous     *time.Time
+		cancelCaller bool
+		recordNewer  bool
+	}{
+		{name: "a failed first ask"},
+		{name: "a failed repeat ask", previous: &previous},
+		{name: "a cancelled first ask", cancelCaller: true},
+		{name: "a cancelled repeat ask", previous: &previous, cancelCaller: true},
+		{name: "a newer ask before the failed send returns", previous: &previous, recordNewer: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			head := ciKeyOf(ciTestHead(1))
+			enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-3*time.Hour), head)
+			if tc.previous != nil {
+				if err := MarkCIHeadsAsked(ctx, pool, []CIHead{head}, *tc.previous); err != nil {
+					t.Fatalf("record the previous ask: %v", err)
+				}
+			}
+			askCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			asks := &ciHeadAsks{answer: func(sendCtx context.Context, head CIHead, now time.Time) error {
+				var recordedAt time.Time
+				if err := pool.QueryRow(ctx, `select asked_at from ci_heads where repo = $1 and head_sha = $2`, head.Repo, head.HeadSHA).Scan(&recordedAt); err != nil {
+					t.Fatalf("read the committed ask before the send returns: %v", err)
+				}
+				if !recordedAt.Equal(now) {
+					t.Fatalf("the send sees its ask recorded at %s, want this attempt's moment %s", recordedAt, now)
+				}
+				if tc.recordNewer {
+					if err := MarkCIHeadsAsked(ctx, pool, []CIHead{head}, newer); err != nil {
+						t.Fatalf("record a newer ask before the failed send returns: %v", err)
+					}
+				}
+				if tc.cancelCaller {
+					cancel()
+					return sendCtx.Err()
+				}
+				return errors.New("intake's bucket refused the read request")
+			}}
+			logs := &logtest.Buffer{}
+			backfill := NewCIHeadBackfill(pool, unrenamed(), asks.ask, clocktest.New(ciBackfillStart),
+				slog.New(slog.NewJSONHandler(logs, nil)))
+
+			backfill.askIntake(askCtx, ciBackfillStart)
+			if handed := asks.handed(); len(handed) != 1 {
+				t.Fatalf("the pass sent %d asks, %v; want exactly one for the enrolled head", len(handed), handed)
+			}
+			var askedAt *time.Time
+			if err := pool.QueryRow(ctx, `select asked_at from ci_heads where repo = $1 and head_sha = $2`, head.Repo, head.HeadSHA).Scan(&askedAt); err != nil {
+				t.Fatalf("read the durable ask after askIntake returns: %v", err)
+			}
+			want := tc.previous
+			if tc.recordNewer {
+				want = &newer
+			}
+			if want == nil {
+				if askedAt != nil {
+					t.Errorf("the failed first ask leaves asked_at %s, want null", *askedAt)
+				}
+			} else if askedAt == nil || !askedAt.Equal(*want) {
+				t.Errorf("the failed ask leaves asked_at %v, want %s", askedAt, *want)
+			}
+		})
+	}
+}
+
 // TestTheBackfillRunsInOneProcessAtATime: R2, R3. The backfill makes one pass a period, in one
 // process at a time, and a slow pass of the loop it runs beside puts its due pass off to that
 // pass's end and never out of the period it fell due in. Each row runs on a database of its own.
@@ -747,8 +824,8 @@ func TestAFailedAskIsLoggedAndAskedAgainAtTheNextPass(t *testing.T) {
 // on its own lease connection. The first one's pass holds its ask of the one enrolled head, and so
 // the lease. The second one's pass, at the same moment, asks intake for nothing, deletes nothing of
 // the head the retention removes, and logs no line of a pass: its tick logs only that the lease was
-// held. Once the first one's ask returns, its pass records the ask, deletes that head's rows and
-// logs its line.
+// held. The first process records its ask before sending it. Once the ask returns, its pass
+// deletes that head's rows and logs its line.
 //
 // In "a slow pass beside the backfill", one process runs the backfill beside another loop's pass,
 // on one goroutine. Its first pass at the start asks for the one enrolled head. The pass beside it,

@@ -29,7 +29,7 @@ const ciHeadBackfillInterval = WindowReconcileInterval
 
 // ciHeadAsksAPass is the most heads one pass asks intake for, so 120 an hour. Each ask makes
 // intake read the head whole from GitHub as Dispatch's App, on the installation that also serves
-// the results reads and the CI reconcile. That read was measured in production at 3.59 REST
+// the results reads. That read was measured in production at 3.59 REST
 // requests on average (p99 6, largest 10), with about one page more for intake's answer, so 120
 // asks cost about 550 requests an hour at the mean. No age limits the heads asked (CIHeadsToAsk):
 // the results read selects open heads, a repository's newest merged head and an older merged head
@@ -39,7 +39,7 @@ const ciHeadAsksAPass = 10
 // ciHeadHoldBackAbove is the share of its REST core limit, in percent, that an installation's
 // newest reading since its counter's last reset may have used for the backfill to still ask for
 // the installation's heads (lowOnBudget): the 20% left, 3,000 of 15,000, keeps the results reads
-// and the CI reconcile answered until the reset. The rate reading reads each installation every 10
+// answered until the reset. The rate reading reads each installation every 10
 // minutes (githubrate.Interval). A missing or stale reading holds nothing back, because the bound
 // of ciHeadAsksAPass already keeps the backfill's cost small.
 const ciHeadHoldBackAbove = 80
@@ -59,9 +59,9 @@ const ciHeadBackfillLease = "ci-head-backfill"
 // ciHeadBackfillPassLine is the message of the line each pass logs.
 const ciHeadBackfillPassLine = "ci_head_backfill_pass"
 
-// ciHeadAskRecordTimeout bounds the record of a pass's asks (MarkCIHeadsAsked), which runs on a
-// context of its own: the second the merge window reconcile gives each of its one-statement writes
-// on a detached context (answerApprovalCheckAsks).
+// ciHeadAskRecordTimeout bounds each record of an ask and each restore after a failed ask.
+// Each write runs on its own detached context, as the merge window reconcile's one-statement
+// writes do (answerApprovalCheckAsks).
 const ciHeadAskRecordTimeout = time.Second
 
 // CIHeadAsk asks intake's read for head at now, the pass's moment, with the read request of
@@ -104,7 +104,7 @@ type CIHeadBackfill struct {
 	budget CIHeadBudget
 	// clock is what Run's ticks and the backfill's due moments come on, and what each pass reads
 	// its moment from: the moment it lists the heads to ask at, records its asks at, and runs the
-	// retention and counts the heads at, and the bound of its record of the asks
+	// retention and counts the heads at, and the bounds of each record and restore of an ask
 	// (ciHeadAskRecordTimeout).
 	clock  clock.Clock
 	logger *slog.Logger
@@ -256,31 +256,33 @@ func (b *CIHeadBackfill) pass(ctx context.Context) {
 
 // askIntake asks intake for the heads CIHeadsToAsk lists at now, in its order, the head due
 // longest first, and one after the other, at most ciHeadAsksAPass, passing over each head its
-// installation's budget holds back (holdsBack), and records now as the time of each ask that was
-// sent (MarkCIHeadsAsked). It lists the heads a page at a time (ciHeadsToAskAPage) until it has
-// made ciHeadAsksAPass asks or no head is left, so the held-back heads of a busy installation,
-// ahead in the order, keep no other installation's heads from their asks in the same pass. A head
-// held back is not recorded as asked, so a later pass asks for it once its installation's reading
-// allows. It answers how many asks were sent and how many heads it held back on its way to its
-// asks.
+// installation's budget holds back (holdsBack). It commits now as each head's asked_at before
+// sending its ask (markCIHeadAsked), so a response that arrives before the ask returns sees the
+// record. No database transaction or row lock spans the ask. It lists the heads a page at a time
+// (ciHeadsToAskAPage) until it has made ciHeadAsksAPass asks or no head is left, so the held-back
+// heads of a busy installation keep no other installation's heads from their asks in the same
+// pass. A head held back is not recorded as asked, so a later pass asks for it once its
+// installation's reading allows. It answers how many asks were sent and how many heads it held
+// back on its way to its asks.
 //
-// An ask that fails is logged at WARN with its head, and is not recorded, so the next pass asks for
-// the head again; a head whose asks keep failing counts among the pass line's waiting heads. An
-// ask that ran out of its bound (context.DeadlineExceeded) ends the pass's asks as well: the store
-// did not answer, and each ask after it would wait as long for nothing, holding the goroutine the
-// pass shares with another loop's (Run) for one ask's bound a head; the heads left are asked at the
-// next pass. An installation lookup that runs out of time ends the pass's lookups in the same way
-// (holdsBack). A failed list or record is logged at ERROR (stepFailed): a statement of Dispatch's
-// own database failed, a fault of Dispatch's, and the next pass makes it again; a list that fails
-// after a page ends the pass's asks with those made. A record that fails leaves the heads it sent
-// to be asked again at the next pass, at most ciHeadAsksAPass asks more. The record runs on a
-// context detached from ctx's end and bounded by ciHeadAskRecordTimeout, so a shutdown that ends
-// the asks still records those sent before it, and no process asks for them again within
-// CIHeadAskAgainAfter.
+// An ask that fails restores its previous nullable asked_at (restoreCIHeadAsk), but only while
+// the row still holds this attempt's now, so a newer ask keeps its record. A successful restore
+// lets the next pass ask for the head again. Unless ctx ended, the failure is logged at WARN
+// with its head. A head whose asks keep failing counts among the pass line's waiting heads.
+// An ask that ran out of its bound (context.DeadlineExceeded) ends the pass's asks as well: the
+// store did not answer, and each ask after it would wait as long for nothing, holding the
+// goroutine the pass shares with another loop's (Run) for one ask's bound a head. The heads left
+// are asked at the next pass. An installation lookup that runs out of time ends the pass's
+// lookups in the same way (holdsBack).
+//
+// A failed list, record or restore is logged at ERROR. A failed list or record ends the pass's
+// asks with those already sent, without sending an ask whose record failed. A failed restore
+// leaves the stored asked_at to decide when the head is due again. Each record and restore runs
+// on a separate context detached from ctx's end and bounded by ciHeadAskRecordTimeout, so caller
+// cancellation cannot skip restoration. A successful ask keeps its pre-recorded timestamp.
 func (b *CIHeadBackfill) askIntake(ctx context.Context, now time.Time) (asked, heldBack int) {
 	lowByRepo := map[string]bool{}
 	lookupsEnded := false
-	sent := make([]CIHead, 0, ciHeadAsksAPass)
 	tries := 0
 	var after CIHeadAskCursor
 asks:
@@ -298,8 +300,23 @@ asks:
 				heldBack++
 				continue
 			}
+			recordCtx, cancel := b.clock.WithTimeout(context.WithoutCancel(ctx), ciHeadAskRecordTimeout)
+			previous, err := markCIHeadAsked(recordCtx, b.pool, head, now)
+			cancel()
+			if err != nil {
+				b.logger.Error("dispatch: CI head backfill: record an ask of intake; the pass asks for no more heads and the next pass tries again",
+					"repo", head.Repo, "head", head.HeadSHA, "error", err)
+				break asks
+			}
 			tries++
 			if err := b.ask(ctx, head, now); err != nil {
+				restoreCtx, cancel := b.clock.WithTimeout(context.WithoutCancel(ctx), ciHeadAskRecordTimeout)
+				restoreErr := restoreCIHeadAsk(restoreCtx, b.pool, head, now, previous)
+				cancel()
+				if restoreErr != nil {
+					b.logger.Error("dispatch: CI head backfill: restore the previous record of a failed ask of intake",
+						"repo", head.Repo, "head", head.HeadSHA, "error", restoreErr)
+				}
 				if ctx.Err() != nil {
 					break asks
 				}
@@ -312,20 +329,14 @@ asks:
 					"repo", head.Repo, "head", head.HeadSHA, "error", err)
 				continue
 			}
-			sent = append(sent, head)
+			asked++
 		}
 		if len(heads) < ciHeadsToAskAPage {
 			break
 		}
 		after = next
 	}
-	recordCtx, cancel := b.clock.WithTimeout(context.WithoutCancel(ctx), ciHeadAskRecordTimeout)
-	defer cancel()
-	if err := MarkCIHeadsAsked(recordCtx, b.pool, sent, now); err != nil {
-		b.logger.Error("dispatch: CI head backfill: record the asks of intake; the next pass asks for those heads again",
-			"heads", len(sent), "error", err)
-	}
-	return len(sent), heldBack
+	return asked, heldBack
 }
 
 // holdsBack is whether the pass at now holds head back: whether the newest core reading of its
