@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Run after release from a machine connected to production Envoy and Dispatch.
 # Use the requested Codex binary on PATH and an interactive terminal.
+# Set LEGION_PROOF_DEADLINE_MS to the deadline of the whole run in epoch milliseconds, your time at
+# its prompts included; each wait for the Dispatch roster ends there, and without one still ahead
+# the smoke reads UNKNOWN and starts nothing:
+#   LEGION_PROOF_DEADLINE_MS=$(( ($(date +%s) + 30 * 60) * 1000 )) bash scripts/smoke-codex-shared.sh
 set -euo pipefail
 
 # Once L1 has read the shared app server into baseline ("<pid> <start> <version>"), every verdict
@@ -148,21 +152,28 @@ roster() {
 listed() {
   jq -e --arg id "$1" 'any(.[]; .session_id == $id)' <<<"$2" >/dev/null
 }
+# Return 0 while LEGION_PROOF_DEADLINE_MS, the run's deadline, is still ahead.
+before_deadline() {
+  local now=${EPOCHREALTIME/[.,]/}
+  (( 10#$now / 1000 < LEGION_PROOF_DEADLINE_MS ))
+}
+# Return 0 once the Dispatch roster lists ID, 1 when it still does not at the run's deadline, and 2
+# when the roster cannot be read.
 wait_listed() {
-  local deadline=$((SECONDS + 10)) rows
-  while (( SECONDS <= deadline )); do
+  local rows
+  while :; do
     rows="$(roster)" || return 2
     listed "$1" "$rows" && return 0
+    before_deadline || return 1
     sleep 1
   done
-  return 1
 }
 assert_listed() {
   local row="$1" id="$2" status
   wait_listed "$id" && return 0
   status=$?
   (( status == 1 )) || unknown "$row could not read the Dispatch roster"
-  fail "$row did not list $id within 10 seconds"
+  fail "$row did not list $id by $deadline_words"
 }
 # Print every rollout under this Codex home, each path ended by a NUL.
 rollouts() {
@@ -263,7 +274,22 @@ operator() {
   read -r -p "Press Enter here when ready. " || unknown_now "Operator input ended"
 }
 
-# Sourcing this script defines its functions and runs nothing.
+# Each wait for the Dispatch roster ends at LEGION_PROOF_DEADLINE_MS, the deadline of the whole run
+# in epoch milliseconds as a Bun driver reads it (packages/test-fixtures/src/deadline.ts). The
+# operator sets it, and a test that sources this script sets it from its row's deadline, so that a
+# wait gives up before the row's guard. The operator prompts wait on the person, not on a fact, and
+# take no limit. The time comes from bash's EPOCHREALTIME rather than `date +%s%3N`, which needs
+# GNU date: a test may source this script on macOS.
+[[ -n "${EPOCHREALTIME:-}" ]] || unknown "bash 5 or later is required (EPOCHREALTIME)"
+[[ "${LEGION_PROOF_DEADLINE_MS:-}" =~ ^[1-9][0-9]*$ ]] ||
+  unknown "Set LEGION_PROOF_DEADLINE_MS to the deadline of the whole run in epoch milliseconds," \
+    "not '${LEGION_PROOF_DEADLINE_MS:-}'"
+printf -v deadline_words 'the deadline %(%F %T %Z)T (LEGION_PROOF_DEADLINE_MS)' \
+  "$((LEGION_PROOF_DEADLINE_MS / 1000))"
+before_deadline || unknown "$deadline_words has passed"
+export LEGION_PROOF_DEADLINE_MS
+
+# Sourcing this script defines its functions, checks the deadline above and runs nothing else.
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
 version="${CODEX_SMOKE_VERSION:-0.171.0}"
@@ -349,7 +375,7 @@ for id in "$first_id" "$second_id"; do
     unknown "L1 could not read the Dispatch roster"
   fi
 done
-(( ${#l1_failed[@]} == 0 )) || fail "L1 missing threads ${l1_failed[*]}"
+(( ${#l1_failed[@]} == 0 )) || fail "L1 missing threads ${l1_failed[*]} at $deadline_words"
 pass "L1 listed $first_id and $second_id"
 
 # Sending stays in the operator's Oh My Pi session. This script only observes Codex and Dispatch.
@@ -374,12 +400,11 @@ esac
 pass "L2 each thread replied to its own message"
 
 mux kill-window -t probe:first
-deadline=$((SECONDS + 70))
 while :; do
   rows="$(roster)" || unknown "L3 could not read the Dispatch roster"
   listed "$second_id" "$rows" || fail "L3 the second thread disappeared"
   listed "$first_id" "$rows" || break
-  (( SECONDS < deadline )) || fail "L3 the first thread still appeared after 70 seconds"
+  before_deadline || fail "L3 the first thread still appeared at $deadline_words"
   sleep 1
 done
 pass "L3 the first thread stopped and the second stayed listed"

@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # smoke-clear-rebind.sh — real Claude Code `/clear` handoff smoke: after `/clear`, the
 # registry entry of the new session id must list its own direct subject and never the old one.
+# The operator sets LEGION_PROOF_DEADLINE_MS, the deadline of the whole run in epoch milliseconds,
+# where the waits for Claude's prompt and for its registry entry end; the smoke refuses to start
+# without one still ahead:
+#   LEGION_PROOF_DEADLINE_MS=$(( ($(date +%s) + 30 * 60) * 1000 )) \
+#     ENVOY_NATS_URL=nats://127.0.0.1:4222 packages/claude-envoy/scripts/smoke-clear-rebind.sh
 # See README.md "Manual smoke" for prerequisites; a manual smoke, never a CI step.
 set -euo pipefail
 
@@ -8,9 +13,27 @@ readonly envoy_url="${ENVOY_URL:-http://127.0.0.1:9020}"
 readonly nats_url="${ENVOY_NATS_URL:?set ENVOY_NATS_URL to the live Envoy NATS listener}"
 readonly claude_bin="${CLAUDE_BIN:-claude}"
 readonly heartbeat_ms="${ENVOY_HEARTBEAT_MS:-5000}"
-readonly startup_timeout=60
-readonly registration_timeout=45
-readonly handoff_timeout=60
+
+# LEGION_PROOF_DEADLINE_MS is in epoch milliseconds, as a Bun driver reads it
+# (packages/test-fixtures/src/deadline.ts); every Bun process this script starts inherits it
+# unchanged. The time comes from bash's EPOCHREALTIME rather than `date +%s%3N`, which needs GNU
+# date: the smoke may run on macOS.
+[[ -n "${EPOCHREALTIME:-}" ]] || { echo "FAIL: bash 5 or later is required (EPOCHREALTIME)" >&2; exit 1; }
+[[ "${LEGION_PROOF_DEADLINE_MS:-}" =~ ^[1-9][0-9]*$ ]] || {
+  echo "FAIL: set LEGION_PROOF_DEADLINE_MS to the run's deadline in epoch milliseconds," \
+    "not '${LEGION_PROOF_DEADLINE_MS:-}'" >&2
+  exit 1
+}
+printf -v deadline_words 'the deadline %(%F %T %Z)T (LEGION_PROOF_DEADLINE_MS)' \
+  "$((LEGION_PROOF_DEADLINE_MS / 1000))"
+readonly deadline_words
+# Returns 0 while the run's deadline is still ahead.
+before_deadline() {
+  local now=${EPOCHREALTIME/[.,]/}
+  (( 10#$now / 1000 < LEGION_PROOF_DEADLINE_MS ))
+}
+before_deadline || { echo "FAIL: ${deadline_words} has passed" >&2; exit 1; }
+export LEGION_PROOF_DEADLINE_MS
 
 command -v "$claude_bin" >/dev/null 2>&1 || { echo "FAIL: $claude_bin is not on PATH" >&2; exit 1; }
 for tool in tmux curl jq; do
@@ -85,21 +108,23 @@ entries() {
   jq -c --arg dir "$workdir" '[.[] | select(.dir == $dir) | {session_id, topics}]' <<<"$rows"
 }
 
-# Polls the entries until the jq filter prints something within `timeout` seconds; prints it.
+# Polls the entries until the jq filter prints something, and prints it; returns 1 when it has
+# printed nothing by the run's deadline.
 await_entries() {
-  local deadline=$((SECONDS + $1)) out
-  shift
-  while (( SECONDS < deadline )); do
+  local out
+  while :; do
     out="$(entries | jq -cr "$@")"
     [[ -n "$out" ]] && { printf '%s\n' "$out"; return 0; }
+    before_deadline || return 1
     sleep 1
   done
-  return 1
 }
 
+# Answers Claude's startup dialogs until its prompt shows; returns 1 when it has not shown by the
+# run's deadline.
 answer_startup_dialogs() {
-  local deadline=$((SECONDS + startup_timeout)) pane
-  while (( SECONDS < deadline )); do
+  local pane
+  while :; do
     pane="$(tmux capture-pane -pt "$tmux_session" 2>/dev/null || true)"
     if [[ "$pane" == *"Yes, I trust this folder"* ]]; then
       tmux send-keys -t "$tmux_session" Down Enter
@@ -108,9 +133,9 @@ answer_startup_dialogs() {
     elif [[ "$pane" == *"shift+tab to cycle"* || "$pane" == *"? for shortcuts"* ]]; then
       return 0
     fi
+    before_deadline || return 1
     sleep 1
   done
-  return 1
 }
 
 # User settings stay out (`--setting-sources project,local`) so an installed copy of the
@@ -125,10 +150,10 @@ tmux new-session -d -s "$tmux_session" -x 220 -y 50 -c "$workdir" \
 tmux set-option -t "$tmux_session" remain-on-exit on
 claude_pid="$(tmux display-message -p -t "$tmux_session" '#{pane_pid}')"
 tmux pipe-pane -t "$tmux_session" -o "cat >> '${claude_output}'"
-answer_startup_dialogs || fail "Claude did not reach its prompt within ${startup_timeout}s"
+answer_startup_dialogs || fail "Claude did not reach its prompt by ${deadline_words}"
 
-before="$(await_entries "$registration_timeout" 'if length == 1 then .[0].session_id else empty end')" \
-  || fail "no single registry entry for ${workdir} within ${registration_timeout}s: $(entries)"
+before="$(await_entries 'if length == 1 then .[0].session_id else empty end')" \
+  || fail "no single registry entry for ${workdir} by ${deadline_words}: $(entries)"
 session_ids+=("$before")
 server_pid="$(pgrep -P "$claude_pid" -f 'dist/envoy-channel.js' | head -1)" || true
 [[ -n "$server_pid" ]] || fail "no channel server process (dist/envoy-channel.js) under Claude pid ${claude_pid}"
@@ -137,9 +162,9 @@ printf 'registered %s\n' "$before"
 tmux send-keys -t "$tmux_session" "/clear" Enter
 cleared_at=$SECONDS
 # shellcheck disable=SC2016 # $old is a jq variable
-after_id="$(await_entries "$handoff_timeout" --arg old "$before" \
+after_id="$(await_entries --arg old "$before" \
   'if length == 1 and .[0].session_id != $old then .[0].session_id else empty end')" \
-  || fail "the entry did not move off ${before} within ${handoff_timeout}s: $(entries)"
+  || fail "the entry did not move off ${before} by ${deadline_words}: $(entries)"
 session_ids+=("$after_id")
 moved=$((SECONDS - cleared_at))
 printf 'the entry moved %ss after /clear (heartbeat every %sms)\n' "$moved" "$heartbeat_ms"

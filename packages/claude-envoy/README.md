@@ -602,8 +602,9 @@ It does not change Envoy's product shutdown or the conversation assertions and b
 
 After release, `scripts/smoke-codex-shared.sh` checks the published plugin with an operator in an interactive terminal.
 Install the requested Codex binary on `PATH`.
-The smoke accepts six environment inputs:
+The smoke accepts seven environment inputs:
 
+- `LEGION_PROOF_DEADLINE_MS`: required deadline of the whole run in epoch milliseconds, your time at the smoke's prompts included, with no default. Each wait for the Dispatch roster to list a thread, or in L3 to drop the first thread, ends there and reads FAIL naming that deadline; a prompt waits for you with no limit. Without a whole number of milliseconds still ahead, the smoke reads UNKNOWN and starts nothing.
 - `CODEX_SMOKE_VERSION`: required binary version, default `0.171.0`.
 - `CODEX_SMOKE_MODEL`: model for both terminals, the resumed thread and `codex agents`, default `gpt-5.5`.
 - `CODEX_SMOKE_CONFIG`: optional path to a readable, valid Codex `config.toml` for your provider and authentication.
@@ -653,7 +654,7 @@ The command center can start that task in the directory of the task selected in 
 It takes the one thread that has an answer in its rollout and had no rollout before the window opened.
 No such thread, or more than one, reads UNKNOWN.
 
-The smoke requires Linux with readable `/proc` process files, plus `codex`, `dispatch`, `jq` and `tmux`.
+The smoke requires Linux with readable `/proc` process files and bash 5 or later, plus `codex`, `dispatch`, `jq` and `tmux`.
 Installing a specific plugin release also requires `npm` and `tar`.
 On exit, it stops its tmux server and runs native daemon stop.
 It then reads the native updater's PID record and verifies its command, exact `CODEX_HOME` and process start time through `/proc`.
@@ -663,6 +664,7 @@ If ownership cannot be verified or the updater does not stop, cleanup reports fa
 Cleanup failure changes a successful smoke's exit status to 1 and preserves an existing failure or unknown status.
 
 ```bash
+LEGION_PROOF_DEADLINE_MS=$(( ($(date +%s) + 30 * 60) * 1000 )) \
 CODEX_SMOKE_VERSION=0.172.0 \
 CODEX_SMOKE_MODEL=example-model \
 CODEX_SMOKE_CONFIG="$HOME/.config/codex/smoke.toml" \
@@ -1046,15 +1048,19 @@ Code with user settings left out (`--setting-sources project,local`) and the bui
 has moved to the new session id, lists the new direct subject, and still lacks the old one two
 heartbeats later. It also fails when the entry moves later than the handoff poll allows; with
 `ENVOY_HEARTBEAT_MS=60000` that checks the poll rather than a heartbeat that happened to fall soon
-after `/clear`. It needs `tmux`, `curl`, `jq`, `bun` (for the default build), an authenticated
-`claude`, and the listener and NATS; it sends no prompt to the model and removes both ids' registry
-entries when it exits. It runs its session on its own tmux server, on a socket in its temp
-directory, and prints the `tmux -S <socket> attach -t <session>` line that
+after `/clear`. It needs bash 5 or later, `tmux`, `curl`, `jq`, `bun` (for the default build), an
+authenticated `claude`, and the listener and NATS; it sends no prompt to the model and removes both
+ids' registry entries when it exits. The operator sets `LEGION_PROOF_DEADLINE_MS`, the deadline of
+the whole run in epoch milliseconds, as below: the waits for Claude's prompt, for its registry
+entry and for the entry to move after `/clear` each end there and fail naming it, and the smoke
+refuses to start without a deadline still ahead. It runs its session on its own tmux server, on a
+socket in its temp directory, and prints the `tmux -S <socket> attach -t <session>` line that
 watches it. Pointed at an older build (an installed plugin cache directory), it reproduces the
 stale subject that build leaves behind:
 
 ```bash
-ENVOY_NATS_URL=nats://127.0.0.1:4222 packages/claude-envoy/scripts/smoke-clear-rebind.sh
+LEGION_PROOF_DEADLINE_MS=$(( ($(date +%s) + 30 * 60) * 1000 )) \
+  ENVOY_NATS_URL=nats://127.0.0.1:4222 packages/claude-envoy/scripts/smoke-clear-rebind.sh
 ```
 
 `smoke-session-title.sh` checks that the name a person gave a session is what the plugin

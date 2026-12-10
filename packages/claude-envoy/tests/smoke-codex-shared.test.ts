@@ -6,8 +6,12 @@ import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
+import { timeLeft } from "@legion/test-fixtures/wait"
 
-/** The after-release smoke of the Codex plugin. Sourcing it defines its functions and runs nothing. */
+/**
+ * The after-release smoke of the Codex plugin. Sourcing it checks its deadline, defines its
+ * functions and runs nothing else.
+ */
 const SMOKE = resolve(import.meta.dir, "..", "scripts", "smoke-codex-shared.sh")
 /** A thread's own nonce, as the smoke makes it, and the nonce sent to the other thread of L2. */
 const NONCE = "envoy-first-Xk3f9Q"
@@ -19,14 +23,19 @@ const withoutShell = skipWithout("bash", "jq")
 
 /**
  * Runs one function of the sourced smoke. The shell's `$0` is `-`, not the script: the script
- * reads a `$0` equal to its own path as a run of the smoke, and would start it.
+ * reads a `$0` equal to its own path as a run of the smoke, and would start it. Sourcing refuses
+ * without LEGION_PROOF_DEADLINE_MS, the deadline the smoke's waits for the Dispatch roster end by,
+ * so each call hands it the row's own deadline (`timeLeft()` from now, floored to the whole
+ * milliseconds the smoke reads): a wait of the smoke then gives up before the row's guard. ENV may
+ * set another.
  */
 function smoke(
   call: readonly string[],
   env: Record<string, string> = {},
 ): { code: number; stdout: string; stderr: string } {
+  const deadline = String(Math.floor(Date.now() + timeLeft()))
   const run = Bun.spawnSync(["bash", "-c", 'source "$1"; shift; "$@"', "-", SMOKE, ...call], {
-    env: { ...process.env, ...env },
+    env: { ...process.env, LEGION_PROOF_DEADLINE_MS: deadline, ...env },
   })
   return { code: run.exitCode, stdout: run.stdout.toString(), stderr: run.stderr.toString() }
 }
