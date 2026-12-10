@@ -2,6 +2,7 @@ import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { foldAnchor, OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 
 import type { MarkPlacement } from "../margin/useMarginItems";
+import { BLOCK_ID_SELECTOR } from "./block-id";
 
 const recordMarkTypes = ["proofComment", "proofSuggestion", "dispatchAsk"] as const;
 
@@ -12,6 +13,8 @@ export function markPlacements(
   offsets: ReadonlyMap<string, number>
 ): Map<string, MarkPlacement> {
   const placements = new Map<string, MarkPlacement>();
+  // A mark is placed only where an offset was measured for it, so none measured places none.
+  if (offsets.size === 0) return placements;
   doc.descendants((node, pos) => {
     if (!node.isText) {
       return true;
@@ -42,7 +45,7 @@ export function blockOffsets(root: HTMLElement): Map<string, number> {
   const offsets = new Map<string, number>();
   const foldTops = new Map<Element, number>();
   const rootTop = root.getBoundingClientRect().top;
-  for (const block of root.querySelectorAll<HTMLElement>("[data-block-id]")) {
+  for (const block of root.querySelectorAll<HTMLElement>(BLOCK_ID_SELECTOR)) {
     const blockId = block.dataset.blockId;
     if (blockId === undefined || offsets.has(blockId)) {
       continue;

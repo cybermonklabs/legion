@@ -73,6 +73,7 @@ import { initProseMirrorDoc, updateYFragment, ySyncPluginKey } from "y-prosemirr
 import type * as Y from "yjs";
 
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
+import { fragmentDiff } from "./fragment-diff";
 import { DOCUMENT_LOAD_META } from "./table-editing";
 
 /** What `ySyncPlugin` adopts, and what `initProseMirrorDoc` answers: each Yjs type of the
@@ -717,8 +718,8 @@ export async function buildTheDocumentInBatches({
    * Draws the block at `index` again, for a block another person changed, and answers how many
    * blocks the editor lost by it: one for a block the schema refuses, none otherwise.
    *
-   * What goes into the editor is the smallest range of that block that differs
-   * (`Fragment.findDiffStart` and `findDiffEnd`, ProseMirror's own), never the whole block, so
+   * What goes into the editor is the smallest range of that block that differs (`fragmentDiff`,
+   * over ProseMirror's own `Fragment.findDiffStart` and `findDiffEnd`), never the whole block, so
    * the reader's cursor is carried over that range by `change`: a caret after another
    * person's insert moves along with their words, and one before it, or standing exactly
    * where they began writing, does not move at all. A block whose node type has changed under
@@ -762,14 +763,10 @@ export async function buildTheDocumentInBatches({
         return;
       }
       if (!current.sameMarkup(drawn)) tr.setNodeMarkup(from, drawn.type, drawn.attrs, drawn.marks);
-      const start = current.content.findDiffStart(drawn.content);
-      const ends = current.content.findDiffEnd(drawn.content);
-      if (start === null || ends === null) return;
-      // Where the two ends overlap - a run repeated on both sides of the change - the diff is
-      // widened to the start, as ProseMirror's own document comparison does.
-      const overlap = Math.max(start - Math.min(ends.a, ends.b), 0);
+      const diff = fragmentDiff(current.content, drawn.content);
+      if (diff === null) return;
       const inside = from + 1;
-      tr.replace(inside + start, inside + ends.a + overlap, drawn.slice(start, ends.b + overlap));
+      tr.replace(inside + diff.start, inside + diff.endA, drawn.slice(diff.start, diff.endB));
     });
     return 0;
   };

@@ -2,6 +2,7 @@ import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "
 import { flushSync } from "react-dom";
 
 import { EDITOR_SELECTOR } from "../doc/editor-attributes";
+import { usePlacementReports } from "./margin-context";
 import type { MarkPlacement } from "./useMarginItems";
 
 /** The room between two cards one region of the margin stacks, in pixels. */
@@ -55,10 +56,11 @@ interface MeasuredAnchor {
  * (`CARD_GAP`) below the preceding card. A card with no placement yet stacks below the card
  * before it, and one whose anchor is not drawn wants its report's own `top`.
  *
- * A placement pass runs after every commit, and while the region is drawn it reads the region's
- * current origin. An anchor drawn inside a document editor is read again only when its element,
- * its editor or its reported `pos`/`top` changes. Otherwise the pass keeps its offset inside the
- * editor and adds the editor's current top, so moving the editor or the region still moves the
+ * A placement pass runs after every commit and at each editor placement report, including a
+ * report that keeps the margin's placements unchanged. While the region is drawn, the pass
+ * reads its current origin. An anchor drawn inside a document editor is read again only when its
+ * element, its editor or its reported `pos`/`top` changes. Otherwise the pass keeps its offset inside
+ * the editor and adds the editor's current top, so moving the editor or the region still moves the
  * card. The offset is kept so that a remote character reads at most one block box for each
  * card (R3).
  *
@@ -78,6 +80,7 @@ export function useCardStack<Card>(
   elementOf: (card: Card) => HTMLElement | null
 ): CardStack {
   const region = useRef<HTMLElement | null>(null);
+  const listenToReports = usePlacementReports();
   const boxes = useRef(new Map<string, HTMLDivElement>());
   const heights = useRef(new Map<string, number>());
   const wanted = useRef(new Map<string, number | undefined>());
@@ -103,7 +106,8 @@ export function useCardStack<Card>(
     });
     setHeight(bottom);
   }, []);
-  useLayoutEffect(() => {
+  const place = useRef(() => {});
+  const placeCards = () => {
     const next = new Map<string, number | undefined>();
     const nextAnchors = new Map<string, MeasuredAnchor>();
     let changed = false;
@@ -166,7 +170,12 @@ export function useCardStack<Card>(
     for (const key of refs.current.keys()) {
       if (!wanted.current.has(key)) refs.current.delete(key);
     }
+  };
+  useLayoutEffect(() => {
+    place.current = placeCards;
+    place.current();
   });
+  useLayoutEffect(() => listenToReports(() => place.current()), [listenToReports]);
   useLayoutEffect(() => {
     const sizes = new ResizeObserver(() => {
       let changed = false;

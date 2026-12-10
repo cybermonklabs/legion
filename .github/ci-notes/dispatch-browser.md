@@ -562,7 +562,8 @@ The ten projects the shard command named (.github/scripts/dispatch-browser-shard
 counted 1,353 rows in 190 files. Four of those projects were in the pull-request lane, which
 counted 1,252 rows before filtering by `@pr` and 282 after. The two visual projects held 20
 rows, which the visual job ran one at a time.
-The clock projects now list 53 rows across five files, with the Dismissed timing only in Chromium.
+`packages/dispatch/e2e/configurations.ts#clockSpecNames` lists the current clock specs.
+Use Playwright's `--list` with the three `-alone` projects for their current row counts.
 
 ## Where the leg count is written, and how it was chosen
 
@@ -1085,11 +1086,18 @@ figure, in seconds:
   Browser-test dispatch dashboard                    116            111           141
   every other step summed                             74             72            82
 
-The rule is in this file's head. The browser step's maximum is webkit-alone's 141 s, so
-141 x 1.15 = 162 s -> 3 min. Three legs of one run is a thin reading, and these are the
-projects whose rows are read from the wall clock, so a slower machine moves them further
-than it moves a parallel row. The 15 per cent the rule adds is what carries that, and a
-leg that outran it fails the browser step by name, which is a reading of its own.
+The latest is run 48080947203, ci.yaml's full lane on a pull request labelled
+`lane:dispatch_browser`, after `block-places` and `selection-in-view-cost` joined
+`chromium-alone`: chromium-alone's browser step took 159 s (job 147541760988), and in the same
+run firefox-alone's took 31 s, webkit-alone's 50 s and chromium-bus's 25 s. chromium-alone's
+own budget is derived further down this section, from both of its readings.
+
+The rule is in this file's head. The other legs' browser step reached at most webkit-alone's
+141 s over these readings and the nine legs below, so 141 x 1.15 = 162 s -> 3 min. A few legs
+of each project is a thin reading, and these are the projects whose rows are read from the wall clock,
+so a slower machine moves them further than it moves a parallel row. The 15 per cent the rule
+adds is what carries that, and a leg that outran it fails the browser step by name, which is a
+reading of its own.
 
 The job budget, the alone job's `timeout-minutes`, is the rule's arithmetic, read on sha256:ba003193 and not on the
 digest this file pins, for the reason the shard job's head gives, which also says why a
@@ -1130,13 +1138,13 @@ nine legs, in seconds:
 The three uploads are three steps here too, and the sum below counts each of them:
 2 + 2 + 1, not 2.
 
-The browser step's own 3 minutes above still holds: 69 s is the most it took over these
-nine legs, webkit-alone's again, under the 141 s that budget was derived from, so the
-pooled maximum the rule reads is still that 141 s.
+The most the browser step took over these nine legs is 69 s, webkit-alone's again, under the
+141 s of the other legs' readings above, so the pooled maximum the rule reads for them is
+still that 141 s.
 
 The browser step was the one step of this job that carried a budget, so the job's budget was
-that budget plus the maxima above of every step without one, which summed to 137 s:
-180 + 137 = 317 s, 5 min 17 s, rounded up to 6 minutes.
+that budget, then 180 s, plus the maxima above of every step without one, which summed to
+137 s: 180 + 137 = 317 s, 5 min 17 s, rounded up to 6 minutes.
 
 The shard job's note "THE TWO NETWORK READS, AT A BUSY HOUR" holds here too, and one of its
 two legs is this job's: in run 44213916667 alone (chromium-alone) spent 355 s pulling the
@@ -1150,10 +1158,13 @@ chromium-alone runs the wall-clock specs `clockSpecNames` names, and it alone ru
 `beforeAll` seeds once. On pull-request run 47943619221, at 0fe7764b4d70, chromium-alone's
 browser step ran 27 rows in 176 s (23:38:55Z to 23:41:51Z; 2.9 min in Playwright's report),
 46 s of it that seed. The other three legs' browser steps took 43 s (firefox-alone), 60 s
-(webkit-alone) and 20 s (chromium-bus). So chromium-alone's browser step has a budget of its
-own: 176 x 1.15 = 202.4 s, rounded up to 4 minutes. The other legs keep 141 x 1.15 = 162 s
--> 3 min, which none of them came near. One run is a thin reading, as the 141 s above was,
-and a leg that outruns its budget fails the browser step by name.
+(webkit-alone) and 20 s (chromium-bus). Run 48080947203, above, read chromium-alone at 159 s
+with `block-places` and `selection-in-view-cost` and without `conversation-large`. So
+chromium-alone's browser step has a budget of its own, from the larger of the two readings:
+176 x 1.15 = 202.4 s, rounded up to 4 minutes. Neither run held all three of those specs, so
+the leg's next full-lane run is the first reading of them together. The other legs keep
+141 x 1.15 = 162 s -> 3 min, which none of them came near. One run is a thin reading, as the
+141 s above was, and a leg that outruns its budget fails the browser step by name.
 
 The job's sum counts the longest leg's browser step, chromium-alone's 240 s, four bounded
 artifact attempts (120 s each), the 408 s above for the steps without a budget and the two
@@ -1212,15 +1223,13 @@ script exports as DISPATCH_E2E_BROKER_BIN_DIR
 with the rest. A run outside CI builds natsd once itself, with the caller's toolchain, into
 packages/envoy/out.
 
-What it costs. It has no reading of this job yet. Three rows on one stack: the two answer rows,
-each an answer through the Inbox and the outbox's publish and record of it, and the answer
-box's row, a walk of the writing list's box with a question back and an answer, so 10 to 20 s
-each for the first two and 30 to 60 s for the third is the expectation, with natsd's start of
-well under a second added to the stack's. The leg takes the 3 minutes of the browser step and
-the 15 of the job until its first full-lane run measures it, and that reading - the jobs API's
-time for the browser step of `alone-share (chromium-bus)`, and the list reporter's time for each row -
-replaces this estimate. Either way it is well under one shard leg, whose browser step took a
-median 428 s over the legs its budget was read from.
+What it costs. Three rows on one stack: the two answer rows, each an answer through the Inbox
+and the outbox's publish and record of it, and the answer box's row, a walk of the writing
+list's box with a question back and an answer. Its browser step took 25 s in run 48080947203
+(the jobs API's time for the browser step of `alone (chromium-bus)`, the job's name in that
+run), under the 4 minutes of the browser step and the 18 of the job that the alone job's
+budget gives every leg. That is well under one shard leg, whose browser step took a median
+428 s over the legs its budget was read from.
 
 ## Alone binaries
 
@@ -1278,9 +1287,9 @@ not in this step's `env:`, for the reason the job's head gives.
 
 No file store on this machine, and no DISPATCH_E2E_FILE_STORE_* names: the specs the three clock
 legs run are clock specs, and neither they nor the bus leg's spec upload or download anything.
-`chromium-alone` runs all six wall-clock specs: `agent-workspace-budget`, `agent-workspace-timing`,
-`conversation-large`, `heavy-bodies`, `inbox-dismissed-timing` and `nested-directive`
-(`packages/dispatch/e2e/configurations.ts#clockSpecNames`).
+`chromium-alone` runs all nine wall-clock specs: `agent-workspace-budget`, `agent-workspace-timing`,
+`block-places`, `conversation-large`, `heavy-bodies`, `inbox-dismissed-timing`, `nested-directive`,
+`priority-page-lab` and `selection-in-view-cost` (`packages/dispatch/e2e/configurations.ts#clockSpecNames`).
 `firefox-alone` and `webkit-alone` run `heavy-bodies` only.
 The Dismissed focus and row-count spec stays in the regular Chromium project.
 And `packages/dispatch/e2e/harness-pool.ts#stackBucket` makes no bucket at one stack: it
@@ -1302,9 +1311,9 @@ goes beside the list reporter's output, so a green run reports what it ran too.
 
 The step's budget is 4 minutes for chromium-alone and 3 for the other legs, which
 [the alone job's budget](#alone-budget) derives: chromium-alone's 176 s on
-run 47943619221 gives its 4, and the other legs' 141 s gives their 3. The containerised
-reading taken on sha256:ba003193 moves neither: the most this step took over the nine legs
-listed there is 69 s.
+run 47943619221 gives its 4, as its 159 s on run 48080947203 would, and the other legs' 141 s
+gives their 3. The containerised reading taken on sha256:ba003193 moves neither: the most
+this step took over the nine legs listed there is 69 s.
 
 ## Alone blobs
 

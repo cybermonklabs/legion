@@ -46,7 +46,41 @@
      hasFocus: () => true,
    } as unknown as EditorView;
  
-@@ -167,9 +156,9 @@ function installActionBarDom(coarse: boolean) {
+@@ -143,6 +132,9 @@ function createActionBarView(document: FakeDocument) {
+     setSelection: (from: number, to: number) => {
+       state.selection = { from, to };
+     },
++    setDocumentSize: (size: number) => {
++      state.doc.content.size = size;
++    },
+   };
+ }
+ 
+@@ -155,6 +147,9 @@ function installActionBarDom(coarse: boolean) {
+   const timers = new Map<number, () => void>();
+   let lastTimer: (() => void) | null = null;
+   let nextTimer = 1;
++  const frames = new Map<number, FrameRequestCallback>();
++  let lastFrame: FrameRequestCallback | null = null;
++  let nextFrame = 1;
+ 
+   const windowLike = {
+     innerWidth: 1_600,
+@@ -162,14 +157,23 @@ function installActionBarDom(coarse: boolean) {
+     matchMedia: () => ({ matches: coarse }),
+     addEventListener: () => undefined,
+     removeEventListener: () => undefined,
++    requestAnimationFrame: (callback: FrameRequestCallback) => {
++      lastFrame = callback;
++      const frame = nextFrame++;
++      frames.set(frame, callback);
++      return frame;
++    },
++    cancelAnimationFrame: (frame: number) => {
++      frames.delete(frame);
++    },
+   };
+   (globalThis as { window: unknown }).window = windowLike;
    (globalThis as { document: unknown }).document = document;
    globalThis.setTimeout = ((callback: TimerHandler) => {
      if (typeof callback !== "function") throw new Error("Expected a function timer callback");
@@ -58,7 +92,25 @@
      return timer;
    }) as unknown as typeof setTimeout;
    globalThis.clearTimeout = ((timer: number) => {
-@@ -243,6 +232,7 @@ function makeView(
+@@ -187,7 +191,17 @@ function installActionBarDom(coarse: boolean) {
+     actionBars: () =>
+       document.body.children.filter((child) => child.className === "dispatch-action-bar"),
+     setSelection: primary.setSelection,
++    setDocumentSize: primary.setDocumentSize,
+     createView: () => createActionBarView(document),
++    pendingFrames: () => frames.size,
++    runFrame: () => {
++      const pending = [...frames.values()];
++      frames.clear();
++      for (const frame of pending) frame(0);
++    },
++    runLastFrame: () => {
++      lastFrame?.(0);
++    },
+     runTimers: () => {
+       const pending = [...timers.values()];
+       timers.clear();
+@@ -243,6 +257,7 @@ function makeView(
    return {
      dom: { getBoundingClientRect: () => editor },
      coordsAtPos: (pos: number) => (pos === 0 ? coords.from : coords.to),
@@ -66,7 +118,122 @@
    } as unknown as EditorView;
  }
  
-@@ -348,7 +338,7 @@ await test("coarse-pointer selections dock after the selection settles", async (
+@@ -343,12 +358,122 @@ await test("never rises above the editor: a first-line selection puts the bar be
+   );
+ });
+ 
++await test("several updates read the current view and range once in the next frame", async () => {
++  const fixture = installActionBarDom(false);
++  try {
++    let oldViewReads = 0;
++    fixture.view.coordsAtPos = () => {
++      oldViewReads++;
++      return { top: 100, bottom: 120, left: 100, right: 200 };
++    };
++    const current = fixture.createView();
++    const positions: number[] = [];
++    let from: Box = { top: 300, bottom: 320, left: 500, right: 510 };
++    let to: Box = { top: 400, bottom: 420, left: 700, right: 710 };
++    current.view.coordsAtPos = (pos) => {
++      positions.push(pos);
++      return pos === 2 ? from : to;
++    };
++    const controller = await createActionBarController(fixture.view);
++    controller.update(fixture.view);
++    controller.update(current.view);
++    current.setSelection(2, 3);
++    controller.update(current.view);
++    const bar = fixture.actionBar();
++    if (bar === undefined) throw new Error("Expected action bar element to be attached");
++    assert(fixture.pendingFrames() === 1, "Expected one frame for all three updates");
++    assert(oldViewReads === 0 && positions.length === 0, "Expected no coordinate read in update");
++    assert(!bar.style.top && !bar.style.left, "Expected positioning to wait for the frame");
++
++    // Geometry can change after an update, so the frame must read it rather than reuse a rect.
++    from = { top: 450, bottom: 470, left: 600, right: 610 };
++    fixture.runFrame();
++    assert(oldViewReads === 0, "Expected the frame not to read the previous view");
++    assert(positions.join() === "2,3", `Expected one read of the current range, got ${positions}`);
++    const expected = makeBar({ width: 120, height: 40 });
++    positionBar(expected, makeView({ from, to }), { from: 0, to: 1 });
++    assert(
++      bar.style.top === expected.style.top && bar.style.left === expected.style.left,
++      "Expected the frame to position the bar as positionBar does for the current range"
++    );
++    fixture.runFrame();
++    assert(positions.length === 2, "Expected an unchanged editor to schedule no further read");
++
++    // A later editor update needs fresh coordinates even when the range has not changed.
++    from = { top: 550, bottom: 570, left: 800, right: 810 };
++    to = { top: 600, bottom: 620, left: 900, right: 910 };
++    controller.update(current.view);
++    assert(positions.length === 2, "Expected the next update to defer its coordinate read too");
++    fixture.runFrame();
++    assert(positions.join() === "2,3,2,3", "Expected a fresh range read in the later frame");
++    positionBar(expected, makeView({ from, to }), { from: 0, to: 1 });
++    assert(
++      bar.style.top === expected.style.top && bar.style.left === expected.style.left,
++      "Expected the later frame to use fresh coordinates rather than the previous frame's rect"
++    );
++    controller.destroy();
++  } finally {
++    fixture.restore();
++  }
++});
++
++for (const action of ["hide", "destroy"] as const) {
++  await test(`a ${action} before the frame cancels the action bar's coordinate read`, async () => {
++    const fixture = installActionBarDom(false);
++    try {
++      let reads = 0;
++      fixture.view.coordsAtPos = () => {
++        reads++;
++        return { top: 200, bottom: 220, left: 379, right: 600 };
++      };
++      const controller = await createActionBarController(fixture.view);
++      controller.update(fixture.view);
++      assert(fixture.pendingFrames() === 1, "Expected the update to schedule a frame");
++      if (action === "hide") {
++        // A read-only view with read access offers nothing, so the update hides the bar while the
++        // range stays valid, and a late callback meets the check for a hidden bar.
++        fixture.view.editable = false;
++        setAccess(fixture.view, "read");
++        controller.update(fixture.view);
++      } else {
++        controller.destroy();
++      }
++      assert(fixture.pendingFrames() === 0, `Expected ${action} to cancel the frame`);
++      fixture.runFrame();
++      fixture.runLastFrame();
++      assert(reads === 0, `Expected no coordinate read after ${action}, even for a late callback`);
++      if (action === "hide") controller.destroy();
++    } finally {
++      fixture.restore();
++    }
++  });
++}
++
++await test("a range that becomes invalid before the frame reads no coordinates", async () => {
++  const fixture = installActionBarDom(false);
++  try {
++    let reads = 0;
++    fixture.view.coordsAtPos = () => {
++      reads++;
++      return { top: 200, bottom: 220, left: 379, right: 600 };
++    };
++    const controller = await createActionBarController(fixture.view);
++    controller.update(fixture.view);
++    fixture.setDocumentSize(1);
++    fixture.runFrame();
++    assert(reads === 0, "Expected no coordinate read when the saved range no longer fits the view");
++    controller.destroy();
++  } finally {
++    fixture.restore();
++  }
++});
++
+ await test("coarse-pointer selections dock after the selection settles", async () => {
+   const fixture = installActionBarDom(true);
    try {
      const controller = await createActionBarController(fixture.view);
      controller.update(fixture.view);
@@ -75,7 +242,13 @@
      assert(bar !== undefined, "Expected action bar element to be attached");
      assert(
        bar.style.display === "none",
-@@ -389,7 +379,7 @@ await test("fine-pointer selections still appear immediately above their selecti
+@@ -384,18 +509,19 @@ await test("coarse-pointer selections dock after the selection settles", async (
+   }
+ });
+ 
+-await test("fine-pointer selections still appear immediately above their selection", async () => {
++await test("fine-pointer selections show immediately and are positioned above their selection in the next frame", async () => {
+   const fixture = installActionBarDom(false);
    try {
      const controller = await createActionBarController(fixture.view);
      controller.update(fixture.view);
@@ -84,7 +257,22 @@
      assert(bar !== undefined, "Expected action bar element to be attached");
      assert(bar.style.display === "flex", "Expected fine-pointer selection bar to show immediately");
      assert(
-@@ -453,12 +443,14 @@ await test("hides the selection bar when focus leaves the editor", async () => {
+       bar.dataset.touch === undefined,
+       "Expected fine-pointer selection bar to remain unmarked as touch"
+     );
++    fixture.runFrame();
+     assert(
+       Number.parseFloat(bar.style.top) + 40 <= 200,
+       `Expected fine-pointer selection bar above the selection, got top=${bar.style.top}`
+@@ -418,6 +544,7 @@ await test("fine-pointer selectionchange leaves two action bars to their editor
+       firstBar !== undefined && secondBar !== undefined,
+       "Expected both editor views to have action bars"
+     );
++    fixture.runFrame();
+     const firstTop = firstBar.style.top;
+     const secondTop = secondBar.style.top;
+ 
+@@ -453,12 +580,14 @@ await test("hides the selection bar when focus leaves the editor", async () => {
      const controller = await createActionBarController(fixture.view);
      controller.update(fixture.view);
      fixture.runTimers();
@@ -101,7 +289,7 @@
      assert(
        bar.style.display === "none",
        "Expected selection bar to hide when the editor loses focus"
-@@ -473,11 +465,13 @@ await test("fine-pointer focus loss leaves the action bar visible until its edit
+@@ -473,11 +602,13 @@ await test("fine-pointer focus loss leaves the action bar visible until its edit
    try {
      const controller = await createActionBarController(fixture.view);
      controller.update(fixture.view);
@@ -117,7 +305,7 @@
      assert(
        bar.style.display === "flex",
        "Expected fine-pointer focus loss to leave the action bar unchanged"
-@@ -487,13 +481,63 @@ await test("fine-pointer focus loss leaves the action bar visible until its edit
+@@ -487,13 +618,63 @@ await test("fine-pointer focus loss leaves the action bar visible until its edit
      fixture.restore();
    }
  });
@@ -182,7 +370,15 @@
      assert(bar !== undefined, "Expected action bar element to be attached");
  
      const editorDom = fixture.view.dom as unknown as FakeElement;
-@@ -521,7 +565,7 @@ await test("a cancelled touch debounce cannot show a destroyed action bar", asyn
+@@ -506,6 +687,7 @@ await test("a mouse selection overrides a coarse-pointer media query", async ()
+       "Expected a known mouse selection bar to appear immediately"
+     );
+     assert(bar.dataset.touch === undefined, "Expected a known mouse selection to clear data-touch");
++    fixture.runFrame();
+     assert(
+       Number.parseFloat(bar.style.top) + 40 <= 200,
+       "Expected a known mouse selection bar above the text"
+@@ -521,7 +703,7 @@ await test("a cancelled touch debounce cannot show a destroyed action bar", asyn
    try {
      const controller = await createActionBarController(fixture.view);
      controller.update(fixture.view);
@@ -191,7 +387,7 @@
      assert(bar !== undefined, "Expected action bar element to be attached");
  
      controller.destroy();
-@@ -531,6 +575,3 @@ await test("a cancelled touch debounce cannot show a destroyed action bar", asyn
+@@ -531,6 +713,3 @@ await test("a cancelled touch debounce cannot show a destroyed action bar", asyn
      fixture.restore();
    }
  });

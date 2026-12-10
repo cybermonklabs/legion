@@ -32,7 +32,8 @@ import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
  *  record of the document the decision is written in (`source`). The card hands its renderer a
  *  new text object on each of its renders - a placement the margin moved, a hover, the card
  *  selected - so the body is made again only when the words, their reading or the name change:
- *  a body made from a reading holds a new copy of it (`tree`), which paints the passage again. */
+ *  a body made from a reading holds a new copy of it (`tree`), which paints the passage again
+ *  and takes a reader's selection of its words off the page. */
 function MarginDecisionText({
   name,
   source,
