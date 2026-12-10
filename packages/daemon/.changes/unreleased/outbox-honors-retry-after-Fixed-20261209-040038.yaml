@@ -1,6 +1,35 @@
 kind: Fixed
 body: |-
-  The outbox persists each listener HTTP 429 send floor in a nullable `outbox.retry_after_at` column distinct from `next_at`, so ready releases, daemon restarts, local holds, no-wait failures, shorter waits and same-key architect-notice reholds cannot shorten a live floor, while local validity and expiry rules still evaluate and end rows at their own bounds without publishing early. Logical terminal ends of architect notices are recorded before a future floor is needed so delayed responses or exceptions cannot revive an ended key, without suppressing ordinary successful-send reholds. Every settlement an architect notice's run writes on its row's behalf — telling a catch-up's kept decisions or handing them over to a fresh catch-up, the parked decision or disk-notice copy the controller gets when no architect will hear the notice, and the copy, moved claims and logical end the re-hold of an older listener's 504 `receipt_timeout` writes — commits only in a transaction that holds the row under the lease that ran it, so a run whose lease another run has taken, or whose row is gone, changes none of them; such a catch-up's told decisions are then told again by the next catch-up. A 401 `BROKER_TOKEN_NOT_ACTIVE` is sent again, on the next permitted attempt and with a freshly traded token, only where the daemon's listener credential is the broker token transport that dropped the refused token; a fixed bearer or an absent credential, a generic 401 and a 403 still end the row. The Retry-After parser of the cipher client moved to `internal/httpwait`, which the notify publisher shares with saturating body-only wait conversion.
+  The outbox persists each listener HTTP 429 send floor in a nullable `outbox.retry_after_at` column, distinct from `next_at`.
+  Ready releases, daemon restarts and local holds cannot shorten a live floor.
+  Neither can no-wait failures, shorter waits or same-key architect-notice reholds.
+  Local validity and expiry rules still evaluate rows and end them at their own bounds, without publishing early.
+
+  Logical terminal ends of architect notices are recorded before a future floor is needed.
+  Delayed responses or exceptions cannot revive an ended key.
+  Ordinary successful-send reholds remain allowed.
+
+  An architect notice's run commits each settlement on its row's behalf only while a transaction holds the row under that run's lease.
+  This covers settling a catch-up's kept decisions or handing them over to a fresh catch-up.
+  It also covers a parked decision or disk-notice copy for the controller when no architect will hear the notice.
+  For an older listener's 504 `receipt_timeout` rehold, it covers the copy, moved claims and logical end.
+
+  A run is stale if another run has taken its lease or its row is gone.
+  A stale run writes no leased settlement, kept decision, moved claim or logical end.
+  A dropped leased catch-up keeps its told decisions for telling again by the next catch-up.
+
+  The catch-up's told and withheld marks remain as `main` writes them, outside the lease check.
+  The told mark records a successful publish under its dedupe key before settlement.
+  The withheld mark records the text's withholding before publish.
+  If the run's lease lapses after publish, `settleTold` returns `ErrOutboxLeaseLost` without settling.
+  The current leased run reads the telling marker and settles the decisions.
+
+  A 401 `BROKER_TOKEN_NOT_ACTIVE` retries only when the daemon's listener credential uses the broker token transport that dropped the refused token.
+  The next permitted attempt uses a freshly traded token.
+  A fixed bearer, an absent credential, a generic 401 and a 403 still end the row.
+
+  The cipher client's Retry-After parser moved to `internal/httpwait`.
+  The notify publisher shares it, with saturating body-only wait conversion.
 time: 2026-12-09T04:00:38Z
 custom:
   Issue: outbox-honors-retry-after
