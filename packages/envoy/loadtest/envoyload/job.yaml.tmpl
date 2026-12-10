@@ -123,6 +123,71 @@ spec:
                 git clone --quiet --no-checkout --filter=blob:none "$HARNESS_REPO" /work/src/harness
               fi
               git -C /work/src/harness -c advice.detachedHead=false checkout --quiet --detach "$HARNESS_COMMIT"
+              # Read controls from the staged run, before compiling any harness code.
+              if command -v yq >/dev/null 2>&1; then
+                yq -r '.harness.controls // [] | .[]' /work/run.yaml > /work/harness-controls
+              elif command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' >/dev/null 2>&1; then
+                python3 -c 'import sys, yaml; run = yaml.safe_load(open(sys.argv[1])); print("\n".join((run.get("harness") or {}).get("controls", [])))' \
+                  /work/run.yaml > /work/harness-controls
+              else
+              # The worker need not install a YAML tool for ordinary block or flow lists.
+              awk '
+                function emit(value, count, items, i) {
+                  sub(/[[:space:]]+#.*$/, "", value)
+                  gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+                  if (value == "" || value == "[]") return
+                  if (value ~ /^\[/) {
+                    sub(/^\[/, "", value); sub(/\]$/, "", value)
+                    count = split(value, items, ",")
+                    for (i = 1; i <= count; i++) emit(items[i])
+                    return
+                  }
+                  gsub(/^["\047]|["\047]$/, "", value)
+                  print value
+                }
+                flow != "" {
+                  flow = flow $0
+                  if (flow ~ /\]/) { sub(/\].*$/, "]", flow); emit(flow); flow = "" }
+                  next
+                }
+                /^harness:.*\{/ {
+                  value = $0
+                  if (value !~ /controls[[:space:]]*:/) next
+                  sub(/^.*controls[[:space:]]*:[[:space:]]*/, "", value)
+                  if (value !~ /\]/) { flow = value; next }
+                  sub(/\].*$/, "]", value); emit(value); next
+                }
+                /^harness:[[:space:]]*$/ { harness = 1; next }
+                harness && /^[^[:space:]#]/ { harness = 0; controls = 0 }
+                harness && /^[[:space:]]+controls:/ {
+                  controls = 1; sub(/^[[:space:]]+controls:[[:space:]]*/, "")
+                  if ($0 ~ /^\[/ && $0 !~ /\]/) { flow = $0; next }
+                  emit($0); next
+                }
+                controls && /^[[:space:]]+-[[:space:]]+/ {
+                  sub(/^[[:space:]]+-[[:space:]]+/, ""); emit($0); next
+                }
+                controls && /^[[:space:]]+[^[:space:]#]/ { controls = 0 }
+              ' /work/run.yaml > /work/harness-controls
+              fi
+              if [ -n "${HARNESS_CONTROLS:-}" ]; then
+                printf '%s\n' "$HARNESS_CONTROLS" | tr ', ' '\n\n' > /work/harness-controls
+              fi
+              while IFS= read -r control; do
+                [ -n "$control" ] || continue
+                control="${control#packages/envoy/loadtest/envoyload/}"
+                case "$control" in
+                  controls/*.patch) ;;
+                  *) printf 'invalid harness control: %s\n' "$control" >&2; exit 1 ;;
+                esac
+                patch="/work/src/harness/packages/envoy/loadtest/envoyload/$control"
+                case "$(realpath "$patch")" in
+                  /work/src/harness/packages/envoy/loadtest/envoyload/controls/*.patch) ;;
+                  *) printf 'harness control leaves controls directory\n' >&2; exit 1 ;;
+                esac
+                git -C /work/src/harness apply --check "$patch"
+                git -C /work/src/harness apply "$patch"
+              done < /work/harness-controls
               cd /work/src/harness/packages/envoy
               go build -o /work/bin/loadgen ./loadtest
               set +e

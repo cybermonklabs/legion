@@ -1,0 +1,2008 @@
+package envoyload
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/loadtest/listenerclient"
+)
+
+func init() { newLoadWorkload = buildLoadWorkload }
+
+//go:embed testdata/introspection-active.json
+var workloadIdentityTemplate []byte
+
+// WorkloadServer identifies a node's loopback listeners. ControlDir belongs to
+// envoy-node in that node's container; cgroup files must be read through it.
+type WorkloadServer struct {
+	Name        string
+	ClientPort  int
+	MonitorPort int
+	ProfPort    int
+	ClusterPort int
+	ControlDir  string
+}
+
+// WorkloadRuntimeOptions replaces process and network boundaries, not the load
+// executor or its recorder. Options belong to a context, so parallel attempts do
+// not change one another's factories. Nil hooks use the external Job runtime.
+type WorkloadRuntimeOptions struct {
+	Servers        []WorkloadServer
+	Fetch          DigestFetcher
+	Build          CommitBuilder
+	RepoDir        string
+	HTTP           *http.Client
+	Command        func(context.Context, string, ...string) *exec.Cmd
+	StartCluster   func(context.Context, AuthClusterSpec, []string) error
+	ReloadAuth     func(context.Context, AuthClusterSpec) error
+	ReadStep       func(context.Context, StepServer, string) ([]byte, error)
+	Schedule       func(ResolvedProfile, int64, time.Duration) (Schedule, error)
+	NATSController NATSClusterController
+	Faults         *FaultContext
+	SampleInterval time.Duration
+	ReadyTimeout   time.Duration
+}
+
+type workloadRuntimeKey struct{}
+
+// WithWorkloadRuntimeOptions sets boundaries for one attempt. In-process tests
+// still write authorization/configuration, observe JetStream, drive the listener
+// protocol, collect required reads and publish through AttemptRecorder.
+func WithWorkloadRuntimeOptions(ctx context.Context, options WorkloadRuntimeOptions) context.Context {
+	return context.WithValue(ctx, workloadRuntimeKey{}, options)
+}
+
+type loadWorkload struct {
+	oc             *ObserverContext
+	opts           WorkloadRuntimeOptions
+	secret         string
+	apiToken       string
+	webhookSecret  string
+	auth           AuthClusterSpec
+	conn           *nats.Conn
+	js             jetstream.JetStream
+	legacy         nats.JetStreamContext
+	tracker        *OfferedTracker
+	ledger         *RecipientLedger
+	broker         *BrokerStandIn
+	brokerURL      string
+	brokerFile     string
+	clients        map[string]*listenerclient.Client
+	programs       []map[string]any
+	routes         []map[string]any
+	notRun         []map[string]any
+	steps          []StepRecord
+	phases         []map[string]any
+	events         map[string][]EventRecord
+	faults         map[string][]EventRecord
+	drives         map[string][]EventRecord
+	children       map[string]*ProcessSpool
+	resources      map[string]*R3Process
+	consumerReads  R3ConsumerReads
+	answers        []workloadAnswer
+	publishAcks    []time.Duration
+	fetchTimes     []time.Duration
+	lastEvent      *EventContext
+	mu             sync.Mutex
+	part           int
+	readID         atomic.Uint64
+	nodeID         atomic.Uint64
+	hz             uint64
+	dsn            string
+	questionURL    string
+	beforeCounters map[string]bool
+}
+
+type workloadAnswer struct {
+	at     time.Time
+	kind   string
+	status string
+	ms     float64
+}
+
+type workloadTransport struct {
+	base http.RoundTripper
+	work *loadWorkload
+}
+
+func (t workloadTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Header.Get("Authorization") == "" && req.Header.Get("X-Dispatch-User") == "" {
+		copy := req.Clone(req.Context())
+		if strings.HasPrefix(req.URL.Path, "/api/") {
+			copy.Header.Set("X-Dispatch-User", "load-person")
+		} else {
+			copy.Header.Set("Authorization", "Bearer "+t.work.apiToken)
+		}
+		req = copy
+	}
+	kind := ""
+	switch {
+	case strings.HasSuffix(req.URL.Path, "/messages/send"):
+		kind = "send_direct"
+	case strings.HasSuffix(req.URL.Path, "/messages/publish"):
+		kind = "publish"
+		if req.GetBody != nil {
+			body, err := req.GetBody()
+			if err == nil {
+				var message listenerwire.PublishRequest
+				_ = json.NewDecoder(body).Decode(&message)
+				_ = body.Close()
+				if strings.Contains(message.Topic, ".role.") {
+					kind = "send_role"
+				}
+			}
+		}
+	case strings.HasPrefix(req.URL.Path, "/webhook/"):
+		kind = "webhook"
+	}
+	start := time.Now()
+	response, err := t.base.RoundTrip(req)
+	if kind != "" {
+		status := "transport_error"
+		if response != nil {
+			status = strconv.Itoa(response.StatusCode)
+		}
+		t.work.mu.Lock()
+		t.work.answers = append(t.work.answers, workloadAnswer{time.Now().UTC(), kind, status, float64(time.Since(start)) / float64(time.Millisecond)})
+		t.work.mu.Unlock()
+	}
+	return response, err
+}
+
+func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, error) {
+	if oc == nil || oc.Run == nil || oc.Recorder == nil || oc.WorkDir == "" {
+		return nil, errors.New("load workload: run, recorder and working directory are required")
+	}
+	opts, _ := ctx.Value(workloadRuntimeKey{}).(WorkloadRuntimeOptions)
+	if len(opts.Servers) == 0 {
+		for i := range 3 {
+			opts.Servers = append(opts.Servers, WorkloadServer{
+				Name: fmt.Sprintf("nats-%d", i), ClientPort: 14220 + i,
+				MonitorPort: 18220 + i, ProfPort: 16060 + i, ClusterPort: 16220 + i,
+				ControlDir: filepath.Join(oc.WorkDir, "control", fmt.Sprintf("nats-%d", i)),
+			})
+		}
+	}
+	if opts.ReadyTimeout == 0 {
+		opts.ReadyTimeout = 90 * time.Second
+	}
+	if opts.SampleInterval == 0 {
+		opts.SampleInterval = 10 * time.Second
+	}
+	if opts.Command == nil {
+		opts.Command = func(_ context.Context, name string, args ...string) *exec.Cmd { return exec.Command(name, args...) }
+	}
+	if opts.Schedule == nil {
+		opts.Schedule = BuildSchedule
+	}
+	if opts.Fetch == nil {
+		opts.Fetch = CraneExport{}.Fetch
+	}
+	if opts.RepoDir == "" {
+		var err error
+		opts.RepoDir, err = os.Getwd()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if opts.Build == nil {
+		opts.Build = GitBuild{Repo: opts.RepoDir, WorkDir: filepath.Join(oc.WorkDir, "builds")}.Build
+	}
+	w := &loadWorkload{
+		oc: oc, opts: opts, tracker: NewOfferedTracker(), ledger: NewRecipientLedger(),
+		clients: map[string]*listenerclient.Client{}, children: map[string]*ProcessSpool{},
+		resources: map[string]*R3Process{}, events: map[string][]EventRecord{},
+		faults: map[string][]EventRecord{}, drives: map[string][]EventRecord{},
+		beforeCounters: map[string]bool{}, consumerReads: R3ConsumerReads{IntervalS: opts.SampleInterval.Seconds()},
+		programs: []map[string]any{}, routes: []map[string]any{}, notRun: []map[string]any{},
+		steps: []StepRecord{}, phases: []map[string]any{},
+	}
+	for _, target := range []*string{&w.secret, &w.apiToken, &w.webhookSecret} {
+		var raw [32]byte
+		if _, err := rand.Read(raw[:]); err != nil {
+			return nil, err
+		}
+		*target = hex.EncodeToString(raw[:])
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	if opts.HTTP != nil {
+		*client = *opts.HTTP
+	}
+	transport := client.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	client.Transport = workloadTransport{base: transport, work: w}
+	w.opts.HTTP = client
+	for _, spec := range oc.Run.Builds {
+		w.beforeCounters[spec.Program] = spec.BeforeCounters
+	}
+	// The normal driver has already built every target and handled A3. A direct
+	// caller uses the same BuildProgram path without building a target twice.
+	oc.Recorder.mu.Lock()
+	results := slices.Clone(oc.Recorder.builds)
+	oc.Recorder.mu.Unlock()
+	if len(results) == 0 {
+		if err := os.MkdirAll(filepath.Join(oc.WorkDir, "builds"), 0o755); err != nil {
+			return nil, err
+		}
+		results = make([]BuildResult, 0, len(oc.Run.Builds))
+		for _, spec := range oc.Run.Builds {
+			spec.Controls = slices.Clone(spec.Controls)
+			for i, control := range spec.Controls {
+				if !filepath.IsAbs(control) {
+					spec.Controls[i] = filepath.Join(opts.RepoDir, "loadtest", "envoyload", control)
+				}
+			}
+			result, err := BuildProgram(ctx, spec, filepath.Join(oc.WorkDir, "builds", spec.Program), opts.Fetch, opts.Build)
+			if err != nil {
+				return nil, err
+			}
+			results = append(results, result)
+		}
+		oc.Recorder.RecordBuilds(results)
+	}
+	for _, result := range results {
+		if result.Error != nil {
+			return nil, fmt.Errorf("build %s: %s", result.Program, *result.Error)
+		}
+	}
+	return w, nil
+}
+
+func workloadSleep(ctx context.Context, duration time.Duration) error {
+	if duration <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (w *loadWorkload) emit(ctx context.Context, kind string, value any) error {
+	line, err := json.Marshal(map[string]any{"at": time.Now().UTC(), "kind": kind, "value": value})
+	if err != nil {
+		return err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, err = w.oc.Recorder.WriteEventPart(ctx, w.part, []json.RawMessage{line})
+	if err == nil {
+		w.part++
+	}
+	return err
+}
+
+func (w *loadWorkload) storeRead(ctx context.Context, server, path string, raw []byte) (ObjectRef, error) {
+	name := fmt.Sprintf("reads/%06d-%s-%s", w.readID.Add(1), server, strings.NewReplacer("/", "_", "?", "_", "&", "_").Replace(path))
+	return w.oc.Recorder.Store.InsertOnce(ctx, name, octetStream, raw)
+}
+
+func workloadRaw(value any) json.RawMessage {
+	// All callers pass structs, maps, slices and finite measured numbers.
+	raw, err := json.Marshal(value)
+	if err != nil {
+		panic(fmt.Sprintf("load workload record: %v", err))
+	}
+	return raw
+}
+
+func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, error) {
+	includeNOJS := w.oc.Run.Run.Audit != nil && w.oc.Run.Run.Audit.NoJS
+	w.auth = AuthClusterSpec{Users: NewHarnessUsers(w.secret, includeNOJS), IncludeNOJS: includeNOJS}
+	for _, program := range w.oc.Run.Run.Programs {
+		machine := program.MachineID
+		if machine == "" {
+			machine = "dispatch"
+		}
+		for i, generation := range program.Generations {
+			var user AuthUserSpec
+			var err error
+			switch {
+			case program.Edge:
+				user, err = NewEdgeGenerationUser(generation.InstanceID, fmt.Sprintf("%s-g%d", machine, i), []string{"load"}, w.secret)
+			case program.Program == "dispatch":
+				user, err = NewDispatchGenerationUser(generation.InstanceID, machine, w.secret)
+			default:
+				user, err = NewListenerGenerationUser(generation.InstanceID, machine, w.secret)
+			}
+			if err != nil {
+				return nil, err
+			}
+			user.Name, user.InboxPrefix = generation.NATSUser, generation.InboxPrefix
+			w.auth.Users = append(w.auth.Users, user)
+		}
+	}
+	// The scheduler names sessions deterministically. Provision the maximum
+	// population before any server starts, including sessions introduced by events.
+	maxSessions, eventSessions := 0, 0
+	for _, phase := range w.oc.Run.Phases {
+		for _, profile := range phase.Profiles {
+			maxSessions = max(maxSessions, int(profile.Axes.LiveSessions.Value+0.5))
+		}
+		for _, event := range phase.Events {
+			if event.Name == "register" {
+				count, err := eventCount(event.Params, "sessions", 1)
+				if err != nil {
+					return nil, err
+				}
+				eventSessions += count
+			}
+		}
+	}
+	for _, population := range []struct {
+		prefix string
+		count  int
+	}{{"load-session-", maxSessions}, {"load-event-", eventSessions}} {
+		for i := range population.count {
+			number := i
+			if population.prefix == "load-event-" {
+				number++
+			}
+			user, err := NewSessionUser(fmt.Sprintf("%s%08d", population.prefix, number), w.secret)
+			if err != nil {
+				return nil, err
+			}
+			w.auth.Users = append(w.auth.Users, user)
+		}
+	}
+	authDir := filepath.Join(w.oc.WorkDir, "nats", "auth")
+	if err := WriteAuthDir(authDir, w.auth); err != nil {
+		return nil, err
+	}
+	var configs []string
+	var configBytes []byte
+	for _, server := range w.opts.Servers {
+		var routes []string
+		for _, peer := range w.opts.Servers {
+			if peer.Name != server.Name {
+				routes = append(routes, fmt.Sprintf("nats://127.0.0.1:%d", peer.ClusterPort))
+			}
+		}
+		// The chart describes a cluster. A single-node test keeps its chart
+		// render, but never depends on a second node becoming available.
+		if len(routes) == 0 {
+			routes = []string{fmt.Sprintf("nats://127.0.0.1:%d", server.ClusterPort)}
+		}
+		opts := w.auth.ServerOptions(ServerConfigOptions{
+			ServerName: server.Name, ClusterName: "envoy-load",
+			ClientPort: server.ClientPort, MonitorPort: server.MonitorPort,
+			ProfPort: server.ProfPort, ClusterPort: server.ClusterPort,
+			StoreDir: filepath.Join(w.oc.WorkDir, "nats", server.Name), Routes: routes,
+		}, "auth")
+		config, err := RenderServerConfig(natsConfTemplate, opts)
+		if err != nil {
+			return nil, err
+		}
+		name := filepath.Join(w.oc.WorkDir, "nats", server.Name+".conf")
+		if err := os.WriteFile(name, []byte(config), 0o600); err != nil {
+			return nil, err
+		}
+		configs = append(configs, name)
+		configBytes = append(configBytes, config...)
+	}
+	if w.opts.StartCluster != nil {
+		if err := w.opts.StartCluster(ctx, w.auth, configs); err != nil {
+			return nil, err
+		}
+	}
+	ready := filepath.Join(w.oc.WorkDir, "bin", "ready")
+	if err := os.MkdirAll(filepath.Dir(ready), 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(ready, nil, 0o644); err != nil {
+		return nil, err
+	}
+	readyCtx, cancel := context.WithTimeout(ctx, w.opts.ReadyTimeout)
+	defer cancel()
+	servers := []map[string]any{}
+	ids := map[string]bool{}
+	version := ""
+	for _, server := range w.opts.Servers {
+		var connection *nats.Conn
+		var err error
+		for {
+			connection, err = nats.Connect(fmt.Sprintf("nats://127.0.0.1:%d", server.ClientPort),
+				nats.UserInfo(HarnessAdminUser, w.secret), nats.Name("harness-admin"),
+				nats.Timeout(time.Second), nats.NoReconnect())
+			if err == nil {
+				break
+			}
+			if err := workloadSleep(readyCtx, 100*time.Millisecond); err != nil {
+				return nil, err
+			}
+		}
+		id := connection.ConnectedServerId()
+		if id == "" || ids[id] {
+			connection.Close()
+			return nil, errors.New("load cluster: servers do not have distinct identities")
+		}
+		ids[id] = true
+		version = connection.ConnectedServerVersion()
+		servers = append(servers, map[string]any{"name": server.Name, "server_id": id,
+			"client_port": server.ClientPort, "monitor_port": server.MonitorPort, "prof_port": server.ProfPort})
+		if server.Name == w.oc.Run.Run.ObserverServer || (w.oc.Run.Run.ObserverServer == "" && w.conn == nil) {
+			w.conn = connection
+		} else {
+			connection.Close()
+		}
+	}
+	if w.conn == nil {
+		return nil, errors.New("load cluster: observer_server is not a configured server")
+	}
+	var err error
+	w.js, err = jetstream.New(w.conn)
+	if err != nil {
+		return nil, err
+	}
+	w.legacy, err = w.conn.JetStream(nats.MaxWait(5 * time.Second))
+	if err != nil {
+		return nil, err
+	}
+	var stream jetstream.Stream
+	readStarted := time.Now().UTC()
+	for {
+		stream, err = w.js.CreateOrUpdateStream(readyCtx, jetstream.StreamConfig{
+			Name: bus.Stream, Subjects: append(bus.StreamCarriedSubjects(), "notifications.load.>"), Replicas: len(w.opts.Servers),
+			Storage: jetstream.FileStorage, Retention: jetstream.LimitsPolicy,
+		})
+		if err == nil {
+			break
+		}
+		if err := workloadSleep(readyCtx, 200*time.Millisecond); err != nil {
+			return nil, err
+		}
+	}
+	info, err := stream.Info(readyCtx)
+	if err != nil {
+		return nil, err
+	}
+	if info.Config.Replicas != len(w.opts.Servers) {
+		return nil, errors.New("load cluster: notification stream has the wrong replica count")
+	}
+	readEnded := time.Now().UTC()
+	ref, err := w.storeRead(ctx, "cluster", "stream-info.json", workloadRaw(info))
+	if err != nil {
+		return nil, err
+	}
+	if err := w.tracker.ObserveStream(ctx, w.js, bus.Stream); err != nil {
+		return nil, err
+	}
+	accounts := []map[string]any{}
+	for _, name := range w.auth.Accounts() {
+		accounts = append(accounts, map[string]any{"name": name, "jetstream": name == AccountENVOY})
+	}
+	return map[string]any{
+		"nats_server_version": version,
+		"chart_archive":       map[string]string{"path": "infra/internal/natschart/nats-2.15.1.tgz", "sha256": "b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1"},
+		"config_sha256":       sha256Hex(configBytes), "servers": servers, "accounts": accounts,
+		"streams": []any{map[string]any{"name": bus.Stream, "replicas": info.Config.Replicas,
+			"read": TimedRead{StartedAt: readStarted, CompletedAt: &readEnded, Object: &ref}}},
+	}, nil
+}
+
+func (w *loadWorkload) natsURLs(user string) string {
+	var urls []string
+	for _, server := range w.opts.Servers {
+		address := url.URL{Scheme: "nats", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(server.ClientPort)), User: url.UserPassword(user, w.secret)}
+		urls = append(urls, address.String())
+	}
+	return strings.Join(urls, ",")
+}
+
+func (w *loadWorkload) startBroker() (*http.Server, net.Listener, error) {
+	var err error
+	var template oauthwire.Introspection
+	if err := json.Unmarshal(workloadIdentityTemplate, &template); err != nil {
+		return nil, nil, err
+	}
+	identities := map[string]oauthwire.Introspection{}
+	for _, user := range w.auth.Users {
+		if user.Program != ProgramSession {
+			continue
+		}
+		identity, err := IdentityAs(template, user.InstanceID, template.Thumbprint, time.Now().Add(24*time.Hour))
+		if err != nil {
+			return nil, nil, err
+		}
+		identities[user.InstanceID] = identity
+	}
+	w.broker, err = NewBrokerStandIn(BrokerStandInConfig{BearerToken: w.apiToken, Identities: identities, ProjectRepos: map[string][]string{"load": {"example/load"}}})
+	if err != nil {
+		return nil, nil, err
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, nil, err
+	}
+	server := &http.Server{Handler: w.broker, ReadHeaderTimeout: 5 * time.Second}
+	w.brokerURL = "http://" + listener.Addr().String()
+	w.brokerFile = filepath.Join(w.oc.WorkDir, "broker-bearer")
+	if err := os.WriteFile(w.brokerFile, []byte(w.apiToken), 0o600); err != nil {
+		_ = listener.Close()
+		return nil, nil, err
+	}
+	go func() { _ = server.Serve(listener) }()
+	return server, listener, nil
+}
+
+func workloadEnv(base []string, values map[string]string) []string {
+	result := make([]string, 0, len(base)+len(values))
+	for _, entry := range base {
+		key, _, _ := strings.Cut(entry, "=")
+		if _, replaced := values[key]; !replaced {
+			result = append(result, entry)
+		}
+	}
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		result = append(result, key+"="+values[key])
+	}
+	return result
+}
+
+func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, generation RunGeneration) (ReplicaProcess, error) {
+	host, port, err := net.SplitHostPort(generation.Address)
+	if err != nil {
+		return ReplicaProcess{}, err
+	}
+	user, ok := w.auth.User(generation.NATSUser)
+	if !ok {
+		return ReplicaProcess{}, fmt.Errorf("load workload: no generation user for %s", generation.InstanceID)
+	}
+	env := map[string]string{
+		"ENVOY_MACHINE_ID": user.MachineID, "ENVOY_INSTANCE_ID": generation.InstanceID,
+		"ENVOY_INBOX_PREFIX": generation.InboxPrefix, "DISPATCH_NATS_INBOX_PREFIX": generation.InboxPrefix,
+		"NATS_URLS": w.natsURLs(generation.NATSUser), "ENVOY_NATS_URLS": w.natsURLs(generation.NATSUser),
+		"ENVOY_NATS_REPLICAS": strconv.Itoa(len(w.opts.Servers)), "ENVOY_API_TOKEN": w.apiToken,
+		"ENVOY_LISTEN_HOST": host, "PORT": port, "ENVOY_PROFILE_PORT": "0",
+		"ENVOY_WEBHOOKS": "github,slack", "ENVOY_GITHUB_WEBHOOK_SECRET": w.webhookSecret,
+		"ENVOY_SLACK_SIGNING_SECRET": w.webhookSecret, "ENVOY_VERDICT_APP_ID": "1",
+		"ENVOY_AGENT_SECRETS_URL": w.brokerURL, "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": w.brokerFile,
+		"ENVOY_PUBLIC_URL":     "http://" + generation.Address,
+		"DISPATCH_LISTEN_HOST": host, "DISPATCH_PORT": port, "DATABASE_URL": w.dsn,
+		"DISPATCH_AGENT_TOKEN": w.apiToken, "DISPATCH_IDENTITY": "header:X-Dispatch-User",
+		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1", "DISPATCH_SIGNING_KEY": w.secret,
+		"ENVOY_TOKEN": w.apiToken, "HOME": filepath.Join(w.oc.WorkDir, "home-"+generation.InstanceID),
+	}
+	for _, target := range w.oc.Run.Builds {
+		if target.Program != program.Program {
+			continue
+		}
+		for key, value := range target.Settings {
+			env[key] = value
+		}
+		if program.Program == "listener" && !target.BeforeCounters {
+			setting := target.RelayLogSetting
+			if setting == "" {
+				setting = "ENVOY_RELAY_LOG"
+			}
+			env[setting] = "1"
+		}
+	}
+	if program.Edge {
+		env["ENVOY_EDGE_PROJECTS"] = "load"
+	}
+	for _, existing := range w.oc.Run.Run.Programs {
+		if existing.Program == "listener" && !existing.Edge && len(existing.Generations) > 0 {
+			env["ENVOY_URL"] = "http://" + existing.Generations[0].Address
+			break
+		}
+	}
+	if err := os.MkdirAll(env["HOME"], 0o700); err != nil {
+		return ReplicaProcess{}, err
+	}
+	cmd := w.opts.Command(ctx, filepath.Join(w.oc.WorkDir, "builds", program.Program))
+	cmd.Env = workloadEnv(os.Environ(), env)
+	cmd.Dir = w.oc.WorkDir
+	started := time.Now().UTC()
+	child, err := w.oc.Recorder.StartChild(context.WithoutCancel(ctx), program.Program, generation.InstanceID, cmd)
+	if err != nil {
+		return ReplicaProcess{}, err
+	}
+	w.children[generation.InstanceID] = child
+	name := "envoy-" + program.Program + " " + generation.InstanceID
+	w.programs = append(w.programs, map[string]any{
+		"program": program.Program, "mode": program.Mode, "measured": true, "instance_id": generation.InstanceID,
+		"machine_id": user.MachineID, "edge": program.Edge, "address": generation.Address,
+		"inbox_prefix": generation.InboxPrefix, "nats_user": generation.NATSUser, "account": AccountENVOY,
+		"connection_names": []string{name}, "pid": child.PID(), "started_at": started,
+		"ended_at": nil, "build": program.Program, "r7_process_id": nil,
+	})
+	w.resources[generation.InstanceID] = &R3Process{Name: generation.InstanceID, Kind: "program", InstanceID: &generation.InstanceID, MemorySource: "rss"}
+	replica := ReplicaProcess{MachineID: program.MachineID, InstanceID: generation.InstanceID, Address: generation.Address, InboxPrefix: generation.InboxPrefix}
+	w.clients[generation.InstanceID] = &listenerclient.Client{URL: "http://" + generation.Address, Token: w.apiToken, HTTP: w.opts.HTTP}
+	if program.Program == "dispatch" {
+		w.questionURL = "http://" + generation.Address
+	}
+	if err := w.waitProgram(ctx, replica, program.Program == "dispatch"); err != nil {
+		return replica, err
+	}
+	return replica, w.emit(ctx, "process_start", w.programs[len(w.programs)-1])
+}
+
+func (w *loadWorkload) waitProgram(ctx context.Context, replica ReplicaProcess, dispatch bool) error {
+	readyCtx, cancel := context.WithTimeout(ctx, w.opts.ReadyTimeout)
+	defer cancel()
+	path := "/readyz"
+	if dispatch {
+		path = "/healthz"
+	}
+	for {
+		if child := w.children[replica.InstanceID]; child != nil {
+			select {
+			case <-child.Done():
+				return fmt.Errorf("program %s ended before readiness: %+v", replica.InstanceID, child.Output().WaitResult)
+			default:
+			}
+		}
+		req, err := http.NewRequestWithContext(readyCtx, http.MethodGet, "http://"+replica.Address+path, nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+w.apiToken)
+		response, err := w.opts.HTTP.Do(req)
+		if err == nil {
+			body, readErr := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			if readErr == nil && response.StatusCode/100 == 2 {
+				if !dispatch {
+					// /v1 itself intentionally answers 404, even on a ready
+					// listener. Read it for replacement evidence, but use
+					// /readyz rather than its status as the readiness gate.
+					probe, err := http.NewRequestWithContext(readyCtx, http.MethodGet, "http://"+replica.Address+"/v1", nil)
+					if err != nil {
+						return err
+					}
+					answer, err := w.opts.HTTP.Do(probe)
+					if err != nil {
+						return err
+					}
+					_, readErr := io.Copy(io.Discard, answer.Body)
+					return errors.Join(readErr, answer.Body.Close())
+				}
+				var health struct {
+					OK   bool `json:"ok"`
+					NATS bool `json:"nats"`
+				}
+				if json.Unmarshal(body, &health) == nil && health.OK && health.NATS {
+					return nil
+				}
+			}
+		}
+		if err := workloadSleep(readyCtx, 100*time.Millisecond); err != nil {
+			return fmt.Errorf("program %s readiness: %w", replica.InstanceID, err)
+		}
+	}
+}
+
+func (w *loadWorkload) startPostgres(ctx context.Context) error {
+	bin, err := exec.LookPath("pg_ctl")
+	if err != nil {
+		matches, globErr := filepath.Glob("/usr/lib/postgresql/*/bin/pg_ctl")
+		if globErr != nil || len(matches) == 0 {
+			return errors.New("load workload: pg_ctl is not installed")
+		}
+		slices.Sort(matches)
+		bin = matches[len(matches)-1]
+	}
+	dir := filepath.Join(w.oc.WorkDir, "postgres")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	init := w.opts.Command(ctx, filepath.Join(filepath.Dir(bin), "initdb"), "-D", filepath.Join(dir, "data"), "-U", "postgres", "--auth=trust", "--no-sync")
+	child, err := w.oc.Recorder.StartChild(context.WithoutCancel(ctx), "initdb", "postgres-init", init)
+	if err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-child.Done():
+	}
+	if !child.Output().WaitResult.Succeeded() {
+		return errors.New("load workload: initdb failed; see postgres-init output")
+	}
+	// The supervisor is a recorded child. Its TERM trap stops the database, so
+	// the recorder owns Postgres's lifetime on every finalization path.
+	script := `"$1" -D "$2/data" -l "$2/server.log" -o "-k $2 -c listen_addresses= -p 55433" -w start || exit
+trap '"$1" -D "$2/data" -m fast -w stop; exit' TERM INT
+: > "$2/ready"
+while :; do sleep 1 & wait $!; done`
+	cmd := w.opts.Command(ctx, "/bin/sh", "-c", script, "postgres-supervisor", bin, dir)
+	supervisor, err := w.oc.Recorder.StartChild(context.WithoutCancel(ctx), "postgres", "postgres", cmd)
+	if err != nil {
+		return err
+	}
+	w.dsn = (&url.URL{Scheme: "postgres", User: url.User("postgres"), Host: "localhost:55433", Path: "/postgres", RawQuery: url.Values{"host": {dir}, "sslmode": {"disable"}}.Encode()}).String()
+	psql := filepath.Join(filepath.Dir(bin), "psql")
+	readyCtx, cancel := context.WithTimeout(ctx, w.opts.ReadyTimeout)
+	defer cancel()
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "ready")); err == nil {
+			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		select {
+		case <-supervisor.Done():
+			return errors.New("load workload: Postgres ended before readiness")
+		default:
+		}
+		if err := workloadSleep(readyCtx, 100*time.Millisecond); err != nil {
+			return err
+		}
+	}
+	check := w.opts.Command(readyCtx, psql, "-h", dir, "-p", "55433", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c", "CREATE EXTENSION IF NOT EXISTS vector")
+	extension, err := w.oc.Recorder.StartChild(context.WithoutCancel(ctx), "psql", "postgres-vector", check)
+	if err != nil {
+		return err
+	}
+	select {
+	case <-readyCtx.Done():
+		return readyCtx.Err()
+	case <-extension.Done():
+	}
+	if !extension.Output().WaitResult.Succeeded() {
+		return errors.New("load workload: vector extension failed; see postgres-vector output")
+	}
+	return nil
+}
+
+func (w *loadWorkload) node(ctx context.Context, name, command string) (nodeAnswer, error) {
+	index := slices.IndexFunc(w.opts.Servers, func(server WorkloadServer) bool { return server.Name == name })
+	if index < 0 {
+		return nodeAnswer{}, fmt.Errorf("load cluster: no server %s", name)
+	}
+	dir := w.opts.Servers[index].ControlDir
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nodeAnswer{}, err
+	}
+	base := filepath.Join(dir, fmt.Sprintf("driver-%08d", w.nodeID.Add(1)))
+	if err := os.WriteFile(base+".next", []byte(command+"\n"), 0o600); err != nil {
+		return nodeAnswer{}, err
+	}
+	if err := os.Rename(base+".next", base+".req"); err != nil {
+		return nodeAnswer{}, err
+	}
+	for {
+		raw, err := os.ReadFile(base + ".done")
+		if err == nil {
+			var answer nodeAnswer
+			if err := json.Unmarshal(raw, &answer); err != nil {
+				return answer, err
+			}
+			if answer.Command != command {
+				return answer, errors.New("load cluster: node answered a different command")
+			}
+			if answer.Error != "" {
+				return answer, errors.New(answer.Error)
+			}
+			return answer, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nodeAnswer{}, err
+		}
+		if err := workloadSleep(ctx, 20*time.Millisecond); err != nil {
+			return nodeAnswer{}, err
+		}
+	}
+}
+
+type workloadNodes struct{ work *loadWorkload }
+
+func (n workloadNodes) KillServer(ctx context.Context, name string) error {
+	_, err := n.work.node(ctx, name, "kill")
+	return err
+}
+
+func (n workloadNodes) RestartServer(ctx context.Context, name string) error {
+	_, err := n.work.node(ctx, name, "restart")
+	return err
+}
+
+func (n workloadNodes) WaitStreamAccepts(ctx context.Context) error {
+	for {
+		_, err := n.work.js.Publish(ctx, "notifications.load.recovery", workloadRaw(map[string]any{"kind": "recovery_probe"}))
+		if err == nil {
+			return nil
+		}
+		if err := workloadSleep(ctx, 50*time.Millisecond); err != nil {
+			return err
+		}
+	}
+}
+
+func (w *loadWorkload) stepRead(ctx context.Context, server StepServer, path string) ([]byte, error) {
+	if w.opts.ReadStep != nil {
+		return w.opts.ReadStep(ctx, server, path)
+	}
+	if path == "memory.current" || path == "memory.stat" {
+		answer, err := w.node(ctx, server.Name, "read-cgroup")
+		if err != nil {
+			return nil, err
+		}
+		if answer.Cgroup == nil {
+			return nil, errors.New("load cluster: node returned no cgroup read")
+		}
+		if path == "memory.current" {
+			return []byte(strconv.FormatUint(answer.Cgroup.MemoryCurrent, 10) + "\n"), nil
+		}
+		var text strings.Builder
+		for key, value := range answer.Cgroup.MemoryStat {
+			fmt.Fprintf(&text, "%s %d\n", key, value)
+		}
+		return []byte(text.String()), nil
+	}
+	index := slices.IndexFunc(w.opts.Servers, func(node WorkloadServer) bool { return node.Name == server.Name })
+	if index < 0 {
+		return nil, fmt.Errorf("load cluster: no server %s", server.Name)
+	}
+	port := w.opts.Servers[index].MonitorPort
+	if strings.HasPrefix(path, "/debug/pprof/") {
+		port = w.opts.Servers[index].ProfPort
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), nil)
+	if err != nil {
+		return nil, err
+	}
+	response, err := w.opts.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(response.Body)
+	if err == nil && response.StatusCode != http.StatusOK {
+		err = fmt.Errorf("node %s %s: HTTP %d", server.Name, path, response.StatusCode)
+	}
+	return raw, err
+}
+
+func (w *loadWorkload) collectStep(ctx context.Context, phase string, index int, factor float64) error {
+	collector := StepCollector{Client: w.opts.HTTP, Read: w.stepRead, StoreRead: w.storeRead,
+		PublishAckSamples: w.publishAcks, FetchSamples: w.fetchTimes,
+		CheckNoAuditSubscribers: w.oc.Run.Run.Audit == nil, IncludingAuditAdvisories: w.oc.Run.Run.Audit != nil}
+	for _, server := range w.opts.Servers {
+		collector.Servers = append(collector.Servers, StepServer{Name: server.Name, Accounts: w.auth.Accounts()})
+	}
+	step, err := collector.Collect(ctx, phase, index, factor)
+	w.steps = append(w.steps, step)
+	return errors.Join(err, w.emit(ctx, "step", step))
+}
+
+func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
+	if w.hz == 0 {
+		raw, err := exec.CommandContext(ctx, "getconf", "CLK_TCK").Output()
+		if err != nil {
+			return err
+		}
+		w.hz, err = strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
+		if err != nil || w.hz == 0 {
+			return errors.New("load workload: getconf returned no clock tick rate")
+		}
+	}
+	for id, child := range w.children {
+		resource := w.resources[id]
+		if resource == nil {
+			continue
+		}
+		statusRaw, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", child.PID()))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		status, err := ParseProcStatus(statusRaw)
+		if err != nil {
+			return err
+		}
+		statRaw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", child.PID()))
+		if err != nil {
+			return err
+		}
+		stat, err := ParseProcStat(statRaw)
+		if err != nil {
+			return err
+		}
+		if err := resource.Observe(time.Now().UTC(), status.VmRSSKB*1024, time.Duration(stat.UTime+stat.STime)*time.Second/time.Duration(w.hz)); err != nil {
+			return err
+		}
+	}
+	if w.resources["harness"] == nil {
+		w.resources["harness"] = &R3Process{Name: "harness", Kind: "harness", MemorySource: "rss"}
+	}
+	raw, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return err
+	}
+	status, err := ParseProcStatus(raw)
+	if err != nil {
+		return err
+	}
+	raw, err = os.ReadFile("/proc/self/stat")
+	if err != nil {
+		return err
+	}
+	stat, err := ParseProcStat(raw)
+	if err != nil {
+		return err
+	}
+	if err := w.resources["harness"].Observe(time.Now().UTC(), status.VmRSSKB*1024, time.Duration(stat.UTime+stat.STime)*time.Second/time.Duration(w.hz)); err != nil {
+		return err
+	}
+	for _, server := range w.opts.Servers {
+		if w.resources[server.Name] == nil {
+			w.resources[server.Name] = &R3Process{Name: server.Name, Kind: "nats_server", MemorySource: "cgroup"}
+		}
+		if w.opts.StartCluster != nil {
+			// An in-process server has no separate container. Its own monitor
+			// reports real process RSS and instantaneous CPU, not a fake cgroup.
+			raw, err := w.stepRead(ctx, StepServer{Name: server.Name}, "/varz")
+			if err != nil {
+				return err
+			}
+			varz, err := ParseVarz(raw)
+			if err != nil {
+				return err
+			}
+			resource := w.resources[server.Name]
+			resource.MemorySource = "rss"
+			memory, cpu := uint64(max(0, varz.Mem)), varz.CPU/100
+			if resource.PeakMemoryBytes == nil || memory > *resource.PeakMemoryBytes {
+				resource.PeakMemoryBytes = &memory
+			}
+			if resource.PeakCPUCores == nil || cpu > *resource.PeakCPUCores {
+				resource.PeakCPUCores = &cpu
+			}
+			resource.EndMemoryBytes, resource.EndCPUCores = &memory, &cpu
+		} else {
+			answer, err := w.node(ctx, server.Name, "read-cgroup")
+			if err != nil {
+				return err
+			}
+			if answer.Cgroup == nil || answer.Proc == nil {
+				return errors.New("load cluster: node returned incomplete resource reads")
+			}
+			stat := answer.Proc.Stat
+			if err := w.resources[server.Name].Observe(answer.At, answer.Cgroup.MemoryCurrent, time.Duration(stat.UTime+stat.STime)*time.Second/time.Duration(w.hz)); err != nil {
+				return err
+			}
+		}
+	}
+	values := make([]R3Process, 0, len(w.resources))
+	for _, value := range w.resources {
+		values = append(values, *value)
+	}
+	slices.SortFunc(values, func(a, b R3Process) int { return strings.Compare(a.Name, b.Name) })
+	return w.emit(ctx, "process_sample", values)
+}
+
+func (w *loadWorkload) sampleConsumers(ctx context.Context) error {
+	values := []any{}
+	stream, err := w.js.Stream(ctx, bus.Stream)
+	if err == nil {
+		lister := stream.ListConsumers(ctx)
+		for info := range lister.Info() {
+			values = append(values, info)
+		}
+		err = lister.Err()
+	}
+	at := time.Now().UTC()
+	w.consumerReads.Reads++
+	if err != nil {
+		w.consumerReads.Missed++
+	}
+	if w.consumerReads.FirstAt == nil {
+		w.consumerReads.FirstAt = &at
+	}
+	w.consumerReads.LastAt = &at
+	record := ConsumerReadRecord{At: at, Values: values}
+	if err != nil {
+		record.Error = err.Error()
+	}
+	return errors.Join(err, w.emit(ctx, "consumers", record))
+}
+
+func (w *loadWorkload) probe(ctx context.Context) error {
+	for _, program := range w.oc.Run.Run.Programs {
+		if len(program.Generations) == 0 {
+			continue
+		}
+		generation := program.Generations[0]
+		if w.children[generation.InstanceID] == nil {
+			continue
+		}
+		routes := []RouteProbeSpec{
+			{Method: http.MethodGet, Path: "/metrics"},
+			{Method: http.MethodPost, Path: "/v1/interests/subscribe"},
+			{Method: http.MethodPost, Path: "/v1/messages/send"},
+			{Method: http.MethodPost, Path: "/v1/messages/publish"},
+			{Method: http.MethodPost, Path: "/v1/roles/set"},
+		}
+		if program.Program == "dispatch" {
+			routes = []RouteProbeSpec{{Method: http.MethodGet, Path: "/api/v1/references/questions"}, {Method: http.MethodGet, Path: "/api/v2/references/questions"}}
+		}
+		results, err := ProbeRoutes(ctx, w.opts.HTTP, "http://"+generation.Address, routes)
+		if err != nil {
+			return err
+		}
+		for _, route := range results {
+			w.routes = append(w.routes, map[string]any{"build": program.Program, "method": route.Method,
+				"path": route.Path, "status": route.Status, "served": route.Served, "not_served": route.NotServed, "error": nil})
+			if route.NotServed {
+				w.notRun = append(w.notRun, map[string]any{"name": "not_served", "build": program.Program,
+					"route": route.Path, "before_counters": w.beforeCounters[program.Program]})
+			}
+		}
+		if program.Program == "dispatch" {
+			path, err := ResolveQuestionMapRoute(results)
+			if err != nil {
+				if !w.beforeCounters[program.Program] {
+					return err
+				}
+				w.questionURL = ""
+			} else {
+				w.questionURL = "http://" + generation.Address + path
+			}
+		}
+	}
+	return w.emit(ctx, "route_probe", w.routes)
+}
+
+func (w *loadWorkload) sections(cluster map[string]any) LoadSections {
+	processes := make([]R3Process, 0, len(w.resources))
+	for _, resource := range w.resources {
+		processes = append(processes, *resource)
+	}
+	slices.SortFunc(processes, func(a, b R3Process) int { return strings.Compare(a.Name, b.Name) })
+	return LoadSections{
+		Cluster: workloadRaw(cluster), Programs: workloadRaw(w.programs),
+		ProgramsNotRun: workloadRaw([]any{map[string]any{"program": "dispatch", "mode": "redeliver-webhooks",
+			"reason": "the workload does not start a GitHub hook-deliveries API stand-in"}}),
+		Routes: workloadRaw(w.routes), NotRun: workloadRaw(w.notRun),
+		Phases: workloadRaw(w.phases), Steps: workloadRaw(w.steps),
+		ConsumerReads: workloadRaw(w.consumerReads), Processes: workloadRaw(processes),
+		Events: workloadRaw(w.events), Faults: workloadRaw(w.faults), Drives: workloadRaw(w.drives),
+	}
+}
+
+func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadOutcome, runErr error) {
+	if rec != w.oc.Recorder {
+		return out, errors.New("load workload: a workload belongs to its original recorder")
+	}
+	reserve := rec.DeadlineAt.Add(-DeadlineReserve)
+	workCtx, cancel := context.WithDeadline(ctx, reserve)
+	defer cancel()
+	var cluster map[string]any
+	defer func() {
+		out.WorkloadCutAt = time.Now().UTC()
+		out.Sections = w.sections(cluster)
+		if !time.Now().Before(reserve) && ctx.Err() == nil {
+			out.CutShort = true
+			if errors.Is(runErr, context.DeadlineExceeded) || errors.Is(runErr, context.Canceled) {
+				runErr = nil
+			}
+		}
+		summary, err := SummarizeR3(EndRecord{LoadSections: &out.Sections})
+		if err != nil {
+			runErr = errors.Join(runErr, err)
+		} else {
+			runErr = errors.Join(runErr, w.emit(ctx, "r3_summary", summary))
+		}
+	}()
+	if err := workCtx.Err(); err != nil {
+		return out, err
+	}
+	var err error
+	defer func() {
+		if w.conn != nil {
+			w.conn.Close()
+		}
+	}()
+	cluster, err = w.prepareCluster(workCtx)
+	if err != nil {
+		return out, err
+	}
+	broker, _, err := w.startBroker()
+	if err != nil {
+		return out, err
+	}
+	defer broker.Close()
+	if w.oc.Run.Dispatch {
+		if err := w.startPostgres(workCtx); err != nil {
+			return out, err
+		}
+	}
+	for _, program := range w.oc.Run.Run.Programs {
+		if program.Program == "dispatch" && !w.oc.Run.Dispatch {
+			continue
+		}
+		if len(program.Generations) == 0 {
+			return out, errors.New("load workload: program has no generation")
+		}
+		_, err := w.startProgram(workCtx, program, program.Generations[0])
+		if err != nil {
+			return out, err
+		}
+	}
+	if err := w.probe(workCtx); err != nil {
+		return out, err
+	}
+	if w.oc.Run.Dispatch {
+		if err := w.seedDispatch(workCtx); err != nil {
+			return out, err
+		}
+	}
+	if err := w.sampleProcesses(workCtx); err != nil {
+		return out, err
+	}
+	profiles, err := CommittedProfiles()
+	if err != nil {
+		return out, err
+	}
+	for phaseIndex, phase := range w.oc.Run.Phases {
+		for stepIndex, resolved := range phase.Profiles {
+			// Resolve from the committed source again rather than accepting a
+			// target record as proof that load was actually offered.
+			axes := map[string]float64{}
+			if phaseIndex < len(w.oc.Run.Run.Phases) {
+				for name, multiplier := range w.oc.Run.Run.Phases[phaseIndex].Axes {
+					if name != questionMapAxis || multiplier != 0 {
+						axes[name] = multiplier
+					}
+				}
+			}
+			profile, err := ResolveProfile(profiles, resolved.Version, resolved.Scale, axes)
+			if err != nil {
+				return out, err
+			}
+			duration := phase.Duration
+			if phase.StepDuration > 0 {
+				duration = phase.StepDuration
+			}
+			duration += phase.Ramp
+			schedule, err := w.opts.Schedule(profile, w.oc.Run.Run.Seed, duration)
+			if err != nil {
+				return out, err
+			}
+			if resolved.Axes.QuestionMapPerS.Value == 0 {
+				profile.Axes.QuestionMapPerS.Value = 0
+				schedule.QuestionMaps = nil
+			}
+			out.LoadOffered = true
+			if err := w.runStep(workCtx, phase, stepIndex, profile, schedule); err != nil {
+				return out, err
+			}
+		}
+	}
+	if err := w.sampleProcesses(workCtx); err != nil {
+		return out, err
+	}
+	if w.lastEvent != nil {
+		record, err := RunEvent(workCtx, w.lastEvent, ScheduledEvent{Name: "run_end_stop"})
+		w.events[record.Name] = append(w.events[record.Name], record)
+		if err != nil {
+			return out, err
+		}
+		if err := w.emit(workCtx, "event", record); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
+type workloadSessions struct {
+	*ListenerSessions
+	work          *loadWorkload
+	specs         map[string]SessionSpec
+	roles         map[string]string
+	population    int
+	registrations int
+	initialStarts int
+}
+
+func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) error {
+	if s.initialStarts < s.population && strings.HasPrefix(spec.ID, "load-session-") {
+		number, err := strconv.Atoi(strings.TrimPrefix(spec.ID, "load-session-"))
+		if err != nil {
+			return err
+		}
+		position, cumulative := float64(number)/float64(s.population), 0.0
+		for _, share := range s.work.oc.Run.Run.Sessions {
+			cumulative += share.Share
+			if position >= cumulative {
+				continue
+			}
+			for _, replica := range s.work.liveReplicas() {
+				if replica.MachineID == share.MachineID {
+					spec.Listener = replica.InstanceID
+					break
+				}
+			}
+			break
+		}
+	}
+	s.initialStarts++
+	if err := s.ListenerSessions.StartSession(ctx, spec); err != nil {
+		return err
+	}
+	s.specs[spec.ID] = spec
+	s.work.tracker.RecordSessionStart(time.Now().UTC())
+	s.work.ledger.PutSession(SessionRecord{SessionID: spec.ID, Topics: spec.Topics, State: SessionLive, ValidRow: true})
+	return nil
+}
+
+func (s *workloadSessions) StopSession(ctx context.Context, id string) error {
+	if err := s.ListenerSessions.StopSession(ctx, id); err != nil {
+		return err
+	}
+	spec := s.specs[id]
+	s.work.ledger.PutSession(SessionRecord{SessionID: id, Topics: spec.Topics, State: SessionStopped, Retained: true, ValidRow: true})
+	delete(s.specs, id)
+	s.work.tracker.RecordSessionEnd(time.Now().UTC())
+	return nil
+}
+
+func (s *workloadSessions) FollowTopics(ctx context.Context, id string, topics []string) error {
+	if err := s.ListenerSessions.FollowTopics(ctx, id, topics); err != nil {
+		return err
+	}
+	spec := s.specs[id]
+	spec.Topics = slices.Clone(topics)
+	s.specs[id] = spec
+	s.work.ledger.PutSession(SessionRecord{SessionID: id, Topics: topics, State: SessionLive, ValidRow: true})
+	return nil
+}
+
+func (s *workloadSessions) SendRole(ctx context.Context, from, role, text string) error {
+	s.work.tracker.RecordRoleSend(time.Now().UTC())
+	return s.ListenerSessions.SendRole(ctx, from, role, text)
+}
+
+func (s *workloadSessions) MoveSession(ctx context.Context, id, listener string) error {
+	if err := s.ListenerSessions.MoveSession(ctx, id, listener); err != nil {
+		return err
+	}
+	spec := s.specs[id]
+	spec.Listener = listener
+	s.specs[id] = spec
+	return nil
+}
+
+func (s *workloadSessions) SetAnswerPolicy(id string, policy AnswerPolicy) error {
+	if err := s.ListenerSessions.SetAnswerPolicy(id, policy); err != nil {
+		return err
+	}
+	spec := s.specs[id]
+	spec.Policy = policy
+	s.specs[id] = spec
+	return nil
+}
+
+func (s *workloadSessions) recordRegistrations() {
+	all := s.Registrations()
+	for _, registration := range all[s.registrations:] {
+		s.work.tracker.RecordRegistration(registration.At, len(registration.Topics))
+	}
+	s.registrations = len(all)
+}
+
+func (w *loadWorkload) liveReplicas() []ReplicaProcess {
+	var replicas []ReplicaProcess
+	for _, program := range w.oc.Run.Run.Programs {
+		if program.Program != "listener" || program.Edge {
+			continue
+		}
+		for _, generation := range program.Generations {
+			child := w.children[generation.InstanceID]
+			if child == nil {
+				continue
+			}
+			select {
+			case <-child.Done():
+				continue
+			default:
+			}
+			replicas = append(replicas, ReplicaProcess{MachineID: program.MachineID, InstanceID: generation.InstanceID,
+				Address: generation.Address, InboxPrefix: generation.InboxPrefix})
+		}
+	}
+	return replicas
+}
+
+type workloadReplicas struct {
+	work     *loadWorkload
+	sessions *workloadSessions
+}
+
+func (r workloadReplicas) StartReplacement(ctx context.Context, old ReplicaProcess, id string) (ReplicaProcess, error) {
+	for _, program := range r.work.oc.Run.Run.Programs {
+		if program.MachineID != old.MachineID {
+			continue
+		}
+		for _, generation := range program.Generations {
+			if generation.InstanceID == id {
+				return r.work.startProgram(ctx, program, generation)
+			}
+		}
+	}
+	return ReplicaProcess{}, fmt.Errorf("load workload: no replacement generation %s", id)
+}
+
+func (r workloadReplicas) WaitReady(ctx context.Context, replica ReplicaProcess) error {
+	return r.work.waitProgram(ctx, replica, false)
+}
+
+func (r workloadReplicas) SIGKILL(ctx context.Context, replica ReplicaProcess) error {
+	if err := r.work.sampleProcesses(ctx); err != nil {
+		return err
+	}
+	return r.work.children[replica.InstanceID].Signal(syscall.SIGKILL)
+}
+
+func (r workloadReplicas) SIGTERM(ctx context.Context, replica ReplicaProcess) error {
+	if err := r.work.sampleProcesses(ctx); err != nil {
+		return err
+	}
+	return r.work.children[replica.InstanceID].Signal(syscall.SIGTERM)
+}
+
+func (r workloadReplicas) Wait(ctx context.Context, replica ReplicaProcess) (ReplicaWaitResult, error) {
+	child := r.work.children[replica.InstanceID]
+	if child == nil {
+		return ReplicaWaitResult{}, errors.New("load workload: replica has no recorded process")
+	}
+	select {
+	case <-ctx.Done():
+		return ReplicaWaitResult{}, ctx.Err()
+	case <-child.Done():
+	}
+	output := child.Output()
+	result := ReplicaWaitResult{InstanceID: replica.InstanceID, StdoutEOF: output.Streams[0].EOF, StderrEOF: output.Streams[1].EOF}
+	if output.WaitResult == nil {
+		return result, errors.New("load workload: replica has no Wait result")
+	}
+	if output.WaitResult.ExitCode != nil {
+		result.ExitCode = *output.WaitResult.ExitCode
+	}
+	if output.WaitResult.Signal != nil {
+		result.Signal = *output.WaitResult.Signal
+	}
+	for _, program := range r.work.programs {
+		if program["instance_id"] == replica.InstanceID {
+			program["ended_at"] = output.WaitResult.At
+		}
+	}
+	return result, nil
+}
+
+func (r workloadReplicas) AssignedSessions(_ context.Context, replica ReplicaProcess) ([]string, error) {
+	ids := []string{}
+	for id, spec := range r.sessions.specs {
+		if spec.Listener == replica.InstanceID {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids, nil
+}
+
+func (w *loadWorkload) call(ctx context.Context, method, address string, body any) ([]byte, int, error) {
+	var data []byte
+	var err error
+	if body != nil {
+		data, err = json.Marshal(body)
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, method, address, bytes.NewReader(data))
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if strings.HasPrefix(req.URL.Path, "/api/") {
+		req.Header.Set("X-Dispatch-User", "load-person")
+	} else {
+		req.Header.Set("Authorization", "Bearer "+w.apiToken)
+	}
+	response, err := w.opts.HTTP.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(response.Body)
+	if err == nil && response.StatusCode/100 != 2 {
+		err = fmt.Errorf("%s %s: HTTP %d", method, req.URL.Path, response.StatusCode)
+	}
+	return raw, response.StatusCode, err
+}
+
+func (w *loadWorkload) seedDispatch(ctx context.Context) error {
+	if w.questionURL == "" {
+		return nil
+	}
+	u, err := url.Parse(w.questionURL)
+	if err != nil {
+		return err
+	}
+	base := u.Scheme + "://" + u.Host
+	if _, _, err := w.call(ctx, http.MethodPost, base+"/api/v1/projects", map[string]any{"key": "LOAD", "name": "Load workload"}); err != nil {
+		return err
+	}
+	raw, _, err := w.call(ctx, http.MethodPost, base+"/api/v1/issues", map[string]any{
+		"project": "LOAD", "title": "Load workload question map", "force": true,
+		"spec": "# Load workload\n\n:::ask{urgency=\"med\"}\nWhich delivery reached its recipient?\n:::\n",
+	})
+	if err != nil {
+		return err
+	}
+	var issue struct {
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}
+	if err := json.Unmarshal(raw, &issue); err != nil {
+		return err
+	}
+	if issue.PrimaryArtifactID == "" {
+		return errors.New("load workload: seed issue has no primary artifact")
+	}
+	w.questionURL += "?kind=artifact&id=" + url.QueryEscape(issue.PrimaryArtifactID)
+	return w.emit(ctx, "dispatch_seed", map[string]string{"project": "LOAD", "artifact_id": issue.PrimaryArtifactID})
+}
+
+func (w *loadWorkload) webhook(ctx context.Context, client *listenerclient.Client, hook ProfileWebhook) error {
+	at := time.Now().UTC()
+	w.tracker.RecordWebhookDelivery(at, hook.Route, hook.Event)
+	id := fmt.Sprintf("load-%d", w.readID.Add(1))
+	payload := map[string]any{
+		"action": "completed", "ref": "refs/heads/main", "after": strings.Repeat("a", 40),
+		"repository":   map[string]any{"name": "load", "full_name": "example/load", "owner": map[string]string{"login": "example"}},
+		"sender":       map[string]string{"login": "load-person", "type": "User"},
+		"pull_request": map[string]any{"number": 1, "title": "Load workload", "html_url": "https://example.invalid/pull/1"},
+		"number":       1, "comment": map[string]any{"id": w.readID.Load(), "body": "Load workload", "html_url": "https://example.invalid/comment/1"},
+		"workflow_run": map[string]any{"id": w.readID.Load(), "name": "load", "status": "completed", "conclusion": "success", "head_branch": "main", "head_sha": strings.Repeat("a", 40)},
+		"check_run":    map[string]any{"id": w.readID.Load(), "name": "load", "status": "completed", "conclusion": "success", "head_sha": strings.Repeat("a", 40)},
+	}
+	if hook.Route == "slack" {
+		payload = map[string]any{"type": "event_callback", "event_id": id,
+			"event": map[string]any{"type": "message", "channel": "load", "user": "load-person", "text": "Load workload", "ts": strconv.FormatInt(at.Unix(), 10) + ".000001"}}
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, client.URL+"/webhook/"+hook.Route, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	mac := hmac.New(sha256.New, []byte(w.webhookSecret))
+	if hook.Route == "slack" {
+		timestamp := strconv.FormatInt(at.Unix(), 10)
+		_, _ = mac.Write([]byte("v0:" + timestamp + ":"))
+		_, _ = mac.Write(raw)
+		req.Header.Set("X-Slack-Request-Timestamp", timestamp)
+		req.Header.Set("X-Slack-Signature", "v0="+hex.EncodeToString(mac.Sum(nil)))
+	} else {
+		_, _ = mac.Write(raw)
+		req.Header.Set("X-GitHub-Delivery", id)
+		req.Header.Set("X-GitHub-Event", hook.Event)
+		req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	}
+	response, err := w.opts.HTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	_, readErr := io.Copy(io.Discard, response.Body)
+	if readErr != nil {
+		return readErr
+	}
+	if response.StatusCode/100 != 2 {
+		return fmt.Errorf("webhook %s/%s: HTTP %d", hook.Route, hook.Event, response.StatusCode)
+	}
+	return nil
+}
+
+func (w *loadWorkload) kvSequences(ctx context.Context) (map[string]uint64, error) {
+	result := map[string]uint64{}
+	for info := range w.legacy.StreamsInfo(nats.Context(ctx)) {
+		if strings.HasPrefix(info.Config.Name, "KV_") {
+			result[strings.TrimPrefix(info.Config.Name, "KV_")] = info.State.LastSeq
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (w *loadWorkload) answerSummary(start, end time.Time) R3Answers {
+	answers := map[string]*AnswerSummary{}
+	result := R3Answers{}
+	answers["send_direct"], answers["send_role"], answers["publish"], answers["webhook"] = &result.SendDirect, &result.SendRole, &result.Publish, &result.Webhook
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for kind, answer := range answers {
+		samples := []float64{}
+		answer.ByStatus = map[string]int{}
+		for _, observed := range w.answers {
+			if observed.kind != kind || observed.at.Before(start) || !observed.at.Before(end) {
+				continue
+			}
+			samples = append(samples, observed.ms)
+			answer.ByStatus[observed.status]++
+		}
+		answer.LatencySummary = latencySummary(samples)
+	}
+	return result
+}
+
+func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index int, profile ResolvedProfile, schedule Schedule) (stepErr error) {
+	w.publishAcks, w.fetchTimes = w.publishAcks[:0], w.fetchTimes[:0]
+	listeners := map[string]*listenerclient.Client{}
+	for _, replica := range w.liveReplicas() {
+		listeners[replica.InstanceID] = w.clients[replica.InstanceID]
+	}
+	driver, err := NewListenerSessions(ListenerSessionsConfig{
+		Connect: func(id string) (*nats.Conn, error) {
+			user, ok := w.auth.User("session-" + id)
+			if !ok {
+				return nil, fmt.Errorf("load workload: no authorization for session %s", id)
+			}
+			return nats.Connect(w.natsURLs(user.Name), nats.Name("session "+id), nats.Timeout(5*time.Second))
+		}, Listeners: listeners, Seed: schedule.Seed,
+	})
+	if err != nil {
+		return err
+	}
+	sessions := &workloadSessions{ListenerSessions: driver, work: w, specs: map[string]SessionSpec{}, roles: map[string]string{}, population: len(schedule.Sessions)}
+	defer func() { stepErr = errors.Join(stepErr, sessions.Close()) }()
+	eventContext := &EventContext{Sessions: sessions, Replicas: w.liveReplicas(), SettleBound: w.oc.Run.Settle,
+		ObserverServer: w.oc.Run.Run.ObserverServer, ReplicaController: workloadReplicas{work: w, sessions: sessions},
+		NATSController: w.opts.NATSController, Faults: w.opts.Faults}
+	w.lastEvent = eventContext
+	if eventContext.NATSController == nil {
+		eventContext.NATSController = workloadNodes{w}
+	}
+	eventContext.RevokeCredential = func(ctx context.Context, id string) ([]EventEvidence, error) {
+		w.broker.Revoke(id)
+		next, err := RevokeUser(w.auth, "session-"+id)
+		if err != nil {
+			return nil, err
+		}
+		if err := WriteAuthDir(filepath.Join(w.oc.WorkDir, "nats", "auth"), next); err != nil {
+			return nil, err
+		}
+		w.auth = next
+		if w.opts.ReloadAuth != nil {
+			err = w.opts.ReloadAuth(ctx, next)
+		} else {
+			for _, server := range w.opts.Servers {
+				if _, err = w.node(ctx, server.Name, "reload"); err != nil {
+					break
+				}
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		return []EventEvidence{{Kind: "credential_revoked", At: time.Now().UTC(), Detail: id}}, nil
+	}
+	eventContext.StoreMessages = func(ctx context.Context, ids []string, count int) ([]MovedMessage, error) {
+		result := make([]MovedMessage, 0, count)
+		for i := range count {
+			id := ids[i%len(ids)]
+			spec := sessions.specs[id]
+			fence, err := w.legacy.StreamInfo(bus.Stream, nats.Context(ctx))
+			if err != nil {
+				return result, err
+			}
+			if err := w.tracker.DrainTo(ctx, fence.State.LastSeq); err != nil {
+				return result, err
+			}
+			before := fence.State.LastSeq
+			if err := w.clients[spec.Listener].Send(ctx, listenerwire.SendRequest{
+				MessageBody: listenerwire.MessageBody{Source: "agent", Message: "load post-move delivery"}, TargetSession: id,
+			}); err != nil {
+				return result, err
+			}
+			info, err := w.legacy.StreamInfo(bus.Stream, nats.Context(ctx))
+			if err != nil {
+				return result, err
+			}
+			if err := w.tracker.DrainTo(ctx, info.State.LastSeq); err != nil {
+				return result, err
+			}
+			found := false
+			for _, message := range w.tracker.Stored() {
+				if message.StreamSeq > before && strings.HasSuffix(message.Subject, ".agent."+id) {
+					result = append(result, MovedMessage{SessionID: id, Stored: message})
+					found = true
+					break
+				}
+			}
+			if !found {
+				return result, errors.New("load workload: post-move send has no independently observed stored copy")
+			}
+		}
+		return result, nil
+	}
+	started := time.Now().UTC()
+	rampEnd := started.Add(phase.Ramp)
+	firstSeq := w.tracker.LastObservedSeq()
+	beforeKV, err := w.kvSequences(ctx)
+	if err != nil {
+		return err
+	}
+	var records []EventRecord
+	lastSample := time.Time{}
+	assignmentsSynced := false
+	sample := func(ctx context.Context) error {
+		if !assignmentsSynced && len(eventContext.SessionSpecs) >= len(schedule.Sessions) {
+			for i, spec := range eventContext.SessionSpecs {
+				if current, ok := sessions.specs[spec.ID]; ok {
+					eventContext.SessionSpecs[i] = current
+				}
+			}
+			assignmentsSynced = true
+		}
+		if !lastSample.IsZero() && time.Since(lastSample) < w.opts.SampleInterval {
+			return nil
+		}
+		sessions.recordRegistrations()
+		w.tracker.RecordGaugeSample(time.Now().UTC(), len(sessions.specs), len(sessions.roles))
+		if err := w.sampleConsumers(ctx); err != nil {
+			return err
+		}
+		if err := w.sampleProcesses(ctx); err != nil {
+			return err
+		}
+		lastSample = time.Now()
+		return nil
+	}
+	eventContext.Sleep = func(ctx context.Context, duration time.Duration) error {
+		until := time.Now().Add(max(0, duration))
+		for {
+			if err := sample(ctx); err != nil {
+				return err
+			}
+			left := time.Until(until)
+			if left <= 0 {
+				return ctx.Err()
+			}
+			if err := workloadSleep(ctx, min(left, w.opts.SampleInterval-time.Since(lastSample))); err != nil {
+				return err
+			}
+		}
+	}
+	defer func() {
+		ended := time.Now().UTC()
+		sessions.recordRegistrations()
+		byKind := RegisteredEventMakers()
+		eventNames := []string{}
+		for _, record := range records {
+			destination := w.events
+			switch byKind[record.Name] {
+			case "fault":
+				destination = w.faults
+			case "drive":
+				destination = w.drives
+			}
+			destination[record.Name] = append(destination[record.Name], record)
+			eventNames = append(eventNames, record.Name)
+		}
+		stored := []StoredMessage{}
+		var bytesRead uint64
+		for _, message := range w.tracker.Stored() {
+			if message.StreamSeq <= firstSeq || message.StoredAt.Before(rampEnd) || !message.StoredAt.Before(ended) {
+				continue
+			}
+			stored = append(stored, message)
+			bytesRead += uint64(message.Bytes)
+			w.tracker.RecordEligibleRecipients(message.StreamSeq, w.ledger.EligibleRecipients(message).ByKind)
+		}
+		absent := map[string]bool{}
+		for id, spec := range sessions.specs {
+			if spec.Policy.Absent {
+				absent[id] = true
+			}
+		}
+		counts := (DeliveryAccounting{Registrations: sessions.Registrations()}).CountStorageToReceipt(stored, w.ledger, sessions.Transcripts(), absent)
+		kvRates := map[string]float64{}
+		endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		afterKV, kvErr := w.kvSequences(endCtx)
+		cancel()
+		if kvErr != nil {
+			stepErr = errors.Join(stepErr, kvErr)
+		}
+		for bucket, after := range afterKV {
+			before := beforeKV[bucket]
+			rate, rateErr := KVWriteRate(before, after, ended.Sub(started))
+			if rateErr != nil {
+				stepErr = errors.Join(stepErr, rateErr)
+				continue
+			}
+			kvRates[bucket] = rate
+		}
+		profileAxes := map[string]float64{}
+		var profileSteps any
+		for _, source := range w.oc.Run.Run.Phases {
+			if source.Name != phase.Name {
+				continue
+			}
+			for name, multiplier := range source.Axes {
+				profileAxes[name] = multiplier
+			}
+			if len(source.Steps) > 0 {
+				profileSteps = source.Steps
+			}
+			break
+		}
+		var fault any
+		if phase.Fault != nil {
+			fault = phase.Fault.Name
+		}
+		w.phases = append(w.phases, map[string]any{
+			"name": phase.Name, "profile": map[string]any{"version": profile.Version, "provisional": profile.Provisional,
+				"scale": profile.Scale, "steps": profileSteps, "axes": profileAxes, "seed": schedule.Seed},
+			"started_at": started, "ramp_end_at": rampEnd, "ended_at": ended,
+			"offered": w.tracker.MeasureSteadyWindow(rampEnd, ended), "counts": counts,
+			"answers": w.answerSummary(rampEnd, ended), "kv_writes_per_s": kvRates,
+			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered),
+			"events": eventNames, "fault": fault,
+		})
+	}()
+	options := ScheduleRunOptions{Events: eventContext}
+	firstClient := func() (*listenerclient.Client, error) {
+		for _, replica := range eventContext.liveReplicas() {
+			if client := w.clients[replica.InstanceID]; client != nil {
+				return client, nil
+			}
+		}
+		return nil, errors.New("load workload: no live listener")
+	}
+	options.BindRole = func(ctx context.Context, role, id string) error {
+		spec, ok := sessions.specs[id]
+		if !ok {
+			return fmt.Errorf("load workload: role holder %s is absent", id)
+		}
+		_, _, err := w.call(ctx, http.MethodPost, w.clients[spec.Listener].URL+"/v1/roles/set", map[string]any{"session_id": id, "role": role})
+		if err != nil {
+			return err
+		}
+		sessions.roles[role] = id
+		w.ledger.PutRole(RoleRecord{Role: role, HolderSessionID: id, KeptCopy: true})
+		return nil
+	}
+	options.Webhook = func(ctx context.Context, hook ProfileWebhook) error {
+		client, err := firstClient()
+		if err != nil {
+			return err
+		}
+		return w.webhook(ctx, client, hook)
+	}
+	options.QuestionMap = func(ctx context.Context) error {
+		if w.questionURL == "" {
+			if w.beforeCounters["dispatch"] {
+				return nil
+			}
+			return errors.New("load workload: no served question-map route")
+		}
+		w.tracker.RecordQuestionMap(time.Now().UTC())
+		_, _, err := w.call(ctx, http.MethodGet, w.questionURL, nil)
+		return err
+	}
+	services := map[int]*nats.Subscription{}
+	defer func() {
+		for _, subscription := range services {
+			stepErr = errors.Join(stepErr, subscription.Unsubscribe())
+		}
+	}()
+	for _, message := range schedule.Messages {
+		for _, group := range message.Recipients {
+			if group.Kind != "service_durable" {
+				continue
+			}
+			for _, recipient := range group.IDs {
+				if services[recipient] != nil {
+					continue
+				}
+				name := fmt.Sprintf("load-service-%d", recipient)
+				if _, err := w.legacy.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: name, AckPolicy: nats.AckExplicitPolicy}, nats.Context(ctx)); err != nil {
+					return err
+				}
+				subscription, err := w.legacy.PullSubscribe("", name, nats.Bind(bus.Stream, name))
+				if err != nil {
+					return err
+				}
+				services[recipient] = subscription
+				w.ledger.PutServiceDurable(ServiceDurableRecord{Name: name, FilterSubjects: []string{"notifications.>"}, Active: true})
+			}
+		}
+	}
+	options.Message = func(ctx context.Context, message ProfileMessage) error {
+		client, err := firstClient()
+		if err != nil {
+			return err
+		}
+		// Each generated family has a real stream publish. Targeted sends and
+		// role forwards are additional stored copies, measured as such by the
+		// independent observer rather than mistaken for the target profile.
+		id := fmt.Sprintf("load-%d", w.readID.Add(1))
+		subject := "notifications." + message.Family + ".load." + id
+		switch message.Family {
+		case "envoy_kept":
+			subject = bus.KeptTopicPrefix + "load." + id
+		case "agent":
+			subject = "notifications.agent.load-" + id
+		case "other":
+			subject = "notifications.load.other." + id
+		}
+		envelope := listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id,
+			Topic: subject, DedupeKey: id, IssuedAt: time.Now().UnixMilli(), PayloadSummary: "Load workload"}
+		publishAt := time.Now()
+		if _, err := w.js.Publish(ctx, subject, workloadRaw(envelope)); err != nil {
+			return err
+		}
+		w.publishAcks = append(w.publishAcks, time.Since(publishAt))
+		for _, group := range message.Recipients {
+			for _, recipient := range group.IDs {
+				switch group.Kind {
+				case "session", "direct", "agent":
+					err = client.Send(ctx, listenerwire.SendRequest{MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, TargetSession: fmt.Sprintf("load-session-%08d", recipient)})
+				case "role", "role_holder":
+					w.tracker.RecordRoleSend(time.Now().UTC())
+					err = client.Publish(ctx, listenerwire.PublishRequest{MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, Topic: "notifications.role.load-role-" + strconv.Itoa(recipient)})
+				case "topic":
+					err = client.Publish(ctx, listenerwire.PublishRequest{MessageBody: listenerwire.MessageBody{Source: "agent", Message: "Load workload"}, Topic: fmt.Sprintf("notifications.load.topic.%d", recipient)})
+				case "service_durable":
+					fetchCtx, cancel := context.WithTimeout(ctx, time.Second)
+					fetchAt := time.Now()
+					messages, fetchErr := services[recipient].Fetch(1, nats.Context(fetchCtx))
+					w.fetchTimes = append(w.fetchTimes, time.Since(fetchAt))
+					cancel()
+					for _, received := range messages {
+						err = errors.Join(err, received.Ack())
+					}
+					err = errors.Join(err, fetchErr)
+				default:
+					err = fmt.Errorf("load workload: unsupported recipient kind %s", group.Kind)
+				}
+				if err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	var events []ScheduledEvent
+	offset := time.Duration(index) * (phase.Ramp + phase.StepDuration)
+	for _, event := range phase.Events {
+		if event.At < offset || event.At >= offset+schedule.Duration {
+			continue
+		}
+		event.At -= offset
+		if _, ok := LookupEventMaker(event.Name); !ok {
+			return fmt.Errorf("load workload: no event maker %s", event.Name)
+		}
+		events = append(events, event)
+	}
+	if phase.Fault != nil && index == 0 {
+		if _, ok := LookupEventMaker(phase.Fault.Name); !ok {
+			return fmt.Errorf("load workload: no fault maker %s", phase.Fault.Name)
+		}
+		events = append(events, *phase.Fault)
+	}
+	if err := sample(ctx); err != nil {
+		return err
+	}
+	records, err = RunScheduleOnSessions(ctx, schedule, sessions, events, options)
+	for _, record := range records {
+		if emitErr := w.emit(ctx, "event", record); emitErr != nil {
+			err = errors.Join(err, emitErr)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	info, err := w.legacy.StreamInfo(bus.Stream, nats.Context(ctx))
+	if err != nil {
+		return err
+	}
+	if err := w.tracker.DrainTo(ctx, info.State.LastSeq); err != nil {
+		return err
+	}
+	if err := w.settleDeliveries(ctx, sessions, firstSeq); err != nil {
+		return err
+	}
+	factor, err := strconv.ParseFloat(profile.Scale, 64)
+	if err != nil {
+		factor = 1
+	}
+	if err := w.collectStep(ctx, phase.Name, index, factor); err != nil {
+		return err
+	}
+	return w.sampleConsumers(ctx)
+}
+
+func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadSessions, firstSeq uint64) error {
+	bound := w.oc.Run.Settle
+	if bound <= 0 {
+		return nil
+	}
+	until := time.Now().Add(bound)
+	absent := map[string]bool{}
+	for id, spec := range sessions.specs {
+		if spec.Policy.Absent {
+			absent[id] = true
+		}
+	}
+	for {
+		stored := w.tracker.Stored()
+		first := slices.IndexFunc(stored, func(message StoredMessage) bool { return message.StreamSeq > firstSeq })
+		if first < 0 {
+			return nil
+		}
+		counts := (DeliveryAccounting{}).CountStorageToReceipt(stored[first:], w.ledger, sessions.Transcripts(), absent)
+		if counts.Lost == 0 || !time.Now().Before(until) {
+			return nil
+		}
+		if err := w.lastEvent.sleep(ctx, min(100*time.Millisecond, time.Until(until))); err != nil {
+			return err
+		}
+	}
+}
+
+func (s *workloadSessions) Close() error {
+	// ListenerSessions.Close uses a background context for every deregistration.
+	// Bound their combined time so a broken listener cannot spend the reserve
+	// before the recorder gets to stop children and publish the end record.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var errs []error
+	for id := range s.specs {
+		errs = append(errs, s.ListenerSessions.StopSession(ctx, id))
+		delete(s.specs, id)
+		s.work.tracker.RecordSessionEnd(time.Now().UTC())
+	}
+	return errors.Join(errors.Join(errs...), s.ListenerSessions.Close())
+}

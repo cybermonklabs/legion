@@ -20,7 +20,8 @@ config:
       pvc:
         enabled: false
     memoryStore:
-      enabled: false
+      enabled: true
+      maxSize: 256Mi
   monitor:
     enabled: true
     port: 8222
