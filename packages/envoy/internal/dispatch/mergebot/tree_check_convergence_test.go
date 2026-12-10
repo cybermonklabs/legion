@@ -395,7 +395,10 @@ func TestMergeBotGroupCheckUnfinishedRowsCannotStarveCurrentGroups(t *testing.T)
 	for _, subject := range []string{"gone_group", "live_group_missing_run", "moved_head"} {
 		t.Run(subject, func(t *testing.T) {
 			h := newTreeHarness(t)
-			for i := range 64 {
+			const oldRows = 64
+			counted := &countingTreeReads{TreeCheckReads: h.gh}
+			h.bot.TreeGitHub = counted
+			for i := range oldRows {
 				sha := fmt.Sprintf("old-%d", i)
 				kind, number := "merge_group", 0
 				if subject == "live_group_missing_run" {
@@ -411,8 +414,15 @@ func TestMergeBotGroupCheckUnfinishedRowsCannotStarveCurrentGroups(t *testing.T)
 			}
 			h.staging(treeMembers(), "tree", "passed")
 			h.group(treeQueue())
-			for range 4 {
+			// Each old live/moved row costs one read, each new head two, and the current group two.
+			readsNeeded := oldRows + len(treeMembers())*2 + 2
+			passes := (readsNeeded + mergebot.TreeReconcileReadsPerStep - 1) / mergebot.TreeReconcileReadsPerStep
+			for range passes {
+				before := counted.reads
 				h.step()
+				if used := counted.reads - before; used > mergebot.TreeReconcileReadsPerStep {
+					t.Fatalf("fairness pass made %d reads, want at most 8", used)
+				}
 			}
 			var state mergebot.TreeCheckState
 			var verdict string

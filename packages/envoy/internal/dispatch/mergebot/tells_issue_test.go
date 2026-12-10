@@ -115,7 +115,7 @@ func TestMergeBotTellsTheIssueAgainForANewGroup(t *testing.T) {
 		t.Fatalf("start next = %t %v", ok, err)
 	}
 	left := mergebot.StagingLeft{Repo: stagingRepo, Staging: next.ID, Number: 2, Head: r.group.Members[1].Head, IssueKey: "TEST-1", Reason: mergebot.LeftConflict, Test: "pkg/x.go"}
-	if ok, err := r.s.EndStaging(t.Context(), stagingRepo, next.ID, 0, 0, mergebot.StagingConflict, []mergebot.StagingLeft{left}, nil); err != nil || !ok {
+	if ok, err := r.s.EndStaging(t.Context(), stagingRepo, next.ID, 0, 0, mergebot.StagingConflict, []mergebot.StagingLeft{left}, nil, mergebot.ModeLand); err != nil || !ok {
 		t.Fatalf("end next = %t %v", ok, err)
 	}
 	if told, err := r.b.Teller.Tell(t.Context(), left); !told || err != nil {

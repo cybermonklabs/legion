@@ -262,7 +262,7 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
 	})
 	return counts, ok, err
 }
-func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict mergebot.StagingVerdict, left []mergebot.StagingLeft, halves [][]int) (bool, error) {
+func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict mergebot.StagingVerdict, left []mergebot.StagingLeft, halves [][]int, mode string) (bool, error) {
 	return s.transition(ctx, repo, id, expectPush, expectRun, func(tx pgx.Tx) (bool, error) {
 		count := 0
 		if verdict == mergebot.StagingCancelledThrice {
@@ -272,7 +272,7 @@ func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expec
 				return false, err
 			}
 		}
-		if _, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,halves=$4,hold_count=$5,ended_at=now() where repo=$1 and id=$2`, repo, id, verdict, halves, count); err != nil {
+		if _, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,halves=$4,hold_count=$5,ended_at=now(),ended_mode=$6 where repo=$1 and id=$2`, repo, id, verdict, halves, count, mode); err != nil {
 			return false, err
 		}
 		for _, l := range left {
