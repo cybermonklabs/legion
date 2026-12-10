@@ -246,14 +246,11 @@ func foldSuite(o contracts.CIObservation) func(*evidenceValue, uint64) bool {
 }
 
 // suitePastStart reports whether a check suite's status is past every status a new head's suite
-// holds before it completes (completed, or one GitHub does not document), so a head first seen
-// through it missed earlier observations. An empty status is a workflow event alone.
+// holds before it completes: completed, which every status GitHub documents for a suite before it
+// (requested, queued, pending, waiting, in_progress) is not, so a head first seen through it missed
+// earlier observations. An empty status is a workflow event alone.
 func suitePastStart(status string) bool {
-	switch status {
-	case "", "requested", "queued", "pending", "waiting", "in_progress":
-		return false
-	}
-	return true
+	return status == string(cievidence.RunCompleted)
 }
 
 // evidenceCheck is the settlement projection of one run. An unresolved check is

@@ -1,24 +1,39 @@
 package cistore_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
+
+// updateSharedNameFixture rewrites the settlements of
+// packages/contracts/fixtures/checks-settlement/shared-name-apps.json from the fold's own output
+// (settlesTheSharedNameSequence); the repository's Biome formats the file after.
+var updateSharedNameFixture = flag.Bool("update", false, "rewrite the settlements of packages/contracts/fixtures/checks-settlement/shared-name-apps.json from the fold")
 
 // fixtureName is a check name as packages/contracts/fixtures/checks-settlement writes it: a string,
 // or {repeat, times, then}, repeat written times over and then then.
@@ -97,24 +112,30 @@ type fixtureHead struct {
 	owner, repo, number, sha string
 }
 
-// The listener settles a head's check runs and commit statuses as the shared fixture
-// packages/contracts/fixtures/checks-settlement/listener-rules.json says (settlesAsTheFixtureSays):
+// The listener settles a head's check runs and commit statuses as the shared fixtures of
+// packages/contracts/fixtures/checks-settlement say. listener-rules.json (settlesAsTheFixtureSays):
 // the settlement names each check's highest-id run with GitHub's conclusion word of that run, an
 // unknown future word passed on as it is, its name cut as the store keys it, the failed, cancelled
 // and skipped checks, a tester or architect run only from the verdict App, and each terminal
-// status with its state and its created_at, apart from the check runs. The Legion daemon's pass
-// that built a settlement from this fixture went with its own periodic reads of GitHub
-// (dispatch://INFRA-714 R1). A rule changed here and not in the listener fails this test, and a
-// reader looking for the daemon's half of these rules will not find one.
+// status with its state and its created_at, apart from the check runs. shared-name-apps.json
+// (settlesTheSharedNameSequence): two Apps' runs of one name, a neutral run and a pending status
+// newer than a success, settled step by step by this build's fold, once by the build before, which
+// the readers' own tests replay. The Legion daemon's pass that built a settlement from these
+// fixtures went with its own periodic reads of GitHub. A rule changed
+// here and not in the listener fails this test, and a reader looking for the daemon's half of these
+// rules will not find one.
 func TestTheListenerSettlesCheckRunsAsTheSharedFixtureSays(t *testing.T) {
-	fixture := readSettlementFixture(t, "listener-rules.json")
-	if len(fixture.Settlement.Statuses) == 0 {
-		t.Fatal("the shared fixture's settlement names no status")
-	}
-	// The record keeps a terminal status alone, so the fixture's pending one, which the
-	// reconcile's mapping hands its writer, is never recorded there.
-	settlesAsTheFixtureSays(t, fixture, fixtureHead{owner: "example-org", repo: "example-repo", number: "42", sha: "abcdef1234567890abcdef1234567890abcdef12"},
-		[]string{"pending"})
+	t.Run("listener-rules.json", func(t *testing.T) {
+		fixture := readSettlementFixture(t, "listener-rules.json")
+		if len(fixture.Settlement.Statuses) == 0 {
+			t.Fatal("the shared fixture's settlement names no status")
+		}
+		// The record keeps a terminal status alone, so the fixture's pending one, which the
+		// reconcile's mapping hands its writer, is never recorded there.
+		settlesAsTheFixtureSays(t, fixture, fixtureHead{owner: "example-org", repo: "example-repo", number: "42", sha: "abcdef1234567890abcdef1234567890abcdef12"},
+			[]string{"pending"})
+	})
+	t.Run("shared-name-apps.json", settlesTheSharedNameSequence)
 }
 
 // The listener settles a real head of this repository as
@@ -273,4 +294,231 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 			settled.CheckRuns, last.Failed.Checks, last.Cancelled.Checks, last.Skipped.Checks, last.Passed.Checks, settled.Statuses,
 			wantRuns, wantFailed, wantCancelled, wantSkipped, wantPassed, wantStatuses)
 	}
+}
+
+// sharedNameFixture is packages/contracts/fixtures/checks-settlement/shared-name-apps.json: one
+// head, and its steps, each the deliveries it makes and the settlement it ends with.
+type sharedNameFixture struct {
+	About string `json:"about"`
+	Head  struct {
+		Owner  string `json:"owner"`
+		Repo   string `json:"repo"`
+		Number string `json:"number"`
+		SHA    string `json:"sha"`
+	} `json:"head"`
+	Steps []sharedNameStep `json:"steps"`
+}
+
+// sharedNameStep is one step of the shared-name fixture: check runs the listener's GitHub webhook
+// takes, commit statuses and a read of the head's runs Dispatch's writer takes, whose summary loop
+// settles the head after them (settledBy: listener, this build's; build before, the build before
+// this one's), and the payload of the settlement it published.
+type sharedNameStep struct {
+	About      string            `json:"about"`
+	CheckRuns  []json.RawMessage `json:"checkRuns,omitempty"`
+	Statuses   []json.RawMessage `json:"statuses,omitempty"`
+	Read       []json.RawMessage `json:"read,omitempty"`
+	SettledBy  string            `json:"settledBy"`
+	Settlement json.RawMessage   `json:"settlement"`
+}
+
+// fixturePublisher keeps every envelope a summary pass publishes.
+type fixturePublisher struct {
+	mu        sync.Mutex
+	envelopes []contracts.Envelope
+}
+
+func (p *fixturePublisher) Publish(env contracts.Envelope) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.envelopes = append(p.envelopes, env)
+	return nil
+}
+
+// since is every envelope p took after its first n.
+func (p *fixturePublisher) since(n int) []contracts.Envelope {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.envelopes[n:])
+}
+
+// settlesTheSharedNameSequence delivers each step of the shared-name fixture on its head, a minute
+// after the one before on one fake clock, to this build's listener store and Dispatch's writer of
+// one CI bucket and one evidence bucket: its check runs through the listener's real GitHub webhook,
+// its statuses and its read of the head's runs through the writer. After each step the summary
+// loop that settledBy names settles the head: this build's, one pass at a debounce of zero, which
+// must publish one settlement; or the build before's, whose settlement is its own of the record as
+// this build wrote it (cistore.BuildBeforesSettlement), after which the record is left as that
+// loop's mark leaves it (no Ext, schema 1, marked settled, its emitted count one more). Each
+// settlement must be the step's, as JSON; with -update the fixture's settlements are written from
+// these instead.
+func settlesTheSharedNameSequence(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "contracts", "fixtures", "checks-settlement", "shared-name-apps.json")
+	encoded, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the shared-name fixture: %v", err)
+	}
+	var fixture sharedNameFixture
+	if err := json.Unmarshal(encoded, &fixture); err != nil {
+		t.Fatalf("decode the shared-name fixture: %v", err)
+	}
+	head := fixture.Head
+	ctx := context.Background()
+	_, uri := testnats.Start(t)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("bus connect: %v", err)
+	}
+	defer client.Close()
+	js, err := jetstream.New(client.Conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.CreateKeyValue(testnats.Context(t), jetstream.KeyValueConfig{Bucket: cievidence.EvidenceBucketName, Storage: jetstream.MemoryStorage}); err != nil {
+		t.Fatalf("make the evidence bucket: %v", err)
+	}
+	evidence, err := bus.OpenKeyValue(ctx, client.Conn, writerJS(t, client.Connection()), cievidence.EvidenceBucketName)
+	if err != nil {
+		t.Fatalf("open the evidence bucket: %v", err)
+	}
+	fake := clocktest.New(time.Date(2026, 12, 7, 11, 15, 0, 0, time.UTC))
+	stamps := clocktest.WithNow(clock.Real(), fake.Now)
+	store := openListener(t, client.Conn, cistore.WithEvidenceBucket(evidence), cistore.WithClock(stamps))
+	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("reconcile"), cistore.NewVerifyWatch(logging.New("reconcile")),
+		cistore.WithWriterEvidenceBucket(evidence), cistore.WithWriterClock(stamps))
+	if err != nil {
+		t.Fatalf("open the reconcile's writer: %v", err)
+	}
+	const secret = "s"
+	handler := webhook.GitHubHandler(secret, "@legion", "", client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	repository := fmt.Sprintf(`{"name": %q, "owner": {"login": %q}}`, head.Repo, head.Owner)
+	key := cistore.Key(head.Owner, head.Repo, head.Number, head.SHA)
+	object := func(t *testing.T, raw json.RawMessage) map[string]any {
+		t.Helper()
+		var decoded map[string]any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
+		}
+		return decoded
+	}
+	pub := &fixturePublisher{}
+	delivery := 0
+	for i, step := range fixture.Steps {
+		fake.Advance(time.Minute)
+		for _, raw := range step.Statuses {
+			observation, ok := contracts.GithubStatusObservation(object(t, raw), head.Owner, head.Repo, head.Number, head.SHA)
+			if !ok {
+				t.Fatalf("step %d: no status of %s", i, raw)
+			}
+			if _, err := writer.RecordStatus(ctx, observation); err != nil {
+				t.Fatalf("step %d: record the status %s: %v", i, observation.Context, err)
+			}
+		}
+		for _, raw := range step.CheckRuns {
+			run := object(t, raw)
+			run["pull_requests"] = json.RawMessage(`[{"number": ` + head.Number + `}]`)
+			checkRun, err := json.Marshal(run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := `{"action": "completed", "check_run": ` + string(checkRun) + `, "sender": {"login": "ci", "type": "Bot"}, "repository": ` + repository + `}`
+			delivery++
+			req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(body))
+			req.Header.Set("X-GitHub-Delivery", fmt.Sprintf("d%d", delivery))
+			req.Header.Set("X-GitHub-Event", "check_run")
+			req.Header.Set("X-Hub-Signature-256", sign(secret, []byte(body)))
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+			if rr.Code != 200 {
+				t.Fatalf("step %d: handler status = %d, body=%s", i, rr.Code, rr.Body.String())
+			}
+		}
+		if step.Read != nil {
+			var read []contracts.CIObservation
+			for _, raw := range step.Read {
+				observation, ok := contracts.GithubCIObservation("check_run", object(t, raw), head.Owner, head.Repo, head.Number)
+				if !ok {
+					t.Fatalf("step %d: no run of %s", i, raw)
+				}
+				read = append(read, observation)
+			}
+			if _, err := writer.RecordRuns(ctx, read); err != nil {
+				t.Fatalf("step %d: record the read: %v", i, err)
+			}
+		}
+
+		var settled json.RawMessage
+		switch step.SettledBy {
+		case "listener":
+			awaitCachedAsStored(t, store, client.Conn, key)
+			before := len(pub.since(0))
+			cistore.RunSummaryPass(t, store, pub, 0, logging.New("fixture"))
+			published := pub.since(before)
+			if len(published) != 1 {
+				t.Fatalf("step %d (%s): this build's pass published %d settlements, want one", i, step.About, len(published))
+			}
+			settled = json.RawMessage(published[0].Payload)
+		case "build before":
+			settled = settleAsTheBuildBeforeDoes(t, ciBucket(t, client.Conn), key)
+		default:
+			t.Fatalf("step %d settled by %q, want listener or build before", i, step.SettledBy)
+		}
+		if *updateSharedNameFixture {
+			fixture.Steps[i].Settlement = settled
+			continue
+		}
+		var got, want any
+		if err := json.Unmarshal(settled, &got); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(step.Settlement, &want); err != nil || want == nil {
+			t.Fatalf("step %d (%s): the fixture holds no settlement (%v); write it with -update", i, step.About, err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("step %d (%s): the fold settles\n%s\nthe fixture says\n%s", i, step.About, settled, step.Settlement)
+		}
+	}
+	if *updateSharedNameFixture {
+		var written bytes.Buffer
+		encoder := json.NewEncoder(&written)
+		encoder.SetEscapeHTML(false)
+		encoder.SetIndent("", "  ")
+		if err := encoder.Encode(fixture); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, written.Bytes(), 0o644); err != nil {
+			t.Fatalf("write the shared-name fixture: %v", err)
+		}
+	}
+}
+
+// settleAsTheBuildBeforeDoes settles key's record of kv as the build before's summary loop does:
+// it answers the payload that loop publishes of the record (cistore.BuildBeforesSettlement), and
+// leaves the record as that loop's mark does (packages/envoy/internal/cistore/testdata/main-build/
+// verified-and-marked.json, captured): in the build before's State, with no Ext and schema 1,
+// marked settled, its emitted count one more and no claim, at the generation it stood at.
+func settleAsTheBuildBeforeDoes(t *testing.T, kv jetstream.KeyValue, key string) json.RawMessage {
+	t.Helper()
+	entry, err := kv.Get(testnats.Context(t), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st cistore.State
+	if err := json.Unmarshal(entry.Value(), &st); err != nil {
+		t.Fatal(err)
+	}
+	st.Ext, st.Claim = nil, nil
+	payload, err := json.Marshal(cistore.BuildBeforesSettlement(st))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.SettledEmitted, st.EmittedCount, st.Schema = true, st.EmittedCount+1, 1
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kv.Update(testnats.Context(t), key, raw, entry.Revision()); err != nil {
+		t.Fatalf("settle %s as the build before: %v", key, err)
+	}
+	return payload
 }

@@ -32,6 +32,10 @@ var passedOver = map[string]string{
 		"concluded action_required, with no pull request), which the record writes with a status of its own; it gives no class or group",
 	"internal/cistore/cistore.go reportedStatus if chain s.Conclusion": "the stored form of a workflow run waiting for approval (status waiting, conclusion action_required), " +
 		"which gives the status GitHub reported; it gives no class or group",
+	"internal/cistore/render.go buildBeforeClassify switch c.Conclusion": "the build before's frozen grouping (its classify, copied word for word), used only to " +
+		"compare with the settlement the build before published, read by a person; delete it once no record the build before last settled remains",
+	"internal/cistore/render.go buildBeforeClassify switch c.Status": "the build before's frozen grouping (its classify, copied word for word), used only to " +
+		"compare with the settlement the build before published, read by a person; delete it once no record the build before last settled remains",
 	"internal/cistore/render.go classify switch c.Status":              "a check run's status before it completes; its conclusion is classed by Conclusion.Class above it",
 	"internal/contracts/normalize.go TerminalStatusState switch state": "a commit status's state (success, failure, error), no conclusion",
 	"internal/dispatch/delivery/ci_results.go reportingJob switch *named[0].Conclusion": "the exact word skipped, not its class: a job GitHub skipped ran no step and " +

@@ -148,10 +148,10 @@ func comparePullNumbers(a, b string) int {
 // bridgeBeforeClaim folds key's record into its head's evidence record before this build claims it
 // (ClaimSettlement), as before each write: a record the build before wrote may hold a run, a suite
 // or a status the evidence record lacks or holds at an earlier state. Where it does, it writes
-// exactly that record again from the evidence record (writeHead), by the listing the record keeps
-// rather than one of now, and answers true, since the snapshot the claim expected has moved. A
-// record the evidence record accounts for whole, and a key the bucket holds no record at, answer
-// false. The reads are the stream leaders', within RecordWait.
+// exactly that record again from the evidence record (bridgeRead), and answers true, since the
+// snapshot the claim expected has moved. A record the evidence record accounts for whole, and a key
+// the bucket holds no record at, answer false. The reads are the stream leaders', within
+// RecordWait.
 func (s *Store) bridgeBeforeClaim(key string) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
@@ -166,6 +166,23 @@ func (s *Store) bridgeBeforeClaim(key string) (bool, error) {
 	if err := json.Unmarshal(entry.Value(), &st); err != nil {
 		return false, err
 	}
+	return s.bridgeRead(ctx, st)
+}
+
+// bridgeBeforePublish folds st, the record the authorization point read and is about to publish
+// (ClaimStillHeld, publish), into its head's evidence record, as before a claim: where st holds
+// what the evidence record lacks, the record is written again from it and this answers true, so
+// the caller reads it again before it publishes, within RecordWait.
+func (s *Store) bridgeBeforePublish(st State) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
+	defer cancel()
+	return s.bridgeRead(ctx, st)
+}
+
+// bridgeRead writes st, a pull request's record as a leader read gave it, again from its head's
+// evidence record (writeHead) where the evidence record does not account for it whole, by the
+// listing the record keeps rather than one of now, and answers whether it did.
+func (s *Store) bridgeRead(ctx context.Context, st State) (bool, error) {
 	head := cievidence.Head{Owner: st.Owner, Repo: st.Repo, SHA: st.SHA}
 	value, _, err := s.readEvidence(ctx, head)
 	if err != nil {
@@ -225,7 +242,7 @@ func (value *evidenceValue) bridgeRecord(st State, seq uint64) bool {
 			takeCheck(run.Name, run)
 		}
 		for _, name := range statusContexts(st.Ext.AllStatuses) {
-			if value.bridgeStatus(st.Ext.AllStatuses[name]) {
+			if value.bridgeStatus(st.Ext.AllStatuses[name].Status) {
 				changed = true
 			}
 		}
@@ -396,8 +413,8 @@ type pullFields struct {
 //     than that one;
 //   - suites: each suite value holds a state of, as recordSuite writes it;
 //   - statuses: each context's newest terminal status, and Ext's AllStatuses each context's newest
-//     status in any state, each keeping current's ObservedAt while it is current's status, else
-//     taking now;
+//     status in any state with its creator, each keeping current's ObservedAt while it is current's
+//     status, else taking now;
 //   - Ext's EvidenceSeq: value's sequence.
 //
 // A map with no entry is nil, as the build before writes a record with none.
@@ -448,37 +465,47 @@ func (value evidenceValue) pullFields(current State, now int64) pullFields {
 		fields.suites[id] = suite.Suite
 	}
 	fields.statuses = statusEntries(value.TerminalStatuses, current.Statuses, now)
-	heldAll := current.Statuses
-	if current.Ext != nil {
-		heldAll = current.Ext.AllStatuses
+	if len(value.Record.Statuses) > 0 {
+		fields.ext.AllStatuses = make(map[string]NewestStatus, len(value.Record.Statuses))
+		for _, status := range value.Record.Statuses {
+			kept, ok := current.Statuses[status.Context]
+			if current.Ext != nil {
+				var newest NewestStatus
+				newest, ok = current.Ext.AllStatuses[status.Context]
+				kept = newest.Status
+			}
+			fields.ext.AllStatuses[status.Context] = NewestStatus{Status: statusEntry(status, kept, ok, now), CreatorLogin: status.CreatorLogin, CreatorID: status.CreatorID}
+		}
 	}
-	fields.ext.AllStatuses = statusEntries(value.Record.Statuses, heldAll, now)
 	fields.ext.EvidenceSeq = value.Seq
 	return fields
 }
 
-// statusEntries is each status of statuses as a record's entry, keyed by context: the record's
-// entry where held holds the same status, its ObservedAt kept, and one observed at now otherwise.
+// statusEntries is each status of statuses as a record's entry, keyed by context (statusEntry).
 func statusEntries(statuses []cievidence.Status, held map[string]Status, now int64) map[string]Status {
 	if len(statuses) == 0 {
 		return nil
 	}
 	entries := make(map[string]Status, len(statuses))
 	for _, status := range statuses {
-		entry := Status{Context: status.Context, State: string(status.State), CreatedAt: formatEvidenceTime(status.CreatedAt), URL: status.TargetURL, Description: status.Description}
-		if kept, ok := held[status.Context]; ok {
-			observed := kept.ObservedAt
-			kept.ObservedAt = 0
-			if kept == entry {
-				entry.ObservedAt = observed
-				entries[status.Context] = entry
-				continue
-			}
-		}
-		entry.ObservedAt = now
-		entries[status.Context] = entry
+		kept, ok := held[status.Context]
+		entries[status.Context] = statusEntry(status, kept, ok, now)
 	}
 	return entries
+}
+
+// statusEntry is status as a record's entry: kept, the record's entry of its context where ok,
+// with its ObservedAt, where kept is the same status, and one observed at now otherwise.
+func statusEntry(status cievidence.Status, kept Status, ok bool, now int64) Status {
+	entry := Status{Context: status.Context, State: string(status.State), CreatedAt: formatEvidenceTime(status.CreatedAt), URL: status.TargetURL, Description: status.Description}
+	observed := kept.ObservedAt
+	kept.ObservedAt = 0
+	if ok && kept == entry {
+		entry.ObservedAt = observed
+		return entry
+	}
+	entry.ObservedAt = now
+	return entry
 }
 
 // formatEvidenceTime is t as GitHub writes a time, "" for none.
@@ -523,7 +550,12 @@ func heldListing(st State) *Listing {
 //     status's time, link or description alone, or of Ext's other fields is written and re-arms
 //     nothing.
 //   - On a record the build before wrote last, which holds no Ext, Ext and schema 2 come back with
-//     no change of an entry: the write re-arms nothing and moves no generation (State.restored).
+//     no change of an entry: the write re-arms nothing and moves no generation (State.restored),
+//     unless the build before last settled the record (marked, SettledEmitted) and this build's
+//     groups of it differ from the build before's (buildBeforesGroupsDiffer): then it re-arms the
+//     record and clears SettledHash, so the next claim takes the next generation and publishes this
+//     build's settlement of the same check-run ids, which every reader takes as newer (D13). The
+//     quiet period does not start again, since no evidence changed.
 //
 // The listing a write names the pull request by (listing, nil for none) replaces the record's own
 // where it comes from another source, or where the record is written anyway. No claim id, merge
@@ -560,15 +592,21 @@ func (s *Store) settlementFrom(value evidenceValue, listing *Listing, stale *boo
 			next.ext.Listing = listing
 		}
 		restoring := st.Ext == nil
+		published := *st
 		st.Checks, st.Suites, st.Statuses = next.checks, next.suites, next.statuses
 		ext := next.ext
 		st.Ext = &ext
-		if rearms {
+		switch {
+		case rearms:
 			rearm(st)
 			st.SettledHash = ""
 			st.LastEventAt = now
 			st.restored = false
-		} else if restoring {
+		case restoring && published.SettledEmitted && buildBeforesGroupsDiffer(published, *st):
+			rearm(st)
+			st.SettledHash = ""
+			st.restored = false
+		case restoring:
 			st.restored = true
 		}
 		return true
@@ -675,7 +713,7 @@ func diffExt(current *RecordExt, next RecordExt) (rearms, writes bool) {
 
 // newestUnfinished is the state of each context of all whose newest status is not terminal, which
 // the snapshot takes (State.snapshot).
-func newestUnfinished(all map[string]Status) map[string]string {
+func newestUnfinished(all map[string]NewestStatus) map[string]string {
 	states := map[string]string{}
 	for name, status := range all {
 		if !contracts.TerminalStatusState(status.State) {

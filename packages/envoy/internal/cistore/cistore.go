@@ -288,13 +288,23 @@ type RecordExt struct {
 	// that name other than the name's run of highest check-run id, which Checks holds: one App's
 	// pass of a name never hides another App's run of it. Sorted by name, then check-run id.
 	OtherRuns []Check `json:"other_runs,omitempty"`
-	// AllStatuses holds each context's newest commit status in any state, pending included, keyed
-	// by context; Statuses holds each context's newest terminal one.
-	AllStatuses map[string]Status `json:"all_statuses,omitempty"`
+	// AllStatuses holds each context's newest commit status in any state, pending included, with
+	// its creator, keyed by context; Statuses holds each context's newest terminal one. The
+	// settlement names each as one item of its all_statuses (Summary.AllStatuses).
+	AllStatuses map[string]NewestStatus `json:"all_statuses,omitempty"`
 	// EvidenceSeq is the sequence of the head's evidence record this record was derived from.
 	EvidenceSeq uint64 `json:"evidence_seq,omitempty"`
 	// Listing is the listing that named this pull request as one carrying its head.
 	Listing *Listing `json:"listing,omitempty"`
+}
+
+// NewestStatus is a context's newest commit status in any state as a pull request's record keeps
+// it (RecordExt.AllStatuses): the entry Statuses keeps of a status, and the login and id of the
+// status's creator, which a settlement's all_statuses names.
+type NewestStatus struct {
+	Status
+	CreatorLogin string `json:"creator_login,omitempty"`
+	CreatorID    int64  `json:"creator_id,omitempty"`
 }
 
 // Listing is how a pull request was named as one carrying its head, and when: a pull request's
@@ -482,8 +492,9 @@ func (s State) head() contracts.CIHead {
 	return contracts.CIHead{Owner: s.Owner, Repo: s.Repo, Number: s.Number, SHA: s.SHA}
 }
 
-// statusContexts returns the contexts of statuses in order, nil when it holds none.
-func statusContexts(statuses map[string]Status) []string {
+// statusContexts returns the contexts of statuses (Statuses, or Ext's AllStatuses) in order, nil
+// when it holds none.
+func statusContexts[S Status | NewestStatus](statuses map[string]S) []string {
 	if len(statuses) == 0 {
 		return nil
 	}
@@ -1755,6 +1766,46 @@ func (s *Store) ReclaimSettlement(key string, generation uint64, staleBefore int
 		return true, nil
 	})
 	return reclaimed, err
+}
+
+// RenewSettlement takes over a stale claim whose holder could have published its settlement before
+// it died, keeping its generation: the claim was taken with verify off (Claim.Verify false), so its
+// holder published as soon as it claimed, with no answer to wait for; it is of the record's
+// generation and of the snapshot hash, which the record still hashes to; it was claimed before
+// staleBefore; and the record is still due at now. It stamps the claim taken now, with this store's
+// verify setting, and answers the record, so the caller publishes the same settlement the claim's
+// holder may have published, with the same generation, snapshot and dedupe key: the stream's
+// duplicate window drops a second copy, and every reader sees one identity. A settlement keeps its
+// identity across a crash between its publish and its mark.
+//
+// A claim taken with verify on is never renewed here, answered or not: its holder published only
+// on an answer to its own request while the claim was live, and a stale claim's old request
+// authorizes nothing (ClaimStillHeld's claimLive), so the claim is reclaimed with a new generation
+// (ReclaimSettlement) and the record's next claim asks again. A claim kept at its generation would
+// be live again, and the answer to its old request would publish through the wait its holder kept.
+//
+// The rule is this build's. The build before reclaims every stale claim with a new generation, and
+// keeps doing so during this build's rolling deploy; a claim whose record moved after it was
+// claimed is reclaimed that way here too, and the record settles again at the next generation. The
+// generation only ever grows.
+func (s *Store) RenewSettlement(key string, generation uint64, hash string, staleBefore, now int64, debounce time.Duration) (State, bool, error) {
+	state, renewed, err := s.casState(key, func(state *State) (bool, error) {
+		if state.Claim == nil || state.Claim.Verify || state.Claim.Generation != generation || state.Generation != generation ||
+			state.Claim.Hash != hash || state.Claim.ClaimedAt >= staleBefore {
+			return false, nil
+		}
+		current := cachedOf(*state, 0)
+		if current.Hash() != hash || !due(current, now, debounce) {
+			return false, nil
+		}
+		state.Claim.ClaimedAt = s.clock.Now().UnixMilli()
+		state.Claim.Verify = s.verify
+		return true, nil
+	})
+	if err != nil || !renewed {
+		return State{}, false, err
+	}
+	return state, true, nil
 }
 
 // ReleaseClaim clears this generation's claim after a failed publication.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -110,4 +111,22 @@ func forgetTestSummarizer(store *Store) {
 	if attached {
 		store.detachSummary()
 	}
+}
+
+// RunSummaryPass runs one pass of store's summarizer at the store's own clock, as runSummaryTick
+// does, for the rows of package cistore_test, and forgets the summarizer when t ends. It answers
+// how many records the pass held back.
+func RunSummaryPass(t testing.TB, store *Store, pub Publisher, debounce time.Duration, logger *logging.Logger) int {
+	t.Helper()
+	t.Cleanup(func() { forgetTestSummarizer(store) })
+	return runSummaryTick(store, pub, debounce, logger)
+}
+
+// BuildBeforesSettlement is the settlement the build before's summary loop publishes of st (its
+// SummaryOf): this build's settlement of st with no Ext, every check in the group the build
+// before gives it (buildBeforesPlacement). TestTheBuildBeforesGroupsAreItsFoldOfTheSameRecord holds
+// it to the settlements main published.
+func BuildBeforesSettlement(st State) Summary {
+	st.Ext = nil
+	return summaryOf(st, buildBeforesPlacement)
 }

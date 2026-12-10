@@ -1,9 +1,11 @@
 package cistore
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1315,5 +1317,324 @@ func TestSummaryTickPublishesLegacyResettledRecordWithoutTimestamps(t *testing.T
 	}
 	if len(summary.CheckRuns) != 1 || summary.CheckRuns[0] != (CheckRunRef{Name: "build", ID: 814, Conclusion: "success"}) {
 		t.Fatalf("check_runs = %+v, want [{build 814 success}]", summary.CheckRuns)
+	}
+}
+
+// The settlement of one pull request through each state, owed, claimed, published and marked, and
+// at each event that can come between them: a crash after the publish, a claim that waited on an
+// unanswered verify request going stale, a rerun on one SHA, one SHA on two pull requests, a
+// rollback with observations this build never settled, a write of main's build, a claim of main's
+// build, and a write of this build over a settlement main published whose groups differ (D13).
+// Each row runs this build's listener store and Dispatch's writer on one bucket (bridgeRig) unless
+// the row says otherwise, its passes at a debounce of zero unless the row says otherwise; main's
+// build is a store with no evidence bucket (bridgeRig.mainFold), and main's settlement is its
+// loop's mark (settleAsTheBuildBefore).
+func TestTheSettlementStateTable(t *testing.T) {
+	logger := logging.New("test")
+	t.Run("owed, claimed, published and marked", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := sharedRun(t, sharedAppA, 100, "success")
+		observeEvidence(t, r.store, o)
+		key := Key(o.Owner, o.Repo, o.Number, o.SHA)
+		owed := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
+		if owed.SettledEmitted || owed.Claim != nil || !settlementReady(owed) {
+			t.Fatalf("the record is not owed: %+v", owed)
+		}
+		_, _, revision := storedRaw(t, r.store, key)
+		cachedAt(t, r.store, key, revision)
+		cached, _ := r.store.cached(key)
+		now := r.fake.Now().UnixMilli()
+		claimed, ok, err := r.store.ClaimSettlement(key, cached.Hash(), cached.Generation, now, 0)
+		if err != nil || !ok || claimed.Claim == nil || claimed.Generation != owed.Generation || claimed.SettledEmitted {
+			t.Fatalf("the claim of the owed record: %+v, %v, %v", claimed, ok, err)
+		}
+		pub := &recPub{}
+		testSummarizer(r.store, 0).publish(pub, logger, key, o.SHA, claimed.Generation, claimed.Hash(), 0, now)
+		settled := onlySettlement(t, settlementsOf(t, pub.all()), "the claimed record")
+		marked := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
+		if settled.Generation != owed.Generation || settled.Snapshot != owed.Hash() || !marked.SettledEmitted || marked.Claim != nil ||
+			marked.EmittedCount != 1 || marked.Generation != owed.Generation {
+			t.Fatalf("published %+v and marked %+v, want the claim's settlement and the record marked at its generation", settled, marked)
+		}
+		if settlements := r.settleNow(t, pub, logger, key); len(settlements) != 0 {
+			t.Fatalf("the marked record settled again: %+v", settlements)
+		}
+	})
+
+	t.Run("a crash after publish", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := sharedRun(t, sharedAppA, 100, "failure")
+		observeEvidence(t, r.store, o)
+		key := Key(o.Owner, o.Repo, o.Number, o.SHA)
+		_, _, revision := storedRaw(t, r.store, key)
+		cachedAt(t, r.store, key, revision)
+		cached, _ := r.store.cached(key)
+		claimed, ok, err := r.store.ClaimSettlement(key, cached.Hash(), cached.Generation, r.fake.Now().UnixMilli(), 0)
+		if err != nil || !ok {
+			t.Fatalf("the claim: %v, %v", ok, err)
+		}
+		// The process publishes its claim's settlement and stops before its mark.
+		pub := &recPub{}
+		env, err := settlementEnvelope(claimed, contracts.NowMillis())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pub.Publish(env); err != nil {
+			t.Fatal(err)
+		}
+		crashed := onlySettlement(t, settlementsOf(t, pub.all()), "the publish before the crash")
+		// The process that starts again finds its claim stale once its window has passed, on a
+		// record whose snapshot has not moved since the claim, and publishes the same settlement
+		// again: the same generation, snapshot and dedupe key, which the stream's duplicate window
+		// drops, so every reader sees one identity.
+		r.fake.Advance(time.Millisecond)
+		var again []Summary
+		for range 2 {
+			again = append(again, r.settleNow(t, pub, logger, key)...)
+		}
+		recovered := onlySettlement(t, again, "the start after the crash")
+		if !slices.Equal(recovered.CheckRuns, crashed.CheckRuns) || recovered.Snapshot != crashed.Snapshot || recovered.Generation != crashed.Generation ||
+			!slices.Equal(recovered.Failed.Checks, crashed.Failed.Checks) {
+			t.Fatalf("the settlement after the crash %+v is not the crashed one %+v, its identity kept", recovered, crashed)
+		}
+		if pub.last().DedupeKey != env.DedupeKey {
+			t.Fatalf("the settlement after the crash has the dedupe key %s, want the crashed one's %s", pub.last().DedupeKey, env.DedupeKey)
+		}
+		if marked := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA); !marked.SettledEmitted || marked.Claim != nil {
+			t.Fatalf("the record after the recovery is not marked: %+v", marked)
+		}
+		if settlements := r.settleNow(t, pub, logger, key); len(settlements) != 0 {
+			t.Fatalf("the recovered record settled a third time: %+v", settlements)
+		}
+	})
+
+	// A claim taken with verify on whose request is unanswered once it goes stale is reclaimed
+	// with a new generation, as the build before reclaims it, and never taken over with its own:
+	// the answer to its old request, landing after the reclaim, publishes nothing through the wait
+	// its holder kept, and the head settles once, at the next generation, on the answer to the
+	// next claim's request. This row runs two verifying listeners, A and B, on one bucket and one
+	// fake (verify_test.go's rig), which it moves past A's claim window before B's pass.
+	t.Run("a stale claim whose verify request is unanswered", func(t *testing.T) {
+		conn, cleanup := connectNATS(t)
+		defer cleanup()
+		fake := verifyFake()
+		a, b := openVerifyingStore(t, conn, fake), openVerifyingStore(t, conn, fake)
+		writer := dispatchWriter(t, conn)
+		readyHead(t, a, b)
+		za, pubA := testSummarizer(a, 0), &recPub{}
+		zb, pubB := testSummarizer(b, 0), &recPub{}
+
+		za.pass(pubA, logger, fake.Now().UnixMilli())
+		old := asked(t, za)
+		waitHeadCached(t, func(st State) bool { return st.Claim != nil }, b)
+		claimed, _ := recordRunsStored(t, a)
+		later := time.UnixMilli(claimed.Claim.ClaimedAt).Add(verifyClaimWindow + time.Minute)
+		fake.Set(later)
+		zb.pass(pubB, logger, later.UnixMilli())
+		if st, _ := recordRunsStored(t, b); st.Claim != nil || st.Generation != claimed.Generation+1 {
+			t.Errorf("B's pass past the claim's window left the record at generation %d with claim %+v; want it reclaimed at generation %d with no claim",
+				st.Generation, st.Claim, claimed.Generation+1)
+		}
+
+		// The answer to A's old request lands, and A resumes with the wait it kept.
+		answer(t, writer, old, a, b)
+		za.pass(pubA, logger, later.UnixMilli())
+		zb.pass(pubB, logger, later.UnixMilli())
+		if pubA.count() != 0 || pubB.count() != 0 {
+			t.Fatalf("the answer to the stale claim's old request %d published %d settlements from A and %d from B, want none", old, pubA.count(), pubB.count())
+		}
+
+		next, _ := recordRunsStored(t, b)
+		if next.Claim == nil || next.Claim.Generation != claimed.Generation+1 {
+			t.Fatalf("after the reclaim the record holds claim %+v, want one of generation %d", next.Claim, claimed.Generation+1)
+		}
+		request := storedRequest(t, b)
+		if request <= old {
+			t.Fatalf("the next claim's request is at %d, not past the old one at %d", request, old)
+		}
+		answer(t, writer, request, a, b)
+		za.pass(pubA, logger, later.UnixMilli())
+		zb.pass(pubB, logger, later.UnixMilli())
+		published := append(pubA.all(), pubB.all()...)
+		want := fmt.Sprintf("github.checks.%s/%s.pr.%s.%s.g%d", verifyHead.Owner, verifyHead.Repo, verifyHead.Number, verifyHead.SHA, claimed.Generation+1)
+		if len(published) != 1 || published[0].DedupeKey != want {
+			t.Fatalf("the answer to the next claim's request published %d settlements from A and %d from B; want one, with the dedupe key %s", pubA.count(), pubB.count(), want)
+		}
+	})
+
+	t.Run("a rerun on one SHA", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := sharedRun(t, sharedAppA, 100, "failure")
+		observeEvidence(t, r.store, o)
+		key := Key(o.Owner, o.Repo, o.Number, o.SHA)
+		pub := &recPub{}
+		first := onlySettlement(t, r.settleNow(t, pub, logger, key), "the first run")
+		observeEvidence(t, r.store, sharedRun(t, sharedAppA, 200, "success"))
+		rerun := onlySettlement(t, r.settleNow(t, pub, logger, key), "the rerun")
+		st := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
+		if runOf(t, rerun, o.CheckName).ID != 200 || rerun.Generation <= first.Generation || !slices.Equal(rerun.Passed.Checks, []string{o.CheckName}) ||
+			st.Ext == nil || len(st.Ext.OtherRuns) != 0 {
+			t.Fatalf("the rerun settled %+v after %+v, with other runs %+v", rerun, first, st.Ext)
+		}
+	})
+
+	t.Run("one SHA on two pull requests", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := sharedRun(t, sharedAppA, 100, "success")
+		observeEvidence(t, r.store, o)
+		second := o
+		second.Number = "3"
+		observeEvidence(t, r.store, second)
+		pub := &recPub{}
+		settlements := r.settleNow(t, pub, logger, Key(o.Owner, o.Repo, "2", o.SHA), Key(o.Owner, o.Repo, "3", o.SHA))
+		if len(settlements) != 2 {
+			t.Fatalf("%d settlements of one SHA on two pull requests, want one each", len(settlements))
+		}
+		envelopes := pub.all()
+		slices.SortFunc(settlements, func(a, b Summary) int { return strings.Compare(a.Number, b.Number) })
+		if settlements[0].Number != "2" || settlements[1].Number != "3" || !slices.Equal(settlements[0].CheckRuns, settlements[1].CheckRuns) ||
+			settlements[0].Snapshot != settlements[1].Snapshot || envelopes[0].DedupeKey == envelopes[1].DedupeKey {
+			t.Fatalf("the two pull requests' settlements %+v, keys %s and %s, are not one SHA's under two identities", settlements, envelopes[0].DedupeKey, envelopes[1].DedupeKey)
+		}
+	})
+
+	t.Run("a rollback with unsettled observations", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := sharedRun(t, sharedAppA, 100, "success")
+		lint := sharedRun(t, sharedAppB, 200, "failure")
+		lint.CheckName = "lint"
+		main := r.mainFold(t)
+		for _, run := range []contracts.CIObservation{o, lint} {
+			if err := main.Record(t.Context(), run); err != nil {
+				t.Fatal(err)
+			}
+		}
+		key := Key(o.Owner, o.Repo, o.Number, o.SHA)
+		written := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
+		pub := &recPub{}
+		if settlements := r.settleNow(t, pub, logger, key); len(settlements) != 0 {
+			t.Fatalf("this build settled main's record before it bridged it: %+v", settlements)
+		}
+		settled := onlySettlement(t, r.settleNow(t, pub, logger, key), "the bridged record")
+		if runOf(t, settled, o.CheckName).ID != 100 || runOf(t, settled, "lint").ID != 200 || !slices.Equal(settled.Failed.Checks, []string{"lint"}) ||
+			settled.Generation < written.Generation {
+			t.Fatalf("the settlement after the rollback %+v lacks main's runs or goes back from main's generation %d", settled, written.Generation)
+		}
+	})
+
+	t.Run("a write of main's build", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := sharedRun(t, sharedAppA, 100, "success")
+		observeEvidence(t, r.store, o)
+		key := Key(o.Owner, o.Repo, o.Number, o.SHA)
+		pub := &recPub{}
+		first := onlySettlement(t, r.settleNow(t, pub, logger, key), "this build's record")
+		if err := r.mainFold(t).Record(t.Context(), sharedRun(t, sharedAppB, 200, "failure")); err != nil {
+			t.Fatal(err)
+		}
+		var after []Summary
+		for range 2 {
+			after = append(after, r.settleNow(t, pub, logger, key)...)
+		}
+		settled := onlySettlement(t, after, "the record main wrote")
+		if run := runOf(t, settled, o.CheckName); run.ID != 200 || settled.Generation <= first.Generation || !slices.Equal(settled.Failed.Checks, []string{o.CheckName}) {
+			t.Fatalf("the settlement after main's write %+v is not its run 200, failed, at a later generation than %d", settled, first.Generation)
+		}
+	})
+
+	t.Run("a claim of main's build", func(t *testing.T) {
+		r := newBridgeRig(t)
+		key := mainBuildHead.key()
+		raw := mainBuildFile(t, "settled-with-claim.json")
+		putRaw(t, r.store, key, raw)
+		r.fake.Advance(5 * time.Second)
+		pub := &recPub{}
+		runSummaryTick(r.store, pub, 5*time.Second, logger)
+		if stored, _, _ := storedRaw(t, r.store, key); pub.count() != 0 || !bytes.Equal(stored, raw) {
+			t.Fatalf("this build published %d settlements of main's claim, or wrote its record", pub.count())
+		}
+	})
+
+	t.Run("a write of this build over a settlement main published whose groups differ", func(t *testing.T) {
+		r := newBridgeRig(t)
+		runs := []contracts.CIObservation{sharedRun(t, sharedAppA, 100, "failure"), sharedRun(t, sharedAppB, 200, "success")}
+		for _, run := range runs {
+			observeEvidence(t, r.store, run)
+		}
+		o := runs[0]
+		key := Key(o.Owner, o.Repo, o.Number, o.SHA)
+		published := settleAsTheBuildBefore(t, r.store, key)
+		if _, err := r.writer.RecordRuns(t.Context(), runs); err != nil {
+			t.Fatal(err)
+		}
+		settled := onlySettlement(t, r.settleNow(t, &recPub{}, logger, key), "the record main settled")
+		if settled.Generation != published.Generation+1 || runOf(t, settled, o.CheckName).ID != 200 || !slices.Equal(settled.Failed.Checks, []string{o.CheckName}) {
+			t.Fatalf("the settlement over main's %+v is %+v, want the same ids at the next generation, failed", published, settled)
+		}
+	})
+}
+
+// Where two Apps' runs share a name, the record's entry of the name is the whole run of highest
+// check-run id, whichever arrives first: App B's pass at 200 over App A's failure at 100, with App
+// B's App id, link, status, conclusion and time; App A's newest run stands beside it in Ext's
+// OtherRuns. The settlement's check_runs names that run, its id and its word.
+func TestASharedNameProjectsItsRunOfHighestIDWhole(t *testing.T) {
+	for _, lowerFirst := range []bool{true, false} {
+		t.Run("the lower id first "+strconv.FormatBool(lowerFirst), func(t *testing.T) {
+			r := newBridgeRig(t)
+			low, high := sharedRun(t, sharedAppA, 100, "failure"), sharedRun(t, sharedAppB, 200, "success")
+			runs := []contracts.CIObservation{low, high}
+			if !lowerFirst {
+				runs = []contracts.CIObservation{high, low}
+			}
+			for _, run := range runs {
+				observeEvidence(t, r.store, run)
+			}
+			st := getState(t, r.store, low.Owner, low.Repo, low.Number, low.SHA)
+			want := Check{Name: high.CheckName, CheckRunID: 200, AppID: sharedAppB[0], URL: high.URL, Status: "completed", Conclusion: "success", ObservedAt: high.CompletedAt}
+			if st.Checks[high.CheckName] != want {
+				t.Fatalf("the record's entry is %+v, want App B's run 200 whole: %+v", st.Checks[high.CheckName], want)
+			}
+			if st.Ext == nil || len(st.Ext.OtherRuns) != 1 || st.Ext.OtherRuns[0].CheckRunID != 100 || st.Ext.OtherRuns[0].AppID != sharedAppA[0] {
+				t.Fatalf("the record keeps %+v beside the entry, want App A's run 100", st.Ext)
+			}
+			settled := onlySettlement(t, r.settleNow(t, &recPub{}, logging.New("test"), Key(low.Owner, low.Repo, low.Number, low.SHA)), "the shared name")
+			if run := runOf(t, settled, high.CheckName); run != (CheckRunRef{Name: high.CheckName, ID: 200, Conclusion: "success"}) || len(settled.CheckRuns) != 1 {
+				t.Fatalf("the settlement names %+v, want App B's run 200 alone", settled.CheckRuns)
+			}
+		})
+	}
+}
+
+// The shared-name sequence: App A fails at id 100, App B passes at 200, App A passes at 300 and App
+// B fails at 400. Each settlement names the name's run of highest id so far, so its id never goes
+// down, while the App whose failure puts the name in failed changes: App A's own run at 100, App A's
+// failure below App B's pass at 200, none at 300, and App B's at 400.
+func TestASharedNamesIDNeverGoesDownWhenTheFailingAppChanges(t *testing.T) {
+	r := newBridgeRig(t)
+	pub := &recPub{}
+	var lastID, lastGeneration uint64
+	for i, step := range []struct {
+		app        [2]string
+		id         uint64
+		conclusion string
+		failed     bool
+	}{
+		{sharedAppA, 100, "failure", true},
+		{sharedAppB, 200, "success", true},
+		{sharedAppA, 300, "success", false},
+		{sharedAppB, 400, "failure", true},
+	} {
+		o := sharedRun(t, step.app, step.id, step.conclusion)
+		observeEvidence(t, r.store, o)
+		settled := onlySettlement(t, r.settleNow(t, pub, logging.New("test"), Key(o.Owner, o.Repo, o.Number, o.SHA)), fmt.Sprintf("step %d", i))
+		run := runOf(t, settled, o.CheckName)
+		if run.ID != step.id || run.ID < lastID || i > 0 && settled.Generation <= lastGeneration {
+			t.Fatalf("step %d settled %+v at generation %d after id %d at %d", i, run, settled.Generation, lastID, lastGeneration)
+		}
+		if failed := slices.Contains(settled.Failed.Checks, o.CheckName); failed != step.failed {
+			t.Fatalf("step %d: the name is failed %t, want %t: %+v", i, failed, step.failed, settled)
+		}
+		lastID, lastGeneration = run.ID, settled.Generation
 	}
 }

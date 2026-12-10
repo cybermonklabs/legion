@@ -446,8 +446,10 @@ filegroup(
     name = "files_fixtures_checks_settlement_any",
     srcs = glob(["fixtures/checks-settlement/*"]),
     visibility = [
+        "//packages/daemon/internal/classify:__pkg__",
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/envoy/internal/cistore:__pkg__",
+        "//packages/envoy/internal/dispatch/delivery:__pkg__",
     ],
 )
 

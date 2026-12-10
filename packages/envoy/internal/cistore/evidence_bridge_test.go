@@ -7,6 +7,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -946,5 +947,485 @@ func TestAnExpiredRecordTakesNoLateOldPass(t *testing.T) {
 	st = getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
 	if check := st.Checks[o.CheckName]; check.Status != "completed" || check.Conclusion != "failure" {
 		t.Fatalf("the read answer did not settle the run as GitHub read it: %+v", check)
+	}
+}
+
+// The two Apps of the shared-name rows: App A is the captured run's own App (capturedEvidenceRun:
+// id 15368, with the slug the capture lacks supplied), and App B the second App of
+// testdata/main-build's capture (57789, other-app).
+var (
+	sharedAppA = [2]string{"15368", "octocoders-linter"}
+	sharedAppB = [2]string{"57789", "other-app"}
+)
+
+// sharedRun is capturedEvidenceRun (contracts/testdata/ci/check_run-completed.json: run 3001 of
+// Octocoders-linter on Codertocat/Hello-World#2, completed success) as app's run id of the same
+// name: only its App id and slug, its check-run id, the run id its html_url ends with, and its
+// conclusion changed.
+func sharedRun(t *testing.T, app [2]string, id uint64, conclusion string) contracts.CIObservation {
+	t.Helper()
+	o := capturedEvidenceRun(t)
+	o.AppID, o.AppSlug, o.CheckRunID, o.Conclusion = app[0], app[1], id, conclusion
+	o.URL = "https://github.com/Codertocat/Hello-World/runs/" + strconv.FormatUint(id, 10)
+	return o
+}
+
+// neutralRun is capturedEvidenceRun as App A's run 3002 of another name, advice, which GitHub
+// concluded neutral: its name, check-run id, html_url's run id and conclusion changed.
+func neutralRun(t *testing.T) contracts.CIObservation {
+	t.Helper()
+	o := sharedRun(t, sharedAppA, 3002, "neutral")
+	o.CheckName = "advice"
+	return o
+}
+
+// capturedStatus is the commit status contracts/testdata/github/<sha>/statuses.json holds, as
+// Dispatch's read maps it onto the head of o.
+func capturedStatus(t *testing.T, sha string, o contracts.CIObservation) contracts.StatusObservation {
+	t.Helper()
+	raw, err := os.ReadFile("../contracts/testdata/github/" + sha + "/statuses.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pages [][]map[string]any
+	if err := json.Unmarshal(raw, &pages); err != nil {
+		t.Fatal(err)
+	}
+	if len(pages) != 1 || len(pages[0]) != 1 {
+		t.Fatalf("%s holds %d pages, want one status", sha, len(pages))
+	}
+	status, ok := contracts.GithubStatusObservation(pages[0][0], o.Owner, o.Repo, o.Number, o.SHA)
+	if !ok {
+		t.Fatalf("no status of %s", raw)
+	}
+	return status
+}
+
+// sharedStatuses are two commit statuses of one context on the head of o: 175d7a85's legion/tester
+// success as captured, and 72bdb00e's scratch-proof-gate pending, created later, with only its
+// context changed to legion/tester.
+func sharedStatuses(t *testing.T, o contracts.CIObservation) (success, pending contracts.StatusObservation) {
+	t.Helper()
+	success = capturedStatus(t, "175d7a859059de58dca3d18822fd5e9d42adcdbf", o)
+	pending = capturedStatus(t, "72bdb00e47895aee76f61839a701b33db54be9a6", o)
+	pending.Context = success.Context
+	return success, pending
+}
+
+// settleNow runs one summary pass of r's store at the moment r's fake stands, at a debounce of
+// zero, once its copy holds each of keys' records as the bucket does, and answers the settlements
+// the pass published, decoded.
+func (r *bridgeRig) settleNow(t *testing.T, pub *recPub, logger *logging.Logger, keys ...string) []Summary {
+	t.Helper()
+	for _, key := range keys {
+		_, _, revision := storedRaw(t, r.store, key)
+		cachedAt(t, r.store, key, revision)
+	}
+	before := pub.count()
+	runSummaryTick(r.store, pub, 0, logger)
+	return settlementsOf(t, pub.all()[before:])
+}
+
+// settlementsOf is each envelope's settlement, decoded.
+func settlementsOf(t *testing.T, envelopes []contracts.Envelope) []Summary {
+	t.Helper()
+	settlements := make([]Summary, len(envelopes))
+	for i, env := range envelopes {
+		if err := json.Unmarshal([]byte(env.Payload), &settlements[i]); err != nil {
+			t.Fatalf("decode the settlement %s: %v", env.Payload, err)
+		}
+	}
+	return settlements
+}
+
+// onlySettlement is the one settlement of settlements, failing the test on any other count.
+func onlySettlement(t *testing.T, settlements []Summary, what string) Summary {
+	t.Helper()
+	if len(settlements) != 1 {
+		t.Fatalf("%s: %d settlements published, want one: %+v", what, len(settlements), settlements)
+	}
+	return settlements[0]
+}
+
+// runOf is the check_runs entry of settlement named name, failing the test where it names none.
+func runOf(t *testing.T, settlement Summary, name string) CheckRunRef {
+	t.Helper()
+	i := slices.IndexFunc(settlement.CheckRuns, func(run CheckRunRef) bool { return run.Name == name })
+	if i < 0 {
+		t.Fatalf("the settlement names no run of %s: %+v", name, settlement.CheckRuns)
+	}
+	return settlement.CheckRuns[i]
+}
+
+// settleAsTheBuildBefore leaves key's record as the build before's summary loop leaves a record
+// it published and marked (testdata/main-build/verified-and-marked.json, captured): the build
+// before's State, with no Ext and schema 1, marked settled, its emitted count one more and no
+// claim, at the generation it stood at. It answers the record as that loop published it, before
+// the mark.
+func settleAsTheBuildBefore(t *testing.T, s *Store, key string) State {
+	t.Helper()
+	kv := s.watcher.KV().WatchHandle()
+	entry, err := kv.Get(testnats.Context(t), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st State
+	if err := json.Unmarshal(entry.Value(), &st); err != nil {
+		t.Fatal(err)
+	}
+	st.Ext, st.Claim = nil, nil
+	published := st
+	st.SettledEmitted, st.EmittedCount, st.Schema = true, st.EmittedCount+1, recordSchema
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision, err := kv.Update(testnats.Context(t), key, raw, entry.Revision())
+	if err != nil {
+		t.Fatalf("settle %s as the build before: %v", key, err)
+	}
+	cachedAt(t, s, key, revision)
+	return published
+}
+
+// checkRunIDs is each check name of st's checks with its check-run id.
+func checkRunIDs(st State) map[string]uint64 {
+	ids := map[string]uint64{}
+	for name, check := range st.Checks {
+		ids[name] = uint64(check.CheckRunID)
+	}
+	return ids
+}
+
+// settledRunIDs is each name of settlement's check_runs with its id.
+func settledRunIDs(settlement Summary) map[string]uint64 {
+	ids := map[string]uint64{}
+	for _, run := range settlement.CheckRuns {
+		ids[run.Name] = run.ID
+	}
+	return ids
+}
+
+// A record main can hold hashes as main hashes it: main's own snapshot of each record it claimed or
+// published (testdata/main-build: settled-with-claim.json's claim, and the snapshot of each
+// envelope main published) is this build's Hash of that record, and of this build's record of the
+// same two runs, which holds Ext with no other run and no status that is not terminal. A record
+// main cannot hold hashes otherwise: one where another App's newest run of a shared name stands
+// beside the name's run of highest id (sharedRun), and one whose context's newest status is pending
+// (sharedStatuses); its snapshot moves when that run or that status changes.
+func TestTheSnapshotOfARecordTheBuildBeforeCanHoldIsItsSnapshot(t *testing.T) {
+	var mainHash string
+	for _, fixture := range []string{"settled-with-claim", "verified-and-marked"} {
+		var st State
+		if err := json.Unmarshal(mainBuildFile(t, fixture+".json"), &st); err != nil {
+			t.Fatal(err)
+		}
+		var env contracts.Envelope
+		if err := json.Unmarshal(mainBuildFile(t, fixture+".envelope.json"), &env); err != nil {
+			t.Fatal(err)
+		}
+		var published Summary
+		if err := json.Unmarshal([]byte(env.Payload), &published); err != nil {
+			t.Fatal(err)
+		}
+		if st.Hash() != published.Snapshot || st.Claim != nil && st.Claim.Hash != published.Snapshot {
+			t.Fatalf("%s: this build hashes main's record %s, main published %s and claimed %+v", fixture, st.Hash(), published.Snapshot, st.Claim)
+		}
+		mainHash = published.Snapshot
+	}
+
+	r := newBridgeRig(t)
+	observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildBuildRun))
+	observeEvidence(t, r.store, mainBuildRun(t, "check_run", mainBuildLintRun))
+	derived := getState(t, r.store, mainBuildHead.owner, mainBuildHead.repo, mainBuildHead.number, mainBuildHead.sha)
+	if derived.Ext == nil || derived.Hash() != mainHash {
+		t.Fatalf("this build's record of main's two runs hashes %s with Ext %+v, want main's %s", derived.Hash(), derived.Ext, mainHash)
+	}
+
+	o := sharedRun(t, sharedAppA, 100, "failure")
+	observeEvidence(t, r.store, o)
+	observeEvidence(t, r.store, sharedRun(t, sharedAppB, 200, "success"))
+	snapshot := func() (State, string) {
+		st := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
+		return st, st.Hash()
+	}
+	shared, sharedHash := snapshot()
+	asMain := shared
+	asMain.Ext = nil
+	if asMain.Hash() == sharedHash {
+		t.Fatalf("App A's run %+v beside the name's run of highest id moves no snapshot", shared.Ext)
+	}
+	observeEvidence(t, r.store, sharedRun(t, sharedAppA, 150, "success"))
+	if _, again := snapshot(); again == sharedHash {
+		t.Fatal("App A's newest run of the shared name changed, and the snapshot did not move")
+	}
+	_, beforeStatuses := snapshot()
+	success, pending := sharedStatuses(t, o)
+	if _, err := r.writer.RecordStatus(t.Context(), success); err != nil {
+		t.Fatal(err)
+	}
+	withSuccess, successHash := snapshot()
+	if successHash == beforeStatuses {
+		t.Fatal("a status of a new context moved no snapshot")
+	}
+	if _, err := r.writer.RecordStatus(t.Context(), pending); err != nil {
+		t.Fatal(err)
+	}
+	withPending, pendingHash := snapshot()
+	// The same record with the success as its context's newest status hashes as before it.
+	asSuccess := withPending
+	ext := *withPending.Ext
+	ext.AllStatuses = withSuccess.Ext.AllStatuses
+	asSuccess.Ext = &ext
+	if pendingHash == successHash || asSuccess.Hash() != successHash || !reflect.DeepEqual(withPending.Statuses, withSuccess.Statuses) {
+		t.Fatalf("a newer pending status hashes %s (success %s, with the success newest %s) with statuses %+v, want its own snapshot and the success kept",
+			pendingHash, successHash, asSuccess.Hash(), withPending.Statuses)
+	}
+}
+
+// A record main settled and marked whose groups are this build's too
+// (testdata/main-build/verified-and-marked.json: build passed, lint failed) takes Ext and schema 2
+// back at this build's next write of it, Dispatch's read of the same two runs, and nothing else
+// moves: its generation, settled_emitted, emitted_count, last_event_at and settled_hash stay as main
+// left them, and no pass settles it again, since a write that only restores what main dropped
+// re-arms nothing (D1).
+func TestRestoringTheExtensionTheBuildBeforeDroppedRearmsNothing(t *testing.T) {
+	r := newBridgeRig(t)
+	key := mainBuildHead.key()
+	putRaw(t, r.store, key, mainBuildFile(t, "verified-and-marked.json"))
+	h := mainBuildHead
+	before := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	if _, err := r.writer.RecordRuns(t.Context(), []contracts.CIObservation{
+		mainBuildRun(t, "check_run", mainBuildBuildRun), mainBuildRun(t, "check_run", mainBuildLintRun),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	after := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	if after.Ext == nil || after.Schema != derivedSchema {
+		t.Fatalf("this build's write restored no Ext and schema 2: %+v", after)
+	}
+	if after.Generation != before.Generation || !after.SettledEmitted || after.EmittedCount != before.EmittedCount ||
+		after.LastEventAt != before.LastEventAt || after.SettledHash != before.SettledHash || after.Claim != nil {
+		t.Fatalf("restoring Ext re-armed the record main settled:\nbefore %+v\nafter  %+v", before, after)
+	}
+	if settlements := r.settleNow(t, &recPub{}, logging.New("test"), key); len(settlements) != 0 {
+		t.Fatalf("a record whose Ext alone came back settled again: %+v", settlements)
+	}
+}
+
+// A pull request's record that holds what the head's evidence record lacks is not settled as it
+// stands: this build folds it into the evidence record first (the bridge), before a claim and before
+// a publish, and settles only the record written again from it.
+//
+//   - A run main wrote into the record after this build's last write: the pass bridges it and
+//     claims nothing, and the next pass settles the record naming main's run.
+//   - A run the evidence record lost between this build's claim and its publish, as the bucket's
+//     backstop removes an expired head's values: the publish bridges the record first, so the
+//     evidence record holds the run again, held, and the record publishes once its claim still
+//     holds on the record written again, carrying the evidence record's new sequence.
+//   - A record derived from a newer evidence record than the one a write holds: the write changes
+//     nothing of it.
+func TestARecordOutOfStepWithItsHeadRecordIsNotSettledHere(t *testing.T) {
+	t.Run("a run main wrote after this build's last write", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := sharedRun(t, sharedAppA, 100, "success")
+		observeEvidence(t, r.store, o)
+		late := sharedRun(t, sharedAppB, 200, "failure")
+		late.CheckName = "late"
+		if err := r.mainFold(t).Record(t.Context(), late); err != nil {
+			t.Fatal(err)
+		}
+		key := Key(o.Owner, o.Repo, o.Number, o.SHA)
+		pub := &recPub{}
+		if settlements := r.settleNow(t, pub, logging.New("test"), key); len(settlements) != 0 {
+			t.Fatalf("a record holding a run the evidence record lacks settled as it stood: %+v", settlements)
+		}
+		if i := slices.IndexFunc(evidenceOf(t, r.store, o).Record.CheckRuns, func(run cievidence.CheckRun) bool { return run.ID == 200 }); i < 0 {
+			t.Fatal("the pass bridged no run of main's into the evidence record")
+		}
+		settled := onlySettlement(t, r.settleNow(t, pub, logging.New("test"), key), "the pass after the bridge")
+		if run := runOf(t, settled, "late"); run.ID != 200 || !slices.Contains(settled.Failed.Checks, "late") {
+			t.Fatalf("the settlement after the bridge lacks main's failed run: %+v", settled)
+		}
+	})
+
+	t.Run("a run the evidence record lost between the claim and the publish", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := sharedRun(t, sharedAppA, 100, "failure")
+		observeEvidence(t, r.store, o)
+		key := Key(o.Owner, o.Repo, o.Number, o.SHA)
+		_, _, revision := storedRaw(t, r.store, key)
+		cachedAt(t, r.store, key, revision)
+		cached, _ := r.store.cached(key)
+		now := r.fake.Now().UnixMilli()
+		claimed, ok, err := r.store.ClaimSettlement(key, cached.Hash(), cached.Generation, now, 0)
+		if err != nil || !ok {
+			t.Fatalf("this build's claim: %v, %v", ok, err)
+		}
+		r.expireEvidence(t)
+		pub := &recPub{}
+		testSummarizer(r.store, 0).publish(pub, logging.New("test"), key, o.SHA, claimed.Generation, claimed.Hash(), 0, now)
+		value := evidenceOf(t, r.store, o)
+		if len(value.Record.CheckRuns) != 1 || value.Record.CheckRuns[0].ID != 100 || !value.Record.CheckRuns[0].Held {
+			t.Fatalf("the publish did not bridge the record into the evidence record first: %+v", value)
+		}
+		settled := onlySettlement(t, settlementsOf(t, pub.all()), "the publish of the bridged record")
+		st := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
+		if settled.Generation != claimed.Generation || settled.Snapshot != claimed.Hash() || st.Ext == nil || st.Ext.EvidenceSeq != value.Seq || !st.SettledEmitted {
+			t.Fatalf("the settlement %+v of the record %+v is not the claim's on the record the bridge wrote from evidence %d", settled, st, value.Seq)
+		}
+	})
+
+	t.Run("a record of a newer evidence record", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := sharedRun(t, sharedAppA, 100, "success")
+		observeEvidence(t, r.store, o)
+		older := evidenceOf(t, r.store, o)
+		observeEvidence(t, r.store, sharedRun(t, sharedAppA, 300, "success"))
+		st := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
+		stale := false
+		if changed := r.store.settlementFrom(older, nil, &stale)(&st); changed || stale {
+			t.Fatalf("a write holding evidence %d changed a record of evidence %d (stale %t)", older.Seq, st.Ext.EvidenceSeq, stale)
+		}
+	})
+}
+
+// Each build claims, publishes and marks only its own claim. A claim main holds is neither
+// published nor written here: this build's passes within its window publish nothing and leave the
+// record main stored while its loop held the claim (testdata/main-build/settled-with-claim.json)
+// byte for byte, and once main marks it, they publish nothing of it either. A claim of this build's
+// whose record main's build writes before this build publishes, with a run the head's evidence
+// record lacks, is published nothing of and not marked here, and this build's next write folds
+// main's run into the evidence record.
+func TestAClaimOfTheOtherBuildIsNeitherPublishedNorMarkedHere(t *testing.T) {
+	t.Run("main's claim", func(t *testing.T) {
+		r := newBridgeRig(t)
+		key := mainBuildHead.key()
+		raw := mainBuildFile(t, "settled-with-claim.json")
+		putRaw(t, r.store, key, raw)
+		r.fake.Advance(5 * time.Second)
+		pub := &recPub{}
+		runSummaryTick(r.store, pub, 5*time.Second, logging.New("test"))
+		if stored, _, _ := storedRaw(t, r.store, key); pub.count() != 0 || !bytes.Equal(stored, raw) {
+			t.Fatalf("this build published %d settlements of main's claim or wrote its record:\nmain %s\nnow  %s", pub.count(), raw, stored)
+		}
+		settleAsTheBuildBefore(t, r.store, key)
+		marked, _, _ := storedRaw(t, r.store, key)
+		runSummaryTick(r.store, pub, 5*time.Second, logging.New("test"))
+		if stored, _, _ := storedRaw(t, r.store, key); pub.count() != 0 || !bytes.Equal(stored, marked) {
+			t.Fatalf("this build published %d settlements of the record main marked or wrote it", pub.count())
+		}
+	})
+
+	t.Run("main writes between this build's claim and its publish", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := sharedRun(t, sharedAppA, 100, "success")
+		observeEvidence(t, r.store, o)
+		key := Key(o.Owner, o.Repo, o.Number, o.SHA)
+		_, _, revision := storedRaw(t, r.store, key)
+		cachedAt(t, r.store, key, revision)
+		cached, _ := r.store.cached(key)
+		now := r.fake.Now().UnixMilli()
+		claimed, ok, err := r.store.ClaimSettlement(key, cached.Hash(), cached.Generation, now, 0)
+		if err != nil || !ok {
+			t.Fatalf("this build's claim: %v, %v", ok, err)
+		}
+		late := sharedRun(t, sharedAppB, 200, "failure")
+		late.CheckName = "late"
+		if err := r.mainFold(t).Record(t.Context(), late); err != nil {
+			t.Fatal(err)
+		}
+		pub := &recPub{}
+		testSummarizer(r.store, 0).publish(pub, logging.New("test"), key, o.SHA, claimed.Generation, claimed.Hash(), 0, now)
+		st := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
+		if pub.count() != 0 || st.SettledEmitted || st.EmittedCount != 0 {
+			t.Fatalf("this build published %d settlements for a claim main's write replaced, or marked it: %+v", pub.count(), st)
+		}
+		success, _ := sharedStatuses(t, o)
+		if _, err := r.writer.RecordStatus(t.Context(), success); err != nil {
+			t.Fatal(err)
+		}
+		value := evidenceOf(t, r.store, o)
+		if i := slices.IndexFunc(value.Record.CheckRuns, func(run cievidence.CheckRun) bool { return run.ID == 200 }); i < 0 || !value.Record.CheckRuns[i].Held {
+			t.Fatalf("this build's next write did not fold main's run into the evidence record, held: %+v", value.Record.CheckRuns)
+		}
+	})
+}
+
+// While main settles a pull request during the rolling deploy, its settlement takes main's groups.
+// When this build next writes a record main last settled, here Dispatch's read of the same runs,
+// which changes no evidence, and its groups differ from main's, it re-arms the record: the
+// generation goes one past main's, and the pass after it publishes a settlement carrying the same
+// check-run ids at that generation, in this build's groups (D13). Main groups a shared name by its
+// run of highest id alone, so App B's pass hid App A's failure; and it groups a neutral run passed.
+func TestAMainSettlementWhoseGroupsDifferIsPublishedAgainAtTheNextGeneration(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		runs  func(t *testing.T) []contracts.CIObservation
+		check func(t *testing.T, settled Summary)
+	}{
+		{"a shared name whose run of highest id passed", func(t *testing.T) []contracts.CIObservation {
+			return []contracts.CIObservation{sharedRun(t, sharedAppA, 100, "failure"), sharedRun(t, sharedAppB, 200, "success")}
+		}, func(t *testing.T, settled Summary) {
+			if !slices.Equal(settled.Failed.Checks, []string{"Octocoders-linter"}) || len(settled.Passed.Checks) != 0 {
+				t.Fatalf("the settlement at the next generation hides App A's failure: %+v", settled)
+			}
+		}},
+		{"a neutral run", func(t *testing.T) []contracts.CIObservation {
+			return []contracts.CIObservation{sharedRun(t, sharedAppA, 100, "success"), neutralRun(t)}
+		}, func(t *testing.T, settled Summary) {
+			if !slices.Equal(settled.Skipped.Checks, []string{"advice"}) || !slices.Equal(settled.Passed.Checks, []string{"Octocoders-linter"}) {
+				t.Fatalf("the settlement at the next generation groups the neutral run as main does: %+v", settled)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newBridgeRig(t)
+			runs := tc.runs(t)
+			for _, run := range runs {
+				observeEvidence(t, r.store, run)
+			}
+			o := runs[0]
+			key := Key(o.Owner, o.Repo, o.Number, o.SHA)
+			published := settleAsTheBuildBefore(t, r.store, key)
+			if _, err := r.writer.RecordRuns(t.Context(), runs); err != nil {
+				t.Fatal(err)
+			}
+			st := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
+			if st.Generation != published.Generation+1 || st.SettledEmitted || st.SettledHash != "" || st.Ext == nil || st.LastEventAt != published.LastEventAt {
+				t.Fatalf("this build's write over main's settlement %+v did not re-arm it at the next generation: %+v", published, st)
+			}
+			settled := onlySettlement(t, r.settleNow(t, &recPub{}, logging.New("test"), key), "the pass after the re-arm")
+			if settled.Generation != published.Generation+1 || !reflect.DeepEqual(settledRunIDs(settled), checkRunIDs(published)) {
+				t.Fatalf("the settlement %+v is not at the generation after main's %d with main's ids %v", settled, published.Generation, checkRunIDs(published))
+			}
+			tc.check(t, settled)
+		})
+	}
+}
+
+// A name's run of highest id that main wrote is never replaced by a run of lower id this build
+// holds: App B's failure at id 400, which only main's listener took, is bridged into the evidence
+// record at this build's next write, here a late observation of App A's failure at id 100, and the
+// record and its settlement name the run of id 400 whole, failed, beside App A's newest run, 300.
+func TestThisBuildNeverWritesALowerIDOverARunTheBuildBeforeWrote(t *testing.T) {
+	r := newBridgeRig(t)
+	o := sharedRun(t, sharedAppA, 300, "success")
+	observeEvidence(t, r.store, o)
+	if err := r.mainFold(t).Record(t.Context(), sharedRun(t, sharedAppB, 400, "failure")); err != nil {
+		t.Fatal(err)
+	}
+	observeEvidence(t, r.store, sharedRun(t, sharedAppA, 100, "failure"))
+	st := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
+	entry := st.Checks[o.CheckName]
+	if entry.CheckRunID != 400 || entry.Conclusion != "failure" || entry.AppID != sharedAppB[0] || entry.URL != sharedRun(t, sharedAppB, 400, "failure").URL {
+		t.Fatalf("this build wrote a lower id over main's run 400: %+v", entry)
+	}
+	if st.Ext == nil || len(st.Ext.OtherRuns) != 1 || st.Ext.OtherRuns[0].CheckRunID != 300 {
+		t.Fatalf("the record keeps %+v beside the name's run of highest id, want App A's newest, 300", st.Ext)
+	}
+	settled := onlySettlement(t, r.settleNow(t, &recPub{}, logging.New("test"), Key(o.Owner, o.Repo, o.Number, o.SHA)), "the record")
+	if run := runOf(t, settled, o.CheckName); run.ID != 400 || run.Conclusion != "failure" || !slices.Contains(settled.Failed.Checks, o.CheckName) {
+		t.Fatalf("the settlement names %+v, want main's run 400, failed: %+v", run, settled)
 	}
 }

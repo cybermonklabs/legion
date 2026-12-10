@@ -76,6 +76,10 @@ state.go.txt
   packages/envoy/internal/cistore/cistore.go:70-266 at 843acbaa181a3a27152f30c7c6799c7d97766d39, verbatim: main's State and every type it nests (Check, SettlementClaim, State, Status, Suite, checkRunID).
   Its first line names the file and lines; the rest is copied verbatim by the test from the clone's cistore.go, and the test checked that every type State nests, found by reflection, is declared in those lines.
 
+render.go.txt
+  packages/envoy/internal/cistore/render.go:8-50 at 843acbaa181a3a27152f30c7c6799c7d97766d39, verbatim: main's check groups (category) and classify, which groups each check of the settlements main publishes.
+  Added after the capture above, for t-settlement's TestTheBuildBeforesGroupsAreItsFoldOfTheSameRecord, by reading `git show 843acbaa181a3a27152f30c7c6799c7d97766d39:packages/envoy/internal/cistore/render.go` in the feature workspace and copying its lines 8-50 under the first line, which names the file and lines; `diff` of those lines against the file's lines after its first found none different. The capture test above wrote no file of it.
+
 The capture test, packages/envoy/internal/cistore/capture_main_build_test.go, whole:
 ----- begin capture_main_build_test.go -----
 package cistore

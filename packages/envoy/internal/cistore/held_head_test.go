@@ -488,3 +488,54 @@ func TestASettlementPublishedLogsOneLine(t *testing.T) {
 		assertPublished(t, lines[0], h, settlementOf(t, r.pub), false)
 	})
 }
+
+// Each settlement published logs one line, `checks settlement published`, naming its head (owner,
+// repo, sha), its pull request (number), its generation and snapshot, whether it superseded an
+// earlier one, the claim's verify request, and record_seq, the sequence of the head's evidence
+// record the pull request's record was derived from (State.Ext's EvidenceSeq), so a reader matches
+// the settlement to the revision whose range holds that sequence. The rows settle one SHA on two
+// pull requests, and then a later change of the head, each line carrying the sequence its record
+// was written at.
+func TestEachSettlementLogsItsHeadAndRecordSequence(t *testing.T) {
+	r := newBridgeRig(t)
+	logs := &bytes.Buffer{}
+	logger := logging.NewWithWriter("test", logs)
+	o := sharedRun(t, sharedAppA, 100, "failure")
+	observeEvidence(t, r.store, o)
+	second := o
+	second.Number = "3"
+	observeEvidence(t, r.store, second)
+	before := evidenceOf(t, r.store, o).Seq
+	pub := &recPub{}
+	keys := []string{Key(o.Owner, o.Repo, "2", o.SHA), Key(o.Owner, o.Repo, "3", o.SHA)}
+	r.settleNow(t, pub, logger, keys...)
+	observeEvidence(t, r.store, sharedRun(t, sharedAppA, 200, "success"))
+	after := evidenceOf(t, r.store, o).Seq
+	if st := getState(t, r.store, o.Owner, o.Repo, "2", o.SHA); after == before || st.Ext == nil || st.Ext.EvidenceSeq != after {
+		t.Fatalf("the later change left the evidence record at %d (from %d), pull request 2's record at %+v", after, before, st.Ext)
+	}
+	r.settleNow(t, pub, logger, keys[0])
+
+	lines := warnings(logs, publishedLine)
+	settlements := settlementsOf(t, pub.all())
+	if len(lines) != 3 || len(settlements) != 3 {
+		t.Fatalf("%d published lines for %d settlements, want three of each:\n%s", len(lines), len(settlements), logs.String())
+	}
+	for i, line := range lines {
+		settled := settlements[i]
+		seq := before
+		if i == 2 {
+			seq = after
+		}
+		want := map[string]any{
+			"level": "INFO", "owner": o.Owner, "repo": o.Repo, "number": settled.Number, "sha": o.SHA,
+			"generation": float64(settled.Generation), "snapshot": settled.Snapshot, "superseded": i == 2,
+			"verify_request": float64(0), "record_seq": float64(seq),
+		}
+		for field, value := range want {
+			if line[field] != value {
+				t.Fatalf("published line %d has %s %#v, want %#v: %v", i, field, line[field], value, line)
+			}
+		}
+	}
+}
