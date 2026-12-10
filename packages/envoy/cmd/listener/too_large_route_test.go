@@ -88,16 +88,16 @@ func (w *subjectWatch) through(t *testing.T, conn *natsgo.Conn) []string {
 		t.Fatalf("flush the watch's control message: %v", err)
 	}
 	var before []string
-	testwait.Until(t, "the watch to see its control message, without which it watches nothing", func() (int, bool) {
+	testwait.Eventually(t, "the watch to see its control message, without which it watches nothing", func() bool {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		index := slices.Index(w.seen, w.control)
 		if index < 0 {
-			return index, false
+			return false
 		}
 		before = slices.Clone(w.seen[:index])
 		w.seen = slices.Clone(w.seen[index+1:])
-		return index, true
+		return true
 	})
 	if dropped, err := w.sub.Dropped(); err != nil || dropped != 0 {
 		t.Fatalf("UNKNOWN: the watch's subscription dropped %d messages (%v), so it cannot say what reached its subjects", dropped, err)
@@ -194,7 +194,12 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	// The stop's consumer delete runs off the route's goroutine and reads the stopped session's
 	// record again once the consumer is gone (sessionDelivery.deleteConsumer), which a starved run
 	// lets land during the first row. It is waited for here, so no row counts its read.
-	awaitConsumerDeletes(t, rig.deps.consumers, "the first oversized row")
+	deletesCtx, cancelDeletes := context.WithTimeout(context.Background(), listenerWaitBound(t))
+	deletesDone := rig.deps.consumers.deletes.wait(deletesCtx)
+	cancelDeletes()
+	if !deletesDone {
+		t.Fatal("the stopped session's consumer delete was still running before the first oversized row")
+	}
 	conn := rig.harness.client.Conn
 	maxPayload := int(conn.MaxPayload())
 	sessionReads := []string{
@@ -393,9 +398,8 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	tooLarge(sendBandName, recorder)
 	// The wake report this send raised is published once its slot is given back
 	// (wakeReporter.report), so the watch below sees it.
-	testwait.Until(t, "the band send's wake report to be published", func() (int, bool) {
-		inFlight := len(rig.deps.wakes.slots)
-		return inFlight, inFlight == 0
+	testwait.Eventually(t, "the band send's wake report to be published", func() bool {
+		return len(rig.deps.wakes.slots) == 0
 	})
 	sent := watch.through(t, conn)
 	readSession := slices.ContainsFunc(sent, func(subject string) bool { return strings.Contains(subject, "KV_"+bus.SessionBucket) })

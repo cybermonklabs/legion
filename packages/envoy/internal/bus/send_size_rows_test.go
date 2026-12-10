@@ -66,12 +66,12 @@ type sendSizeRig struct {
 func newSendSizeRig(t *testing.T) *sendSizeRig {
 	t.Helper()
 	server, url := startSmallMaxPayloadServer(t)
-	client, err := ConnectOwningStream([]string{url}, WithName(t.Name()))
+	client, err := ConnectOwningStream([]string{url}, answered(t, WithName(t.Name()), WithWindowClock(movedAtTheGiveUp(t, clocktest.Held())), WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.Held())))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(client.Close)
-	consumers, err := ConnectSessionConsumers([]string{url}, 0, nil, WithName(t.Name()+"-session-consumers"))
+	consumers, err := ConnectSessionConsumers([]string{url}, 0, nil, answered(t, WithName(t.Name()+"-session-consumers"))...)
 	if err != nil {
 		t.Fatalf("connect the session consumers: %v", err)
 	}

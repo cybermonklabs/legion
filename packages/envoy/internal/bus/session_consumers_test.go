@@ -218,7 +218,7 @@ func TestPublishNamesAFramePastTheMaxPayloadTooLarge(t *testing.T) {
 	if !consumers.client.Connection().IsConnected() {
 		t.Fatalf("the refusal left the connection %v, want it connected", consumers.client.Connection().Status())
 	}
-	if err := consumers.Publish(context.Background(), frame(limit-headerBytes)); err != nil {
+	if err := consumers.Publish(testwait.Context(t), frame(limit-headerBytes)); err != nil {
 		t.Fatalf("publish of a frame at the max payload: %v", err)
 	}
 }
@@ -358,15 +358,27 @@ type nextAnswer struct {
 }
 
 // nextUntilCancelled runs pull's Next on a goroutine of its own while during runs, handed the
-// channel the Next's answer comes in, then cancels the Next's context and waits for that answer. It
-// returns the message the Next was handed and true, or false when the Next answered the cancel; any
-// other answer fails the test.
+// channel the Next's answer comes in, then cancels the Next's context and waits for that answer.
+// Every exit cancels and waits for the worker, reporting a failure to join. It returns the message
+// the Next was handed and true, or false when the Next answered the cancel; any other answer fails
+// the test.
 func nextUntilCancelled(t *testing.T, pull *SessionPull, during func(answered <-chan nextAnswer)) (SessionMessage, bool) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	answered := make(chan nextAnswer, 1)
+	returned := make(chan struct{})
+	defer func() {
+		cancel()
+		wait := testwait.UntilGiveUp(t)
+		if t.Failed() || wait <= 0 {
+			wait = testwait.CleanupShare
+		}
+		if _, joined := testwait.Within(returned, wait); !joined {
+			t.Errorf("the Next of consumer %s did not return after cancellation in cleanup", pull.name)
+		}
+	}()
 	go func() {
+		defer close(returned)
 		msg, err := pull.Next(ctx)
 		answered <- nextAnswer{msg, err}
 	}()
@@ -1222,7 +1234,7 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -1230,7 +1242,7 @@ func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 	held := clocktest.New(time.Now())
 	connect := func(options ...ConnectOption) *SessionConsumers {
 		t.Helper()
-		consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, options...)
+		consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, options...)...)
 		if err != nil {
 			t.Fatalf("connect session consumers: %v", err)
 		}

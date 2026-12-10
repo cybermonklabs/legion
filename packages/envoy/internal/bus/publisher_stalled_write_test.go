@@ -24,7 +24,7 @@ import (
 // exact size and the server's bound while the same connection's lock remains held.
 func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, WithConnectInBackground())
+	client, hold := heldHandshakeClient(t, answered(t, WithConnectInBackground())...)
 	conn := client.Connection()
 	testwait.Until(t, "the background connection to report its payload limit", func() (bool, bool) {
 		connected := client.ConnectedConn() == conn && client.maxPayload.Load() != 0
@@ -53,9 +53,9 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 	// Not parallel: goroutinetest.Traces matches the bucket read among the process's goroutines.
 	start := time.Now()
 	fake := clocktest.New(start)
-	client, hold := heldHandshakeClient(t, WithClock(fake))
+	client, hold := heldHandshakeClient(t, answered(t, WithClock(fake))...)
 	conn := client.Connection()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -80,7 +80,7 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 	if !errors.As(bucketRefusal, &apiErr) || apiErr.ErrorCode != jsStreamMessageExceedsMaximum {
 		t.Fatalf("KV write past the bucket limit returned %v, want the stream's size refusal", bucketRefusal)
 	}
-	hold.HoldWriteLockUnfrozen(t, conn)
+	release := hold.HoldWriteLockUnfrozen(t, conn)
 
 	t.Run("server max payload", func(t *testing.T) {
 		got := testnats.Answers(t, "the oversized-KV diagnostic", func() error {
@@ -96,7 +96,21 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 
 	t.Run("bucket max value", func(t *testing.T) {
 		formatted := make(chan error, 1)
-		go func() { formatted <- kv.tooLarge(key, valueSize, bucketRefusal) }()
+		returned := make(chan struct{})
+		t.Cleanup(func() {
+			release()
+			wait := testwait.UntilGiveUp(t)
+			if t.Failed() || wait <= 0 {
+				wait = testwait.CleanupShare
+			}
+			if _, joined := testwait.Within(returned, wait); !joined {
+				t.Error("the bucket-size diagnostic did not return after the connection lock was released in cleanup")
+			}
+		})
+		go func() {
+			defer close(returned)
+			formatted <- kv.tooLarge(key, valueSize, bucketRefusal)
+		}()
 		// Wait for the real STREAM.INFO send to reach nats.go's lock, after it checked
 		// its context. Moving the clock earlier could make the send return on its own.
 		testwait.Until(t, "the bucket-size read to reach the connection lock", func() (string, bool) {
@@ -135,8 +149,17 @@ func TestAConnectedEventReportsStateWhileThePayloadReadIsHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	release := hold.HoldWriteLockUnfrozen(t, conn)
-	defer release()
 	done := make(chan struct{})
+	t.Cleanup(func() {
+		release()
+		wait := testwait.UntilGiveUp(t)
+		if t.Failed() || wait <= 0 {
+			wait = testwait.CleanupShare
+		}
+		if _, joined := testwait.Within(done, wait); !joined {
+			t.Error("the payload report did not return after the connection lock was released in cleanup")
+		}
+	})
 	go func() {
 		client.noteConnection(conn, true)
 		close(done)
@@ -187,7 +210,7 @@ func TestTheMaxPayloadDiagnosticFollowsTheInstalledConnection(t *testing.T) {
 func TestABackgroundInstallDoesNotWaitForAHeldHandshake(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
-	conn, err := nats.Connect(hold.URL(), nats.ReconnectWait(10*time.Millisecond))
+	conn, err := nats.Connect(hold.URL(), nats.Timeout(testwait.UntilGiveUp(t)/2), nats.ReconnectWait(10*time.Millisecond))
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
 	}
@@ -214,7 +237,7 @@ func TestAStoredPublishKeepsItsBoundWhileAConnectionEventWaitsForAStalledWrite(t
 	t.Parallel()
 	start := time.Now()
 	clock := clocktest.New(start)
-	client, hold := heldHandshakeClient(t, WithPublishAcknowledgementClock(clock))
+	client, hold := heldHandshakeClient(t, answered(t, WithPublishAcknowledgementClock(clock))...)
 	conn := client.Connection()
 	release := hold.HoldWriteLockUnfrozen(t, conn)
 
@@ -222,6 +245,16 @@ func TestAStoredPublishKeepsItsBoundWhileAConnectionEventWaitsForAStalledWrite(t
 	// lock.
 	reading := make(chan uint64, 1)
 	counted := make(chan struct{})
+	t.Cleanup(func() {
+		release()
+		wait := testwait.UntilGiveUp(t)
+		if t.Failed() || wait <= 0 {
+			wait = testwait.CleanupShare
+		}
+		if _, joined := testwait.Within(counted, wait); !joined {
+			t.Error("the connection event did not return after the connection lock was released in cleanup")
+		}
+	})
 	go func() {
 		reading <- goroutinetest.ID()
 		client.countConnectionEvent(conn)
@@ -242,8 +275,22 @@ func TestAStoredPublishKeepsItsBoundWhileAConnectionEventWaitsForAStalledWrite(t
 	// path. The connection read must not inherit the callback's unbounded wait for Stats.
 	item := contracts.AgentSendEnvelope("ses_stalled", "msg-1:send", contracts.Message{Text: "queue this"})
 	published := make(chan error, 1)
+	returned := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		release()
+		wait := testwait.UntilGiveUp(t)
+		if t.Failed() || wait <= 0 {
+			wait = testwait.CleanupShare
+		}
+		if _, joined := testwait.Within(returned, wait); !joined {
+			t.Error("the stored publish did not return after cancellation and release of the connection lock in cleanup")
+		}
+	})
 	go func() {
-		_, err := client.PublishReportingDuplicateWithin(context.Background(), item)
+		defer close(returned)
+		_, err := client.PublishReportingDuplicateWithin(ctx, item)
 		published <- err
 	}()
 	end := start.Add(publishBound)

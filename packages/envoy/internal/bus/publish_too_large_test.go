@@ -15,6 +15,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -31,7 +32,7 @@ import (
 // every subscription and watcher of the client runs on.
 func TestPublishRefusesAnEnvelopeNATSCannotTakeWhole(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithClock(movedAtTheGiveUp(t, clocktest.Held())), WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.Held())))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -102,7 +103,7 @@ type sizeRig struct {
 func newSizeRig(t *testing.T) sizeRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{url})
+	client, err := ConnectOwningStream([]string{url}, answered(t, WithClock(movedAtTheGiveUp(t, clocktest.Held())), WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.Held())))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -377,7 +378,7 @@ func TestPublishAckWithinChecksSizeBeforeATransportSnapshotChange(t *testing.T) 
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
 	judged := make(chan error, 1)
 	var client *Client
-	client, err = Connect([]string{relay.URL()}, answered(t, WithStreamSubjectsRefresh(time.Hour), WithBeforePublishTransport(func(topic string) {
+	client, err = Connect([]string{relay.URL()}, answered(t, WithClock(movedAtTheGiveUp(t, clocktest.Held())), WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.Held())), WithStreamSubjectsRefresh(time.Hour), WithBeforePublishTransport(func(topic string) {
 		if topic != newerTopic {
 			judged <- fmt.Errorf("transport judgement of %s, want %s", topic, newerTopic)
 			return
@@ -398,7 +399,15 @@ func TestPublishAckWithinChecksSizeBeforeATransportSnapshotChange(t *testing.T) 
 	if err != nil {
 		t.Fatalf("connect through the stream-info relay: %v", err)
 	}
-	t.Cleanup(client.Close)
+	var publishedDone chan struct{}
+	t.Cleanup(func() {
+		testwait.Returns(t, "the small publish's worker to return and its client to close", func() {
+			if publishedDone != nil {
+				<-publishedDone
+			}
+			client.Close()
+		})
+	})
 	release := make(chan struct{})
 	letRead := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(letRead)
@@ -430,8 +439,11 @@ func TestPublishAckWithinChecksSizeBeforeATransportSnapshotChange(t *testing.T) 
 		err error
 	}
 	published := make(chan result, 1)
-	ctx := testwait.Context(t)
+	ctx, cancelPublish := context.WithCancel(testwait.Context(t))
+	t.Cleanup(cancelPublish)
+	publishedDone = make(chan struct{})
 	go func() {
+		defer close(publishedDone)
 		ack, err := client.PublishAckWithin(ctx, sizeEnvelope(newerTopic, "p"))
 		published <- result{ack, err}
 	}()

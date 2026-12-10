@@ -222,7 +222,7 @@ func TestSendAnswersServiceUnavailableWhileTheBusIsUnreachable(t *testing.T) {
 	// (2026-10-23) did to the listener's bus connection.
 	relay := startListenerRelay(t, testnats.URL(t))
 	fake := clocktest.New(time.Unix(0, 0))
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(fake))
+	client, err := bus.ConnectOwningStream([]string{relay.relayed}, heldClient(t, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(fake))...)
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
@@ -298,7 +298,7 @@ func TestASendAndAPublishAnswerABusThatStoppedAnsweringInsideTheBudget(t *testin
 			t.Parallel()
 			relay := startListenerRelay(t, testnats.URL(t))
 			fake := clocktest.New(time.Unix(0, 0))
-			client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(fake))
+			client, err := bus.ConnectOwningStream([]string{relay.relayed}, heldClient(t, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(fake))...)
 			if err != nil {
 				t.Fatalf("connect the listener's bus through the relay: %v", err)
 			}
@@ -359,7 +359,7 @@ func TestTheSenderStampSpendsOneReadWindowOnAFrozenBus(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			relay := startListenerRelay(t, testnats.URL(t))
-			client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+			client, err := bus.ConnectOwningStream([]string{relay.relayed}, heldClient(t, bus.WithReplicas(1))...)
 			if err != nil {
 				t.Fatalf("connect the listener's bus through the relay: %v", err)
 			}

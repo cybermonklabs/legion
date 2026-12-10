@@ -149,11 +149,11 @@ Run it from a checkout at the commit the fixtures are to be made at.
 Keep `CAPTURE_OUT` at a scratch directory outside the checkout.
 Copy the fixtures into this directory only after all capture commands succeed.
 
-For the retained 413 captures, this preserved ref contains listener `43f31250427b7084ac960d97b0d37d2947e3cfbb` and capture-program base `e8b15df21a4ed7b1621f1e9c43db8008614813a8`.
-Fetch it before running those historical sources:
+The retained 413 captures use listener `43f31250427b7084ac960d97b0d37d2947e3cfbb` and capture-program base `e8b15df21a4ed7b1621f1e9c43db8008614813a8`.
+Fetch these source commits before running them:
 
 ```sh
-git fetch origin refs/tags/preserve/INFRA-8446/head-0491a380:refs/tags/preserve/INFRA-8446/head-0491a380
+git fetch origin 43f31250427b7084ac960d97b0d37d2947e3cfbb e8b15df21a4ed7b1621f1e9c43db8008614813a8
 ```
 
 Fetch a containing preserved ref for any other historical commit the clone lacks.

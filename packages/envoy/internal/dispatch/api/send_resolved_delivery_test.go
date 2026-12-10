@@ -184,9 +184,7 @@ func TestASendTheListenerAnsweredWithAnOutageIsTriedAgain(t *testing.T) {
 			defer listener.Close()
 			recorder := NewAgentPublishRecorder()
 			options := []envoy.Option{envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL))}
-			if tc.status == http.StatusRequestEntityTooLarge {
-				options = append(options, envoy.WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))))
-			}
+			options = append(options, envoy.WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))))
 			s := &server{deps: Deps{Envoy: envoy.New(listener.URL, options...), AgentPublisher: recorder}}
 			outcome := s.sendResolvedDelivery(
 				context.Background(), live, "session:s1", "body", "m1:steer", nil, contracts.ExpectsReplyOptional, []byte(`{}`), false)

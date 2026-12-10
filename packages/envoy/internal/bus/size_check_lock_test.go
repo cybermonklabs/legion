@@ -32,7 +32,7 @@ func TestTheSizeChecksAnswerWhileAReconnectHoldsTheConnectionLock(t *testing.T) 
 	t.Parallel()
 	_, server := startSmallMaxPayloadServer(t)
 	hold := testnats.StartHandshakeHold(t, server)
-	client, err := Connect([]string{hold.URL()}, WithName(t.Name()))
+	client, err := Connect([]string{hold.URL()}, answered(t, WithName(t.Name()))...)
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
 	}
@@ -100,22 +100,23 @@ func TestABackgroundStartInstallsWithoutWaitingForAHeldReconnect(t *testing.T) {
 	// reconnects for good (MaxReconnect -1), which the proxy's own cleanup does not close. nats.go's
 	// Close waits for its connection lock, which a held handshake holds, so the hold is released
 	// and the proxy restored first (heldHandshakeClient); then the start is let go and joined, and
-	// the client it returned is closed, or the connection it dialed when it returned none. With the
-	// hold released the install waits for nothing, so the join has no bound of testwait's: a wait
-	// that failed at testwait's bound has spent it, and a join under it would give up at once and
-	// leave the connection open.
+	// the client it returned is closed, or the connection it dialed when it returned none.
+	// The join and close run through testwait.Returns, so they continue in that order even when
+	// the cleanup's wait gives up, rather than blocking the test goroutine to the binary's alarm.
 	t.Cleanup(func() {
 		hold.Release()
 		hold.Restore()
 		letInstall()
-		<-returned
-		if client != nil {
-			client.Close()
-			return
-		}
-		if hooked != nil {
-			hooked.Close()
-		}
+		testwait.Returns(t, "the background start to return and its connection to close", func() {
+			<-returned
+			if client != nil {
+				client.Close()
+				return
+			}
+			if hooked != nil {
+				hooked.Close()
+			}
+		})
 	})
 	go func() {
 		defer close(returned)
@@ -154,8 +155,8 @@ func TestABackgroundStartInstallsWithoutWaitingForAHeldReconnect(t *testing.T) {
 		t.Errorf("the client keeps a max payload of %d while its first connection has not connected, want none", bound)
 	}
 	hold.Release()
-	testwait.Until(t, "control: the client to read the server's max payload once it has connected", func() (int64, bool) {
+	testwait.Eventually(t, "control: the client to read the server's max payload once it has connected", func() bool {
 		payload := client.maxPayload.Load()
-		return payload, conn.IsConnected() && payload == conn.MaxPayload()
+		return conn.IsConnected() && payload == conn.MaxPayload()
 	})
 }
