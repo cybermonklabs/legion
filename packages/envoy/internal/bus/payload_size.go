@@ -153,7 +153,7 @@ func (c *Client) measured(item contracts.Envelope) (size, maxPayload int64, ok b
 // measured and publishJetStream of the bytes it sends, so the route's check and the publish cannot
 // hold one envelope to two rules.
 func ownTopicTooLarge(size int64, header nats.Header, topic string, maxPayload int64) error {
-	if err := payloadTooLarge(size+int64(MessageBytes(&nats.Msg{Header: header})), maxPayload); err != nil {
+	if err := payloadTooLarge(size, maxPayload); err != nil {
 		return err
 	}
 	return relayFrameTooLarge(size, topic, maxPayload)
