@@ -174,6 +174,11 @@ func TestAMergeIntoAProjectBaseIsTheIssuesMerge(t *testing.T) {
 // A boot or a later move into merging on that recorded merge does not close the child either.
 // The architect is told once how to end the child.
 // The production check reads the later merge that carried the change, never the child's merge.
+// The base is another issue's branch whatever the shape of its name and whatever the state of the
+// pull request whose head it is: the rows unnamed_base_closed_unmerged and unnamed_base_merged put
+// ACME-0's pull request on acme-0/task-base, a branch no issue key names (claim.BranchIssue),
+// closed without a merge or merged before ACME-1's merge into it, and hold the child as
+// base_closed_unmerged does (OtherIssueBase).
 func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 	t.Parallel()
 	const root, child = "ACME-0", "ACME-1"
@@ -183,10 +188,19 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 
 	const checkOnBase, checkOff = "production_check_on_the_base_merge", "no_production_check_names_none"
 	const projectBase, rerunBase = "base_merges_into_project_base", "base_rerun_keeps_the_hold"
+	const unnamedClosed, unnamedMerged = "unnamed_base_closed_unmerged", "unnamed_base_merged"
 	for _, name := range []string{"in_merging", "after_a_restart", "base_closed_unmerged", rerunBase,
-		"before_merging", checkOnBase, projectBase, checkOff} {
+		"before_merging", checkOnBase, projectBase, checkOff, unnamedClosed, unnamedMerged} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			base, merge := base, merge
+			if name == unnamedClosed || name == unnamedMerged {
+				base = "acme-0/task-base"
+				merge.Base = base
+				if _, named := claim.BranchIssue(base); named {
+					t.Fatalf("premise: %s names an issue, want a branch no issue key names", base)
+				}
+			}
 			pool := migratedPool(t)
 			cfg := Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps()}
 			if name != checkOff {
@@ -212,8 +226,16 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 			}
 			seedIssue(t, pool, record.Issue{Key: root, Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
 				DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"})
-			seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: carrier.Number, Branch: base,
-				Base: carrier.Base, HeadSHA: carrier.HeadSHA, State: record.PullRequestOpen})
+			rootPR := record.PullRequest{Issue: root, Repo: repo, Number: carrier.Number, Branch: base,
+				Base: carrier.Base, HeadSHA: carrier.HeadSHA, State: record.PullRequestOpen}
+			switch name {
+			case unnamedClosed:
+				rootPR.State = record.PullRequestClosed
+			case unnamedMerged:
+				// ACME-0's pull request merged an hour before ACME-1's merge into its head.
+				rootPR.State, rootPR.MergeSHA, rootPR.MergedAt = record.PullRequestMerged, "merge-42-before", mergedAt.Add(-time.Hour)
+			}
+			seedPR(t, pool, rootPR)
 			issue := record.Issue{Key: child, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
 				DefaultBranch: "main", Title: "child", Phase: phase.Merging, Status: "retro", Generation: 1, Rank: "B"}
 			if name == "after_a_restart" || name == "before_merging" {
@@ -261,7 +283,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 				seedIssue(t, pool, issue)
 				apply("boot", "restart", intake.DaemonBooted{Boot: 1})
 				assertStanding(phase.Merging, "retro")
-			case "base_closed_unmerged", rerunBase:
+			case "base_closed_unmerged", rerunBase, unnamedClosed, unnamedMerged:
 				assertStackedMergeNotice(t, pool, issue)
 				if name == rerunBase {
 					closeBase()
@@ -313,7 +335,8 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 					t.Fatalf("merge notice = %q, want it to contain %q", notice.Reason, want)
 				}
 			}
-			waitClause := stackedCheckClause(issue.DefaultBranch, stackedCheckPath{waitFor: base})
+			// A base whose pull request merged before the child's merge waits for a later merge of it.
+			waitClause := stackedCheckClause(issue.DefaultBranch, stackedCheckPath{waitFor: base, older: name == unnamedMerged})
 			if got, want := strings.Contains(notice.Reason, waitClause), name != checkOff; got != want {
 				t.Fatalf("merge notice contains the check clause: %t, want %t: %q", got, want, notice.Reason)
 			}
