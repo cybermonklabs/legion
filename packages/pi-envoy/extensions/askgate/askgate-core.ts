@@ -831,7 +831,10 @@ export type GateCtx = UrlCaller & {
   models: { resolve(spec: string): GateModel | undefined };
   /** The session's primary model. */
   model?: GateModel;
-  sessionManager: Pick<SessionContext["sessionManager"], "getEntries" | "getBranch" | "readReducer">;
+  sessionManager: Pick<
+    SessionContext["sessionManager"],
+    "getEntries" | "getBranch" | "readReducer"
+  >;
 };
 /** One AgentMessage of that context, read by `role` (user, assistant, toolResult, custom, compactionSummary, …). */
 export type Message = { role: string } & Record<string, unknown>;
