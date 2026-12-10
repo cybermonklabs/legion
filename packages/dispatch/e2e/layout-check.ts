@@ -527,6 +527,7 @@ async function readWidestList(
           `${list.divider} has aria-valuemax ${JSON.stringify(valueMax)} and aria-valuenow ${JSON.stringify(valueNow)}, not two numbers`
         ),
       ];
+    // One read is enough: the line was just found with both its aria values, so it stands drawn.
     const line = await divider.boundingBox();
     if (line === null) return [fail(`${list.divider} has no box`)];
     const x = line.x + line.width / 2;
@@ -543,6 +544,7 @@ async function readWidestList(
       `the divider drag moves the line to its widest, ${max} px`
     ).toHaveAttribute("aria-valuenow", String(max), { timeout: expectTimeout });
     await settleAfterDrag(page);
+    // One read is enough: `settleAfterDrag` saw two frames in which no box in the page moved.
     const drawn = await page.evaluate(
       ({ divider, list, prefix }) => {
         const listElement = document.querySelector(list);
