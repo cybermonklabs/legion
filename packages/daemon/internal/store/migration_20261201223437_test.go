@@ -357,11 +357,16 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
 // the rows the release before cannot decode and keeps every other. The test migrates the store
 // through 20261207001429_production_check_of_each_merge by stamp, so of the migrations above this
-// one it lacks only 20261207052802_status_write_ids and 20261208143936_step_commits. Stamps do not
-// give release order. It runs the ways back of the migrations above this one that it holds, as
+// one it lacks only 20261207052802_status_write_ids, 20261208143936_step_commits and
+// 20261209121943_production_close_notice. Stamps do not give release order. It runs the ways back
+// of the migrations above this one that it holds, as
 // the guide orders them: those of the release that reached main last first of all,
 // 20261205150818_merge_forward_own's, then 20261205150814_plan_roles', which drops plan_roles
 // before the older plan migration's way back drops issue_plans, then
+// 20261206031656_next_change_follows_repo's, which drops issues.next_change_follows_repo,
+// next_change_start_number, next_change_start_base and next_change_start_head, then
+// 20261204192929_pull_requests_by_repository_and_number's, which keys pull_requests and
+// pull_request_settled_heads by the issue and the branch again, then
 // 20261206053940_sign_off_wake's, then the three claim-token releases',
 // 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim, then
 // 20261203131223_step_suspension_and_delivery_agent (runTheClaimTokenWaysBack), then the
@@ -417,8 +422,14 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	if _, err := conn.run(t, wayBackOf(t, planRolesVersion, planRolesMigration), ""); err != nil {
 		t.Fatalf("run the way back of %s before block A: %v", planRolesMigration, err)
 	}
+	if _, err := conn.run(t, wayBackOf(t, nextChangeFollowsRepoVersion, nextChangeFollowsRepoRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s after the plan roles': %v", nextChangeFollowsRepoRelease, err)
+	}
+	if _, err := conn.run(t, wayBackOf(t, pullRequestsByRepositoryVersion, pullRequestsByRepositoryRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, which runs before this one: %v", pullRequestsByRepositoryRelease, err)
+	}
 	if _, err := conn.run(t, wayBackOf(t, signOffWakeVersion, "sign-off wake"), ""); err != nil {
-		t.Fatalf("run the way back of the sign-off wake after the plan roles': %v", err)
+		t.Fatalf("run the way back of the sign-off wake, before the claim-token ways back: %v", err)
 	}
 	runTheClaimTokenWaysBack(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, checkOfEachMergeVersion, "production check of each merge"), ""); err != nil {
@@ -496,23 +507,27 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 // refuses with the words that say what to do, and changes nothing: the table of defects, the
 // columns and the migration's version all stand, and the
 // other project's issue still stands in verifying. Once that project's block A ran, block B runs.
+// Each store is migrated through the outbox kinds' 20261203030347 and the ways back above this
+// one run first, newest first, as TestTheWayBackOfDoneByChecks runs them: the store holds no
+// migration above 20261203030347, whose own way back would run before theirs.
 //
 // The negative control is block B without its refusal: run first, it fails on outbox_kind_check
 // instead, with no words for the operator, and this test fails at the words it wants.
 func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
-	// The store holds every migration, and seeded first runs the ways back it needs before block
-	// A, newest release first, as the guide orders them. Merge-forward own's runs before plan
-	// roles', which drops plan_roles before the older plan migration drops issue_plans.
-	// It runs none of the ways back of 20261208143936_step_commits,
+	// The store holds every migration through the outbox kinds' 20261203030347 and none above it.
+	// Seeded first runs the ways back it needs before block A, newest release first, as the guide
+	// orders them, merge-forward own's before plan roles'. It runs none of the ways back of
+	// 20261206031656_next_change_follows_repo,
+	// 20261204192929_pull_requests_by_repository_and_number, 20261208143936_step_commits,
 	// 20261207052802_status_write_ids, 20261206053940_sign_off_wake, the production check of each
 	// merge (20261207001429_production_check_of_each_merge) and 20261204085751_cap_prompt.
-	// The status-write way back only changes queued next-change-todo status rows, which this test
-	// does not seed. 20261205224500_pod_releases_issue_suspending carries no way back.
-	// This test compares the store only with itself before block B.
+	// 20261205224500_pod_releases_issue_suspending carries none. This test compares the store only
+	// with itself before block B.
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
-		store := migratedStore(t)
+		store := emptyStore(t)
+		migrateThrough(t, store, migrations.OutboxKinds)
 		seedTheWait(t, store, "ACME")
 		seedTheWait(t, store, "OTHER")
 		conn := openWayBackConn(t, store)

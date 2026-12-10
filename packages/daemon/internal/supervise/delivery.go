@@ -2840,12 +2840,13 @@ func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
 	return err
 }
 
-// settle retires a delivery whose life is over, and runs around every decision, so that two things
+// settle retires a delivery whose life is over, and runs around every decision. The first two rules
 // hold however the claim got where it is — the turn ending, a suspension — and hold again at once
 // for a claim restored from a store a crash left in between: a confirmed delivery lives exactly as
-// long as its turn, and a suspended claim holds no task the suspension finished. A death is not
-// one of them: it takes the task whose turn it ended back first (interrupted), so settle finds
-// nothing of it to retire.
+// long as its turn, and a suspended claim holds no task the suspension finished. A death takes
+// the task whose turn it ended back first (interrupted), so the confirmed-turn rule finds nothing
+// to retire. A death that leaves the claim failed can still reach the conditional ended-look rule
+// below.
 //
 // Which turn was the delivery's is what the result of its outstanding prompt answers
 // (Machine.outstanding), and until it has, no turn that ends is taken for it (resultPending).
@@ -2878,6 +2879,16 @@ func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
 // — the daemon released an idle pod, not the phase, and the role's next wake resumes this session
 // in that phase with the task it kept. SuspendSource.RetiresPhaseTask is the one statement of
 // which sources end the phase. A task of no phase is likewise not the workflow's to end.
+//
+// A third thing holds the same way, and a death that fails the claim reaches it too: a suspended
+// or failed claim holds no unconfirmed task of a production check look that ended. RetireLookTask
+// leaves a confirmed task to its turn's end, but a let-go there takes a confirmation in doubt back
+// (letGo, sendUnproven), and a death takes its task back (interrupted), so a task RetireLookTask
+// left confirmed is unconfirmed after that end, on a claim that sends nothing. It is retired once
+// the look fence answers that its look ended (lookHolds), unless a send is in flight, as
+// RetireLookTask keeps a task then (ErrTaskSending). Only such a task in those two states is put
+// to the fence, so the decisions of a working, idle or ready claim read nothing more. A read that
+// fails retires nothing and fails the decision, and the next decision reads the fence again.
 func (m *Machine) settle(ctx context.Context) error {
 	p := m.claim.Pending
 	if p == nil {
@@ -2896,7 +2907,17 @@ func (m *Machine) settle(ctx context.Context) error {
 	turnOver := !p.ConfirmedAt.IsZero() && m.claim.State != StateWorking && !m.resultPending()
 	suspended := m.claim.State == StateSuspended && p.Phase != "" && m.claim.SuspendedBy.RetiresPhaseTask()
 	if !turnOver && !suspended {
-		return nil
+		if !p.ConfirmedAt.IsZero() || p.CheckLook.Look <= 0 || m.send != nil ||
+			(m.claim.State != StateSuspended && m.claim.State != StateFailed) {
+			return nil
+		}
+		holds, err := m.lookHolds(ctx, *p)
+		if err != nil {
+			return err
+		}
+		if holds {
+			return nil
+		}
 	}
 	return m.retirePending(ctx)
 }

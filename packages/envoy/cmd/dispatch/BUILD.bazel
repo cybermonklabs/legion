@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
 # The rows whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
 # keep
@@ -295,6 +296,9 @@ go_test(
         "signin_test.go",
         "slot_pool_test.go",
         "stale_lens_test.go",
+        "standalone_version_readers_cases_test.go",
+        "standalone_version_readers_fixture_test.go",
+        "standalone_version_readers_test.go",
         "status_frames_test.go",
         "store_census_test.go",
         "stored_memory_test.go",
@@ -456,6 +460,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsurl",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testexec",
         "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "@com_github_google_uuid//:uuid",
@@ -549,6 +554,28 @@ go_srcs(
     deps = [
         "//packages/envoy/cmd/dev-oidc-issuer",
         "//packages/envoy/cmd/github-native-cost",
+    ],
+)
+
+# Job envoy-go-build: its step "Check the OpenAPI document is generated from the route table"
+# (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it: this binary's
+# `openapi --check`, which renders both documents from the route table and compares each with its
+# committed entries, writing nothing, and exits 1 naming each entry that is stale, missing or no
+# longer emitted. harness.sh runs the binary from the root of a copy of the runfiles, which hold
+# the committed entries, and the subcommand finds them by walking up from there, as it finds them
+# from the root of the checkout in the step.
+# keep
+harness_test(
+    name = "openapi_check",
+    src = "//bazel/sh:harness.sh",
+    args = [
+        "$(rootpath :dispatch)",
+        "openapi",
+        "--check",
+    ],
+    data = [
+        ":dispatch",
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",
     ],
 )
 

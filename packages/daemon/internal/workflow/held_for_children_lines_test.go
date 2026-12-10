@@ -547,9 +547,8 @@ func heldParentReaders() []heldParentReader {
 		{"record/project.go StandsIn of merging", func(t *testing.T, h heldParent) any {
 			return record.StandsIn(h.issue(t), phase.Merging)
 		}},
-		{"workflow/linger.go awaitsMerge and waitsToCloseOnMerge", func(t *testing.T, h heldParent) any {
-			issue := h.issue(t)
-			return [2]bool{awaitsMerge(issue), waitsToCloseOnMerge(issue)}
+		{"workflow/linger.go awaitsMerge", func(t *testing.T, h heldParent) any {
+			return awaitsMerge(h.issue(t))
 		}},
 		{"record/run_retro.go RetroTaskHolds of an open retro of the run", func(t *testing.T, h heldParent) any {
 			issue := h.issue(t)
@@ -805,7 +804,9 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return nil, err
 					}
-					_, _, fence, err := MergeForwardAt(ctx, h.r.engine.store, tx, h.r.engine.Deployment(), key, h.pr(t).Number, role, record.MergeForwardAsk, ask.Head)
+					merged := h.pr(t)
+					_, _, fence, err := MergeForwardAt(ctx, h.r.engine.store, tx, h.r.engine.Deployment(), key, record.MergeForwardMessage{Repo: merged.Repo,
+						PullRequest: merged.Number, Role: role, Step: record.MergeForwardAsk, Head: ask.Head})
 					if err != nil {
 						return nil, err
 					}

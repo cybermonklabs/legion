@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
@@ -952,7 +953,7 @@ func TestAGuardUnderACheckerRunsOnlyTheCheckItNames(t *testing.T) {
 			leakguardtest.Write(t, copies, launcher)
 			leakguardtest.Companions(t, copies, leakguardtest.Program)
 			pass := filepath.Join(copies, "pass.sh")
-			if err := os.WriteFile(pass, []byte(leakguardtest.Recording("exit 0\n")), 0o755); err != nil {
+			if err := testexec.WriteFile(pass, []byte(leakguardtest.Recording("exit 0\n")), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			link := filepath.Join(t.TempDir(), checkName)
@@ -966,7 +967,7 @@ func TestAGuardUnderACheckerRunsOnlyTheCheckItNames(t *testing.T) {
 			leakguardtest.Write(t, copies, launcher)
 			leakguardtest.Companions(t, copies, leakguardtest.Program)
 			other := filepath.Join(copies, "other.sh")
-			if err := os.WriteFile(other, []byte(leakguardtest.Recording("exit 0\n")), 0o755); err != nil {
+			if err := testexec.WriteFile(other, []byte(leakguardtest.Recording("exit 0\n")), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			return other

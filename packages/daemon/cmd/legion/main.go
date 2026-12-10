@@ -1205,11 +1205,14 @@ func checksSummary(checks []issueCheck) string {
 }
 
 // issueMergeWait is one review round's wait on GitHub (api.MergeWaitView) with the issue it
-// belongs to and that issue's pull request, which is where the number the line names comes from.
+// belongs to, the pull request the wait is on, which is where the number the line names comes
+// from, and the issue's own pull request (api.Issue.PullRequest), whose repository says whether
+// the line names the repository beside that number.
 type issueMergeWait struct {
 	issue string
 	wait  api.MergeWaitView
 	pull  *api.PullRequestView
+	own   *api.PullRequestView
 }
 
 // mergeWaits is every review round of the state's issues that waits on GitHub's merge state for
@@ -1217,11 +1220,21 @@ type issueMergeWait struct {
 // issue key, so the oldest is the one named whatever order the map came in. Oldest is the head
 // that has stood longest, the smallest `headUpdatedAt`, because the wait an operator must act on
 // is the one a head has sat through, not the one the daemon last read.
+//
+// Each wait is paired with the pull request of the issue's set (api.Issue.PullRequests) whose
+// head is the one the wait is on: the wait is the round of the newest open pull request of the
+// set, which may be in any repository, while `pullRequest` is the task's own. Where the set is
+// absent, as a daemon below the contract entry that added it serves it, or holds no pull request
+// at that head, the wait is paired with the issue's `pullRequest`.
 func mergeWaits(issues map[string]api.Issue) []issueMergeWait {
 	var waits []issueMergeWait
 	for key, issue := range issues {
 		if issue.MergeWait != nil {
-			waits = append(waits, issueMergeWait{issue: key, wait: *issue.MergeWait, pull: issue.PullRequest})
+			pull := issue.PullRequest
+			if i := slices.IndexFunc(issue.PullRequests, func(p api.SetPullRequestView) bool { return p.Head == issue.MergeWait.WaitsOn }); i >= 0 {
+				pull = &issue.PullRequests[i].PullRequestView
+			}
+			waits = append(waits, issueMergeWait{issue: key, wait: *issue.MergeWait, pull: pull, own: issue.PullRequest})
 		}
 	}
 	slices.SortFunc(waits, func(a, b issueMergeWait) int {
@@ -1268,11 +1281,14 @@ func olderHead(a, b *time.Time) int {
 // came. `no read recorded for this head` is a wait holding neither: no merge state and no read
 // time for the head the wait names, and `record.PullRequest.StateReadAt`'s doc says when that is.
 //
-// The pull request number is the issue's own view of it. An issue that carries a merge wait and
-// no pull request view cannot happen — the daemon builds the wait from the pull request record,
-// so there is a record to build the view from as well — but this prints a daemon's answer, which
-// an older or a newer contract may shape otherwise, and a line that panicked on it would take
-// the whole command down over one issue: such a round is named `#unrecorded` and is read like any
+// The pull request is the one mergeWaits pairs with the wait, named `#<number>` when it is in the
+// repository of the issue's own pull request, or the issue has none, and `<repo>#<number>` when it
+// is in another, so a number of another repository is never read as one of the issue's own.
+// Repositories compare without case, as GitHub names them. An issue that carries a merge wait and
+// no pull request view cannot happen — the daemon builds the wait from a pull request record, so
+// there is a record to build the view from as well — but this prints a daemon's answer, which an
+// older or a newer contract may shape otherwise, and a line that panicked on it would take the
+// whole command down over one issue: such a round is named `#unrecorded` and is read like any
 // other.
 func mergeWaitsSummary(waits []issueMergeWait) string {
 	if len(waits) == 0 {
@@ -1283,9 +1299,12 @@ func mergeWaitsSummary(waits []issueMergeWait) string {
 	if len(head) > 7 {
 		head = head[:7]
 	}
-	number := "unrecorded"
-	if oldest.pull != nil {
-		number = strconv.Itoa(oldest.pull.Number)
+	number := "#unrecorded"
+	if pull := oldest.pull; pull != nil {
+		number = "#" + strconv.Itoa(pull.Number)
+		if oldest.own != nil && !strings.EqualFold(pull.Repo, oldest.own.Repo) {
+			number = pull.Repo + number
+		}
 	}
 	var reading string
 	state, at := oldest.wait.MergeState, oldest.wait.StateReadAt
@@ -1299,7 +1318,7 @@ func mergeWaitsSummary(waits []issueMergeWait) string {
 	default:
 		reading = "no read recorded for this head"
 	}
-	return fmt.Sprintf("merge waits: %d; the oldest head, %s #%s, head %s, %s",
+	return fmt.Sprintf("merge waits: %d; the oldest head, %s %s, head %s, %s",
 		len(waits), oldest.issue, number, head, reading)
 }
 
