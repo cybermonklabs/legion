@@ -12,11 +12,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -26,6 +30,10 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	cipherconfig "github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -33,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 const forwardRepairAccount = "system:serviceaccount:example-ns:example-dispatch"
@@ -228,11 +237,22 @@ type forwardRepairDataState struct {
 }
 
 type forwardRepairCalloutState struct {
-	Admitted         []string                      `json:"admitted"`
-	UnlistedRefused  bool                          `json:"unlisted_refused"`
-	AnonymousRefused bool                          `json:"anonymous_refused"`
-	NATSViolations   int                           `json:"nats_violations"`
-	Publications     forwardRepairPublicationState `json:"publications"`
+	Admitted         []string `json:"admitted"`
+	UnlistedRefused  bool     `json:"unlisted_refused"`
+	AnonymousRefused bool     `json:"anonymous_refused"`
+	// NATSViolations counts every violation the hub logged but the designed refusals of the
+	// bucket envoy_private_projects (judgeForwardRepairLog), which BucketRefusals records apart.
+	// The row passes only with none.
+	NATSViolations int                           `json:"nats_violations"`
+	BucketRefusals forwardRepairBucketRefusals   `json:"bucket_refusals"`
+	Publications   forwardRepairPublicationState `json:"publications"`
+}
+
+// forwardRepairBucketRefusals is the designed refusals of the bucket the hub logged
+// (forwardRepairBucketRule): how many, and each one's connection, build, user and subject.
+type forwardRepairBucketRefusals struct {
+	Count    int                    `json:"count"`
+	Refusals []forwardRepairRefusal `json:"refusals"`
 }
 
 type forwardRepairPublicationState struct {
@@ -322,6 +342,226 @@ func uploadForwardRepairDocument(t *testing.T, process *dispatchProcess, key, na
 	return uploaded.Artifact.ID
 }
 
+// forwardRepairBucketOpen is the request Dispatch sends when it opens the bucket
+// envoy_private_projects: its stream's info (privatebucket.Connection's Open and Ensure, through
+// bus.OpenKeyValue and bus.EnsureKeyValue).
+const forwardRepairBucketOpen = "$JS.API.STREAM.INFO.KV_" + privatebucket.Bucket
+
+// forwardRepairBucketRule is the one refusal the hub's log may hold, beside no other violation: a
+// publish by user, the user the broker's callout answers Dispatch's entry with, on subject, the
+// bucket's open (forwardRepairBucketOpen), while allowed, which is whether the grant of that answer
+// names no subject of the bucket (forwardRepairNamesBucket).
+//
+// That refusal is designed. The grant the callout answers Dispatch's entry with (natscallout's
+// decideService, natsgrant.Dispatch at this commit) names no subject of the bucket, and a Dispatch
+// that connects by a service token asks the hub for the bucket at its start's reconcile and is
+// refused. It asks once on each connection: the bucket keeps the refusal for the connection and
+// answers every later open that creates nothing with it, sending no request
+// (internal/dispatch/access/private_bucket.go:94-101, Bucket's refused). The all-public guard,
+// TestDispatchStartsUnderTheGrantOfAnAllPublicHub (internal/dispatch/legion/all_public_grant_test.go),
+// requires that refusal of a hub whose Dispatch grant names no subject of the bucket. So the failed
+// and the repair builds, this tree's, are refused once each, and the served build once on a
+// connection or not at all: a served build that predates the bucket's writer never asks. Once the
+// answer's grant names a subject of the bucket, no refusal of it is designed, the builds need none,
+// and the row allows no violation at all.
+type forwardRepairBucketRule struct {
+	user, subject string
+	allowed       bool
+}
+
+// forwardRepairBucketRuleFor is the rule for the hub's log under services, the broker's
+// BROKER_NATS_SERVICES, which list Dispatch's one entry: the user and the grant natscallout.Decide
+// answers that entry's verified token with, read in this process through the function the broker's
+// callout answers every connection with, so the allowance follows that answer wherever its grant
+// comes from. The token's check is the broker's alone, so ServiceToken here answers the entry's own
+// account for any token, as cmd/listener's moved_alone_test.go answers its listener's.
+func forwardRepairBucketRuleFor(t *testing.T, services string) forwardRepairBucketRule {
+	t.Helper()
+	entries, err := cipherconfig.ParseNATSServices(services, identityboot.Settings{})
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("read the broker's services %q: %d entries, %v; want Dispatch's one", services, len(entries), err)
+	}
+	issued := time.Now()
+	decision, err := natscallout.Decide(t.Context(), natscallout.Deps{
+		ServiceToken: func(context.Context, string) (identity.Caller, error) {
+			return identity.Caller{Account: entries[0].Account, IssuedAt: issued, Expiry: issued.Add(15 * time.Minute)}, nil
+		},
+	}, entries, natscallout.Request{User: entries[0].User(), Password: "the entry's token"})
+	if err != nil {
+		t.Fatalf("decide Dispatch's entry %q as the broker's callout does: %v", services, err)
+	}
+	return forwardRepairBucketRule{
+		user: decision.Name, subject: forwardRepairBucketOpen,
+		allowed: !forwardRepairNamesBucket(slices.Concat(decision.Grant.Publish, decision.Grant.Subscribe)),
+	}
+}
+
+// forwardRepairNamesBucket reports whether entries, a grant's allow entries, name a subject of the
+// bucket: an entry holding its stream's name (KV_envoy_private_projects, which every JetStream call
+// on the stream names) or its keys' prefix ($KV.envoy_private_projects.), or one whose wildcards
+// reach its open (forwardRepairBucketOpen) or the write of one of its keys.
+func forwardRepairNamesBucket(entries []string) bool {
+	stream, keys := "KV_"+privatebucket.Bucket, "$KV."+privatebucket.Bucket+"."
+	for _, entry := range entries {
+		// A subscribe entry may name a queue group after its subject.
+		subject, _, _ := strings.Cut(entry, " ")
+		if slices.Contains(strings.Split(subject, "."), stream) || strings.HasPrefix(subject, keys) ||
+			forwardRepairSubjectMatches(subject, forwardRepairBucketOpen) ||
+			forwardRepairSubjectMatches(subject, keys+privatebucket.LimitedMembersKey) {
+			return true
+		}
+	}
+	return false
+}
+
+// forwardRepairSubjectMatches reports whether pattern, a NATS subject pattern, matches subject, a
+// literal one: '*' takes one token, and '>' one token or more.
+func forwardRepairSubjectMatches(pattern, subject string) bool {
+	want, got := strings.Split(pattern, "."), strings.Split(subject, ".")
+	for i, token := range want {
+		switch {
+		case token == ">":
+			return i < len(got)
+		case i >= len(got) || (token != "*" && token != got[i]):
+			return false
+		}
+	}
+	return len(want) == len(got)
+}
+
+// forwardRepairConnections tells which of the row's three builds took a connection of the hub, by
+// its client id (cid). A violation line names its connection's client id and not its build, since
+// each build's Dispatch connects under the same name, "dispatch". nats-server numbers connections
+// in the order it takes them, and the row starts the failed build once the served one is up and the
+// repair build once the failed one is dead, so the last client id the hub gave out before each of
+// those starts splits them (forwardRepairLastClientID).
+type forwardRepairConnections struct {
+	servedLast, failedLast uint64
+}
+
+// build is the build that took the connection whose client id is cid.
+func (c forwardRepairConnections) build(cid uint64) string {
+	switch {
+	case cid <= c.servedLast:
+		return "served"
+	case cid <= c.failedLast:
+		return "failed"
+	}
+	return "repair"
+}
+
+// forwardRepairLastClientID is the highest client id server has given out so far, read from its
+// record of every connection it took, open and closed (testnats.Server.Connections).
+func forwardRepairLastClientID(t *testing.T, server *testnats.Server) uint64 {
+	t.Helper()
+	var last uint64
+	for _, connection := range server.Connections(t) {
+		last = max(last, connection.Cid)
+	}
+	return last
+}
+
+// forwardRepairRefusal is one designed refusal the hub logged: the client id of its connection, the
+// build that took that connection, the user and the subject.
+type forwardRepairRefusal struct {
+	Connection uint64 `json:"connection"`
+	Build      string `json:"build"`
+	User       string `json:"user"`
+	Subject    string `json:"subject"`
+}
+
+// forwardRepairHubViolations is what judgeForwardRepairLog read of the hub's log: the designed
+// refusals, how many other violations it logged, and each way the log breaks the row's rule.
+type forwardRepairHubViolations struct {
+	refusals []forwardRepairRefusal
+	others   int
+	problems []string
+}
+
+// holds reports whether build holds a designed refusal.
+func (v forwardRepairHubViolations) holds(build string) bool {
+	return slices.ContainsFunc(v.refusals, func(refusal forwardRepairRefusal) bool { return refusal.Build == build })
+}
+
+// forwardRepairPublishViolation is nats-server's line for a refused publish (v2.15.1 client.go,
+// pubPermissionViolation, after the client's prefix that client.go 2507 sets): the client id, then
+// the last quoted field before the kind, the account and the user ("$G/user:dispatch/dispatch"),
+// and the subject, quoted.
+var forwardRepairPublishViolation = regexp.MustCompile(`- cid:(\d+) - .*"([^"]*)" - Publish Violation - Subject ("(?:[^"\\]|\\.)*")$`)
+
+// forwardRepairReadPublishViolation reads line as forwardRepairPublishViolation: the connection's
+// client id, the user, and the subject, and false for a line of another form.
+func forwardRepairReadPublishViolation(line string) (cid uint64, user, subject string, ok bool) {
+	match := forwardRepairPublishViolation.FindStringSubmatch(line)
+	if match == nil {
+		return 0, "", "", false
+	}
+	var err error
+	if cid, err = strconv.ParseUint(match[1], 10, 64); err != nil {
+		return 0, "", "", false
+	}
+	if subject, err = strconv.Unquote(match[3]); err != nil {
+		return 0, "", "", false
+	}
+	_, user, _ = strings.Cut(match[2], "/user:")
+	return cid, user, subject, true
+}
+
+// judgeForwardRepairLog reads log, the hub's, by rule and connections. Every line naming a
+// violation, as the row has always read them ("Publish Violation", "Subscription Violation" or
+// "Permissions Violation"), is a designed refusal, a Publish Violation by rule.user on rule.subject
+// while rule.allowed, or a problem, read by its user, its kind and its subject. Each connection holds
+// at most one designed refusal, the failed and the repair builds one each while rule.allowed, and
+// the served build one on a connection or none. Each problem names the way it breaks that rule.
+func judgeForwardRepairLog(log string, rule forwardRepairBucketRule, connections forwardRepairConnections) forwardRepairHubViolations {
+	var read forwardRepairHubViolations
+	perConnection := map[uint64]int{}
+	for line := range strings.Lines(log) {
+		line = strings.TrimSpace(line)
+		if !strings.Contains(line, "Publish Violation") && !strings.Contains(line, "Subscription Violation") &&
+			!strings.Contains(line, "Permissions Violation") {
+			continue
+		}
+		cid, user, subject, publish := forwardRepairReadPublishViolation(line)
+		switch {
+		case !publish:
+			read.others++
+			read.problems = append(read.problems, "the hub logged a violation that is no refused publish, which the row allows none of: "+line)
+		case user != rule.user || subject != rule.subject:
+			read.others++
+			read.problems = append(read.problems, fmt.Sprintf("the hub refused %s a publish on %s (cid:%d), which the row allows none of: %s", user, subject, cid, line))
+		case !rule.allowed:
+			read.others++
+			read.problems = append(read.problems, fmt.Sprintf("the hub refused %s %s (cid:%d) while the grant the callout answers names a subject of the bucket, so no refusal of it is designed: %s", user, subject, cid, line))
+		default:
+			perConnection[cid]++
+			read.refusals = append(read.refusals, forwardRepairRefusal{Connection: cid, Build: connections.build(cid), User: user, Subject: subject})
+		}
+	}
+	for _, cid := range slices.Sorted(maps.Keys(perConnection)) {
+		if count := perConnection[cid]; count > 1 {
+			read.problems = append(read.problems, fmt.Sprintf("the hub refused %s %s %d times on cid:%d, the %s build's, want once: Dispatch opens the bucket once on each connection",
+				rule.user, rule.subject, count, cid, connections.build(cid)))
+		}
+	}
+	if !rule.allowed {
+		return read
+	}
+	for _, build := range []string{"failed", "repair"} {
+		var refused []uint64
+		for _, cid := range slices.Sorted(maps.Keys(perConnection)) {
+			if connections.build(cid) == build {
+				refused = append(refused, cid)
+			}
+		}
+		if len(refused) != 1 {
+			read.problems = append(read.problems, fmt.Sprintf("the hub refused the %s build %s on %d connections %v, want exactly one: while the grant the callout answers names no subject of the bucket, that build's Dispatch asks for it on its connection",
+				build, rule.subject, len(refused), refused))
+		}
+	}
+	return read
+}
+
 func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	evidencePath, emitEvidence := os.LookupEnv("DISPATCH_FORWARD_REPAIR_EVIDENCE")
 	if emitEvidence {
@@ -364,7 +604,10 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	if !brokerSet {
 		broker.binary = forwardRepairBrokerBinary(t)
 	}
-	rig := startForwardRepairCallout(t, broker.binary, "dispatch/dispatch/*="+forwardRepairAccount)
+	// Dispatch's entry of the broker's services, which each Dispatch build of the row connects by.
+	const services = "dispatch/dispatch/*=" + forwardRepairAccount
+	rig := startForwardRepairCallout(t, broker.binary, services)
+	bucketRule := forwardRepairBucketRuleFor(t, services)
 	rig.refuse(t, "unlisted service", nats.UserInfo(natscred.ServiceUser, rig.token(t, "system:serviceaccount:example-ns:example-unlisted")))
 	rig.refuse(t, "anonymous")
 	tokenFile := writeFile(t, "dispatch-token", rig.token(t, forwardRepairAccount))
@@ -407,6 +650,8 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	servedMigrations := readForwardRepairMigrations(t, conn)
 	servedPublications := waitForForwardRepairPublications(t, conn, beforeServedWrites, "the served build's writes")
 
+	// The last connection the hub took before the failed build starts (forwardRepairConnections).
+	servedLast := forwardRepairLastClientID(t, rig.server)
 	procF := start(failed)
 	failedInstances := forwardRepairInstances(t, conn, 2)
 	var failedInstance string
@@ -433,6 +678,14 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	}
 	failedMigrations := readForwardRepairMigrations(t, conn)
 	failedPublications := waitForForwardRepairPublications(t, conn, beforeFailedWrites, "the failed build's writes, before SIGKILL")
+	if bucketRule.allowed {
+		// The failed build's one refusal of the bucket comes from its start's reconcile, which runs
+		// beside the rest of its start: wait for it on the hub's log before SIGKILL ends the build.
+		testwait.Until(t, "the failed build's refusal of the bucket on the hub's log", func() (string, bool) {
+			log := rig.server.Log()
+			return log, judgeForwardRepairLog(log, bucketRule, forwardRepairConnections{servedLast: servedLast, failedLast: ^uint64(0)}).holds("failed")
+		})
+	}
 	if err := procF.Cmd.Process.Signal(syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
@@ -451,6 +704,8 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	const postCrashComment = "The served build wrote this after the crash."
 	procR.mention(t, issueF, postCrashComment)
 
+	// The last connection the hub took before the repair build starts (forwardRepairConnections).
+	failedLast := forwardRepairLastClientID(t, rig.server)
 	procN := start(repair)
 	requireForwardRepairIssue(t, procN, issueR, "R-1")
 	requireForwardRepairIssue(t, procN, issueF, "F-1")
@@ -480,10 +735,16 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	}
 	repairMigrations := readForwardRepairMigrations(t, conn)
 	repairPublications := waitForForwardRepairPublications(t, conn, beforeRepairWrites, "the repair build's final writes")
-	for _, violation := range []string{"Publish Violation", "Subscription Violation", "Permissions Violation"} {
-		if strings.Contains(rig.server.Log(), violation) {
-			t.Fatalf("NATS logged %s:\n%s", violation, rig.server.Log())
-		}
+	connections := forwardRepairConnections{servedLast: servedLast, failedLast: failedLast}
+	if bucketRule.allowed {
+		testwait.Until(t, "the repair build's refusal of the bucket on the hub's log", func() (string, bool) {
+			log := rig.server.Log()
+			return log, judgeForwardRepairLog(log, bucketRule, connections).holds("repair")
+		})
+	}
+	violations := judgeForwardRepairLog(rig.server.Log(), bucketRule, connections)
+	if len(violations.problems) > 0 {
+		t.Fatalf("NATS logged violations the row does not allow:\n%s\n\nThe hub's log:\n%s", strings.Join(violations.problems, "\n"), rig.server.Log())
 	}
 	if emitEvidence {
 		writeForwardRepairEvidence(t, evidencePath, forwardRepairEvidence{
@@ -495,7 +756,11 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 				ServedHealthyAfterFailure: true, RepairReadFailedData: true, ServedReadRepairData: true,
 			},
 			Callout: forwardRepairCalloutState{
-				Admitted: []string{"served", "failed", "repair"}, UnlistedRefused: true, AnonymousRefused: true, NATSViolations: 0,
+				Admitted: []string{"served", "failed", "repair"}, UnlistedRefused: true, AnonymousRefused: true,
+				NATSViolations: violations.others,
+				BucketRefusals: forwardRepairBucketRefusals{
+					Count: len(violations.refusals), Refusals: append([]forwardRepairRefusal{}, violations.refusals...),
+				},
 				Publications: forwardRepairPublicationState{
 					AfterServedWrites: servedPublications, AfterFailedWrites: failedPublications, AfterRepairWrites: repairPublications,
 				},
@@ -656,5 +921,109 @@ func TestForwardRepairDeniesDispatchPublishWithListenerGrant(t *testing.T) {
 	testwait.Until(t, "the server to log the Dispatch publish violation", func() (string, bool) {
 		log := rig.server.Log()
 		return log, strings.Contains(log, `Publish Violation - Subject "`+subject+`"`)
+	})
+}
+
+// TestForwardRepairJudgesTheHubsViolations holds judgeForwardRepairLog, by which
+// TestForwardRepairTransitionThroughBrokerCallout reads the hub's log, to its rule on planted logs
+// in nats-server's own form of a refused publish: the logs the row passes on pass, and each way a log
+// breaks the rule fails in its own words. Client ids up to 9 are the served build's connections, 10
+// to 19 the failed build's, and 20 on the repair build's.
+func TestForwardRepairJudgesTheHubsViolations(t *testing.T) {
+	const user = "dispatch/dispatch"
+	connections := forwardRepairConnections{servedLast: 9, failedLast: 19}
+	unnamed := forwardRepairBucketRule{user: user, subject: forwardRepairBucketOpen, allowed: true}
+	named := forwardRepairBucketRule{user: user, subject: forwardRepairBucketOpen}
+	refused := func(cid int, user, subject string) string {
+		return fmt.Sprintf("[ERR] 127.0.0.1:%d - cid:%d - %q - %q - Publish Violation - Subject %q\n",
+			50000+cid, cid, "v1.55.0:go:dispatch", "$G/user:"+user, subject)
+	}
+	designed := func(cid int) string { return refused(cid, user, forwardRepairBucketOpen) }
+	const ready = "[INF] Server is ready\n"
+	for _, row := range []struct {
+		name string
+		rule forwardRepairBucketRule
+		log  string
+		// want is the problem the log must fail with, alone; empty for a log the row passes on.
+		want string
+	}{
+		{"one refusal for each of the failed and the repair builds passes", unnamed, ready + designed(17) + designed(23), ""},
+		{"a refusal on a connection of the served build as well passes", unnamed, ready + designed(5) + designed(17) + designed(23), ""},
+		{"no violation passes while the grant names the bucket", named, ready, ""},
+		{
+			"a refusal of another call on the bucket's stream", unnamed,
+			ready + designed(17) + designed(23) + refused(17, user, "$JS.API.STREAM.CREATE.KV_"+privatebucket.Bucket),
+			"the hub refused dispatch/dispatch a publish on $JS.API.STREAM.CREATE.KV_envoy_private_projects (cid:17), which the row allows none of",
+		},
+		{
+			"a refusal of a put of the bucket's key", unnamed,
+			ready + designed(17) + designed(23) + refused(23, user, "$KV."+privatebucket.Bucket+"."+privatebucket.LimitedMembersKey),
+			"the hub refused dispatch/dispatch a publish on $KV.envoy_private_projects.limited-members (cid:23), which the row allows none of",
+		},
+		{
+			"the open's refusal of another user", unnamed,
+			ready + designed(17) + designed(23) + refused(12, "listener/dispatch", forwardRepairBucketOpen),
+			"the hub refused listener/dispatch a publish on $JS.API.STREAM.INFO.KV_envoy_private_projects (cid:12), which the row allows none of",
+		},
+		{
+			"a refused subscription", unnamed,
+			ready + designed(17) + designed(23) +
+				`[ERR] 127.0.0.1:50017 - cid:17 - "v1.55.0:go:dispatch" - "$G/user:dispatch/dispatch" - Subscription Violation - Subject "private.FR.notifications.role.>", SID 4` + "\n",
+			"the hub logged a violation that is no refused publish, which the row allows none of",
+		},
+		{
+			"a second refusal on one connection", unnamed, ready + designed(17) + designed(17) + designed(23),
+			"the hub refused dispatch/dispatch $JS.API.STREAM.INFO.KV_envoy_private_projects 2 times on cid:17, the failed build's, want once",
+		},
+		{
+			"the failed build with no refusal", unnamed, ready + designed(23),
+			"the hub refused the failed build $JS.API.STREAM.INFO.KV_envoy_private_projects on 0 connections [], want exactly one",
+		},
+		{
+			"the repair build with no refusal", unnamed, ready + designed(17),
+			"the hub refused the repair build $JS.API.STREAM.INFO.KV_envoy_private_projects on 0 connections [], want exactly one",
+		},
+		{
+			"the open's refusal while the grant names the bucket", named, ready + designed(17),
+			"the hub refused dispatch/dispatch $JS.API.STREAM.INFO.KV_envoy_private_projects (cid:17) while the grant the callout answers names a subject of the bucket",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			problems := judgeForwardRepairLog(row.log, row.rule, connections).problems
+			if row.want == "" {
+				if len(problems) > 0 {
+					t.Fatalf("the judge refused a log the row passes on: %q", problems)
+				}
+				return
+			}
+			if len(problems) != 1 || !strings.Contains(problems[0], row.want) {
+				t.Fatalf("the judge found %q, want the one problem %q", problems, row.want)
+			}
+		})
+	}
+
+	// The allowance reads the callout's answer: a grant names the bucket by its stream's name or its
+	// keys' prefix, or by a wildcard that reaches the open or a key, and a grant of other buckets
+	// does not.
+	t.Run("the grant's naming of the bucket", func(t *testing.T) {
+		for _, row := range []struct {
+			entry string
+			want  bool
+		}{
+			{forwardRepairBucketOpen, true},
+			{"$JS.API.DIRECT.GET.KV_envoy_private_projects.>", true},
+			{"$KV.envoy_private_projects.>", true},
+			{"$JS.API.STREAM.INFO.*", true},
+			{"$KV.>", true},
+			{">", true},
+			{"$JS.API.STREAM.INFO.KV_envoy_interests", false},
+			{"$KV.envoy_interests.>", false},
+			{"_INBOX.>", false},
+			{"notifications.role.> listener-dispatch", false},
+		} {
+			if got := forwardRepairNamesBucket([]string{row.entry}); got != row.want {
+				t.Errorf("forwardRepairNamesBucket(%q) = %v, want %v", row.entry, got, row.want)
+			}
+		}
 	})
 }
