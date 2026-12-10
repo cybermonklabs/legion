@@ -330,16 +330,16 @@ func TestApplyMakesTheRevisionsStreamAndDispatchsDurable(t *testing.T) {
 	}
 }
 
-// The configurations of ENVOY_MEASURE and KV_legion_tasks that #6707's streamset.Declared gives at
-// a51db471 (internal/streamset/streamset.go:93-96, and BucketStreamConfig at :165-199 of
-// legiontasks.Config(3), history 1 on file storage at 3 replicas). Until #6707 is on main the test
-// below compares with these copies.
+// The configurations of ENVOY_MEASURE and KV_legion_tasks that their owner's declared set gives:
+// KV_legion_tasks is the stream of the bucket legion_tasks, history 1 on file storage at 3
+// replicas. That declared set is not on main, so the test below compares with these copies of its
+// values.
 var (
-	measureAt6707 = nats.StreamConfig{
+	measureAsDeclared = nats.StreamConfig{
 		Name: "ENVOY_MEASURE", Subjects: []string{"envoy-measure.>"}, Retention: nats.LimitsPolicy,
 		MaxBytes: 1 << 20, Storage: nats.FileStorage, Replicas: 3,
 	}
-	legionTasksAt6707 = nats.StreamConfig{
+	legionTasksAsDeclared = nats.StreamConfig{
 		Name: "KV_legion_tasks", Subjects: []string{"$KV.legion_tasks.>"}, MaxMsgsPerSubject: 1,
 		MaxBytes: -1, MaxAge: 0, MaxMsgSize: -1, Storage: nats.FileStorage, Replicas: 3,
 		AllowRollup: true, DenyDelete: true, Duplicates: 2 * time.Minute, MaxMsgs: -1,
@@ -347,14 +347,13 @@ var (
 	}
 )
 
-// driftAt6707 is each setting in which got, a deployed stream, differs from want as #6707's Drift
-// reads them at a51db471 (internal/streamset/streamset.go:322-368 and bucketDrift at :408-439): the
-// copies below want's; a source, a mirror, a republish or a subject transform; a sealed stream or
-// a per-message TTL; the storage and retention; and, for a bucket's stream, its subjects, age,
-// per-subject, byte, size and message limits, roll-ups, deletes, purges, direct gets and discard,
-// and for another stream its subjects and byte limit. A message schedule, which Drift also reads,
-// is a setting nats.go v1.55.0 does not decode.
-func driftAt6707(want, got nats.StreamConfig, bucket bool) []string {
+// declaredDrift is each setting in which got, a deployed stream, differs from want as the drift
+// check of that declared set reads them: the copies below want's; a source, a mirror, a republish
+// or a subject transform; a sealed stream or a per-message TTL; the storage and retention; and, for
+// a bucket's stream, its subjects, age, per-subject, byte, size and message limits, roll-ups,
+// deletes, purges, direct gets and discard, and for another stream its subjects and byte limit. A
+// message schedule, which that check also reads, is a setting nats.go v1.55.0 does not decode.
+func declaredDrift(want, got nats.StreamConfig, bucket bool) []string {
 	var drift []string
 	add := func(setting string, wantValue, gotValue any) {
 		drift = append(drift, fmt.Sprintf("%s is %v, want %v", setting, gotValue, wantValue))
@@ -408,9 +407,9 @@ func driftAt6707(want, got nats.StreamConfig, bucket bool) []string {
 	return drift
 }
 
-// After the apply, ENVOY_MEASURE and KV_legion_tasks are as #6707's declared set gives them, read
-// as its Drift reads them, so its streams check finds no difference on either. The configurations
-// are copied from #6707 at a51db471 (measureAt6707, legionTasksAt6707).
+// After the apply, ENVOY_MEASURE and KV_legion_tasks are as their owner's declared set gives them,
+// read as its drift check reads them, so its streams check finds no difference on either. The
+// configurations are copies of that set's values (measureAsDeclared, legionTasksAsDeclared).
 func TestApplyMakesTheStoresOf6707sDeclaredSetAsItDeclaresThem(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
@@ -418,9 +417,9 @@ func TestApplyMakesTheStoresOf6707sDeclaredSetAsItDeclaresThem(t *testing.T) {
 	for _, row := range []struct {
 		want   nats.StreamConfig
 		bucket bool
-	}{{measureAt6707, false}, {legionTasksAt6707, true}} {
-		if drift := driftAt6707(row.want, h.stream(t, row.want.Name), row.bucket); len(drift) > 0 {
-			t.Errorf("%s differs from #6707's declared stream at a51db471: %s", row.want.Name, strings.Join(drift, "; "))
+	}{{measureAsDeclared, false}, {legionTasksAsDeclared, true}} {
+		if drift := declaredDrift(row.want, h.stream(t, row.want.Name), row.bucket); len(drift) > 0 {
+			t.Errorf("%s differs from its owner's declared stream: %s", row.want.Name, strings.Join(drift, "; "))
 		}
 	}
 }
@@ -714,6 +713,9 @@ func durableRemade(change func(*nats.ConsumerConfig)) func(*testing.T, *hub) {
 // a consumer of an interest stream at the stream's replicas ("consumer config replicas must match
 // interest retention stream's replicas"), so the row of the durable's replicas applies and checks
 // the table with ENVOY_CI_REVISIONS at limits retention, where the durable's replicas change alone.
+// No row of the table declares a consumer's metadata, so the rows of a durable's declared metadata
+// key, held at another value or lacked, apply and check the table with Dispatch's durable declaring
+// one (withDurableMetadata).
 // A consumer of another kind than the declared pull durable also holds a key the declared durable
 // holds at its default, which Check names beside the field: a consumer that is not durable carries
 // an inactive threshold, past which the server deletes it, and a push consumer no waiting-request
@@ -773,6 +775,17 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		stores[0].Stream = &limited
 		runCheckRow(t, checkRow{"consumer replicas", durableUpdated(func(c *nats.ConsumerConfig) { c.Replicas = 1 }), revisions, durable, "num_replicas", true}, stores)
 	})
+	for _, row := range []checkRow{
+		{"a declared consumer metadata key at another value", durableUpdated(func(c *nats.ConsumerConfig) { c.Metadata[durableMetadataKey] = "other" }), revisions, durable, "metadata." + durableMetadataKey, true},
+		{"a declared consumer metadata key lacked", durableUpdated(func(c *nats.ConsumerConfig) { delete(c.Metadata, durableMetadataKey) }), revisions, durable, "metadata." + durableMetadataKey, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			stores := topology.Declared()
+			stores[0] = withDurableMetadata(stores[0])
+			runCheckRow(t, row, stores)
+		})
+	}
 	for _, row := range []struct {
 		name   string
 		change func(*nats.ConsumerConfig)
@@ -955,6 +968,18 @@ func withBucket(row topology.Store, change func(*nats.KeyValueConfig)) topology.
 	return row
 }
 
+// durableMetadataKey is the metadata key withDurableMetadata declares on Dispatch's durable, at
+// "declared".
+const durableMetadataKey = "envoy.test.declared"
+
+// withDurableMetadata is a copy of row, the revisions row, whose durable, Dispatch's, declares the
+// metadata key durableMetadataKey, which no row of the table does.
+func withDurableMetadata(row topology.Store) topology.Store {
+	row.Consumers = slices.Clone(row.Consumers)
+	row.Consumers[0].Config.Metadata = map[string]string{durableMetadataKey: "declared"}
+	return row
+}
+
 // Apply never lowers a byte limit, a message limit, a per-subject message limit, an age or a replica
 // count: it returns an error naming the store, the field and both values, sends no update, and the
 // deployed value stays. The control rows make each store with the field below the row's value,
@@ -1090,9 +1115,10 @@ func differenceKeys(differences []reconcile.Difference) []changeKey {
 }
 
 // Apply moves each state the admin makes toward the row's declared values: it makes a missing
-// durable alone, updates an existing durable in fresh mode, raises a byte limit, removes a planted
-// source, republish or mirror, the last in place with every message the mirror copied, and restores
-// the declared subjects, returning one change for each field it set; Check then returns nothing.
+// durable alone, updates an existing durable in fresh mode, sets a durable's declared metadata key
+// that the hub holds at another value, raises a byte limit, removes a planted source, republish or
+// mirror, the last in place with every message the mirror copied, and restores the declared
+// subjects, returning one change for each field it set; Check then returns nothing.
 func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 	t.Parallel()
 	const measure = topology.MeasureStream
@@ -1138,6 +1164,10 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 			h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = time.Minute })
 			return 0
 		}, []changeKey{{topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, "ack_wait"}}},
+		{"a durable's declared metadata key at another value", func(t *testing.T) topology.Store { return withDurableMetadata(revisionsRow(t)) }, reconcile.FixedNames, func(t *testing.T, h *hub) uint64 {
+			h.durableMade(t, func(c *nats.ConsumerConfig) { c.Metadata = map[string]string{durableMetadataKey: "other"} })
+			return 0
+		}, []changeKey{{topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, "metadata." + durableMetadataKey}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

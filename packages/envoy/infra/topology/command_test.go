@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +22,7 @@ import (
 	command "github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -362,10 +362,9 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					case "A4":
 						args = append(args, "--admit-wait", "25s")
 					case "A5":
-						listener, err := net.Listen("tcp", "127.0.0.1:0")
-						require.NoError(t, err)
-						url := "nats://" + listener.Addr().String()
-						require.NoError(t, listener.Close())
+						// A port the test holds bound and never listening: every dial to it is refused,
+						// and no other process can take the port and answer (testport.Refused).
+						url := "nats://" + testport.Refused(t)
 						args = []string{word, "--servers", url, "--token-file", h.tokenFile, "--admit-wait", "1m"}
 						// A retry-every-error fault must fail this row without making the test wait a minute.
 						var stop context.CancelFunc
@@ -459,10 +458,12 @@ func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 }
 
 // connectionProbe counts every TCP connection accepted, including one closed before the
-// command returns. Closing and joining it proves no connect without a guessed quiet interval.
+// command returns, at a loopback address of its own (testport.ListenLoopback), which no client
+// another test left dialing reaches. Closing and joining it proves no connect without a guessed
+// quiet interval.
 func connectionProbe(t *testing.T) (string, func()) {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := testport.ListenLoopback()
 	require.NoError(t, err)
 	count := make(chan int, 1)
 	go func() {

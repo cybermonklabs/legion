@@ -71,8 +71,8 @@ func inputsDigest() string {
 // 50,776,244,224 bytes.
 const revisionsMaxBytes = 48_424 << 20
 
-// measureMaxBytes is MeasureStream's byte limit, #6707's measureMaxBytes: the stream stores
-// nothing, and an account may require a limit.
+// measureMaxBytes is MeasureStream's byte limit: the stream stores nothing, and an account may
+// require a limit.
 const measureMaxBytes = 1 << 20
 
 // Store is one row of the table: a stream or a bucket, its declared consumers, its owner and the

@@ -655,10 +655,10 @@ a hub that never drops the killed broker's connection fails line 6.
 
 ## topology-surface.sh
 
-Runs the surface proof of `envoy-infra topology apply` and `check`, check `rev-v-surface` of the
-topology change's verification, on the upstream nats-server binary it is given, which must report
-2.15.3: testnats can start neither that release's image where no container runtime runs (a build
-cluster's Job) nor its code, since this module links nats-server 2.15.1.
+Runs the surface proof of `envoy-infra topology apply` and `envoy-infra topology check` on the
+upstream nats-server binary it is given, which must report 2.15.3: testnats can start neither that
+release's image where no container runtime runs (a build cluster's Job) nor its code, since this
+module links nats-server 2.15.1.
 
 ```bash
 packages/envoy/scripts/topology-surface.sh pins
@@ -688,13 +688,13 @@ account's token for a service, `--nkey <seed file>` for a static user, and the i
 `--inbox-prefix`) and with `envoy-infra topology` (`--token-file` or `--seed-file`).
 
 With no `--control` it runs steps (1) to (11) in order: 1 to 7 on one cluster, 8 to 10 on a new
-one, and 11 on a third with `ENVOY_CONSUMER_NAMES=fresh`. Step 10 runs only when calloutd takes
-`-streams-operator-made`, which only a head holding #6707's change has; elsewhere it prints
-`step 10: skipped: the head's calloutd has no -streams-operator-made (#6707's change is not in the
-head)` and is not counted as a pass. `--control <word>` runs one negative control of the check on
-a cluster of its own instead: `no-topology-entry`, `admin-reads`, `direct-get`, `no-consumer`,
-`admin-delete`, `seed-without-consumer-create`, `no-operator-made` (step 10's, skipped as step 10
-is) or `fixed-mode`; `--control all` runs each in turn. Before each command the script prints the
+one, and 11 on a third with `ENVOY_CONSUMER_NAMES=fresh`. Step 10 needs a calloutd that takes
+`-streams-operator-made`, and runs only where the head's calloutd takes it; elsewhere it prints
+`step 10: skipped: the head's calloutd has no -streams-operator-made` and is not counted as a
+pass. `--control <word>` runs one negative control of the check on a cluster of its own instead:
+`no-topology-entry`, `admin-reads`, `direct-get`, `no-consumer`, `admin-delete`,
+`seed-without-consumer-create`, `no-operator-made` (step 10's, skipped as step 10 is) or
+`fixed-mode`; `--control all` runs each in turn. Before each command the script prints the
 command, and after it the whole stdout, stderr and exit status; steps 6 and 7 print the seconds
 they took. Each step or control ends with `step <n>: pass`, `step <n>: FAIL: <what differed>` or
 `skipped: <why>`, and a summary repeats every verdict. It exits 0 when everything it ran passed,

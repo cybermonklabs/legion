@@ -303,19 +303,7 @@ func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig
 	if declared.MirrorDirect != deployed.MirrorDirect {
 		f.add("mirror_direct", declared.MirrorDirect, deployed.MirrorDirect, "", func(c *nats.StreamConfig) { c.MirrorDirect = declared.MirrorDirect })
 	}
-	for _, key := range slices.Sorted(maps.Keys(declared.Metadata)) {
-		value, held := declared.Metadata[key], deployed.Metadata[key]
-		if value == held {
-			continue
-		}
-		f.add("metadata."+key, value, held, "", func(c *nats.StreamConfig) {
-			c.Metadata = maps.Clone(c.Metadata)
-			if c.Metadata == nil {
-				c.Metadata = map[string]string{}
-			}
-			c.Metadata[key] = value
-		})
-	}
+	metadataFields(&f, declared.Metadata, deployed.Metadata, func(c *nats.StreamConfig) *map[string]string { return &c.Metadata })
 	if len(deployed.Sources) > 0 {
 		f.add("sources", none{}, sourceNames(deployed.Sources), "", func(c *nats.StreamConfig) { c.Sources = nil })
 	}
@@ -387,12 +375,34 @@ func sourceNames(sources []*nats.StreamSource) []string {
 	return names
 }
 
+// metadataFields adds to f, in key order, each metadata key that declared holds and deployed holds
+// at another value or lacks, absent metadata included, as the field metadata.<key>. Apply sets the
+// key in the metadata that metadataOf points to in the configuration it updates, and keeps the
+// metadata's other keys.
+func metadataFields[C any](f *fields[C], declared, deployed map[string]string, metadataOf func(*C) *map[string]string) {
+	for _, key := range slices.Sorted(maps.Keys(declared)) {
+		value, held := declared[key], deployed[key]
+		if value == held {
+			continue
+		}
+		f.add(metadataPrefix+key, value, held, "", func(c *C) {
+			metadata := metadataOf(c)
+			*metadata = maps.Clone(*metadata)
+			if *metadata == nil {
+				*metadata = map[string]string{}
+			}
+			(*metadata)[key] = value
+		})
+	}
+}
+
 // consumerFields are the declared fields in which deployed, a consumer's configuration on the hub,
 // differs from declared, its row's, in this order: durable name,
 // deliver subject (a pull consumer has none), ack policy, filter subjects, ack wait, redelivery
-// limit, replicas and storage. Every other key is the rule table's (consumerRules,
-// keyDifferences). declared is first given the server's defaults (withConsumerDefaults), and a
-// replica count of 0 on either side is the stream's, streamReplicas, which such a consumer follows.
+// limit, replicas, storage and each metadata key the row declares. Every other key, and every
+// metadata key the row does not declare, is the rule table's (consumerRules, keyDifferences).
+// declared is first given the server's defaults (withConsumerDefaults), and a replica count of 0 on
+// either side is the stream's, streamReplicas, which such a consumer follows.
 func consumerFields(declared, deployed nats.ConsumerConfig, streamReplicas int) fields[nats.ConsumerConfig] {
 	declared = withConsumerDefaults(declared)
 	var f fields[nats.ConsumerConfig]
@@ -420,6 +430,7 @@ func consumerFields(declared, deployed nats.ConsumerConfig, streamReplicas int) 
 	if declared.MemoryStorage != deployed.MemoryStorage {
 		f.add("mem_storage", declared.MemoryStorage, deployed.MemoryStorage, changedConsumerStorage, nil)
 	}
+	metadataFields(&f, declared.Metadata, deployed.Metadata, func(c *nats.ConsumerConfig) *map[string]string { return &c.Metadata })
 	return f
 }
 
@@ -462,11 +473,15 @@ func replicasOf(config nats.ConsumerConfig, streamReplicas int) int {
 	return config.Replicas
 }
 
-// show is value as a line shows it: a string quoted, so that an empty one shows, and every other
+// show is value as a line shows it: a string quoted, so that an empty one shows, a list of strings
+// with each element quoted, so that no byte of one reaches the line unescaped, and every other
 // value as fmt prints it.
 func show(value any) string {
-	if text, ok := value.(string); ok {
-		return strconv.Quote(text)
+	switch value := value.(type) {
+	case string:
+		return strconv.Quote(value)
+	case []string:
+		return fmt.Sprintf("%q", value)
 	}
 	return fmt.Sprint(value)
 }

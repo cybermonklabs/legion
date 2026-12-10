@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016,SC2317 # JetStream subjects begin with a literal $; cleanup is trap-invoked
-# topology-surface.sh — the surface proof of the topology commands (check rev-v-surface of the
-# topology change's verification), run on the upstream nats-server binary it is given.
+# topology-surface.sh — the surface proof of the topology commands, `envoy-infra topology apply`
+# and `envoy-infra topology check`, run on the upstream nats-server binary it is given.
 #
 # Usage: topology-surface.sh <nats-server binary> <work dir> [--control <word>]
 #        topology-surface.sh pins
@@ -20,13 +20,13 @@
 # routes hold every other member's JetStream reply wildcard; calloutd until its ready line and its
 # subscription reach every member.
 #
-# With no --control it runs steps (1) to (11) of rev-v-surface in order: steps 1 to 7 on one
-# cluster, 8 to 10 on a second, 11 on a third. Step 10 runs only where calloutd takes
-# -streams-operator-made, which only the head that holds #6707's change has; elsewhere it prints
-# that it was skipped and counts as not run. --control <word> runs one negative control of the check
-# instead, on a cluster of its own: no-topology-entry, admin-reads, direct-get, no-consumer,
-# admin-delete, seed-without-consumer-create, no-operator-made (step 10's, skipped as step 10 is) or
-# fixed-mode; --control all runs each in turn.
+# With no --control it runs steps (1) to (11) in order: steps 1 to 7 on one cluster, 8 to 10 on a
+# second, 11 on a third. Step 10 needs a calloutd that takes -streams-operator-made, and runs only
+# where the head's calloutd takes it; elsewhere it prints that it was skipped and counts as not
+# run. --control <word> runs one negative control of the check instead, on a cluster of its own:
+# no-topology-entry, admin-reads, direct-get, no-consumer, admin-delete,
+# seed-without-consumer-create, no-operator-made (step 10's, skipped as step 10 is) or fixed-mode;
+# --control all runs each in turn.
 #
 # Before each command it prints the command, and after it the command's whole stdout, stderr and
 # exit status; a token is never on a command line, so none is printed. After each step or control it
@@ -62,7 +62,7 @@ usage() {
 Usage: topology-surface.sh <nats-server binary> <work dir> [--control <word>]
        topology-surface.sh pins
 
-Runs check rev-v-surface of the topology commands on the given nats-server binary
+Runs the surface proof of the topology commands on the given nats-server binary
 (it must report 2.15.3): steps (1) to (11) with no --control, or one negative
 control: no-topology-entry, admin-reads, direct-get, no-consumer, admin-delete,
 seed-without-consumer-create, no-operator-made, fixed-mode, or all of them.
@@ -389,13 +389,13 @@ run "$(shown go -C "$envoy_dir" build -o "$hubconf_bin" ./internal/testnats/cmd/
   go -C "$envoy_dir" build -o "$hubconf_bin" ./internal/testnats/cmd/hubconf
 if ((rc != 0)); then abort "hubconf did not build"; fi
 
-# calloutd takes -streams-operator-made only where the head holds #6707's change, which step 10
-# and its control need.
+# Step 10 and its control need a calloutd that takes -streams-operator-made; its help lists each
+# flag it takes.
 run "$(shown "$calloutd_bin" -h)" "$calloutd_bin" -h
 operator_made=false
 if grep -qF -- '-streams-operator-made' "$err"; then operator_made=true; fi
 readonly operator_made
-readonly no_operator_made="the head's calloutd has no -streams-operator-made (#6707's change is not in the head)"
+readonly no_operator_made="the head's calloutd has no -streams-operator-made"
 
 # --- Identities
 

@@ -1,7 +1,5 @@
 {
   "stream": "KV_envoy_ci_state",
-  "project": "theorem-agent-infra",
-  "endpoint": "https://monitoring.googleapis.com/v1/projects/theorem-agent-infra/location/global/prometheus/api/v1/query",
   "readings": [
     {
       "name": "size",

@@ -59,8 +59,6 @@ func TestApplyMakesTheListenerStateBucketAsItsListenerOpensIt(t *testing.T) {
 	if err := watch.FlushWithContext(ctx); err != nil {
 		t.Fatalf("start the stream write watch: %v", err)
 	}
-	// Once #2404 merges, this open becomes ensureAgedBucket(ctx, conn, js,
-	// bus.ListenerStateBucket, 3, listenerStateMaxAge).
 	if _, err := bus.EnsureKeyValue(ctx, conn, js, &natsgo.KeyValueConfig{
 		Bucket: bus.ListenerStateBucket, History: 1, TTL: 20 * time.Minute,
 		Storage: natsgo.FileStorage, Replicas: 3,
