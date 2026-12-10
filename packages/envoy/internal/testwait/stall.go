@@ -126,7 +126,7 @@ func (m *StallMeter) sleepingLocked(now time.Time) (stall, bool) {
 // kept, and that of the sleep it is in at now (sleepingLocked), cut to that span. A stall that ends by
 // from or begins at to or later counts nothing, and one that crosses either counts only its part
 // between the two: to is read before now, and the goroutine can keep a stall in between, which counts
-// only up to to. Its caller holds m.mu, or holds m alone, as a test of the accounting does.
+// only up to to. Its caller holds m.mu.
 func (m *StallMeter) heldWithinLocked(from, to, now time.Time) time.Duration {
 	var held time.Duration
 	within := func(s stall) {
