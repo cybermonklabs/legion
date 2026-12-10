@@ -24,11 +24,11 @@
 # the manifest keeps that verdict, and the run exits with the judge's status.
 #
 # The stack is the one `envoy-session-delivery.sh --serve` starts, run unchanged as a process of
-# its own with SESSION_DELIVERY_EVIDENCE_DIR=<dir>/stack, its stdout and stderr kept whole in
-# <dir>/serve.stdout; --build-from and --plugins-from go on to it as they are given (the listener
-# and both plugins of that commit, or this checkout's listener with that commit's plugins). Once
-# the harness prints its serving line, the run reads what it needs from three sources alone, each
-# kept raw and checked by another route than its own text:
+# its own with SESSION_DELIVERY_EVIDENCE_DIR=<dir>/stack and ENVOY_CONSUMER_NAMES=fixed, its stdout
+# and stderr kept whole in <dir>/serve.stdout; --build-from and --plugins-from go on to it as they
+# are given (the listener and both plugins of that commit, or this checkout's listener with that
+# commit's plugins). Once the harness prints its serving line, the run reads what it needs from
+# three sources alone, each kept raw and checked by another route than its own text:
 #   the banner         both session ids and transcripts, CLAUDE_CONFIG_DIR, the Dispatch URL, the
 #                      evidence directory and the harness's pid: the ids against GET /v1/sessions,
 #                      the transcripts against the files, the URL against the Dispatch port file
@@ -91,8 +91,12 @@
 #   RELAY_CAPTURE_SERVE_S            how long the harness may take to its serving line (3600)
 #   RELAY_CAPTURE_SETTLE_S           each wait for the consumers (300)
 #   RELAY_CAPTURE_HOLD_S             the pause after each wait, before the keeping (30)
-# The run gives the harness its own SESSION_DELIVERY_EVIDENCE_DIR (<dir>/stack), whatever the
-# caller's environment holds. It refuses, exit 2, any of the harness's prebuilt parts
+# The run gives the harness its own SESSION_DELIVERY_EVIDENCE_DIR (<dir>/stack) and
+# ENVOY_CONSUMER_NAMES=fixed, whatever the caller's environment holds. The listeners take the
+# consumer naming mode from the harness, and the sizes helper names each session's consumer
+# s-<session> (bus.SessionConsumerName), the name the fixed mode gives it, which step 1 and every
+# wait read; the fresh mode names it session~<random>, so no consumer s-<session> would exist.
+# It refuses, exit 2, any of the harness's prebuilt parts
 # (SESSION_DELIVERY_NATSD_BIN, _DISPATCH_BIN, _OIDC_ISSUER_BIN, _LISTENER_BIN, _LEGION_BIN and
 # _WEB_DIST): the harness builds every part itself, from the commits the manifest names, since
 # the run cannot tell which commit built a part its caller hands it. Every other
@@ -205,6 +209,11 @@ for variable in SESSION_DELIVERY_NATSD_BIN SESSION_DELIVERY_DISPATCH_BIN SESSION
   [ -z "${!variable:-}" ] ||
     refuse "$variable is set: this run takes no prebuilt part, since its manifest names the commit each part is built from, and a prebuilt one names none; unset it"
 done
+# The listeners take ENVOY_CONSUMER_NAMES from the harness, which reads it from its caller, so the
+# run gives the harness fixed (command.harness.env), whatever the run's own caller set: the sizes
+# helper names each session's consumer s-<session> (bus.SessionConsumerName), the fixed mode's
+# name, and in the fresh mode the listeners name it session~<random> instead.
+readonly consumer_names=fixed
 serve_s=${RELAY_CAPTURE_SERVE_S:-3600}
 settle_s=${RELAY_CAPTURE_SETTLE_S:-300}
 hold_s=${RELAY_CAPTURE_HOLD_S:-30}
@@ -222,8 +231,8 @@ readonly repo_root
 # lib/rig.sh for report_port (natsd's reported ports, the reading the harness makes of them) and
 # listening_holders (the one socket listening on a loopback port and the processes holding it),
 # and, through it, lib/port-file.sh's read_port_file, the wait the harness's own await_port_file
-# makes. It reads root at its sourcing; evidence and timeout_hook are its other inputs, which only
-# helpers this run does not call read.
+# makes, and lib/process-tree.sh's proc_start (harness_alive). It reads root at its sourcing;
+# evidence and timeout_hook are its other inputs, which only helpers this run does not call read.
 root=$repo_root
 # shellcheck disable=SC2034 # inputs lib/rig.sh names for its callers
 evidence=""
@@ -312,7 +321,7 @@ jq -n --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg out "$out" --arg vari
   --arg listener_tree "$listener_tree" --arg plugins_tree "$plugins_tree" --arg mode "$mode" --arg note "$mode_note" \
   --argjson max_payload "$max_payload" --argjson inject_bytes "$inject_bytes" --argjson msg_id_limit "$msg_id_limit" \
   --argjson ladder_step "$ladder_step" --argjson calibration_letters "$calibration_letters" \
-  --argjson serve_s "$serve_s" --argjson settle_s "$settle_s" --argjson hold_s "$hold_s" \
+  --argjson serve_s "$serve_s" --argjson settle_s "$settle_s" --argjson hold_s "$hold_s" --arg consumer_names "$consumer_names" \
   '{
     schema: "relay-too-large-capture/1",
     mode: $mode,
@@ -327,7 +336,7 @@ jq -n --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg out "$out" --arg vari
       listener_and_bridge: $listener_tree, plugins: $plugins_tree,
       natsd_dispatch_issuer_and_harness: $head, sizes_helper: $head},
     inputs_env: {LEGION_TEST_PG_DSN: "set", SESSION_DELIVERY_MODEL_KEY_FILE: "a readable, non-empty file (never read here)",
-      ANTHROPIC_BASE_URL: "set"},
+      ANTHROPIC_BASE_URL: "set", ENVOY_CONSUMER_NAMES: ($consumer_names + ", set by this run whatever the caller set (command.harness.env)")},
     constants: {max_payload: $max_payload,
       max_payload_basis: "natsd'"'"'s default max payload, which the harness'"'"'s natsd does not change; held to natsd'"'"'s /varz below",
       inject_bytes: $inject_bytes, nats_msg_id_limit: $msg_id_limit, ladder_step: $ladder_step,
@@ -337,12 +346,10 @@ mset '["command"]' "$(jq -nc --arg cwd "$PWD" '{driver: $ARGS.positional, cwd: $
 
 # ---- teardown ---------------------------------------------------------------------------------
 serve_pid=""
-# harness_alive: the harness this run started is still running (a reaped pid or a zombie is not).
+# harness_alive: the harness this run started is still running: lib/process-tree.sh's proc_start
+# prints its start time, and nothing for a reaped pid or a zombie.
 harness_alive() {
-  local state
-  [[ -n "$serve_pid" && -r "/proc/$serve_pid/stat" ]] || return 1
-  read -r _ _ state _ 2>/dev/null <"/proc/$serve_pid/stat" || return 1
-  [[ "$state" != Z ]]
+  [[ -n "$serve_pid" && -n "$(proc_start "$serve_pid")" ]]
 }
 # stop_harness: SIGTERM to the harness and a wait for it: its EXIT trap stops every process it
 # started, by its own pids, and drops its database. It is never sent SIGKILL, which would skip that.
@@ -417,9 +424,10 @@ begin serve
 harness_argv=(bash "$repo_root/scripts/e2e/envoy-session-delivery.sh" --serve)
 [[ -z "$build_from" ]] || harness_argv+=(--build-from "$build_from")
 [[ -z "$plugins_from" ]] || harness_argv+=(--plugins-from "$plugins_from")
-mset '["command","harness"]' "$(jq -nc --arg evidence "$stack" \
-  '{argv: $ARGS.positional, env: {SESSION_DELIVERY_EVIDENCE_DIR: $evidence}, stdout_and_stderr: "serve.stdout"}' --args -- "${harness_argv[@]}")"
-SESSION_DELIVERY_EVIDENCE_DIR="$stack" "${harness_argv[@]}" >"$out/serve.stdout" 2>&1 &
+mset '["command","harness"]' "$(jq -nc --arg evidence "$stack" --arg consumer_names "$consumer_names" \
+  '{argv: $ARGS.positional, env: {SESSION_DELIVERY_EVIDENCE_DIR: $evidence, ENVOY_CONSUMER_NAMES: $consumer_names},
+    stdout_and_stderr: "serve.stdout"}' --args -- "${harness_argv[@]}")"
+SESSION_DELIVERY_EVIDENCE_DIR="$stack" ENVOY_CONSUMER_NAMES="$consumer_names" "${harness_argv[@]}" >"$out/serve.stdout" 2>&1 &
 serve_pid=$!
 mset '["harness"]' "$(jq -nc --argjson pid "$serve_pid" '{pid: $pid, stop: "SIGTERM, then wait"}')"
 note "envoy-session-delivery.sh --serve started (pid $serve_pid); its output goes to $out/serve.stdout"

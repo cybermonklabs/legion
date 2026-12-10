@@ -57,7 +57,7 @@ bash scripts/e2e/relay-too-large-sessions.sh --check-fixtures scripts/e2e/testda
 
 ## How it runs
 
-The live proof and the capture launch [`envoy-session-delivery.sh`](envoy-session-delivery.md) with `--serve` and `SESSION_DELIVERY_EVIDENCE_DIR=<dir>/stack`, forwarding `--build-from` or `--plugins-from` when given.
+The live proof and the capture launch [`envoy-session-delivery.sh`](envoy-session-delivery.md) with `--serve`, `SESSION_DELIVERY_EVIDENCE_DIR=<dir>/stack` and `ENVOY_CONSUMER_NAMES=fixed`, forwarding `--build-from` or `--plugins-from` when given.
 They do not source or replace the harness.
 Both `--build-from` and `--plugins-from` require full 40-character commit SHAs present in the local checkout, and the checkout must have no modifications to tracked files so `HEAD` matches the manifest.
 Each run needs a new or empty directory: the capture's `<dir>`, or the live proof's `--evidence <dir>`.
@@ -172,7 +172,10 @@ Raw HTTP bodies keep a `.body` name so the tree's formatter leaves their bytes a
 
 The live proof and the capture need these; `--check-fixtures` reads none of them.
 The driver gives `envoy-session-delivery.sh` its own `SESSION_DELIVERY_EVIDENCE_DIR`, `<dir>/stack`, whatever the caller set.
-It refuses the harness's prebuilt parts (`SESSION_DELIVERY_NATSD_BIN`, `SESSION_DELIVERY_DISPATCH_BIN`, `SESSION_DELIVERY_OIDC_ISSUER_BIN`, `SESSION_DELIVERY_LISTENER_BIN`, `SESSION_DELIVERY_LEGION_BIN` and `SESSION_DELIVERY_WEB_DIST`) with exit `2`: the harness then builds every part from the commits the manifest names, since the driver cannot tell which commit built a part its caller hands it.
+It gives it `ENVOY_CONSUMER_NAMES=fixed` the same way, and `manifest.json` records that value under `command.harness.env` and `inputs_env`.
+The harness hands that naming mode to both listeners, and the sizes helper names each session's consumer `s-<session>` (`bus.SessionConsumerName`), the name the fixed mode gives it, which step 1 and every settle wait read.
+In the fresh mode the listeners would name that consumer `session~<random>`, and no consumer `s-<session>` would exist.
+The driver refuses the harness's prebuilt parts (`SESSION_DELIVERY_NATSD_BIN`, `SESSION_DELIVERY_DISPATCH_BIN`, `SESSION_DELIVERY_OIDC_ISSUER_BIN`, `SESSION_DELIVERY_LISTENER_BIN`, `SESSION_DELIVERY_LEGION_BIN` and `SESSION_DELIVERY_WEB_DIST`) with exit `2`: the harness then builds every part from the commits the manifest names, since the driver cannot tell which commit built a part its caller hands it.
 Every other `SESSION_DELIVERY_*` variable (such as the model or the Claude Code version) passes through unchanged.
 The driver unsets any caller `NATS_*` variables before invoking `natscli`.
 

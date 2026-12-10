@@ -3,8 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -174,7 +172,7 @@ type tooLargeMessage struct {
 	// held is each text the message holds, decoded once (heldNoticeTexts).
 	held noticeTexts
 	// seq is the message's stream sequence in decimal, and noticeID the id every notice of the
-	// message carries, drawn from the stream and that sequence.
+	// message carries, drawn from the stream and that sequence (keyedEventID).
 	seq, noticeID                   string
 	frameSize, maxPayload, issuedAt int64
 }
@@ -187,8 +185,8 @@ func newTooLargeMessage(msg bus.SessionMessage, streamID string, frameSize, maxP
 	var original contracts.Envelope
 	_ = json.Unmarshal(msg.Data, &original)
 	seq := strconv.FormatUint(msg.StreamSeq, 10)
-	sum := sha256.Sum256([]byte(relayTooLargeReason + "\x00" + streamID + "\x00" + seq))
-	return tooLargeMessage{msg: msg, held: heldNoticeTexts(original, msg.Data), seq: seq, noticeID: hex.EncodeToString(sum[:16]),
+	return tooLargeMessage{msg: msg, held: heldNoticeTexts(original, msg.Data), seq: seq,
+		noticeID:  keyedEventID(relayTooLargeReason + "\x00" + streamID + "\x00" + seq),
 		frameSize: frameSize, maxPayload: maxPayload, issuedAt: issuedAt}
 }
 

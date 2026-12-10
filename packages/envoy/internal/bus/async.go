@@ -190,7 +190,7 @@ type window struct {
 }
 
 func (w *window) PublishAsync(item contracts.Envelope) <-chan error {
-	return outcomeOf(w.send(item.Topic, item, storedMsgID(item)))
+	return outcomeOf(w.send(item.Topic, item, StoredMsgID(item)))
 }
 
 func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {

@@ -1943,11 +1943,12 @@ func (d keptRoleDrop) explanation() string {
 	return text
 }
 
-// keyedEventID is the event id of an envelope several listeners publish under one message id, key:
-// the first 32 hex characters of key's SHA-256, the length of an id.New. A kept copy's dead letter
-// and the sweep's repeated wake report are each named so, and the stream keeps the first copy
-// that reaches it, so the lines of every listener that sent one name the event id the stream
-// holds.
+// keyedEventID is the event id drawn from key alone: the first 32 hex characters of key's SHA-256,
+// the length of an id.New, so every envelope built from one key carries one event id. A kept
+// copy's dead letter and the sweep's repeated wake report, which several listeners publish under
+// one message id, key, are each named so, and the stream keeps the first copy that reaches it, so
+// the lines of every listener that sent one name the event id the stream holds. A too-large
+// notice is named so too, from its stream and sequence (newTooLargeMessage).
 func keyedEventID(key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:16])

@@ -106,7 +106,7 @@ func newSizeRig(t *testing.T) sizeRig {
 }
 
 // sizeEnvelope is an envelope on topic carrying payload, of source dispatch, so its publish stores
-// it under a message id (storedMsgID) whose Nats-Msg-Id header counts against the max payload.
+// it under a message id (StoredMsgID) whose Nats-Msg-Id header counts against the max payload.
 // Every other field has a fixed width, so its encoding grows by one byte for each byte of a payload
 // of 'p'.
 func sizeEnvelope(topic, payload string) contracts.Envelope {
@@ -173,7 +173,7 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 	t.Parallel()
 	rig := newSizeRig(t)
 	const topic = "notifications.team.too-large"
-	header := MessageBytes(&nats.Msg{Header: msgIDHeader(storedMsgID(sizeEnvelope(topic, "")))})
+	header := MessageBytes(&nats.Msg{Header: msgIDHeader(StoredMsgID(sizeEnvelope(topic, "")))})
 	if header == 0 {
 		t.Fatal("UNKNOWN: the envelope earns no message id, so its publish carries no header to count")
 	}
@@ -228,7 +228,7 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 			item.DedupeKey = "dispatch-size-" + strings.Repeat("k", 300)
 			return item
 		}
-		header := MessageBytes(&nats.Msg{Header: msgIDHeader(storedMsgID(long("")))})
+		header := MessageBytes(&nats.Msg{Header: msgIDHeader(StoredMsgID(long("")))})
 		if header <= reserved {
 			t.Fatalf("UNKNOWN: the message id header takes %d bytes and the relay's headers %d: the row wants the message id the larger reserve", header, reserved)
 		}
@@ -272,7 +272,7 @@ func TestStoredKeepHeadersCountTowardThePhysicalPayloadLimit(t *testing.T) {
 	}
 	ownTopic := "notifications.team.keep-headers"
 	keptSubject := KeptRoleForSubject(keepFor, role)
-	ownID := storedMsgID(long(ownTopic, ""))
+	ownID := StoredMsgID(long(ownTopic, ""))
 	if ownID == "" {
 		t.Fatal("UNKNOWN: the keep's envelope earns no message id on its own topic, so its publish carries no Nats-Msg-Id to count")
 	}
@@ -376,7 +376,7 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 	t.Cleanup(consumers.Close)
 	const stored, core = "notifications.team.spent-time", contracts.RoleTopicPrefix + "spent-time"
 	holder := contracts.LegacyAgentSubject("ses_spent_time")
-	storedID, forwardID := storedMsgID(sizeEnvelope(stored, "")), ForwardMsgID("dispatch-size", holder)
+	storedID, forwardID := StoredMsgID(sizeEnvelope(stored, "")), ForwardMsgID("dispatch-size", holder)
 	frame := nats.Header{"Envoy-Test-Frame": []string{"1"}}
 	refusedFor := func(want error) func(error) bool {
 		return func(err error) bool { return errors.Is(err, want) && !errors.Is(err, ErrTooLarge) }

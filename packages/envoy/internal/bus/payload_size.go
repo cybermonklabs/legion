@@ -98,7 +98,7 @@ func (c *Client) TooLargeToPublish(item contracts.Envelope) error {
 	if c.publishPathOf(item.Topic) != overJetStream {
 		return payloadTooLarge(size, maxPayload)
 	}
-	return ownTopicTooLarge(size, msgIDHeader(storedMsgID(item)), item.Topic, maxPayload)
+	return ownTopicTooLarge(size, msgIDHeader(StoredMsgID(item)), item.Topic, maxPayload)
 }
 
 // TooLargeToStore checks an envelope's physical bytes with its intended message id, without a
@@ -141,7 +141,7 @@ func (c *Client) measured(item contracts.Envelope) (size, maxPayload int64, ok b
 }
 
 // ownTopicTooLarge is the rule a publish of an envelope of size bytes on topic, a topic the stream
-// stores, under header, its Nats-Msg-Id or none (storedMsgID), is held to: the stream's bound first,
+// stores, under header, its Nats-Msg-Id or none (StoredMsgID), is held to: the stream's bound first,
 // the envelope and header within maxPayload, which is checkSend's rule, so a message past the max
 // payload by itself is named as such; then the relay frame's, the envelope and the relay's headers
 // within it too (relayFrameTooLarge), since the relay hands a session the stored envelope under

@@ -37,16 +37,9 @@ import (
 // registration it can give no consumer is refused, since nothing else delivers to a session.
 const sessionDeliveryConsumer = "consumer"
 
-// The headers of a relay frame and the replies to it (packages/envoy/cmd/listener/session_relay.go).
-const (
-	relayHeaderSubject   = "Envoy-Subject"
-	relayHeaderStreamSeq = "Envoy-Stream-Seq"
-	relayHeaderDelivered = "Envoy-Delivered"
-	relayHeaderStoredAt  = "Envoy-Stored-At"
-	relayHeaderGap       = "Envoy-Gap"
-	relayHeaderStreamID  = "Envoy-Stream-Id"
-)
-
+// The replies to a relay frame (packages/envoy/cmd/listener/session_relay.go). The frame's headers
+// are the bus.RelayHeader* names, which bus.RelayFrameHeader writes
+// (packages/envoy/internal/bus/relay_frame.go).
 var (
 	relayReplyReceived = []byte("received")
 	relayReplyDone     = []byte("done")
@@ -181,16 +174,16 @@ func (r *relaySessions) handler(ns *natsSessions, session int, agentSubject stri
 		now := time.Now().UnixNano()
 		r.reply(m, relayReplyReceived)
 		r.frameCount.Add(1)
-		rec := relayFrameRec{Session: session, Subject: m.Header.Get(relayHeaderSubject), Recv: now}
-		rec.Seq, _ = strconv.ParseUint(m.Header.Get(relayHeaderStreamSeq), 10, 64)
-		rec.Delivered, _ = strconv.Atoi(m.Header.Get(relayHeaderDelivered))
-		if t, err := time.Parse(time.RFC3339Nano, m.Header.Get(relayHeaderStoredAt)); err == nil {
+		rec := relayFrameRec{Session: session, Subject: m.Header.Get(bus.RelayHeaderSubject), Recv: now}
+		rec.Seq, _ = strconv.ParseUint(m.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
+		rec.Delivered, _ = strconv.Atoi(m.Header.Get(bus.RelayHeaderDelivered))
+		if t, err := time.Parse(time.RFC3339Nano, m.Header.Get(bus.RelayHeaderStoredAt)); err == nil {
 			rec.StoredAt = t.UnixNano()
 		}
 		if rec.Delivered > 1 {
 			r.redelivered.Add(1)
 		}
-		if m.Header.Get(relayHeaderGap) == "true" {
+		if m.Header.Get(bus.RelayHeaderGap) == "true" {
 			r.gaps.Add(1)
 		}
 		_, rec.Duplicate = r.seen[session][rec.Seq]
@@ -223,7 +216,7 @@ func (r *relaySessions) handler(ns *natsSessions, session int, agentSubject stri
 		}
 		rec.Done = r.reply(m, relayReplyDone)
 		r.frames.add(rec)
-		r.wrote(session, m.Header.Get(relayHeaderStreamID), rec.Seq)
+		r.wrote(session, m.Header.Get(bus.RelayHeaderStreamID), rec.Seq)
 	}
 }
 

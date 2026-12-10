@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -37,10 +38,10 @@ func relayFrame(t *testing.T, subject string, seq string, delivered string, stor
 	data, _ := json.Marshal(contracts.Envelope{EventID: "e", Topic: subject, Payload: string(payload)})
 	m := nats.NewMsg("notifications.envoy.deliver.ses-lg-0000")
 	m.Data = data
-	m.Header.Set(relayHeaderSubject, subject)
-	m.Header.Set(relayHeaderStreamSeq, seq)
-	m.Header.Set(relayHeaderDelivered, delivered)
-	m.Header.Set(relayHeaderStoredAt, storedAt.UTC().Format(time.RFC3339Nano))
+	m.Header.Set(bus.RelayHeaderSubject, subject)
+	m.Header.Set(bus.RelayHeaderStreamSeq, seq)
+	m.Header.Set(bus.RelayHeaderDelivered, delivered)
+	m.Header.Set(bus.RelayHeaderStoredAt, storedAt.UTC().Format(time.RFC3339Nano))
 	return m
 }
 
@@ -107,7 +108,7 @@ func TestRelayResumePointFollowsDoneFrames(t *testing.T) {
 	h := r.handler(ns, 0, contracts.LegacyAgentSubject("ses-lg-0000"), 1)
 	for _, seq := range []string{"12", "9"} {
 		m := relayFrame(t, "notifications.dispatch.issue.LGA-1.comment", seq, "1", time.Unix(100, 0), 10)
-		m.Header.Set(relayHeaderStreamID, "stream-a")
+		m.Header.Set(bus.RelayHeaderStreamID, "stream-a")
 		h(m)
 	}
 	resume := r.delivery(0).Resume

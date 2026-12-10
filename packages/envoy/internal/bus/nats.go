@@ -3718,7 +3718,7 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // publishJetStream publishes item to the notification stream with ctx as its bound, and returns the
 // stream's acknowledgement (StoredAck). Its caller, publishAckOn, has decided the transport and
 // refused a topic this build stores that the deployed stream does not capture. The message id
-// (storedMsgID) keeps one copy per upstream event and topic. The publish is bounded by the earlier
+// (StoredMsgID) keeps one copy per upstream event and topic. The publish is bounded by the earlier
 // of ctx and publishBound.
 // The acknowledgement wait is still taken from publishAcknowledgementClock, the seam a test uses
 // to expire that bound without spending it. The bound also covers the caller's wait when
@@ -3756,7 +3756,7 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 	if err != nil {
 		return StoredAck{}, err
 	}
-	msg := &nats.Msg{Subject: item.Topic, Data: data, Header: withMsgID(header, storedMsgID(item))}
+	msg := &nats.Msg{Subject: item.Topic, Data: data, Header: withMsgID(header, StoredMsgID(item))}
 	if err := ownTopicTooLarge(int64(len(data)), msg.Header, item.Topic, c.payloadLimit()); err != nil {
 		return StoredAck{}, err
 	}
@@ -4120,11 +4120,12 @@ func KeptMsgID(dedupeKey, role string) string {
 	return ForwardMsgID(dedupeKey, KeptRoleSubject(role))
 }
 
-// storedMsgID is the message id an envelope is stored under on its own topic: the dedupe key and
+// StoredMsgID is the message id an envelope is stored under on its own topic: the dedupe key and
 // the topic together where the dedupe key names the upstream event
 // (contracts.DedupeKeyNamesTheUpstreamEvent), because one upstream event can be published on
-// several topics under one key and each copy must be retained, and none otherwise.
-func storedMsgID(item contracts.Envelope) string {
+// several topics under one key and each copy must be retained, and none otherwise. cmd/listener's
+// send route counts it in its size check of a connected_only role send (TooLargeToStore).
+func StoredMsgID(item contracts.Envelope) string {
 	if !contracts.DedupeKeyNamesTheUpstreamEvent(item) {
 		return ""
 	}

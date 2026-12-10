@@ -1118,8 +1118,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// connected_only cannot take either alternative, so its intended stored header is
 			// known even when the target is stopped.
 			msgID := ""
-			if request.ConnectedOnly && contracts.DedupeKeyNamesTheUpstreamEvent(item) {
-				msgID = bus.ForwardMsgID(item.DedupeKey, item.Topic)
+			if request.ConnectedOnly {
+				msgID = bus.StoredMsgID(item)
 			}
 			if err := d.client.TooLargeToStore(item, msgID); err != nil {
 				record.refuseBusUnavailable(w, err)
