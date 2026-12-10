@@ -305,6 +305,34 @@ test("an answered ask's pick goes when its card leaves after the Inbox's read, a
   }
 });
 
+// The reader moves to another row once the answer has landed and comes back before the Inbox's
+// read after it is adopted: the card is drawn anew, and the Inbox's own hold on the ask, which
+// outlives the card, keeps its action at Answer, never an offer to ask back on an answered ask.
+test("an Inbox Answer drawn again after its write landed and before the Inbox's read is adopted still reads Answer", async () => {
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<Ask>();
+  const nextRead = Promise.withResolvers<InboxRow[]>();
+  let reads = 0;
+  const { send, setAnswerVisible, view } = await answerWithEnter(
+    () => out.promise,
+    user,
+    () => (reads++ === 0 ? Promise.resolve([]) : nextRead.promise)
+  );
+  try {
+    await act(async () => out.resolve(null as unknown as Ask));
+    await waitFor(() => expect(reads).toBe(2));
+    expect(send.textContent).toBe("Answer");
+    act(() => setAnswerVisible(false));
+    act(() => setAnswerVisible(true));
+    const again = view.getByRole("button", { name: "Answer" });
+    expect(again).not.toBe(send);
+    expect(view.queryByRole("button", { name: "Ask back" })).toBeNull();
+    await act(async () => nextRead.resolve([]));
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the answer's read hold, after the write lands, ends at the write deadline", async () => {
   jest.useFakeTimers();
   const out = Promise.withResolvers<Ask>();

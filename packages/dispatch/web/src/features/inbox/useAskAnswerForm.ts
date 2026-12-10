@@ -176,8 +176,9 @@ export interface AskAnswerForm {
   /** Whether the action holds at Answer, never an implicit Ask back, while nothing is picked. It
    *  does so for words whose pick is not known (`AnswerPick.held`) - after an edit of the question
    *  dropped the reader's pick, or on a draft a build that kept no pick kept - until the reader
-   *  picks or edits; and on the ask this form's own answer landed on (`landedOn`), until the card
-   *  leaves, whatever the reader writes, since that ask is answered. */
+   *  picks or edits; and, whatever the reader writes, on an ask whose own answer landed: on the
+   *  ask this form's answer landed on (`landedOn`) until the card leaves, and on any card of the
+   *  ask while the Inbox's read after that answer is out (`useInboxSendHold`). */
   readonly pickHeld: boolean;
   /** Whether a question back of this ask is out: the form's own, or a kept one made again. Ask
    *  back says "Sending…" while it is, and the answer box takes no Quote reply. */
@@ -270,9 +271,11 @@ export function useAskAnswerForm({
   const [justAnswered, setJustAnswered] = useState<Ask | null>(null);
   // The ask this form's own answer landed on. The answer is no unsent draft, but the card the
   // Inbox keeps drawn while its read after the answer is out still reads Answer from the pick
-  // beside the cleared words; the draft goes with its pick when the card leaves, which in the
-  // Inbox is when that read is adopted and drops the row, so the tab keeps nothing of an answered
-  // ask. Until then the action stays Answer over no pick, never an offer to ask back.
+  // beside the cleared words; the draft goes with its pick when the card leaves, so the tab keeps
+  // nothing of an answered ask. Until then the action stays Answer over no pick, never an offer to
+  // ask back. A card drawn anew for the ask before the Inbox adopts that read - the reader went to
+  // another row and came back - has no such note, and holds on the Inbox's own hold on the ask,
+  // which outlives the card (`pickHeld`).
   const [landedOn, setLandedOn] = useState<string | undefined>(undefined);
   useEffect(() => {
     if (landedOn === undefined) return;
@@ -324,7 +327,13 @@ export function useAskAnswerForm({
     }));
   const setOtherSelected = (other: boolean) =>
     setPick((current) => ({ ...current, held: false, other }));
-  const pickHeld = (pick.held || landedOn === ask.id) && selected.length === 0 && !otherSelected;
+  // The Inbox's own hold on the ask after its answer landed and while its read after the answer is
+  // out: pending, with the write itself no longer out.
+  const inboxReadsAfterAnswer = inboxHold?.pending === true && !inboxHold.writing;
+  const pickHeld =
+    (pick.held || landedOn === ask.id || inboxReadsAfterAnswer) &&
+    selected.length === 0 &&
+    !otherSelected;
   const replacing = useRef<AskAnswer | undefined>(undefined);
   // A refusal of Approve for the form of The Spec belongs to the request, not to this card
   // (`doc/form-refusals.ts`): its document's header and each card of the request read it under one

@@ -140,8 +140,8 @@ export function useAskCardMenu({
   const offersOptions = isApproval || (displayedAsk.options ?? []).length > 0;
   // While nothing is picked, the form's hold (`pickHeld`) keeps the action at Answer, never an
   // implicit Ask back that sends the box in one press: over words whose pick the card cannot know,
-  // until the reader picks or edits, and on an ask the form's own answer landed on, until the card
-  // leaves.
+  // until the reader picks or edits, and on an ask whose answer landed, until the card leaves or
+  // the Inbox has read the list after that answer.
   const asksBack =
     isOpen &&
     !changing &&
