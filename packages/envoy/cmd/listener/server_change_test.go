@@ -397,7 +397,7 @@ func (s *serverChangeSoak) receive(msg *natsgo.Msg) {
 		return
 	}
 	at := time.Now()
-	subject := msg.Header.Get(relayHeaderSubject)
+	subject := msg.Header.Get(bus.RelayHeaderSubject)
 	var envelope contracts.Envelope
 	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
 		s.mu.Lock()

@@ -717,7 +717,7 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 	}
 	// Whoever published it, a frame reaches the client only for a project of the token the
 	// socket was opened with, which edgeFrameVerdict holds to the broker's live answer.
-	subject := msg.Header.Get(relayHeaderSubject)
+	subject := msg.Header.Get(bus.RelayHeaderSubject)
 	verdict, cause := socket.frameVerdict(subject, msg)
 	socket.endUnknownNaks(verdict)
 	if verdict.action != framePass {
@@ -817,12 +817,13 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 }
 
 // relayNoticeIdentity is the stored message a notice's frame names by its headers: the subject
-// (relayHeaderSubject), the stream sequence (relayHeaderStreamSeq) and the stream's identity
-// (relayHeaderStreamID). Each must be there once, with one value that is not empty, under its own
-// name and under no other spelling of it, since readers that take a header by another case would
-// read another message; and the sequence must be a number past zero, which names a message.
+// (bus.RelayHeaderSubject), the stream sequence (bus.RelayHeaderStreamSeq) and the stream's
+// identity (bus.RelayHeaderStreamID). Each must be there once, with one value that is not empty,
+// under its own name and under no other spelling of it, since readers that take a header by another
+// case would read another message; and the sequence must be a number past zero, which names a
+// message.
 func relayNoticeIdentity(header nats.Header) (subject string, seq uint64, streamID string, err error) {
-	names := []string{relayHeaderSubject, relayHeaderStreamSeq, relayHeaderStreamID}
+	names := []string{bus.RelayHeaderSubject, bus.RelayHeaderStreamSeq, bus.RelayHeaderStreamID}
 	for key := range header {
 		for _, name := range names {
 			if key != name && strings.EqualFold(key, name) {
@@ -835,11 +836,11 @@ func relayNoticeIdentity(header nats.Header) (subject string, seq uint64, stream
 			return "", 0, "", fmt.Errorf("the frame names %s %d times, want once", name, len(values))
 		}
 	}
-	seq, err = strconv.ParseUint(header[relayHeaderStreamSeq][0], 10, 64)
+	seq, err = strconv.ParseUint(header[bus.RelayHeaderStreamSeq][0], 10, 64)
 	if err != nil || seq == 0 {
-		return "", 0, "", fmt.Errorf("the frame names stream sequence %q, which is no message", header[relayHeaderStreamSeq][0])
+		return "", 0, "", fmt.Errorf("the frame names stream sequence %q, which is no message", header[bus.RelayHeaderStreamSeq][0])
 	}
-	return header[relayHeaderSubject][0], seq, header[relayHeaderStreamID][0], nil
+	return header[bus.RelayHeaderSubject][0], seq, header[bus.RelayHeaderStreamID][0], nil
 }
 
 // canonicalNotice is why msg, the frame of a notice of original, a message the stream streamID
@@ -887,19 +888,20 @@ func (socket *relaySocket) canonicalNotice(msg *nats.Msg, original bus.StoredMes
 // withhold answers a frame the edge's rule withholds on its receipt subject, and logs it. A frame
 // withheld for want of a fresh repository answer (withheldAnswerUnknown), a too-large notice held
 // because it could not be shown to be the message's (noticeVerdict), and any frame that carries a
-// repository gap mark (relayHeaderGap) are answered nak, so the relay that sent it delivers it again
-// after the nak delay, when this replica may have the answer or the read, and re-marks the session's
-// gap itself (onReply); none is counted, since it is not yet withheld for good, and a done would
-// acknowledge a message the client never received or clear a gap mark on a frame that never reached
-// it. Every other is answered done, so the relay acknowledges its message undelivered, and counted
-// under reason. A frame no relay sent has a receipt no relay awaits, and that answer reaches nobody.
-// A frame withheld for want of an answer is logged only when it starts a run of them (unknownNaks),
-// and so is a held notice (noticeHolds), with cause, why it was held: the relay delivers each again
-// at each nak, 1 s rising to 30 s apart, for as long as it cannot be judged.
+// repository gap mark (bus.RelayHeaderGap) are answered nak, so the relay that sent it delivers it
+// again after the nak delay, when this replica may have the answer or the read, and re-marks the
+// session's gap itself (onReply); none is counted, since it is not yet withheld for good, and a
+// done would acknowledge a message the client never received or clear a gap mark on a frame that
+// never reached it. Every other is answered done, so the relay acknowledges its message
+// undelivered, and counted under reason. A frame no relay sent has a receipt no relay awaits, and
+// that answer reaches nobody. A frame withheld for want of an answer is logged only when it starts
+// a run of them (unknownNaks), and so is a held notice (noticeHolds), with cause, why it was held:
+// the relay delivers each again at each nak, 1 s rising to 30 s apart, for as long as it cannot be
+// judged.
 func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frameVerdict, cause error) {
 	answer := relayReplyDone
 	switch {
-	case verdict.action == frameAnswerUnknown, verdict.action == frameHold, msg.Header.Get(relayHeaderGap) == "true":
+	case verdict.action == frameAnswerUnknown, verdict.action == frameHold, msg.Header.Get(bus.RelayHeaderGap) == "true":
 		answer = relayReplyNak
 	default:
 		if socket.repositories != nil {
@@ -910,7 +912,7 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 	case verdict.action == frameHold:
 		if socket.noticeHolds.Add(1) == 1 {
 			socket.sockets.logger.Warn("listener: the relay socket held a notice of a message too large to relay that it could not verify against the message the stream holds; it answers each such notice nak, unlogged, until it verifies one, which is logged",
-				slog.String("session_id", socket.session), slog.String("subject", subject), slog.String("stream_seq", msg.Header.Get(relayHeaderStreamSeq)),
+				slog.String("session_id", socket.session), slog.String("subject", subject), slog.String("stream_seq", msg.Header.Get(bus.RelayHeaderStreamSeq)),
 				slog.String("reason", verdict.reason), slog.String("answer", answer), slog.String("error", fmt.Sprint(cause)))
 		}
 	case verdict.action != frameAnswerUnknown:

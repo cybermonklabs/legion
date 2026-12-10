@@ -822,9 +822,9 @@ func newRelayBench(b *testing.B) *relayBench {
 			_ = msg.Respond([]byte(relayReplyDone))
 			return
 		}
-		seq, err := strconv.ParseUint(msg.Header.Get(relayHeaderStreamSeq), 10, 64)
+		seq, err := strconv.ParseUint(msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 		if err != nil {
-			b.Errorf("a frame carries stream sequence %q: %v", msg.Header.Get(relayHeaderStreamSeq), err)
+			b.Errorf("a frame carries stream sequence %q: %v", msg.Header.Get(bus.RelayHeaderStreamSeq), err)
 			return
 		}
 		bench.frames <- seq

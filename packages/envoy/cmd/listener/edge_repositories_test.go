@@ -160,8 +160,8 @@ func TestAnUnknownRepositoryAnswerWithholdsOnlyGitHubFrames(t *testing.T) {
 		t.Fatalf("the session's next frame is %s on %s, want the agent message: the acme/pub event was delivered with an answer %s old",
 			frames[0].item.EventID, frames[0].item.Topic, edgeRepositoryAnswerLife+time.Second)
 	}
-	if got := frames[0].msg.Header.Get(relayHeaderGap); got != "true" {
-		t.Fatalf("the frame after the withheld GitHub event carries %s %q, want true", relayHeaderGap, got)
+	if got := frames[0].msg.Header.Get(bus.RelayHeaderGap); got != "true" {
+		t.Fatalf("the frame after the withheld GitHub event carries %s %q, want true", bus.RelayHeaderGap, got)
 	}
 	if got := frames[0].msg.Header.Get("Envoy-Gap-Reason"); got != "repository_withheld" {
 		t.Fatalf("the frame after the withheld GitHub event carries Envoy-Gap-Reason %q, want repository_withheld: a gap with no reason reads as the stream's retention gap", got)
@@ -202,9 +202,9 @@ func TestARepositoryGapOutlivesARelayRestart(t *testing.T) {
 	next, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	frames := standIn.receive(t, 1)
 	requireFrames(t, frames, next)
-	if gap, reason := frames[0].msg.Header.Get(relayHeaderGap), frames[0].msg.Header.Get(relayHeaderGapReason); gap != "true" || reason != relayGapReasonNames[relayGapRepositoryWithheld] {
+	if gap, reason := frames[0].msg.Header.Get(bus.RelayHeaderGap), frames[0].msg.Header.Get(bus.RelayHeaderGapReason); gap != "true" || reason != bus.RelayGapRepositoryWithheld.Name() {
 		t.Fatalf("the first frame after the withheld GitHub event and the relay's restart carries %s %q and %s %q, want true and %s",
-			relayHeaderGap, gap, relayHeaderGapReason, reason, relayGapReasonNames[relayGapRepositoryWithheld])
+			bus.RelayHeaderGap, gap, bus.RelayHeaderGapReason, reason, bus.RelayGapRepositoryWithheld.Name())
 	}
 }
 
@@ -258,9 +258,9 @@ func TestARepositoryGapOutlivesAMoveToAnotherListener(t *testing.T) {
 	next, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	frames := standIn.receive(t, 1)
 	requireFrames(t, frames, next)
-	if gap, reason := frames[0].msg.Header.Get(relayHeaderGap), frames[0].msg.Header.Get(relayHeaderGapReason); gap != "true" || reason != relayGapReasonNames[relayGapRepositoryWithheld] {
+	if gap, reason := frames[0].msg.Header.Get(bus.RelayHeaderGap), frames[0].msg.Header.Get(bus.RelayHeaderGapReason); gap != "true" || reason != bus.RelayGapRepositoryWithheld.Name() {
 		t.Fatalf("the first frame after the withheld GitHub event and the move carries %s %q and %s %q, want true and %s",
-			relayHeaderGap, gap, relayHeaderGapReason, reason, relayGapReasonNames[relayGapRepositoryWithheld])
+			bus.RelayHeaderGap, gap, bus.RelayHeaderGapReason, reason, bus.RelayGapRepositoryWithheld.Name())
 	}
 	testwait.Eventually(t, "the sent mark to be cleared from the session's entry", func() bool {
 		return storedEdgeSessionEntry(t, rig, sessionID).RepositoryGap == ""
@@ -552,9 +552,9 @@ func TestAMarkAnotherRelayWritesDuringARunReachesTheRunsNextFrame(t *testing.T) 
 	next, _ := rig.storeEvent(t, "notifications.dispatch.issue.PRIV.PRIV-2.comment.created")
 	frames := standIn.receive(t, 1)
 	requireFrames(t, frames, next)
-	if gap, reason := frames[0].msg.Header.Get(relayHeaderGap), frames[0].msg.Header.Get(relayHeaderGapReason); gap != "true" || reason != relayGapReasonNames[relayGapRepositoryWithheld] {
+	if gap, reason := frames[0].msg.Header.Get(bus.RelayHeaderGap), frames[0].msg.Header.Get(bus.RelayHeaderGapReason); gap != "true" || reason != bus.RelayGapRepositoryWithheld.Name() {
 		t.Fatalf("the live run's frame after the other relay's mark %q carries %s %q and %s %q, want true and %s; the entry holds %q for a later run",
-			mark, relayHeaderGap, gap, relayHeaderGapReason, reason, relayGapReasonNames[relayGapRepositoryWithheld], storedEdgeSessionEntry(t, rig, sessionID).RepositoryGap)
+			mark, bus.RelayHeaderGap, gap, bus.RelayHeaderGapReason, reason, bus.RelayGapRepositoryWithheld.Name(), storedEdgeSessionEntry(t, rig, sessionID).RepositoryGap)
 	}
 	testwait.Eventually(t, "the mark the frame carried to be cleared from the session's entry", func() bool {
 		return storedEdgeSessionEntry(t, rig, sessionID).RepositoryGap == ""
@@ -603,8 +603,8 @@ func TestARelayRunCarriesAMarkOnceWhileItsCopyTrailsTheClear(t *testing.T) {
 	carried, _ := rig.storeEvent(t, "notifications.dispatch.issue.PRIV.PRIV-2.comment.created")
 	frames := standIn.receive(t, 1)
 	requireFrames(t, frames, carried)
-	if gap := frames[0].msg.Header.Get(relayHeaderGap); gap != "true" {
-		t.Fatalf("UNKNOWN: the frame after the other listener's mark carries %s %q, not the mark this listener's copy shows, so the row tests nothing", relayHeaderGap, gap)
+	if gap := frames[0].msg.Header.Get(bus.RelayHeaderGap); gap != "true" {
+		t.Fatalf("UNKNOWN: the frame after the other listener's mark carries %s %q, not the mark this listener's copy shows, so the row tests nothing", bus.RelayHeaderGap, gap)
 	}
 	if entry, _ := rig.deps.sessions.Lookup(sessionID); entry.RepositoryGap != mark {
 		t.Fatalf("UNKNOWN: this listener's copy of the entry carries %q after the run's clear, not the mark %q it trails the clear of", entry.RepositoryGap, mark)
@@ -612,9 +612,9 @@ func TestARelayRunCarriesAMarkOnceWhileItsCopyTrailsTheClear(t *testing.T) {
 	next, _ := rig.storeEvent(t, "notifications.dispatch.issue.PRIV.PRIV-3.comment.created")
 	frames = standIn.receive(t, 1)
 	requireFrames(t, frames, next)
-	if gap, reason := frames[0].msg.Header.Get(relayHeaderGap), frames[0].msg.Header.Get(relayHeaderGapReason); gap != "" || reason != "" {
+	if gap, reason := frames[0].msg.Header.Get(bus.RelayHeaderGap), frames[0].msg.Header.Get(bus.RelayHeaderGapReason); gap != "" || reason != "" {
 		t.Fatalf("the run's frame after the one that carried mark %q carries %s %q and %s %q: the same gap notice is sent twice while this listener's copy trails the clear",
-			mark, relayHeaderGap, gap, relayHeaderGapReason, reason)
+			mark, bus.RelayHeaderGap, gap, bus.RelayHeaderGapReason, reason)
 	}
 }
 
@@ -1503,7 +1503,7 @@ func TestARelaySocketLogsARunOfAnswerUnknownNaksOnceAndItsEnd(t *testing.T) {
 		item.Source = "github"
 		item.Payload = fmt.Sprintf(`{"kind":"pr","action":"opened","repo":%q}`, repository)
 		return &natsgo.Msg{Subject: "relay." + session, Reply: bus.RelayReplyPrefix + "m1.n1." + session + ".t1",
-			Header: natsgo.Header{relayHeaderSubject: []string{subject}}, Data: marshalListenerEnvelope(t, item)}
+			Header: natsgo.Header{bus.RelayHeaderSubject: []string{subject}}, Data: marshalListenerEnvelope(t, item)}
 	}
 	naks := func() int {
 		count := 0
@@ -1884,7 +1884,7 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 		return ack.Sequence, data
 	}
 	headerOf := func(seq uint64) natsgo.Header {
-		return relayFrameHeader(agent, seq, streamID, 1, time.Unix(1, 0), false, relayGapRetention)
+		return bus.RelayFrameHeader(agent, seq, streamID, 1, time.Unix(1, 0), false, bus.RelayGapRetention)
 	}
 	// noticeOf is the notice the relay sends of the message of data stored at seq, framed under
 	// header, on a connection held to limit (relayTooLargeNotice), whether or not its frame is past
@@ -1950,14 +1950,14 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 		want   frameVerdict
 	}{
 		{"the relay's notice of the message at the frame's headers", honest, notice(honest), framePasses()},
-		{"a frame naming no stream identity", header(func(h natsgo.Header) { h.Del(relayHeaderStreamID) }), notice(honest), unread},
-		{"a frame naming its stream sequence twice", header(func(h natsgo.Header) { h.Add(relayHeaderStreamSeq, strconv.FormatUint(seq, 10)) }), notice(honest), unread},
+		{"a frame naming no stream identity", header(func(h natsgo.Header) { h.Del(bus.RelayHeaderStreamID) }), notice(honest), unread},
+		{"a frame naming its stream sequence twice", header(func(h natsgo.Header) { h.Add(bus.RelayHeaderStreamSeq, strconv.FormatUint(seq, 10)) }), notice(honest), unread},
 		{"a frame naming its subject in another case beside its own", header(func(h natsgo.Header) { h["envoy-subject"] = []string{agent} }), notice(honest), unread},
-		{"a frame naming stream sequence 0", header(func(h natsgo.Header) { h.Set(relayHeaderStreamSeq, "0") }), notice(honest), unread},
-		{"a frame naming another session's subject", header(func(h natsgo.Header) { h.Set(relayHeaderSubject, contracts.LegacyAgentSubject("ses_socket_other")) }), notice(honest), unread},
-		{"a frame naming a wildcard over the message's subject", header(func(h natsgo.Header) { h.Set(relayHeaderSubject, contracts.AgentTopicPrefix+"*") }), notice(honest), unread},
-		{"a frame naming another stream", header(func(h natsgo.Header) { h.Set(relayHeaderStreamID, strings.Repeat("f", bus.StreamIDBytes)) }), notice(honest), unread},
-		{"a frame naming a sequence the stream holds nothing at", header(func(h natsgo.Header) { h.Set(relayHeaderStreamSeq, strconv.FormatUint(resemblingSeq+100, 10)) }), notice(honest), unread},
+		{"a frame naming stream sequence 0", header(func(h natsgo.Header) { h.Set(bus.RelayHeaderStreamSeq, "0") }), notice(honest), unread},
+		{"a frame naming another session's subject", header(func(h natsgo.Header) { h.Set(bus.RelayHeaderSubject, contracts.LegacyAgentSubject("ses_socket_other")) }), notice(honest), unread},
+		{"a frame naming a wildcard over the message's subject", header(func(h natsgo.Header) { h.Set(bus.RelayHeaderSubject, contracts.AgentTopicPrefix+"*") }), notice(honest), unread},
+		{"a frame naming another stream", header(func(h natsgo.Header) { h.Set(bus.RelayHeaderStreamID, strings.Repeat("f", bus.StreamIDBytes)) }), notice(honest), unread},
+		{"a frame naming a sequence the stream holds nothing at", header(func(h natsgo.Header) { h.Set(bus.RelayHeaderStreamSeq, strconv.FormatUint(resemblingSeq+100, 10)) }), notice(honest), unread},
 		{"a notice of the message whose bytes are not the relay's", honest, altered, uncanonical},
 		{"the relay's notice with its dedupe key spelt twice", honest, respelt(`"dedupe_key":"agent.ordinary-copy",`), uncanonical},
 		{"the relay's notice with its dedupe key beside a spelling of it in another case", honest, respelt(`"Dedupe_Key":"agent.ordinary-copy",`), uncanonical},
@@ -1967,7 +1967,7 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			msg := &natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session), Header: row.header, Data: row.data}
-			if verdict, cause := socket.frameVerdict(row.header.Get(relayHeaderSubject), msg); verdict != row.want {
+			if verdict, cause := socket.frameVerdict(row.header.Get(bus.RelayHeaderSubject), msg); verdict != row.want {
 				t.Fatalf("the socket's verdict = {action %d, reason %q} (%v), want {action %d, reason %q}", verdict.action, verdict.reason, cause, row.want.action, row.want.reason)
 			}
 		})
@@ -2080,7 +2080,7 @@ func (rig *noticeIsolationRig) store(t *testing.T, subject string, item contract
 		t.Fatalf("read the message at stream sequence %d: %v", ack.Sequence, err)
 	}
 	streamID := rig.owner.streamID(t)
-	header := int64(bus.MessageBytes(&natsgo.Msg{Header: relayFrameHeader(subject, ack.Sequence, streamID, 1, stored.Time, false, relayGapRetention)}))
+	header := int64(bus.MessageBytes(&natsgo.Msg{Header: bus.RelayFrameHeader(subject, ack.Sequence, streamID, 1, stored.Time, false, bus.RelayGapRetention)}))
 	message := newTooLargeMessage(bus.SessionMessage{StreamSeq: ack.Sequence, Subject: subject, Data: data}, streamID, int64(len(data))+header, rig.limit, relayNoticeTestIssuedAt)
 	full, err := message.fullNotice()
 	bare, bareErr := message.bareNotice()
@@ -2104,8 +2104,8 @@ func (rig *noticeIsolationRig) requireNotice(t *testing.T, frame relayFrameRead,
 	if frame.Op != "msg" {
 		t.Fatalf("the socket sent %s, want the notice's msg frame", frame.raw)
 	}
-	if subjects, seqs := frame.Headers[relayHeaderSubject], frame.Headers[relayHeaderStreamSeq]; len(subjects) != 1 || subjects[0] != subject || len(seqs) != 1 || seqs[0] != strconv.FormatUint(seq, 10) {
-		t.Errorf("the notice's frame names %s %v and %s %v, want %s and %d once each", relayHeaderSubject, subjects, relayHeaderStreamSeq, seqs, subject, seq)
+	if subjects, seqs := frame.Headers[bus.RelayHeaderSubject], frame.Headers[bus.RelayHeaderStreamSeq]; len(subjects) != 1 || subjects[0] != subject || len(seqs) != 1 || seqs[0] != strconv.FormatUint(seq, 10) {
+		t.Errorf("the notice's frame names %s %v and %s %v, want %s and %d once each", bus.RelayHeaderSubject, subjects, bus.RelayHeaderStreamSeq, seqs, subject, seq)
 	}
 	notice, payload := decodeNotice(t, frame.data(t))
 	if notice.Source != "envoy" || payload.Reason != "too_large" || payload.StreamSeq != seq || payload.Size != len(data) || payload.MaxPayload != rig.limit {
@@ -2390,8 +2390,8 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					}
 					frame := client.next(listenerWaitBound(t))
 					rig.requireNotice(t, frame, github, item, data, seq, "acme/pub")
-					if delivered := frame.Headers[relayHeaderDelivered]; len(delivered) != 1 || delivered[0] != "2" {
-						t.Errorf("the client's first frame carries %s %v, want the relay's notice of the message's second delivery, after the socket's nak of the altered one", relayHeaderDelivered, delivered)
+					if delivered := frame.Headers[bus.RelayHeaderDelivered]; len(delivered) != 1 || delivered[0] != "2" {
+						t.Errorf("the client's first frame carries %s %v, want the relay's notice of the message's second delivery, after the socket's nak of the altered one", bus.RelayHeaderDelivered, delivered)
 					}
 					if floor := ackFloorOf(t, rig.owner.consumers, session); floor >= seq {
 						t.Errorf("after the socket held the altered replacement the consumer has everything through %d acknowledged, want the message at %d unacknowledged", floor, seq)

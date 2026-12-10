@@ -254,9 +254,9 @@ func startSessionStandInOn(t *testing.T, conn *natsgo.Conn, sessionID string, an
 			t.Errorf("decode a frame for %s: %v", sessionID, err)
 			return
 		}
-		seq, err := strconv.ParseUint(msg.Header.Get(relayHeaderStreamSeq), 10, 64)
+		seq, err := strconv.ParseUint(msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 		if err != nil {
-			t.Errorf("frame for %s carries stream sequence %q: %v", sessionID, msg.Header.Get(relayHeaderStreamSeq), err)
+			t.Errorf("frame for %s carries stream sequence %q: %v", sessionID, msg.Header.Get(bus.RelayHeaderStreamSeq), err)
 		}
 		frame.seq = seq
 		if !standIn.silent.Load() && answer != nil {
@@ -559,26 +559,26 @@ func TestSessionConsumerAcksAFrameOnlyOnDone(t *testing.T) {
 	frame := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{frame}, stored)
 	header := frame.msg.Header
-	if got := header.Get(relayHeaderSubject); got != contracts.LegacyAgentSubject(sessionID) {
-		t.Errorf("%s = %q, want the stored subject", relayHeaderSubject, got)
+	if got := header.Get(bus.RelayHeaderSubject); got != contracts.LegacyAgentSubject(sessionID) {
+		t.Errorf("%s = %q, want the stored subject", bus.RelayHeaderSubject, got)
 	}
-	if got := header.Get(relayHeaderStreamID); got != rig.streamID(t) {
-		t.Errorf("%s = %q, want the stream's identity %q", relayHeaderStreamID, got, rig.streamID(t))
+	if got := header.Get(bus.RelayHeaderStreamID); got != rig.streamID(t) {
+		t.Errorf("%s = %q, want the stream's identity %q", bus.RelayHeaderStreamID, got, rig.streamID(t))
 	}
-	if got := header.Get(relayHeaderDelivered); got != "1" {
-		t.Errorf("%s = %q, want 1", relayHeaderDelivered, got)
+	if got := header.Get(bus.RelayHeaderDelivered); got != "1" {
+		t.Errorf("%s = %q, want 1", bus.RelayHeaderDelivered, got)
 	}
 	raw, err := rig.harness.client.JS().GetMsg(bus.Stream, seq)
 	if err != nil {
 		t.Fatalf("read the stored message at seq %d: %v", seq, err)
 	}
-	storedAt, err := time.Parse(time.RFC3339Nano, header.Get(relayHeaderStoredAt))
-	if err != nil || !strings.HasSuffix(header.Get(relayHeaderStoredAt), "Z") || !storedAt.Equal(raw.Time) {
+	storedAt, err := time.Parse(time.RFC3339Nano, header.Get(bus.RelayHeaderStoredAt))
+	if err != nil || !strings.HasSuffix(header.Get(bus.RelayHeaderStoredAt), "Z") || !storedAt.Equal(raw.Time) {
 		t.Errorf("%s = %q, want the stream's stored time %s in RFC 3339 with nanoseconds, UTC: %v",
-			relayHeaderStoredAt, header.Get(relayHeaderStoredAt), raw.Time.UTC().Format(time.RFC3339Nano), err)
+			bus.RelayHeaderStoredAt, header.Get(bus.RelayHeaderStoredAt), raw.Time.UTC().Format(time.RFC3339Nano), err)
 	}
-	if got := header.Get(relayHeaderGap); got != "" {
-		t.Errorf("%s = %q on a restart that lost nothing", relayHeaderGap, got)
+	if got := header.Get(bus.RelayHeaderGap); got != "" {
+		t.Errorf("%s = %q on a restart that lost nothing", bus.RelayHeaderGap, got)
 	}
 
 	awaitAckState(t, rig.consumers, sessionID, 1, 0)
@@ -2686,8 +2686,8 @@ func TestARefusedFrameComesBackOnTheLadderRatherThanEverySecond(t *testing.T) {
 		if frame.item.EventID != stored.EventID || frame.seq != seq {
 			t.Fatalf("frame %d carries %d:%s, want the one refused frame %d:%s", i+1, frame.seq, frame.item.EventID, seq, stored.EventID)
 		}
-		if got := frame.msg.Header.Get(relayHeaderDelivered); got != strconv.Itoa(i+1) {
-			t.Fatalf("frame %d carries %s = %q, want %d", i+1, relayHeaderDelivered, got, i+1)
+		if got := frame.msg.Header.Get(bus.RelayHeaderDelivered); got != strconv.Itoa(i+1) {
+			t.Fatalf("frame %d carries %s = %q, want %d", i+1, bus.RelayHeaderDelivered, got, i+1)
 		}
 		standIn.reply(frame, relayReplyReceived)
 		standIn.reply(frame, relayReplyNak)

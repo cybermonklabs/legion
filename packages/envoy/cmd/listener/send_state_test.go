@@ -602,7 +602,7 @@ func TestASilentRelaySubscriberReadsConnected(t *testing.T) {
 	if len(msg.Header) != 1 {
 		t.Fatalf("the probe carried the headers %v, want %s alone", msg.Header, bus.ConnectionProbeHeader)
 	}
-	for _, frameHeader := range []string{relayHeaderSubject, relayHeaderStreamSeq, relayHeaderStreamID, relayHeaderDelivered, relayHeaderStoredAt} {
+	for _, frameHeader := range []string{bus.RelayHeaderSubject, bus.RelayHeaderStreamSeq, bus.RelayHeaderStreamID, bus.RelayHeaderDelivered, bus.RelayHeaderStoredAt} {
 		if value := msg.Header.Get(frameHeader); value != "" {
 			t.Fatalf("the probe carried the relay frame header %s: %q", frameHeader, value)
 		}

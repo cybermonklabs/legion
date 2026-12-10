@@ -150,7 +150,7 @@ func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
 	if len(payload.Cut) != 0 {
 		t.Errorf("the notice of a message whose texts are short says it cut %v, want nothing cut", payload.Cut)
 	}
-	if seq := notice.msg.Header.Get(relayHeaderStreamSeq); seq != strconv.FormatUint(rig.bandSeq, 10) {
+	if seq := notice.msg.Header.Get(bus.RelayHeaderStreamSeq); seq != strconv.FormatUint(rig.bandSeq, 10) {
 		t.Errorf("the notice carries stream sequence %q, want the message's own %d: the session answers it as it would the frame", seq, rig.bandSeq)
 	}
 	if err := notice.item.Validate(); err != nil {
@@ -164,12 +164,12 @@ func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
 		t.Fatalf("read the stored message at sequence %d: %v", rig.bandSeq, err)
 	}
 	wantHeader := map[string]string{
-		relayHeaderSubject:   rig.agent,
-		relayHeaderStreamSeq: strconv.FormatUint(rig.bandSeq, 10),
-		relayHeaderStreamID:  rig.streamID(t),
-		relayHeaderDelivered: "1",
+		bus.RelayHeaderSubject:   rig.agent,
+		bus.RelayHeaderStreamSeq: strconv.FormatUint(rig.bandSeq, 10),
+		bus.RelayHeaderStreamID:  rig.streamID(t),
+		bus.RelayHeaderDelivered: "1",
 	}
-	if names := slices.Sorted(maps.Keys(notice.msg.Header)); !slices.Equal(names, []string{relayHeaderDelivered, relayHeaderStoredAt, relayHeaderStreamID, relayHeaderStreamSeq, relayHeaderSubject}) {
+	if names := slices.Sorted(maps.Keys(notice.msg.Header)); !slices.Equal(names, []string{bus.RelayHeaderDelivered, bus.RelayHeaderStoredAt, bus.RelayHeaderStreamID, bus.RelayHeaderStreamSeq, bus.RelayHeaderSubject}) {
 		t.Errorf("the notice's frame carries the headers %v, want the relay's own five and no other", names)
 	}
 	for name, want := range wantHeader {
@@ -177,8 +177,8 @@ func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
 			t.Errorf("the notice's frame carries %s %q, want %q once", name, got, want)
 		}
 	}
-	if storedAt, err := time.Parse(time.RFC3339Nano, notice.msg.Header.Get(relayHeaderStoredAt)); err != nil || !storedAt.Equal(stored.Time) {
-		t.Errorf("the notice's frame carries %s %q, want the stream's stored time %s: %v", relayHeaderStoredAt, notice.msg.Header.Get(relayHeaderStoredAt), stored.Time.UTC().Format(time.RFC3339Nano), err)
+	if storedAt, err := time.Parse(time.RFC3339Nano, notice.msg.Header.Get(bus.RelayHeaderStoredAt)); err != nil || !storedAt.Equal(stored.Time) {
+		t.Errorf("the notice's frame carries %s %q, want the stream's stored time %s: %v", bus.RelayHeaderStoredAt, notice.msg.Header.Get(bus.RelayHeaderStoredAt), stored.Time.UTC().Format(time.RFC3339Nano), err)
 	}
 	if token, ok := strings.CutPrefix(notice.msg.Reply, rig.relays.replyPrefix+rig.sessionID+"."); !ok || token == "" || strings.Contains(token, ".") {
 		t.Errorf("the notice's reply subject is %q, want the frame's own: one token under %s%s.", notice.msg.Reply, rig.relays.replyPrefix, rig.sessionID)
@@ -317,8 +317,8 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 			t.Errorf("after the restart the session was sent stream sequence %d under reply %q (the first notice's %q), want the message's own %d in a frame of its own",
 				again.seq, again.msg.Reply, first.msg.Reply, bandSeq)
 		}
-		if delivered := again.msg.Header.Get(relayHeaderDelivered); delivered != "1" {
-			t.Errorf("the notice sent after the consumer is recreated carries %s %q, want its first delivery", relayHeaderDelivered, delivered)
+		if delivered := again.msg.Header.Get(bus.RelayHeaderDelivered); delivered != "1" {
+			t.Errorf("the notice sent after the consumer is recreated carries %s %q, want its first delivery", bus.RelayHeaderDelivered, delivered)
 		}
 		if floor := ackFloorOf(t, rig.consumers, sessionID); floor >= bandSeq {
 			t.Errorf("before the session answered either notice the consumer has everything through %d acknowledged, want the message at %d unacknowledged", floor, bandSeq)
@@ -386,9 +386,9 @@ func TestANakOfTheTooLargeNoticeSendsTheNoticeAgain(t *testing.T) {
 			for send := 2; send <= row.sends; send++ {
 				again := standIn.receive(t, 1)[0]
 				requireFrames(t, []relayedFrame{again}, notice)
-				if delivered := again.msg.Header.Get(relayHeaderDelivered); again.seq != bandSeq || delivered != strconv.Itoa(send) {
+				if delivered := again.msg.Header.Get(bus.RelayHeaderDelivered); again.seq != bandSeq || delivered != strconv.Itoa(send) {
 					t.Errorf("the notice sent again after the session's %s carries stream sequence %d and %s %q, want the message's own %d and delivery %d",
-						row.answer, again.seq, relayHeaderDelivered, delivered, bandSeq, send)
+						row.answer, again.seq, bus.RelayHeaderDelivered, delivered, bandSeq, send)
 				}
 				standIn.reply(again, relayReplyReceived)
 				sent = again
@@ -481,7 +481,7 @@ func TestANoticeThatCannotBeSentLeavesTheMessageUnacknowledged(t *testing.T) {
 	marker := contracts.Envelope{EventID: "marker-" + id.New()}
 	if err := rig.deps.consumers.consumers.Publish(testwait.Context(t), &natsgo.Msg{
 		Subject: bus.DeliverSubject(sessionID),
-		Header:  natsgo.Header{relayHeaderStreamSeq: []string{"0"}},
+		Header:  natsgo.Header{bus.RelayHeaderStreamSeq: []string{"0"}},
 		Data:    marshalListenerEnvelope(t, marker),
 	}); err != nil {
 		t.Fatalf("publish the marker on the relay's own connection: %v", err)
@@ -496,7 +496,7 @@ func TestANoticeThatCannotBeSentLeavesTheMessageUnacknowledged(t *testing.T) {
 // order. In the second row the message is the first frame after a restart below the stream's first
 // sequence: the session's consumer stands at a sequence the stream has since discarded when the
 // relay starts, so the frame it sends first marks the gap, with the reason the relay names for the
-// stream's own gap (relayGapReasonNames), and the notice carries that mark as the message's frame
+// stream's own gap (bus.RelayGapRetention), and the notice carries that mark as the message's frame
 // would have; the later messages follow it unmarked.
 // In both rows the last later message is the fence that reads the notice's settlement: the session
 // answers it done after the notice, on the same connection (requireSettledBefore).
@@ -517,8 +517,8 @@ func TestATooLargeFrameOfAFollowedTopicOrAfterAGapBecomesItsNotice(t *testing.T)
 		frames := standIn.receive(t, 3)
 		requireFrames(t, frames, noticeEventOf(t, rig, bandSeq), onTopic, onAgent)
 		requireTooLargePayload(t, frames[0], banded, topic, bandSeq, maxPayload, int64(maxPayload))
-		if subject := frames[0].msg.Header.Get(relayHeaderSubject); subject != topic {
-			t.Errorf("the notice's frame names %s %q, want the followed topic %s the message was stored on", relayHeaderSubject, subject, topic)
+		if subject := frames[0].msg.Header.Get(bus.RelayHeaderSubject); subject != topic {
+			t.Errorf("the notice's frame names %s %q, want the followed topic %s the message was stored on", bus.RelayHeaderSubject, subject, topic)
 		}
 		requireSettledBefore(t, rig.consumers, sessionID, bandSeq, lastSeq)
 	})
@@ -561,14 +561,14 @@ func TestATooLargeFrameOfAFollowedTopicOrAfterAGapBecomesItsNotice(t *testing.T)
 		frames := standIn.receive(t, 3)
 		requireFrames(t, frames, noticeEventOf(t, rig, bandSeq), first, second)
 		requireTooLargePayload(t, frames[0], banded, agent, bandSeq, maxPayload, int64(maxPayload))
-		reason := strings.Join(frames[0].msg.Header.Values(relayHeaderGapReason), ",")
-		if gap := frames[0].msg.Header.Get(relayHeaderGap); gap != "true" || reason != relayGapReasonNames[relayGapRetention] {
+		reason := strings.Join(frames[0].msg.Header.Values(bus.RelayHeaderGapReason), ",")
+		if gap := frames[0].msg.Header.Get(bus.RelayHeaderGap); gap != "true" || reason != bus.RelayGapRetention.Name() {
 			t.Errorf("the notice of the first frame after the gap carries %s %q and %s %q, want true and the stream's own gap's %q",
-				relayHeaderGap, gap, relayHeaderGapReason, reason, relayGapReasonNames[relayGapRetention])
+				bus.RelayHeaderGap, gap, bus.RelayHeaderGapReason, reason, bus.RelayGapRetention.Name())
 		}
 		for _, later := range frames[1:] {
-			if gap := later.msg.Header.Get(relayHeaderGap); gap != "" {
-				t.Errorf("the later message %s carries %s %q, want no mark: the notice carried the gap", later.item.EventID, relayHeaderGap, gap)
+			if gap := later.msg.Header.Get(bus.RelayHeaderGap); gap != "" {
+				t.Errorf("the later message %s carries %s %q, want no mark: the notice carried the gap", later.item.EventID, bus.RelayHeaderGap, gap)
 			}
 		}
 		requireSettledBefore(t, rig.consumers, sessionID, bandSeq, lastSeq)
@@ -919,18 +919,18 @@ func requireTooLargePayload(t *testing.T, frame relayedFrame, banded contracts.E
 
 // requireRelayedWhole fails the test unless frame carries, byte for byte, the message the stream
 // stored and the request sent: its data must be the stored copy at the subject and stream sequence
-// the frame names (relayHeaderSubject, relayHeaderStreamSeq), read back from the stream with
-// client, and that copy's payload must be text whole, the message the request carried. A frame of
-// the right length whose bytes differ fails it, as one cut short does.
+// the frame names (bus.RelayHeaderSubject, bus.RelayHeaderStreamSeq), read back from the stream
+// with client, and that copy's payload must be text whole, the message the request carried. A
+// frame of the right length whose bytes differ fails it, as one cut short does.
 func requireRelayedWhole(t *testing.T, client *bus.Client, frame relayedFrame, text string) {
 	t.Helper()
-	seq, err := strconv.ParseUint(frame.msg.Header.Get(relayHeaderStreamSeq), 10, 64)
+	seq, err := strconv.ParseUint(frame.msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 	if err != nil {
-		t.Fatalf("the frame names stream sequence %q: %v", frame.msg.Header.Get(relayHeaderStreamSeq), err)
+		t.Fatalf("the frame names stream sequence %q: %v", frame.msg.Header.Get(bus.RelayHeaderStreamSeq), err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), listenerWaitBound(t))
 	defer cancel()
-	stored, err := client.NextStoredMessage(ctx, frame.msg.Header.Get(relayHeaderSubject), seq)
+	stored, err := client.NextStoredMessage(ctx, frame.msg.Header.Get(bus.RelayHeaderSubject), seq)
 	if err != nil || stored.Sequence != seq {
 		t.Fatalf("read the stored copy at stream sequence %d: sequence %d, %v", seq, stored.Sequence, err)
 	}
@@ -1049,14 +1049,25 @@ func TestARoleSendWhoseForwardCouldNotBeRelayedWholeIs413(t *testing.T) {
 	rig.noneThroughMarker(t, standIn, holder)
 }
 
-// The room the listener's checks reserve for a frame's headers (bus.RelayFrameHeaderBytes) is the
-// relay's largest header block exactly: the gap with the longest reason the relay can write, over
-// every relayGapReason below relayGapReasonCount, which are all relayFrameHeader takes; the highest
-// stream sequence and delivery count a uint64 holds; a stream identity of the width the bus writes
-// (bus.StreamIDBytes); and a stored time in RFC 3339 with nanoseconds, whose longest is 30 bytes.
-// A header the relay adds, stops writing, or writes longer or shorter moves the block off the
-// reserve and fails this row; so does a reserve set larger than the relay needs, which would refuse
-// messages every session could be handed whole, and so does a gap reason with no name.
+// The room the listener's checks reserve for a frame's headers (bus.RelayFrameHeaderBytes) is 264
+// bytes and the subject's length, the relay's headers counted by hand from the protocol below, and
+// it is the relay's largest header block exactly: the gap with the longest reason the relay can
+// write, over every bus.RelayGapReason below bus.RelayGapReasonCount, which are all
+// bus.RelayFrameHeader takes; the highest stream sequence and delivery count a uint64 holds; a
+// stream identity of the width the bus writes (bus.StreamIDBytes); and a stored time in RFC 3339
+// with nanoseconds, whose longest is 30 bytes. The bus counts the reserve from that writer itself,
+// so the hand count is what holds the writer to the protocol: a header the relay adds, stops
+// writing, or writes longer or shorter moves the block, and the reserve with it, off the hand count
+// and fails this row. So does a reserve the bus counts from other values than the relay's largest:
+// smaller ones would store messages no session can be handed whole, and larger ones would refuse
+// messages every session could be handed whole. So does a gap reason with no name.
+//
+// The hand count is the block's first line, "NATS/1.0" and CRLF (10), its closing CRLF (2), and
+// each header's line, its name, ": ", its value and CRLF: Envoy-Subject without its subject (17),
+// Envoy-Stream-Seq (20) and Envoy-Delivered (19) beside 20 digits each, a uint64's most,
+// Envoy-Stream-Id (19) beside the 32 of a stream identity, Envoy-Stored-At (19) beside 30,
+// Envoy-Gap (13) beside "true", and Envoy-Gap-Reason (20) beside its longest value,
+// repository_withheld (19): 264 bytes, the reserve docs/architecture.md names.
 //
 // The control is each value the row passes at its largest given at its smallest instead: the block
 // must shrink by exactly the bytes that value loses in the header it is written to, so the row's
@@ -1064,12 +1075,12 @@ func TestARoleSendWhoseForwardCouldNotBeRelayedWholeIs413(t *testing.T) {
 // but the value it is handed, or stops writing, fails it.
 func TestTheRelayFrameHeaderBoundIsTheRelaysLargestHeader(t *testing.T) {
 	t.Parallel()
-	longest := relayGapRetention
-	for reason := range relayGapReasonCount {
-		if reason != relayGapRetention && relayGapReasonNames[reason] == "" {
+	longest := bus.RelayGapRetention
+	for reason := range bus.RelayGapReasonCount {
+		if reason != bus.RelayGapRetention && reason.Name() == "" {
 			t.Errorf("the gap reason %d has no name, so a frame marking its gap says it is the stream's retention gap", reason)
 		}
-		if len(relayGapReasonNames[reason]) > len(relayGapReasonNames[longest]) {
+		if len(reason.Name()) > len(longest.Name()) {
 			longest = reason
 		}
 	}
@@ -1078,15 +1089,20 @@ func TestTheRelayFrameHeaderBoundIsTheRelaysLargestHeader(t *testing.T) {
 		t.Fatalf("UNKNOWN: the stored time takes %d bytes, want the 30 of nanoseconds with no zero trimmed", width)
 	}
 	const most = 1<<64 - 1
+	const handCounted = 12 + 17 + (20 + 20) + (19 + 32) + (19 + 20) + (19 + 30) + (13 + 4) + (20 + 19)
 	streamID := strings.Repeat("f", bus.StreamIDBytes)
-	reasonLine := len(relayHeaderGapReason+": \r\n") + len(relayGapReasonNames[longest])
+	reasonLine := len(bus.RelayHeaderGapReason+": \r\n") + len(longest.Name())
 	for _, subject := range []string{
 		contracts.LegacyAgentSubject("ses_header_bound"),
 		"notifications.dispatch.issue.ACME-1.comment",
 		"notifications.github.cybermonklabs.legion.pull_request.opened",
 	} {
-		header := bus.MessageBytes(&natsgo.Msg{Header: relayFrameHeader(subject, most, streamID, most, storedAt, true, longest)})
-		if reserved := bus.RelayFrameHeaderBytes(subject); header != reserved {
+		header := bus.MessageBytes(&natsgo.Msg{Header: bus.RelayFrameHeader(subject, most, streamID, most, storedAt, true, longest)})
+		reserved := bus.RelayFrameHeaderBytes(subject)
+		if want := handCounted + len(subject); reserved != want {
+			t.Errorf("the listener reserves %d bytes for the relay's headers on %s, want %d, the protocol's headers counted by hand", reserved, subject, want)
+		}
+		if header != reserved {
 			t.Errorf("the relay's largest header for %s takes %d bytes and the listener reserves %d: want them equal", subject, header, reserved)
 		}
 		for _, smaller := range []struct {
@@ -1094,12 +1110,12 @@ func TestTheRelayFrameHeaderBoundIsTheRelaysLargestHeader(t *testing.T) {
 			block natsgo.Header
 			loses int
 		}{
-			{"a stream sequence of 1", relayFrameHeader(subject, 1, streamID, most, storedAt, true, longest), 19},
-			{"a delivery count of 1", relayFrameHeader(subject, most, streamID, 1, storedAt, true, longest), 19},
-			{"a stream identity of one byte", relayFrameHeader(subject, most, "f", most, storedAt, true, longest), bus.StreamIDBytes - 1},
-			{"a stored time on the second", relayFrameHeader(subject, most, streamID, most, storedAt.Truncate(time.Second), true, longest), len(".748147695")},
-			{"the stream's retention gap", relayFrameHeader(subject, most, streamID, most, storedAt, true, relayGapRetention), reasonLine},
-			{"no gap", relayFrameHeader(subject, most, streamID, most, storedAt, false, longest), len(relayHeaderGap+": true\r\n") + reasonLine},
+			{"a stream sequence of 1", bus.RelayFrameHeader(subject, 1, streamID, most, storedAt, true, longest), 19},
+			{"a delivery count of 1", bus.RelayFrameHeader(subject, most, streamID, 1, storedAt, true, longest), 19},
+			{"a stream identity of one byte", bus.RelayFrameHeader(subject, most, "f", most, storedAt, true, longest), bus.StreamIDBytes - 1},
+			{"a stored time on the second", bus.RelayFrameHeader(subject, most, streamID, most, storedAt.Truncate(time.Second), true, longest), len(".748147695")},
+			{"the stream's retention gap", bus.RelayFrameHeader(subject, most, streamID, most, storedAt, true, bus.RelayGapRetention), reasonLine},
+			{"no gap", bus.RelayFrameHeader(subject, most, streamID, most, storedAt, false, longest), len(bus.RelayHeaderGap+": true\r\n") + reasonLine},
 		} {
 			if lost := header - bus.MessageBytes(&natsgo.Msg{Header: smaller.block}); lost != smaller.loses {
 				t.Errorf("control: %s for %s takes %d bytes off the block, want %d: the row's largest value there is not what the relay writes", smaller.name, subject, lost, smaller.loses)

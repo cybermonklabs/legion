@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,55 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/natsgrant"
 )
-
-// The headers of a relay frame, the core message the listener publishes on a session's relay
-// subject (bus.DeliverSubject) for each message of its consumer. The frame's data is the stored
-// message's bytes, unchanged.
-const (
-	// relayHeaderSubject is the subject the stream stored the message on.
-	relayHeaderSubject = "Envoy-Subject"
-	// relayHeaderStreamSeq is the message's stream sequence, in decimal.
-	relayHeaderStreamSeq = "Envoy-Stream-Seq"
-	// relayHeaderStreamID is the stream's identity (bus.StreamIDMetadataKey).
-	relayHeaderStreamID = "Envoy-Stream-Id"
-	// relayHeaderDelivered is how many times the consumer has delivered the message, 1 the first.
-	relayHeaderDelivered = "Envoy-Delivered"
-	// relayHeaderStoredAt is when the stream stored the message, RFC 3339 with nanoseconds, UTC.
-	relayHeaderStoredAt = "Envoy-Stored-At"
-	// relayHeaderGap is "true" on the first frame after a restart of the consumer that started below
-	// the stream's first sequence: messages the session had not taken are gone. An edge listener
-	// sets it too on the first frame after GitHub events it withheld while it could read no fresh
-	// repository answer for the session's projects, and names that gap in relayHeaderGapReason.
-	relayHeaderGap = "Envoy-Gap"
-	// relayHeaderGapReason names a gap that is not the stream's own loss, beside relayHeaderGap:
-	// relayGapReasonNames[relayGapRepositoryWithheld] for the edge's withheld GitHub events
-	// (sessionRelays.edgeWithholds). A gap mark with no reason is the stream's retention gap.
-	relayHeaderGapReason = "Envoy-Gap-Reason"
-)
-
-// relayGapReason is the reason a frame's gap mark (relayHeaderGap) names: the stream's retention
-// gap, which writes no reason, or a reason relayHeaderGapReason carries by its name in
-// relayGapReasonNames. The relay names a gap by no other value: relayNATS's gapReason,
-// publishFrame and relayFrameHeader all take this type, and relayFrameHeader writes the name of
-// the reason it is given, so every reason the relay can write is one below relayGapReasonCount.
-// TestTheRelayFrameHeaderBoundIsTheRelaysLargestHeader ranges over all of them, so a reason added
-// here whose name is longer fails that row until the room the listener's checks reserve for a
-// frame's headers (bus.RelayFrameHeaderBytes) counts it.
-type relayGapReason uint8
-
-const (
-	// relayGapRetention is the stream's retention gap: messages the session had not taken are gone.
-	relayGapRetention relayGapReason = iota
-	// relayGapRepositoryWithheld is a gap of GitHub events the edge withheld because no fresh
-	// repository answer could say they were the session's.
-	relayGapRepositoryWithheld
-	// relayGapReasonCount is how many reasons there are: every one is below it.
-	relayGapReasonCount
-)
-
-// relayGapReasonNames is what relayHeaderGapReason carries for each reason, "" for the retention
-// gap, which writes none.
-var relayGapReasonNames = [relayGapReasonCount]string{relayGapRepositoryWithheld: "repository_withheld"}
 
 // The replies a session sends on a frame's reply subject, each exactly one ASCII word.
 const (
@@ -682,7 +632,7 @@ type relayFrame struct {
 	// wake (relayRun.waitPause).
 	sentMark uint64
 	// delivered is the message's delivery count, 1 the first, as the consumer reported it to the
-	// pull that published the frame (bus.SessionMessage.Delivered, relayHeaderDelivered). The
+	// pull that published the frame (bus.SessionMessage.Delivered, bus.RelayHeaderDelivered). The
 	// count is the message's and not the reply's, so the frame carries it from publishFrame to
 	// the nak onReply sends (relayNakDelayFor).
 	delivered uint64
@@ -1495,9 +1445,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		m.logger.Warn("session relay could not read the stream's identity; retrying", slog.String("session_id", sessionID), slog.String("error", bus.ErrNoStreamID.Error()))
 		return relayRetry
 	}
-	// gapReason names the gap the next frame marks, relayGapRetention for the stream's retention
-	// gap (relayHeaderGapReason). owed is the mark the next frame carries for GitHub events withheld
-	// with no frame sent after them, which the frame clears once it is published
+	// gapReason names the gap the next frame marks, bus.RelayGapRetention for the stream's
+	// retention gap (bus.RelayHeaderGapReason). owed is the mark the next frame carries for GitHub
+	// events withheld with no frame sent after them, which the frame clears once it is published
 	// (repositoryGapSent), "" for none: the events are acknowledged, so the stream's start says
 	// nothing of them. It is the mark this run noted for an event it withheld, and before each
 	// frame that owes none, the mark this listener's copy of the session's entry carries
@@ -1506,7 +1456,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	// while it moves, which rides the first frame after the copy shows it. carried is the last
 	// mark a frame of this run carried, which the run does not take from the copy again: the copy
 	// can trail the clear, and the session would be sent the same gap notice twice.
-	streamID, gap, gapReason, owed, carried := start.StreamID, start.Gap, relayGapRetention, "", ""
+	streamID, gap, gapReason, owed, carried := start.StreamID, start.Gap, bus.RelayGapRetention, "", ""
 	for {
 		next := ctx
 		cancelNext := context.CancelFunc(func() {})
@@ -1554,7 +1504,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				continue
 			}
 			if !gap {
-				gapReason = relayGapRepositoryWithheld
+				gapReason = bus.RelayGapRepositoryWithheld
 			}
 			gap, owed = true, mark
 			m.acknowledgeWithheld(sessionID, msg, verdict.reason)
@@ -1574,7 +1524,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			if mark := m.owedRepositoryGap(sessionID); mark != "" && mark != carried {
 				owed = mark
 				if !gap {
-					gap, gapReason = true, relayGapRepositoryWithheld
+					gap, gapReason = true, bus.RelayGapRepositoryWithheld
 				}
 			}
 		}
@@ -1594,7 +1544,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			m.repositoryGapSent(ctx, sessionID, owed)
 			carried = owed
 		}
-		gap, gapReason, owed = false, relayGapRetention, ""
+		gap, gapReason, owed = false, bus.RelayGapRetention, ""
 	}
 }
 
@@ -1885,7 +1835,7 @@ func (m *sessionRelays) pullEnded(sessionID string, err error) relayOutcome {
 // notice: the session never told of a message it never receives, which is the fault the notice
 // exists to end. And a frame whose token were dropped at the refusal would leave the session's
 // answer to the notice nothing to settle.
-func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason relayGapReason, owed string) error {
+func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason bus.RelayGapReason, owed string) error {
 	reply := bus.SessionReplySubject(m.inbox, run.sessionID)
 	token := reply[strings.LastIndexByte(reply, '.')+1:]
 	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed}
@@ -1902,7 +1852,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	out := &nats.Msg{
 		Subject: bus.DeliverSubject(run.sessionID),
 		Reply:   reply,
-		Header:  relayFrameHeader(msg.Subject, msg.StreamSeq, streamID, msg.Delivered, msg.StoredAt, gap, gapReason),
+		Header:  bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, streamID, msg.Delivered, msg.StoredAt, gap, gapReason),
 		Data:    msg.Data,
 	}
 	err := m.delivery.consumers.Publish(ctx, out)
@@ -1911,27 +1861,6 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 		return err
 	}
 	return m.publishTooLargeNotice(ctx, run.sessionID, out, msg, streamID, tooLarge)
-}
-
-// relayFrameHeader is the header of the frame of a message stored on subject at stream sequence
-// seq of the stream streamID, delivered for the delivered-th time and stored at storedAt, gap
-// marking it the first after a gap that gapReason names when it is not the stream's retention
-// gap. Its largest is bus.RelayFrameHeaderBytes(subject), the room the listener's publish of an
-// envelope on its own topic leaves for it (TestTheRelayFrameHeaderBoundIsTheRelaysLargestHeader).
-func relayFrameHeader(subject string, seq uint64, streamID string, delivered uint64, storedAt time.Time, gap bool, gapReason relayGapReason) nats.Header {
-	header := nats.Header{}
-	header.Set(relayHeaderSubject, subject)
-	header.Set(relayHeaderStreamSeq, strconv.FormatUint(seq, 10))
-	header.Set(relayHeaderStreamID, streamID)
-	header.Set(relayHeaderDelivered, strconv.FormatUint(delivered, 10))
-	header.Set(relayHeaderStoredAt, storedAt.UTC().Format(time.RFC3339Nano))
-	if gap {
-		header.Set(relayHeaderGap, "true")
-		if name := relayGapReasonNames[gapReason]; name != "" {
-			header.Set(relayHeaderGapReason, name)
-		}
-	}
-	return header
 }
 
 // receiptDeadline is when the oldest frame of run the session has not answered reaches the
