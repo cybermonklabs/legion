@@ -473,6 +473,41 @@ func TestSchemaServesTheWebhookListenerComponentWithNoSecretInput(t *testing.T) 
 	require.Equal(t, "array", listener.Properties["subnetIds"].Type)
 }
 
+// The plugin serves envoy-infra:gcp:Intake as a component with exactly these inputs and outputs.
+// The receiver's two webhook secrets are its only secret inputs; each input another resource may
+// produce takes an output; and hookList, githubReadProfile and dispatchUrl are required with no
+// default, as are the images, the NATS and Cipher settings and the verdict App, while
+// mergeWindowAppId and the sizes are optional.
+func TestSchemaServesTheIntakeComponentWithItsSecrets(t *testing.T) {
+	t.Parallel()
+	intake, ok := servedSchema(t).Resources["envoy-infra:gcp:Intake"]
+	require.True(t, ok, "the schema lists envoy-infra:gcp:Intake")
+	require.True(t, intake.IsComponent)
+	required := []string{
+		"receiverImage", "processorImage", "githubWebhookSecret", "slackSigningSecret", "hookList", "natsUrls", "natsAudience",
+		"agentSecretsUrl", "agentSecretsAudience", "githubReadProfile", "dispatchUrl", "verdictAppId",
+	}
+	require.ElementsMatch(t, required, intake.RequiredInputs)
+	require.ElementsMatch(t, append(required,
+		"mergeWindowAppId", "receiverReplicas", "processorReplicas", "receiverCpu", "receiverMemory", "processorCpu", "processorMemory",
+		"mentionTrigger", "repositoryRenames", "ciVerify", "faultRepositories",
+	), slices.Collect(maps.Keys(intake.InputProperties)))
+	for name, input := range intake.InputProperties {
+		require.Equal(t, name == "githubWebhookSecret" || name == "slackSigningSecret", input.Secret, "%s is secret only if it is a webhook secret", name)
+	}
+	for _, name := range []string{"githubWebhookSecret", "slackSigningSecret", "hookList", "natsUrls", "dispatchUrl"} {
+		require.False(t, intake.InputProperties[name].Plain, "%s takes another resource's output", name)
+	}
+	require.Equal(t, "array", intake.InputProperties["natsUrls"].Type)
+	require.Equal(t, "string", intake.InputProperties["natsUrls"].Items.Type)
+	for _, name := range []string{"receiverReplicas", "processorReplicas"} {
+		require.Equal(t, "integer", intake.InputProperties[name].Type, name)
+	}
+	require.Equal(t, "boolean", intake.InputProperties["ciVerify"].Type)
+	require.ElementsMatch(t, []string{"receiverServiceName", "receiverUrl"}, slices.Collect(maps.Keys(intake.Properties)))
+	require.ElementsMatch(t, []string{"receiverServiceName", "receiverUrl"}, intake.Required)
+}
+
 // Every integer input of every component the plugin serves refuses a fraction through Construct,
 // as a typed SDK or Pulumi YAML program sends one, naming the component and the input, before the
 // component registers anything. Each input is sent alone: the refusal runs before the component
@@ -508,6 +543,7 @@ func TestConstructRefusesAFractionInEveryIntegerInput(t *testing.T) {
 	// senderMessagesPerMinute and senderMessageBurst; gcp:Dispatch replicas, pprofPort,
 	// azureEmbedTokensPerMinute, senderMessagesPerMinute and senderMessageBurst; gcp:NatsHub
 	// diskSizeGb; gcp:ClusteredNatsHub natsReplicas, streamMaxBytes, maxFileStoreGb and diskSizeGb;
-	// host:Listener port, senderMessagesPerMinute and senderMessageBurst.
-	require.GreaterOrEqual(t, covered, 18)
+	// gcp:Intake receiverReplicas and processorReplicas; host:Listener port,
+	// senderMessagesPerMinute and senderMessageBurst.
+	require.GreaterOrEqual(t, covered, 20)
 }
