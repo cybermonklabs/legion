@@ -14,6 +14,10 @@ Use `--repo owner/name` to select another repository. GitHub reads use `GH_TOKEN
 when set. `--github-api` changes the API base URL, including for local process
 checks. Reads of the bot's records use `DISPATCH_URL` and `DISPATCH_TOKEN`.
 
+Use `merge-bot-check --help` to list the five checks. Use
+`merge-bot-check <subcommand> --help` for its purpose, evidence, exits and flags.
+Both help forms accept `-h` and exit successfully without reading an API.
+
 - `staging` checks a push run's SHA, two-level staging ref, complete configuration
   plan, job set, shared-cache reads and upload scope. It reads attempt 1 only.
   The run and every required job must complete successfully. Missing completion
