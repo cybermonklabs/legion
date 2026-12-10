@@ -190,6 +190,45 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the settle step refuses an ask that names no node", func(t *testing.T) {
 		assertSettleRefusesAnUnmarkedAsk(t, runs[1])
 	})
+	t.Run("the meaning codes equal the seeded windows' vectors", func(t *testing.T) {
+		assertMeaningCodesEqualTheSeededVectors(t, first, second)
+	})
+}
+
+// assertMeaningCodesEqualTheSeededVectors holds the seed's database to what migration
+// 20261210033016 promises of one: the current set registers done, since the migration ran before
+// any vector was written, and the triggers coded every comment and document window the seed gave a
+// vector, so the codes equal their source (store.MeaningCodesDifferences) and some exist. The
+// control deletes one code of the other seeded database, which the same comparison must report.
+func assertMeaningCodesEqualTheSeededVectors(t *testing.T, database, control *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	current := store.MeaningCodeSet{Store: store.MeaningCodeStoreEmbeddings, Dimension: embeddingDimensions}
+	var phase string
+	var coded int64
+	if err := database.Pool.QueryRow(ctx, `select phase, (select count(*) from meaning_halfvecs) from meaning_codes_sets where suffix = ''`).
+		Scan(&phase, &coded); err != nil {
+		t.Fatalf("read the current set: %v", err)
+	}
+	if phase != store.MeaningCodesPhaseDone || coded == 0 {
+		t.Fatalf("the seeded current set is at %s with %d coded windows; want done, with the seeded windows coded", phase, coded)
+	}
+	differences, err := database.MeaningCodesDifferences(ctx, current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(differences) > 0 {
+		t.Errorf("the seeded codes differ from the seeded vectors in %d windows, the first %q", len(differences), differences[0])
+	}
+	t.Logf("the seed coded %d windows", coded)
+	if _, err := control.Pool.Exec(ctx, `delete from meaning_codes_comment where id = (select min(id) from meaning_codes_comment)`); err != nil {
+		t.Fatal(err)
+	}
+	if differences, err := control.MeaningCodesDifferences(ctx, current); err != nil || len(differences) != 1 {
+		t.Errorf("control: a code deleted by hand reads as %v (%v); want it reported", differences, err)
+	} else {
+		t.Logf("control: a code deleted by hand reads as %v", differences)
+	}
 }
 
 // assertWindowVectors holds the vectors of the four window kinds to the seed's rule
