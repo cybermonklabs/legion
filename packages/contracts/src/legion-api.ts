@@ -6,6 +6,7 @@ import {
   DESIGN_GATE_STEPS,
   DISPATCH_KEY_PATTERN,
   GATED_STEPS,
+  LEGION_MAX_MODEL_REQUESTS,
   LEGION_PLAN_RATING_LEAST,
   LEGION_PLAN_RATING_MOST,
   LEGION_PLAN_REASON_MAX,
@@ -1446,6 +1447,71 @@ const legionPauseActor = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("operator") }),
 ]);
 
+/** `store.SignalSet` — a setting's last change: who made it, when, and the person's cited
+ * reason. */
+const legionSignalSet = z.object({
+  setBy: legionPauseActor.optional(),
+  at: timestamp.optional(),
+  reason: nonEmptyString.optional(),
+});
+
+/** A series of admission by signals as every surface names it: its signal (`idle`, `queue`,
+ * `provider`, `kills`, `approvals`), and for the provider its part (`headroom`), `null` for every
+ * other signal. Each is read as a plain string, since the daemon declares no enumerated field of
+ * them and no plugin code reads them. */
+const legionSignalName = nonEmptyString;
+const legionSignalPart = nonEmptyString.nullable();
+
+/** `store.SignalSeriesReading` — one series as the live signals read it at the state's moment: its
+ * `value`, or `null` with the reason it cannot be computed in `absent`; its `limit`, `null` for
+ * none, with the limit's last change; whether it `holds` admission now; and `since` when it stands
+ * so, `null` for a hold no committed pass has dated yet. */
+const legionSignalSeries = z.object({
+  signal: legionSignalName.optional(),
+  part: legionSignalPart.optional(),
+  value: z.number().nullable().optional(),
+  absent: nonEmptyString.nullable().optional(),
+  limit: z.number().positive().nullable().optional(),
+  limitSet: legionSignalSet.nullable().optional(),
+  holds: z.boolean().optional(),
+  since: timestamp.nullable().optional(),
+});
+
+/** `store.ProviderMinuteReading` — one whole minute of the provider's record the provider's
+ * headroom reads: whether every request of it was reported (`held`), its uncached input tokens,
+ * and the token limit in force when it began (0 for none). */
+const legionProviderMinute = z.object({
+  at: timestamp.optional(),
+  held: z.boolean().optional(),
+  uncachedInputTokens: z.number().int().nonnegative().optional(),
+  tokenLimit: z.number().int().nonnegative().optional(),
+});
+
+/** `api.SignalsReading` (`store.SignalsReading`) — admission by signals at the state's moment:
+ * whether it is `on`, the `switch`'s last change (`null` before the first), each of the five
+ * series in the order of the daemon's live series, and the provider's minutes of the last hour.
+ * A caller below the admission-signals entry is served none (`withoutAdmissionSignals`). */
+const legionSignalsReading = z.object({
+  on: z.boolean().optional(),
+  switch: legionSignalSet.nullable().optional(),
+  series: z.array(legionSignalSeries).optional(),
+  provider: z.object({ minutes: z.array(legionProviderMinute).optional() }).optional(),
+});
+
+/** `api.SignalChange` (`store.SignalChange`) — one entry of the signal-change record;
+ * `store.SignalChange` states the nine members and when each is `null`. */
+const legionSignalChange = z.object({
+  id: z.number().int().positive().optional(),
+  at: timestamp.optional(),
+  signal: legionSignalName.nullable().optional(),
+  part: legionSignalPart.optional(),
+  what: nonEmptyString.optional(),
+  value: z.number().nullable().optional(),
+  absent: nonEmptyString.nullable().optional(),
+  setBy: legionPauseActor.nullable().optional(),
+  reason: nonEmptyString.nullable().optional(),
+});
+
 const legacyP0BoundNumber = z.number().int().positive().max(2147483647);
 
 /** Read-only compatibility shape for P0-bound history from an older daemon and for the immutable
@@ -1482,7 +1548,9 @@ const legionP0Bound = z.object({
  * A caller below the retiring entry receives zero outside-cap holders, null bound and configured,
  * and only a real stored historical live value. Neither field changes current capacity.
  * `rank` is Dispatch's last delivery decision. An unread decision stops new runs, not continuations.
- * Older state bodies omit rank, and no current plugin requires any field of it. */
+ * Older state bodies omit rank, and no current plugin requires any field of it.
+ * `signals` is the live reading; `signalChanges` is the newest 50 entries, newest first.
+ * A caller below the admission-signals entry receives neither signal field. */
 const legionAdmission = z.object({
   cap: z.number().int().nonnegative().optional(),
   p0Holders: z.number().int().nonnegative().optional(),
@@ -1504,6 +1572,8 @@ const legionAdmission = z.object({
     })
     .optional(),
   slots: legionSlotsReading.optional(),
+  signals: legionSignalsReading.optional(),
+  signalChanges: z.array(legionSignalChange).optional(),
 });
 
 /** `api.ControllerLocator` — the record of the session registered as the project's controller: the
@@ -1927,10 +1997,12 @@ const legionObservedIssue = z.object({
  * full state would be.
  * `daemon`, `settings` and `admission` are the full state's own blocks: the same `stateSeq`,
  * `stateId` and `stateRun`, and the same admission block, unfiltered and in the same order, so an
- * issue's place in the line is its index in `admission.waiting` plus one. The one key of the full
- * state's admission block the view leaves out is `slots`, the slots reading, which only the full
- * state serves: it is for `legion state` alone, and reading it would cost every observed read the
- * holders' claims and the stranded judgement. `issues` lists every issue the full state lists. The
+ * issue's place in the line is its index in `admission.waiting` plus one. The two keys of the full
+ * state's admission block the view leaves out are `slots`, the slots reading, and `signals`, the
+ * reading of admission by signals, which only the full state serves: each is for `legion state`
+ * alone, and reading either would cost every observed read the holders' claims and the stranded
+ * judgement. The view carries `signalChanges` (`legionSignalChange`), as the full state does.
+ * `issues` lists every issue the full state lists. The
  * daemon serves the view at the caller's contract with the full state's own rule, so at each
  * contract every member is the member the full state serves there: a caller below the entry's
  * number gets no `stateSeq`, `stateId` or `stateRun` in either answer.
@@ -2015,8 +2087,9 @@ const legionStateSeq = z.number().int().positive();
 
 /** One state event, one row of the project's state lane with the sequence its commit took: a
  * `change` names an issue and each field of it that one write moved; an `admission` is the
- * judged admission block (`legionAdmission`) after a pass that changed it; current events omit
- * the retired P0 split, while the optional parser preserves legacy events. A `boot` is the
+ * judged admission block, including signalChanges selected by store.PublishedSignalChangesTx.
+ * Current events omit the retired P0 split; the parser retains legacy events. Live signals
+ * and slots belong only to state reads. A `boot` is the
  * first event of a daemon's run, the settings the state route serves (`legionSettings`) and
  * `schemaVersion`, the highest migration version the daemon's store records once that boot's
  * migrations ran. A reader compares it with the version its starting point holds (the state
@@ -2221,6 +2294,94 @@ export const LegionTurnOutcomeResponse = z.object({
 });
 
 export type LegionTurnOutcome = z.output<typeof LegionTurnOutcomeResponse>;
+
+/** A text field of a model request the daemon requires, named `field`: refused where Go's
+ * strings.TrimSpace empties it (`goBlankPattern`), as `claim.ModelRequestProblem` in
+ * `packages/daemon/internal/claim/wire.go` refuses it, with a 400 for the whole report, so one
+ * blank request would cost every request of its batch. The value is sent as the host gave it,
+ * never trimmed. */
+function modelRequestField(field: string): z.ZodString {
+  return z.string().refine((text) => !goBlankPattern.test(text), { error: `${field} is required` });
+}
+
+/** Go's zero `time.Time`, January 1 of year 1 at 00:00:00 UTC, in Unix milliseconds. */
+const GO_ZERO_TIME_MS = Date.parse("0001-01-01T00:00:00Z");
+
+/** A model request's `endedAt`, as the daemon reads it, so that one bad request does not cost its
+ * batch (`modelRequestField`): a `LegionInstant`, since Go's `time.Time` decode refuses a time with
+ * no seconds, which `timestamp` alone takes, and never Go's zero time, which
+ * `claim.ModelRequestProblem` refuses through `EndedAt.IsZero()`: that instant at any offset, where
+ * the fraction's first nine digits are zeros or there is none, whatever digits follow, since Go's
+ * decode keeps nanoseconds and drops every digit after the ninth. Either refusal is a 400 for the
+ * whole report. */
+const modelRequestEndedAt = LegionInstant.refine(
+  (text) =>
+    /\.\d{0,8}[1-9]/.test(text) || Date.parse(text.replace(/\.\d+/, "")) !== GO_ZERO_TIME_MS,
+  { error: "endedAt is required" }
+);
+
+/** `claim.ModelRequest`, one model request a host made for a session of the project; its doc
+ * states the fields and points to the daemon's rules for them.
+ * `id`, `session` and `model` are refused where Go's `strings.TrimSpace` empties them
+ * (`modelRequestField`), and `endedAt` where the daemon's decode or zero check refuses it
+ * (`modelRequestEndedAt`). */
+export const LegionModelRequest = z.strictObject({
+  id: modelRequestField("id"),
+  session: modelRequestField("session"),
+  model: modelRequestField("model"),
+  endedAt: modelRequestEndedAt,
+  uncachedInputTokens: z.number().int().nonnegative().optional(),
+});
+
+export type LegionModelRequestBody = z.output<typeof LegionModelRequest>;
+
+/** The half of `claim.ModelRequestsRequest` that is the report rather than the caller: the launch
+ * generation the requests are kept under, which must be the authenticated launch's own, and 1 to
+ * `LEGION_MAX_MODEL_REQUESTS` requests whose ids no two share. */
+const modelRequestsFields = {
+  generation: z.number().int().positive(),
+  requests: z
+    .array(LegionModelRequest)
+    .min(1)
+    .max(LEGION_MAX_MODEL_REQUESTS)
+    .refine((requests) => new Set(requests.map((request) => request.id)).size === requests.length, {
+      message: "an id names one request of a report",
+    }),
+};
+
+/** `claim.AgentCaller`'s report of model requests: the Oh My Pi plugin, which names the claim with
+ * its registration's secret as the turn outcome does. The operator's controller names its own
+ * token (`legion-<project>-controller`) with the session and the secret its registration
+ * answered. */
+export const LegionModelRequestsAgentRequest = z.strictObject({
+  claimToken: nonEmptyString,
+  sessionId: nonEmptyString,
+  secret: nonEmptyString,
+  ...modelRequestsFields,
+});
+
+/** `claim.BootCaller`'s report of model requests: `legion claude-bridge`, which holds no secret and
+ * presents its launch's boot token. */
+export const LegionModelRequestsBootRequest = z.strictObject({
+  bootToken: nonEmptyString,
+  ...modelRequestsFields,
+});
+
+/** `claim.ModelRequestsRequest`, the body of `POST /legion/v1/claims/model-requests`, under
+ * exactly one of the two caller identities above (`claim.ModelRequestsRequest` states the contract). */
+export const LegionModelRequestsRequest = z.union([
+  LegionModelRequestsAgentRequest,
+  LegionModelRequestsBootRequest,
+]);
+
+export type LegionModelRequestsRequestBody = z.output<typeof LegionModelRequestsRequest>;
+
+/** `claim.ModelRequestsResponse`, the answer to a report of model requests: every id of the batch
+ * the daemon now holds, new or held already, in the batch's order. The host forgets those and
+ * sends the rest again under the same ids. */
+export const LegionModelRequestsResponse = z.object({
+  kept: z.array(nonEmptyString),
+});
 
 /** `claim.ReadyForUpdateRequest`, the body of `POST /legion/v1/claims/ready-for-update`: the
  * worker's answer to its pod's update message, which says it has pushed everything it wants kept
@@ -2833,6 +2994,30 @@ export const LegionProjectResumeResponse = z.object({
   released: z.number().int().nonnegative().optional(),
 });
 
+/** `api.ProjectSignalsResponse`, the answer to a change of admission by signals, the controller's
+ * `POST /legion/v1/project/signals` and the operator's `POST
+ * /legion/v1/operator/project/signals` alike: whether the change moved the setting, and the
+ * project's settings as they stand after it, each of the five series with its limit (`null` for
+ * none) and that limit's last change. The controller hands the answer on whole. */
+export const LegionProjectSignalsResponse = z.object({
+  changed: z.boolean().optional(),
+  settings: z
+    .object({
+      on: z.boolean().optional(),
+      switch: legionSignalSet.nullable().optional(),
+      limits: z
+        .array(
+          z.object({
+            signal: legionSignalName.optional(),
+            part: legionSignalPart.optional(),
+            limit: z.number().positive().nullable().optional(),
+            set: legionSignalSet.nullable().optional(),
+          })
+        )
+        .optional(),
+    })
+    .optional(),
+});
 /** `api.PauseFailure`, the refusal of a pause, of a resume, and of a request that would start a
  * turn while the project is paused: the code and the sentence every workflow refusal carries,
  * and what this one names beside them. `PAUSE_UNAVAILABLE` names the `setting` that turns the
@@ -2907,7 +3092,12 @@ export const LegionControllerGrantRequest = z.strictObject({
   secret: nonEmptyString,
 });
 
-export { LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST, LEGION_PLAN_REASON_MAX };
+export {
+  LEGION_MAX_MODEL_REQUESTS,
+  LEGION_PLAN_RATING_LEAST,
+  LEGION_PLAN_RATING_MOST,
+  LEGION_PLAN_REASON_MAX,
+};
 
 /** A plan rating's scale on `rating`, a number schema of the reader's: a whole number from
  * `LEGION_PLAN_RATING_LEAST` to `LEGION_PLAN_RATING_MOST`, each check refused with `refusal` where
@@ -3078,6 +3268,20 @@ export const LegionProjectPauseRequest = z.strictObject({
  * project that is not paused (`PROJECT_NOT_PAUSED`). */
 export const LegionProjectResumeRequest = z.strictObject({
   grantId: nonEmptyString,
+});
+
+export const LEGION_SIGNALS = ["idle", "queue", "provider", "kills", "approvals"] as const;
+export const LEGION_SIGNAL_PARTS = ["headroom"] as const;
+export const LEGION_SIGNAL_ACTIONS = ["on", "off", "set-limit", "clear-limit"] as const;
+
+/** `api.ProjectSignalsRequest`, the controller's change of the signal switch or a limit. */
+export const LegionProjectSignalsRequest = z.strictObject({
+  grantId: nonEmptyString,
+  action: z.enum(LEGION_SIGNAL_ACTIONS),
+  signal: z.enum(LEGION_SIGNALS).optional(),
+  part: z.enum(LEGION_SIGNAL_PARTS).optional(),
+  limit: z.number().positive().optional(),
+  reason: nonEmptyString,
 });
 
 /** The two forms of `api.IntakeSelection`, the give-ups a replay or a discard takes: `giveUp`, one
@@ -3528,6 +3732,18 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "lastPause.endedBy|0.kind",
     "lastPause.endedBy|1.kind",
     "lastPause.endedBy|0.session",
+    // No plugin code reads who set a signal setting. The setter is the pause actor's node, which
+    // the summary reads of the pauses above, so each path that reaches it names the actor's `kind`
+    // and a controller's `session`, required alike.
+    "admission.signals.switch.setBy|0.kind",
+    "admission.signals.switch.setBy|1.kind",
+    "admission.signals.switch.setBy|0.session",
+    "admission.signals.series[].limitSet.setBy|0.kind",
+    "admission.signals.series[].limitSet.setBy|1.kind",
+    "admission.signals.series[].limitSet.setBy|0.session",
+    "admission.signalChanges[].setBy|0.kind",
+    "admission.signalChanges[].setBy|1.kind",
+    "admission.signalChanges[].setBy|0.session",
     // The summary's lines on the intake's open give-ups (contract 228) print each consumer's
     // name, open count and newest sequence. `intakeGiveUps` stays optional: the daemon strips it
     // for a caller below 228. The lag view of the state's `consumers` has a `name` too, and the
@@ -3620,9 +3836,22 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "pause.endedBy|1.kind",
     "pause.endedBy|0.session",
   ],
+  // No plugin code reads the signals answer either; its setters name the pause actor's fields as
+  // the state's do (above).
+  LegionProjectSignalsResponse: [
+    "settings.switch.setBy|0.kind",
+    "settings.switch.setBy|1.kind",
+    "settings.switch.setBy|0.session",
+    "settings.limits[].set.setBy|0.kind",
+    "settings.limits[].set.setBy|1.kind",
+    "settings.limits[].set.setBy|0.session",
+  ],
   // `pi-legion/src/turn-outcome.ts` logs the run of refused turns and whether this report
   // failed the claim on every turn it reports.
   LegionTurnOutcomeResponse: ["refusedRun", "failed"],
+  // `pi-legion/src/model-requests.ts` forgets each id the daemon says it holds and sends the rest
+  // again under the same ids.
+  LegionModelRequestsResponse: ["kept"],
   // `pi-shared/src/phase-reminder.ts` decides whether a due reminder goes out by `owes`, names
   // the work it gives by `work`, and sends the architect notice to `architect`, as the stall
   // watch's notice does (`pi-legion/src/stall-evidence.ts`, contract entry 20261125181104).

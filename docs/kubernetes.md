@@ -2796,6 +2796,10 @@ This section is a file of its own: [`docs/rollbacks/sections/rolling-out-and-rol
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-below-the-release-that-trims-an-issue-pods-volume.md`](rollbacks/sections/rolling-back-below-the-release-that-trims-an-issue-pods-volume.md#rolling-back-below-the-release-that-trims-an-issue-pods-volume).
 
+#### Rolling back the release that admits by signals
+
+This section is a file of its own: [`docs/rollbacks/20261203151000_outbox_kind_queue_timeline_read.md`](rollbacks/20261203151000_outbox_kind_queue_timeline_read.md#rolling-back-the-release-that-admits-by-signals).
+
 ### Pinning a release that drops what a running pod still uses
 
 A pod is built whole from the image pinned when it was launched, and it keeps that image for its whole life: no launch and no update round replaces a live issue pod for its image alone, however old the pod is, since the image is drift that drains ([The disk dies with its pod](#the-disk-dies-with-its-pod)).

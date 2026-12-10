@@ -426,7 +426,7 @@ func consumerDeleteSubject(name string) string {
 func dispatchConsumerConfig(spec ConsumerSpec, projects []string) jetstream.ConsumerConfig {
 	keys := append(slices.Clone(projects), spec.Project)
 	slices.Sort(keys)
-	filters := []string{"notifications.dispatch.issue.>"}
+	filters := []string{"notifications.dispatch.issue.>", defaultAssigneeSubject(spec.Project)}
 	for _, project := range slices.Compact(keys) {
 		filters = append(filters, projectUpdatedSubject(project))
 	}

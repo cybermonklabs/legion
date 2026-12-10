@@ -256,6 +256,8 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 		"description": "refused whenever present (400 INVALID_JSON): a broadcast's idempotency " +
 			"key is the Idempotency-Key header and never a body member",
 	}},
+	// The open-asks response may omit the project default, send null or send a login.
+	{reflect.TypeOf(openAsksResponse{}), "default_assignee"}: rawField{Fragment: openAPIProjectDefaultAssignee, Nullable: true},
 	// decodePremortemEntries (premortem_convert.go) reads prevented_by entry by entry, so an entry
 	// of the wrong shape or type is refused naming its position rather than failing the whole body
 	// as INVALID_JSON; the bytes are the list of entries, and an absent list is refused.
@@ -326,6 +328,15 @@ var (
 			map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1},
 		},
 		"description": "the value the edit began from, or a list of the values the write may go over",
+	}
+	// A project's stored default assignee (projects.default_assignee, a person's lowercase
+	// email), as GET /api/v1/asks/open answers it beside the project's asks.
+	openAPIProjectDefaultAssignee = map[string]any{
+		"type": "string",
+		"description": "on a ?project= read, the login of that project's default assignee, whom an " +
+			"ask on it reaches while nobody handed the ask on and its issue holds nobody; null " +
+			"where no project has the key; absent on an ?author_session= read, and at a cut where " +
+			"the records at the cut do not give the project's default assignee",
 	}
 )
 

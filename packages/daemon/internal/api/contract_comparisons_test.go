@@ -186,7 +186,7 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/controller.go", "server.controllerSecret", "req.PluginContract != DaemonAPIVersion()"),
 		comparedIn("internal/api/controller.go", "server.controllerSecret", "req.PluginContract != 0"),
 		comparedIn("internal/api/controller.go", "server.registerController", "req.PluginContract != DaemonAPIVersion()"),
-		comparedIn("internal/api/controller.go", "server.refuseIfStaleController", "stored.PluginContract == DaemonAPIVersion()"),
+		comparedIn("internal/api/controller.go", "staleOperatorController", "stored.PluginContract != DaemonAPIVersion()"),
 	}},
 	// A claim of a role the deployment defines that registers from a plugin below
 	// deploymentRolesContract's entry, where no relaunch can move it onto a newer plugin, is refused

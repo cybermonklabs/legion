@@ -33,6 +33,17 @@
       "jj": true
     },
     {
+      "script": "admission-signals.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "ADMISSION_SIGNALS_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "A Linux runner with go, git, jj, Bun dependencies and a loopback PostgreSQL server runs all nine rows. The job prebuilds Dispatch; the proof starts an isolated broker, real Dispatch, a private NATS server and the daemon. GitHub queue input is recorded, and protocol-speaking simulated agents observe actual task delivery. No deployed service or browser is required.",
+      "jj": true
+    },
+    {
       "script": "production-check-look-id.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -545,6 +556,14 @@
     {
       "script": "envoy-session-states.sh",
       "needs": "a Legion pod: its own model route for both agent runtimes (LEGION_E2E_MODEL_BASE_URL, LEGION_E2E_MODEL_KEY_FILE, LEGION_E2E_MODEL_ID and LEGION_E2E_CLAUDE_MODEL), the worker image's Oh My Pi and Claude Code pin, and a loopback PostgreSQL with pgvector (ENVOY_SESSION_STATES_PG_DSN); it starts its own NATS, listeners and Dispatch"
+    },
+    {
+      "script": "force-start.sh",
+      "needs": "a remote build-cluster Job, never an issue pod: isolated loopback PostgreSQL with pgvector and CREATEDB (LEGION_TEST_PG_DSN), an absolute Chromium/Chrome executable (LEGION_E2E_FORCE_START_BROWSER), an absolute non-secret output directory (LEGION_E2E_FORCE_START_OUT), private TMPDIR, Bun and the checkout's dependencies/web build, go, psql, python3, jj and git. It builds and runs the real broker, Dispatch and daemon. It owns a private restartable NATS bus unless both external test NATS URLs and the isolated restart executable are supplied; all credentials are minted privately inside the Job"
+    },
+    {
+      "script": "force-start-nats.sh",
+      "needs": "force-start.sh's remote build Job and its private state directory: this is that proof's bus fixture, not a standalone hosted proof. Invoke start|restart|stop with the state directory and a prebuilt packages/envoy/internal/testnats/cmd/natsd executable; restarts retain the same private JetStream store, client port and monitoring port, and the caller owns teardown and removal of its own state directory"
     },
     {
       "script": "forward-count.sh",

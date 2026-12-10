@@ -161,6 +161,11 @@ func (r SlotRule) InSlotlessPhase(issue Issue) bool {
 	return slices.Contains(phase.Order, at) && !r.KeepsSlotAt(issue, at)
 }
 
+// SignalsMode is the mode for ordinary new runs: the rule's mode, or supplied when unset.
+func (r SlotRule) SignalsMode(supplied signals.Mode) signals.Mode {
+	return r.OrMain().Signals.Or(supplied)
+}
+
 // SlotHolders is a project's holders of an admission slot as the ceiling counts them
 // (HoldersOf): Count is every slot row of the project, each holder counted once whatever its
 // phase or priority level. No holder is counted apart.
@@ -203,5 +208,5 @@ func (r SlotRule) CapCounted(held SlotHolders) int {
 // function of its arguments. The admission pass offers it new runs alone: a run that continues
 // (Continues) never reaches it, and no priority level is asked.
 func (r SlotRule) SignalsLet(kind signals.PassKind, s signals.Snapshot, capped, ceiling int) signals.Verdict {
-	return signals.Decide(r.OrMain().Signals.Or(s.Mode), kind, s, capped, ceiling)
+	return signals.Decide(r.SignalsMode(s.Mode), kind, s, capped, ceiling)
 }

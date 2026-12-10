@@ -304,6 +304,7 @@ var rebuildFields = map[string]string{
 	"deps":                   "kept: the value NewMachine was given",
 	"log":                    "kept: the value NewMachine was given",
 	"onDurableState":         "kept: the daemon installs it after NewMachine",
+	"onTurnEdge":             "kept: the daemon installs it after NewMachine",
 	"view":                   "kept: readers hold the pointer; the build publishes the rebuilt claim into it",
 	"stopping":               "kept: true only inside a runtime call of the decision",
 	"turnsEnded":             "kept: a count the daemon reads across decisions",
@@ -335,6 +336,8 @@ var rebuildFields = map[string]string{
 	"askDelivered":           "kept: a publish of an update round's ask that happened and whose mark the store refused (D9)",
 	"adoptionBackgroundHold": "kept: a refused claim write must not repeat an adoption hold log or notice",
 	"adoptionTurnHold":       "kept: a refused claim write must neither restart the delivery's turn wait nor repeat its notice",
+	"toldStart":              "kept: the turn start last taken to tell, so the decision's end tells one the row holds that no decision told",
+	"toldEnd":                "kept: the turn end last taken to tell, so the decision's end tells one the row holds that no decision told",
 	"refusal":                "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
 	"rereadOwed":             "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",
 	"rereadDropped":          "set by the rebuild: the events a read owed dropped, named when the read lands (D5)",
@@ -386,6 +389,8 @@ var rebuildFields = map[string]string{
 	"unagedSession":          built,
 	"admitted":               built,
 	"stale":                  built,
+	"storedStart":            built + ": the row's turn start, to the microsecond the store keeps",
+	"storedEnd":              built + ": the row's turn end, to the microsecond the store keeps",
 }
 
 // fieldValue is the value of the field numbered i of v, a Machine, unexported as it is.

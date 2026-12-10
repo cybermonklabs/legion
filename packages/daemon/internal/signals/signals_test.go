@@ -1,6 +1,7 @@
 package signals
 
 import (
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -324,10 +325,9 @@ func TestAnAskCountsWhereItWaitsOnTheDefaultAssignee(t *testing.T) {
 	}
 }
 
-// The decision for one entry below P0: a tick lets none start under a mode, an event and a deadline
-// do while no signal that has a limit binds and the holders do not fill the ceiling, a signal binds
-// at its limit and not below it, and under Off every pass is the cap.
-func TestTheDecisionForAnEntryBelowP0ByModeAndPassKind(t *testing.T) {
+// The new-run decision uses the ceiling at every pass; enabled signals also bar ticks
+// and recorded readings at their limits.
+func TestTheDecisionForANewRunByModeAndPassKind(t *testing.T) {
 	t.Parallel()
 	killsRead := func(value Value, limit *float64) Snapshot {
 		return Snapshot{At: clock(10, 30), Readings: map[string]Reading{Kills: {Value: value, Limit: limit}}}
@@ -398,5 +398,44 @@ func TestFirstChangeIsTheFirstMomentAfterAtWhereTheAnswerChanges(t *testing.T) {
 	}
 	if got, due := FirstChange(clock(11, 30), slices.Clone(moments), binds); due {
 		t.Errorf("from 11:30 the first change is %v, want none", got)
+	}
+}
+
+// A due deadline stands unless its writer may admit ordinary new runs.
+func TestADueDeadlineStandsUnlessItsWriterMayStartANewRun(t *testing.T) {
+	t.Parallel()
+	due := clock(10, 40)
+	for _, tc := range []struct {
+		name          string
+		set           bool
+		at            time.Time
+		startsNewRuns bool
+		want          bool
+	}{
+		{"due now, no new admission", true, due, false, true},
+		{"due earlier, no new admission", true, clock(10, 45), false, true},
+		{"due now, new admission allowed", true, due, true, false},
+		{"not due, no new admission", true, clock(10, 35), false, false},
+		{"none committed", false, due, false, false},
+	} {
+		if got := KeepsDue(due, tc.set, tc.at, tc.startsNewRuns); got != tc.want {
+			t.Errorf("%s: the deadline stands %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Each series' value moves by its own step (steps, ValueMoved): 0.05 of the idle share, 0.25
+// hours of the merge queue's wait, 0.10 of the provider's headroom, and 5 of the kills and of the
+// approvals, one step for each series of Names() and none for any other.
+func TestEachSeriesStepIsItsValueStep(t *testing.T) {
+	t.Parallel()
+	want := map[string]float64{Idle: 0.05, Queue: 0.25, Provider: 0.10, Kills: 5, Approvals: 5}
+	if !maps.Equal(steps, want) {
+		t.Errorf("the steps are %v, want %v", steps, want)
+	}
+	for _, name := range Names() {
+		if _, set := steps[name]; !set {
+			t.Errorf("the series %s has no step", name)
+		}
 	}
 }

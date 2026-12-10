@@ -4,6 +4,7 @@ load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
 # The Go files the package's tests and gen-go.ts --check hold the generators to: the committed
 # outputs and the Go side's tables, each read by relative path.
 _GO_READS = [
+    "//packages/daemon/internal/claim:reads_contracts",
     "//packages/daemon/internal/dispatch:reads_contracts",
     "//packages/daemon/internal/intake:reads_contracts",
     "//packages/envoy/internal/contracts:reads_contracts",

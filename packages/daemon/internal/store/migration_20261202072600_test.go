@@ -97,7 +97,7 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 	}
 	// Every kind the check admits before the migration, asked of the schema by queueing each kind
 	// the lanes run that a kind check at or below migrations.OutboxKinds can name
-	// (laneKindsThroughOutboxKinds), including the three close kinds.
+	// (laneKindsThroughOutboxKinds), the three of the close among them.
 	kinds := laneKindsThroughOutboxKinds()
 	var before []string
 	for _, kind := range kinds {

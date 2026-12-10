@@ -372,7 +372,8 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 		Labels: []string{"backend"}, PrimaryArtifactID: "f0160abb-0a50-477b-9061-c1854b55f653",
 		VerificationArtifactID: "b137fdfe-0d4b-49d8-aaf3-7a16bce8ae89", LastSeq: 7,
 		Resolved: &ResolvedPriority{Priority: &level, From: "ACME-2"}, ResolvedRepo: "acme/widgets",
-		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"}, Links: []IssueLink{},
+		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"}, Assignee: "alice", AssigneeKnown: true,
+		Links: []IssueLink{},
 	}
 	rowBody := issueRowFixture(t, http.StatusOK, "row.json")
 	detailV2Body := issueRowFixture(t, http.StatusOK, "detail-v2.json")
@@ -2073,7 +2074,7 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
 	reads := []string{"ListIssues", "ListChildren", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt",
 		"WebhookAppInstalled", "Artifacts", "ArtifactToken", "Ask", "Reviews", "DocumentVersion", "EventsAfter", "MessageBodiesSince",
-		"Approval", "ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami", "DeliveryRank", "ForceStartRequest"}
+		"Approval", "ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami", "OpenAsks", "IssueAsks", "DeliveryRank", "ForceStartRequest"}
 	listed := map[string]string{}
 	for _, read := range reads {
 		listed[read] = "the list of reads"

@@ -23,6 +23,13 @@ import (
 // free row or a new rank answer, including above the ceiling, without displacing another run.
 func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 	t.Parallel()
+	testContinuationNeedsNoFreeSlot(t, func(*Admission) {})
+}
+
+// testContinuationNeedsNoFreeSlot reuses the provider's lifecycle fixtures with a gate applied
+// only after the other run fills the released row. Signal tests use it without copying permits.
+func testContinuationNeedsNoFreeSlot(t *testing.T, beforeReturn func(*Admission)) {
+	t.Helper()
 	t.Run("a prerequisite ends above a full ceiling", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := ruledAdmission(t, 1, record.MainRule, silent())
@@ -42,6 +49,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		if len(before) != 1 || before[0].Issue != fresh {
 			t.Fatalf("rows = %+v, want only the new run using the freed row", before)
 		}
+		beforeReturn(admission)
 		// No seedFixtureRank: the old rank is no permission to delay this continuation.
 		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "blocker-finishes", intake.DispatchIssue{
 			Key: blocker, ResolvedRepo: "acme/widgets", Seq: 2,
@@ -86,6 +94,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		}
 		assertRowHolders(t, pool, spFiller)
 		held := slots(t, pool)[0]
+		beforeReturn(admission)
 		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "child-done", intake.DispatchIssue{
 			Key: spChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done",
 			Title: spChild, Parent: spParent, Rank: "z",
@@ -117,6 +126,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		permit := issue(t, pool, "LEGION-208").RunPermit
 		assertRowHolders(t, pool, "LEGION-300")
 		held := slots(t, pool)[0]
+		beforeReturn(admission)
 		answerWait(t, pool, "LEGION-208", record.AnsweredByAsk, "ask-q")
 		result, err := intake.ApplyFact(t.Context(), pool, "controller", "person-answered", intake.ControllerTick{}, engineStub{}, admission)
 		if err != nil || result.Refusal != nil {
@@ -154,6 +164,7 @@ func TestAContinuationNeedsNoFreeSlot(t *testing.T) {
 		before := slots(t, pool)
 		permit := issue(t, pool, back).RunPermit
 		by, generation, entry := rootArchitectsRead(t, pool, back)
+		beforeReturn(admission)
 		accepted(t, pool, "send-back", intake.BackwardMove{Issue: back, Requester: claim.RoleArchitect,
 			To: phase.Implementing, Reason: "acceptance found more work", By: by, Generation: generation, Entry: entry}, admission.engine)
 		assertSlots(t, pool, before)

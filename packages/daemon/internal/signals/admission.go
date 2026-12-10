@@ -5,20 +5,17 @@ import (
 	"time"
 )
 
-// The pure half of admission by signals: what a pass reads of the signals (Snapshot), the kind of
-// pass that reads it (PassKind), the mode it admits in (Mode), and what the rule decides for one
-// entry below P0 that takes a slot of the cap (Decide). The daemon's admission pass runs it on the
-// snapshot its caller supplies.
+// The pure decision for ordinary new runs: one pass's snapshot, kind and mode.
+// Admission supplies the persisted permission boundary and the current judged line.
 
-// Mode is how a pass admits an entry below P0 that takes a slot of the cap.
+// Mode is how a pass admits an ordinary new run.
 type Mode string
 
 const (
-	// Off is the cap alone: a start takes a slot while the holders below P0 are
-	// fewer than the cap, at every kind of pass. It is the zero value.
+	// Off is the ceiling alone, at every kind of pass. It is the zero value.
 	Off Mode = ""
 	// Ceiling is admission by signals under the cap as a ceiling: a start takes a slot while no
-	// signal that has a limit binds and the holders below P0 are fewer than the ceiling.
+	// signal that has a limit binds and the active count is below the ceiling.
 	Ceiling Mode = "ceiling"
 )
 
@@ -30,8 +27,7 @@ func (m Mode) Or(other Mode) Mode {
 	return other
 }
 
-// PassKind is the kind of the fact whose admission pass is judged. A pass admits below P0 by
-// signals only at an event or at a signal's deadline, never at the daemon's tick.
+// PassKind is the fact's kind. With signals enabled, ticks start no ordinary new runs.
 type PassKind string
 
 const (
@@ -84,15 +80,15 @@ func (s Snapshot) Holding() []string {
 	return holding
 }
 
-// Verdict is what a rule decides for one entry below P0 that takes a slot of the cap.
+// Verdict is the signal decision for one ordinary new run.
 type Verdict string
 
 const (
 	// Starts lets the entry take a slot.
 	Starts Verdict = "starts"
-	// HeldByTick holds it because the pass is a tick, which starts nothing below P0 by signals.
+	// HeldByTick holds a new run until an event or deadline pass.
 	HeldByTick Verdict = "tick"
-	// HeldByCap holds it because the holders below P0 fill the ceiling.
+	// HeldByCap holds it because the active count fills the ceiling.
 	HeldByCap Verdict = "cap"
 	// HeldBySignal holds it because a signal with a limit binds.
 	HeldBySignal Verdict = "signal"
@@ -101,21 +97,18 @@ const (
 // Lets says whether the verdict lets the entry take a slot.
 func (v Verdict) Lets() bool { return v == Starts }
 
-// Decide is what the rule decides, in mode, for an entry below P0 that takes a slot of the cap at a
-// pass of kind, given the snapshot s the pass read, the holders below P0 that the cap counts
-// (capped) and the cap as a ceiling. Under Off it is the cap alone. Otherwise a tick
-// lets nothing start; a pass at an event or a deadline holds the entry where the holders fill the
-// ceiling, and where a signal with a limit binds. It is a pure function of its arguments, and it
-// takes no slot from a holder.
+// Decide judges an ordinary new run against the shared active count and ceiling.
+// Off removes only the signal and tick restrictions. No decision releases a slot or
+// changes a run permit.
 func Decide(mode Mode, kind PassKind, s Snapshot, capped, ceiling int) Verdict {
+	if !StartsNewRuns(mode, kind) {
+		return HeldByTick
+	}
 	if mode == Off {
 		if capped < ceiling {
 			return Starts
 		}
 		return HeldByCap
-	}
-	if kind == PassTick {
-		return HeldByTick
 	}
 	switch {
 	case capped >= ceiling:
@@ -125,6 +118,12 @@ func Decide(mode Mode, kind PassKind, s Snapshot, capped, ceiling int) Verdict {
 	default:
 		return Starts
 	}
+}
+
+// StartsNewRuns says whether this pass may admit ordinary new runs. Deadline writers
+// that cannot do so preserve a due firing (KeepsDue).
+func StartsNewRuns(mode Mode, kind PassKind) bool {
+	return mode == Off || kind != PassTick
 }
 
 // Crossing is the moment a signal would next cross with no event.

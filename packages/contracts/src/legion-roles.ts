@@ -48,6 +48,12 @@ export const LEGION_PLAN_RATING_MOST = 5;
  * takes one to 2,000. */
 export const LEGION_PLAN_REASON_MAX = 2000;
 
+/** The most requests one report of model requests carries: `scripts/gen-go.ts` emits it into the
+ * daemon as `claim.MaxModelRequests`, which its refusal of a longer report reads. It is written in
+ * this module, which the generator already loads, so the generator reads it without the daemon's
+ * API module; `legion-api.ts` re-exports it. */
+export const LEGION_MAX_MODEL_REQUESTS = 200;
+
 export interface ParsedRoleToken {
   project: string;
   issue: IssueKey;

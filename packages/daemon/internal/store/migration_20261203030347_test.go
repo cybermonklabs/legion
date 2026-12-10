@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -205,5 +206,76 @@ func TestTheOutboxKindsWayBackWritesTheCheckFromTheTableAndTheMigrationAppliesAg
 	}
 	if err := queueRowOfKind(store, "nope"); !refusedForItsKind(err) {
 		t.Fatalf("queueing a row of a kind that is none after the roll forward = %v, want the foreign key to refuse it (23503)", err)
+	}
+}
+
+// TestTheOutboxKindsReapplyPreservesInstalledForceStartKind proves that reapplying
+// 20261203030347_outbox_kinds after a rollback preserves force_start_publish whenever
+// 20261208121431_force_start_decisions remains installed (with its table, immutable decisions and
+// schema_version row intact), both when a force_start_publish outbox row is queued and when none
+// is queued (even after a deeper rollback rewrote outbox_kind_check without it).
+func TestTheOutboxKindsReapplyPreservesInstalledForceStartKind(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		queued         bool
+		deeperRollback bool
+	}{
+		{name: "queued force_start_publish row survives rollback and roll forward", queued: true},
+		{name: "empty force_start_publish queue still restores kind after outbox_kinds rollback"},
+		{name: "empty queue after deeper task_copies rollback still restores kind", deeperRollback: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st := migratedStore(t)
+			const decisionID = "11111111-1111-1111-1111-111111111111"
+			execAll(t, st, `insert into force_start_decisions (request_id, project, issue, decision) values (
+				'`+decisionID+`', 'LEGION', 'LEGION-208',
+				'{"action":"force-start","request":{"request_id":"`+decisionID+`","project":"LEGION","issue":"LEGION-208"},"result":{"request_id":"`+decisionID+`","issue":"LEGION-208","state":"started"}}'::jsonb
+			)`)
+			execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
+				run_permit_generation, run_permit_granted_at, run_permit_source, run_permit_owner, run_permit_session)
+				values ('LEGION-208', 'LEGION-208', 'LEGION', 'forced', 'admitted', 1, 'in_progress', 'A', 1,
+					1, '2026-12-08 12:00:00+00', 'force', 'owner@example.test', '')`)
+			if tc.queued {
+				if err := queueRowOfKind(st, string(record.OutboxKindForceStartPublish)); err != nil {
+					t.Fatalf("queue force_start_publish before rollback: %v", err)
+				}
+			}
+			// Roll back every migration above outbox_kinds that drops its own kind/version row,
+			// then outbox_kinds itself, leaving 20261208121431_force_start_decisions untouched.
+			for _, version := range []int{20261204085751, 20261203151000, migrations.OutboxKinds} {
+				execAll(t, st, wayBackOf(t, version, fmt.Sprintf("version %d", version)))
+			}
+			if tc.deeperRollback {
+				for _, version := range []int{20261203030000, 20261202160500, 20261202072700, migrations.TaskCopies} {
+					execAll(t, st, wayBackOf(t, version, fmt.Sprintf("version %d", version)))
+				}
+			}
+			if got := timesRecorded(t, st, 20261208121431); got != 1 {
+				t.Fatalf("20261208121431 version rows after rollback = %d, want 1 (untouched)", got)
+			}
+			if _, err := st.Migrate(ctx); err != nil {
+				t.Fatalf("roll forward after rollback: %v", err)
+			}
+			if got := rowsAsText(t, st, `select request_id::text from force_start_decisions`); !slices.Equal(got, []string{decisionID}) {
+				t.Fatalf("force_start_decisions after roll forward = %v, want immutable row %s kept", got, decisionID)
+			}
+			if _, err := st.Pool().Exec(ctx, `delete from force_start_decisions where request_id = $1`, decisionID); err == nil || !strings.Contains(err.Error(), "immutable") {
+				t.Fatalf("delete from force_start_decisions = %v, want immutability trigger refusal", err)
+			}
+			if got := rowsAsText(t, st, `select run_permit_generation || ':' || run_permit_source || ':' || run_permit_owner from issues where key = 'LEGION-208'`); !slices.Equal(got, []string{"1:force:owner@example.test"}) {
+				t.Fatalf("force run permit after roll forward = %v, want unchanged 1:force:owner@example.test", got)
+			}
+			if got := timesRecorded(t, st, 20261208121431); got != 1 {
+				t.Fatalf("20261208121431 version rows after roll forward = %d, want 1", got)
+			}
+			if got := rowsAsText(t, st, `select kind from outbox_kinds where kind = 'force_start_publish'`); !slices.Equal(got, []string{"force_start_publish"}) {
+				t.Fatalf("outbox_kinds force_start_publish after roll forward = %v, want present", got)
+			}
+			if err := queueRowOfKind(st, string(record.OutboxKindForceStartPublish)); err != nil {
+				t.Fatalf("queue force_start_publish after roll forward: %v", err)
+			}
+		})
 	}
 }

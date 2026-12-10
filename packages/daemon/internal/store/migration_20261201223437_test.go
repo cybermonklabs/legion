@@ -355,43 +355,11 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
-// the rows the release before cannot decode and keeps every other. Twenty-six migrations stand
-// above this one by stamp. The test migrates the store through
-// 20261207001429_production_check_of_each_merge by stamp, so it lacks only
-// 20261207052802_status_write_ids and 20261208143936_step_commits.
-// Stamps do not give release order. Of the newer releases this fixture holds, their ways back
-// run before this one's as the guide orders them: 20261206053940_sign_off_wake first, then the
-// three claim-token releases,
-// 20261203182606_release_suspends_claims, then
-// 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent
-// (runTheClaimTokenWaysBack), then the production check of each merge's,
-// 20261205212853_claim_launch_failure_times', which takes its keys off the queued supervise
-// starts and notices and drops its columns of claims, issues and plan_tasks,
-// 20261205174728_release_cyber_policy_holds', which deletes only its version row,
-// 20261205154717_claim_starting_since's, which drops claims.starting_since,
-// 20261204085751_cap_prompt's, which deletes that kind's row of outbox_kinds before the outbox
-// kinds' way back drops the table, 20261204000500_stacked_merge_snapshots', which deletes only its
-// version row, 20261204000400_tree_run's, which gives each pod row of the outbox its root's
-// generation, 3, those of the four below it, 20261204000300_delivery_branch's,
-// 20261204000201_waited_starts', 20261204000200_step_wait's and 20261204000100_task_held's, which
-// take their keys off the queued supervise starts and drop their columns of plan_tasks and
-// pending_task_deliveries, 20261203110224_claim_session_agent's, which takes the key agent off
-// queued supervise rows and drops claims.session_agent and claim_agent_from_steps,
-// 20261203085337_phase_step_key's, which writes the key (issue, role) of phases again, the outbox
-// kinds' 20261203030347, which replaced outbox_kind_check with a foreign key and writes the check
-// again from its table, 20261203030000_merged_into_issue_base's, 20261202160500_branch_refusals'
-// and 20261202072700_pull_requests_by_task's, which write no check, the task copies',
-// which wrote the check last (runTheWaysBackFromTheTreeRunThroughTheTaskCopies),
-// and 20261201223438_merged_new_work's, which changes this migration's table of
-// defects. 20261205224500_pod_releases_issue_suspending carries no way back: a rollback leaves
-// its index and its version row standing, and the release before reads and writes pod_releases
-// the same with the index in place. 20261206053940_sign_off_wake's way back leaves its five
-// columns and their check standing, which the release before names in no statement, and deletes
-// its version row; the comparison leaves out the lines that name sign_off_, which are those. Block
-// B then leaves the store exactly as the store of every migration below this one with that index
-// beside it, which is the store the release before boots on: each column, constraint, function,
-// index and version recorded. That includes 20261201022639's outbox check, with
-// project_controller_publish among its kinds. A difference shows what the block leaves of this
+// rows the release before cannot decode and keeps every other. The rollback runs the ways back
+// of later releases first, including queue_timeline_read before the outbox-kinds table is dropped.
+// Block B must leave the earlier schema intact. The comparison retains compatible indexes and
+// ignores the sign_off_ columns that their rollback deliberately leaves standing. A difference
+// shows what the block leaves of this
 // migration or what it takes from the earlier store.
 //
 // Block A also deletes each branch-refused notice, which this release writes and the release before

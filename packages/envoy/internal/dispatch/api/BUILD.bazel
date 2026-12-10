@@ -1328,6 +1328,7 @@ go_test(
         "object_nodes_items_test.go",
         "oidc_actor_test.go",
         "one_expression_guard_test.go",
+        "open_asks_default_assignee_test.go",
         "openapi_force_start_test.go",
         "openapi_layer_codes_test.go",
         "openapi_project_scope_codes_test.go",

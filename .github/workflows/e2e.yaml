@@ -220,10 +220,9 @@ jobs:
           # this workflow saves none (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs, "Caches").
           cache: false
 
-      # admission-continuation.sh takes a prebuilt Dispatch, so its timed proof builds no program.
-      # This step builds that Dispatch from this job's own checkout and names it to the run step.
-      - name: Build Dispatch for the admission continuation proof
-        if: matrix.script == 'admission-continuation.sh'
+      # Both admission proofs take a prebuilt Dispatch from this job's own checkout.
+      - name: Build Dispatch for the admission proof
+        if: matrix.script == 'admission-continuation.sh' || matrix.script == 'admission-signals.sh'
         run: |
           dispatch_bin="$RUNNER_TEMP/legion-admission-dispatch"
           GOMAXPROCS=2 go -C packages/envoy build -p=1 -o "$dispatch_bin" ./cmd/dispatch

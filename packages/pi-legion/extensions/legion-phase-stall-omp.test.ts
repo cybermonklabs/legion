@@ -87,11 +87,23 @@ interface StallPane extends Omit<LegionPane, "resume"> {
   ) => Promise<void>;
 }
 
-/** Every daemon route the pane called, in order, the activity heartbeat left out. */
+/** `POST /legion/v1/claims/model-requests`, the pane's report of the model requests its turns made
+ * (src/model-requests.ts), sent as "When it is sent" there says: where it falls among the other
+ * routes is the host's timing, and no case here is about it. What it holds is asserted in
+ * src/model-requests.test.ts. */
+const MODEL_REQUESTS_ROUTE = "/legion/v1/claims/model-requests";
+
+/** Every daemon route the pane called, in order, the activity heartbeat and the model requests'
+ * reports left out. */
 function daemonRoutes(pane: Pick<LegionPane, "requests">): string[] {
   return pane.requests
     .map((request) => request.path)
-    .filter((requested) => requested.startsWith("/legion/") && requested !== ACTIVITY_ROUTE);
+    .filter(
+      (requested) =>
+        requested.startsWith("/legion/") &&
+        requested !== ACTIVITY_ROUTE &&
+        requested !== MODEL_REQUESTS_ROUTE
+    );
 }
 
 /** How many requests the pane has made to `route` so far: what a case's `settledWhen` reads. */
@@ -609,9 +621,9 @@ async function stallPane(
       issue: "STALL-2",
       prompt: stepsOf(options.prompt ?? "Implement STALL-2."),
       dispatch: true,
-      legion: options.legion,
-      settledWhen: options.settledWhen,
-      selfCheck: options.selfCheck,
+      ...(options.legion === undefined ? {} : { legion: options.legion }),
+      ...(options.settledWhen === undefined ? {} : { settledWhen: options.settledWhen }),
+      ...(options.selfCheck === undefined ? {} : { selfCheck: options.selfCheck }),
       // The record's module first, so it holds every timer the plugins arm.
       extensions:
         options.timerRecord === undefined
@@ -1090,6 +1102,7 @@ test.skipIf(skip)(
             path !== OWED_ROUTE &&
             path !== "/legion/v1/claims/turn-outcome" &&
             path !== ACTIVITY_ROUTE &&
+            path !== MODEL_REQUESTS_ROUTE &&
             path !== "/v1/interests/subscribe" &&
             path !== ASKS_ROUTE &&
             !answersRead.test(path)

@@ -6,8 +6,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // designNewsVersion is the version of the migration this file tests, so the test can migrate
@@ -43,7 +41,7 @@ const designNewsVersion = 20261119203047
 // The negative control is the schema before the migration, the merge forward's kind list of
 // 20261119003157 included, which holds neither the told rows table nor the unread history table
 // and refuses a design_changes outbox row; after it, every kind a lane of the daemon runs is taken,
-// read from the lanes (record.OutboxLanes, record.LaneKinds) rather than listed here, the
+// read from the lanes (laneKinds) rather than listed here, the
 // merge-queue kinds, role_holders_publish, step_record, plan_record, conflict_confirm,
 // merge_forward, design_changes and phase_ended (record.LaneRoleMessage) among them, since this
 // migration writes the list last on any database; an unread
@@ -200,14 +198,8 @@ func TestTheDesignNewsSeedOwesNobodyWhatTheRecordShowsTakenWith20261119203047(t 
 	if _, err := store.Pool().Exec(ctx, "select opening_seq from design_news_told"); err != nil {
 		t.Fatalf("read the told rows' opening numbers after the migration: %v", err)
 	}
-	var kinds []string
-	for _, lane := range record.OutboxLanes() {
-		for _, kind := range record.LaneKinds(lane) {
-			kinds = append(kinds, string(kind))
-		}
-	}
-	for _, kind := range kinds {
-		if err := queue(kind); err != nil {
+	for _, kind := range laneKinds() {
+		if err := queue(string(kind)); err != nil {
 			t.Fatalf("queue a %s row after the migration: %v", kind, err)
 		}
 	}

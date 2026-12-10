@@ -393,7 +393,7 @@ type overrides struct {
 	// experiment that sets how an issue is done draws for each issue (config's checkExperimentPlans).
 	experimentSource func(uint64) (uint64, error)
 	// admissionSignals supplies a whole-daemon proof's readings to Admission.UseSignals.
-	// nil, in production, leaves signal admission unwired.
+	// nil, in production, keeps the live reader installed by workflowAdmission.
 	admissionSignals func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error)
 	// totalsRead runs once each fact's read of its agents' totals has made its reads, before the
 	// fact's transaction, on the fact's own goroutine (workflowRuntime.readTotals). It is given the
@@ -3855,6 +3855,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var githubAPI string
 	var consumerLag func(context.Context) []intake.ConsumerLag
 	var architectStalls func(context.Context, pgx.Tx) (map[string][]record.ArchitectStallArm, error)
+	var signalsState func(context.Context, pgx.Tx, time.Time) (store.SignalsReading, error)
 	var stateRun string
 	var catchUps *catchUpPacing
 	// The pause service exists only with the workflow, which run builds it with (projectPause): a
@@ -3882,6 +3883,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		consumerLag = workflow.consumers.Lag
 		pauses = workflow.pauses.service
 		architectStalls = workflow.admission.ArchitectStallArms
+		signalsState = workflow.signals.State
 		// A replay applies a stored message through the handlers a live delivery runs, on the
 		// consumers' pool and spec, so it is judged as the same message delivered now would be.
 		replays, err := intake.NewGiveUps(workflow.consumers.Records(), workflow.handlers...)
@@ -3903,7 +3905,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// boot is the server goroutine below.
 	ready := &servingLatch{}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
-		State:              stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun),
+		State:              stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun, signalsState),
 		ConsumerLag:        consumerLag,
 		Intake:             giveUps,
 		CallerPod:          callerPodOf(s.runtime),
@@ -4116,6 +4118,8 @@ type source struct {
 	// which State serves as each root's `architectStalls`; nil for a daemon with no workflow,
 	// which weighs no architect and serves no arm.
 	architectStalls func(context.Context, pgx.Tx) (map[string][]record.ArchitectStallArm, error)
+	// signals reads `admission.signals` via admit.LiveSignals.State; nil for a daemon with no workflow.
+	signals func(context.Context, pgx.Tx, time.Time) (store.SignalsReading, error)
 	// stateRun is the id of this daemon run, the `run` every state message it publishes carries
 	// (workflowRuntime.stateRun), which State serves as `daemon.stateRun`; empty for a daemon with
 	// no workflow, which publishes no state event and serves no run.
@@ -4129,15 +4133,16 @@ type source struct {
 // wakes and repository caches (s); p's repository state; the session the daemon's own Dispatch
 // calls run under and the Sandbox runtime's Dispatch token counts, under dispatch_token_broker
 // alone (dispatchTokensOf); architectStalls, nil without a workflow; catchUps, the workflow's
-// place of each held catch-up in the wake pacing, nil without a workflow (pacedCatchUps); and
+// place of each held catch-up in the wake pacing, nil without a workflow (pacedCatchUps);
 // stateRun, the id of this daemon run that every state message it publishes carries, empty without
-// a workflow (workflowRuntime.stateRun). It is the one place a source of a running daemon is
-// built, so the state fixtures, which build theirs with it
+// a workflow (workflowRuntime.stateRun); and signals, the reading of admission by signals over the
+// workflow's own live signals, nil without a workflow (admit.LiveSignals.State). It is the one
+// place a source of a running daemon is built, so the state fixtures, which build theirs with it
 // (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds), are what a daemon of the same
 // configuration and memory serves.
 func stateSource(cfg config.Config, st *store.Store, records record.Store, startedAt time.Time, s *supervision, p plan,
 	architectStalls func(context.Context, pgx.Tx) (map[string][]record.ArchitectStallArm, error), catchUps *catchUpPacing,
-	stateRun string,
+	stateRun string, signals func(context.Context, pgx.Tx, time.Time) (store.SignalsReading, error),
 ) *source {
 	return &source{
 		store:        st,
@@ -4164,6 +4169,7 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		noPluginInstall:   func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
 		reviewerPodBehind: s.reviewerPods.behind,
 		architectStalls:   architectStalls,
+		signals:           signals,
 		stateRun:          stateRun,
 		// Under dispatch_token_broker alone: without it the state carries no
 		// `dispatchCredential` (dispatchTokensOf).
@@ -4740,6 +4746,9 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if state.Paused, state.LastPause, err = api.PauseStateTx(ctx, tx, s.project, now); err != nil {
 		return api.State{}, nil, err
 	}
+	if err := s.admissionSignals(ctx, tx, now, &state.Admission); err != nil {
+		return api.State{}, nil, err
+	}
 	state.Daemon = s.daemonInfo(version, boots, firstBootAt, published)
 	state.Settings = s.settings
 	// A caller below the entry that retired the P0 bound is served its stand-in, whose live value
@@ -4836,8 +4845,28 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []sup
 	if err != nil {
 		return api.State{}, nil, err
 	}
+	if observed.Admission.SignalChanges, err = store.SignalChangesTx(ctx, tx, s.project, store.SignalChangesShown); err != nil {
+		return api.State{}, nil, err
+	}
 	observed.Admission.LegacyP0BoundLive = api.LegacyP0BoundLiveViewOf(legacy, found)
 	return observed, claims, nil
+}
+
+// admissionSignals puts admission by signals on admission, read through tx as every other durable
+// fact of the state: each series as the live signals read it at now from the inputs the daemon
+// keeps, never from an entry, where the daemon runs a workflow (s.signals), and the newest entries
+// of the record of changes (store.SignalChangesTx).
+func (s *source) admissionSignals(ctx context.Context, tx pgx.Tx, now time.Time, admission *api.Admission) error {
+	if s.signals != nil {
+		reading, err := s.signals(ctx, tx, now)
+		if err != nil {
+			return err
+		}
+		admission.Signals = &reading
+	}
+	var err error
+	admission.SignalChanges, err = store.SignalChangesTx(ctx, tx, s.project, store.SignalChangesShown)
+	return err
 }
 
 // daemonInfo is the daemon block both views of the state serve (api.DaemonInfo), from what each

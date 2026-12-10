@@ -269,6 +269,9 @@ var settingsExcluded = map[string]string{
 	"Config.GitHubGraphQLShare":          "not shown yet: the pace of the daemon's own GraphQL reads of GitHub, which no pod or plugin reads or acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
 	"Config.GitHubSessionRESTBudget":     "not shown: github_session_rest_budget reaches each role through its runtime-owned LEGION_GH_SESSION_REST_BUDGET, not the state API; no plugin reads this setting from GET /legion/v1/state",
 	"GitHubApps.OneAppForBothRoles":      "not shown: github_apps.one_app_for_both_roles, a test deployment's setting that only the daemon's boot reads (its logins read) and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
+	"Project.Provider":                   "not shown yet: the project's model provider keys, which reach admission as the limit and selector it keeps the model requests by; the state shows the provider's headroom, not these keys, and carrying them on GET /legion/v1/state is a change of the daemon API contract this change does not make",
+	"SignalProvider.TokenLimit":          "not shown yet: a key of Project.Provider",
+	"SignalProvider.TokenModels":         "not shown yet: a key of Project.Provider",
 	"Config.ControllerP0":                "not shown: controller_p0, which only the daemon's controller publication to Dispatch reads (publishProjectController) and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
 
 	// The cache's bucket and the account holding its grant, which no pod but a cache pod reads.

@@ -7,10 +7,14 @@ import {
 } from "@legion/contracts";
 import {
   LEGION_PHASES,
+  type LEGION_SIGNAL_ACTIONS,
+  LEGION_SIGNAL_PARTS,
+  LEGION_SIGNALS,
   LegionGateRegisterRequest,
   type LegionGrant,
   type LegionIssue,
   LegionPlanRegisterRequest,
+  LegionProjectSignalsRequest,
   type LegionState,
 } from "@legion/contracts/legion-api";
 import {
@@ -135,6 +139,10 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     ...AGENT_ACTIONS,
     "pause",
     "resume",
+    "signals_on",
+    "signals_off",
+    "set_signal_limit",
+    "clear_signal_limit",
     "replay_give_up",
     "discard_give_up",
   ],
@@ -161,6 +169,10 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   ...Object.fromEntries(AGENT_ACTIONS.map((operation) => [operation, AGENT_FIELDS])),
   pause: ["reason"],
   resume: [],
+  signals_on: ["reason"],
+  signals_off: ["reason"],
+  set_signal_limit: ["signal", "part", "limit", "reason"],
+  clear_signal_limit: ["signal", "part", "reason"],
   replay_give_up: ["giveUp", "consumer", "throughSeq"],
   discard_give_up: ["giveUp", "consumer", "throughSeq", "reason"],
 };
@@ -508,7 +520,9 @@ function stateSummary(state: LegionState): string {
  * Undefined while GitHub has not answered both reads (no `apps`), and where it answered both
  * installed. */
 function appsNotInstalled(
-  apps: { readonly implement?: boolean; readonly review?: boolean } | undefined,
+  apps:
+    | { readonly implement?: boolean | undefined; readonly review?: boolean | undefined }
+    | undefined,
   repo: string
 ): string | undefined {
   if (apps === undefined) return undefined;
@@ -615,7 +629,7 @@ function toolSchema(pi: PiApi): unknown {
     reason: z
       .string()
       .describe(
-        "close_root's and request_backward_move's why, retry_or_escalate's optional why, withdraw_defect's why, the controller's pause's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
+        "close_root's and request_backward_move's why, retry_or_escalate's optional why, withdraw_defect's why, the controller's pause's why, register_gate's reason for its basis, and discard_give_up's required why. For signals_on, signals_off, set_signal_limit and clear_signal_limit, cite the person's word: whose word it is and what they said. No other operation takes reason, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
       )
       .optional(),
     decision: z.enum(["retry", "escalate"]).optional(),
@@ -664,6 +678,22 @@ function toolSchema(pi: PiApi): unknown {
         "With consumer: the highest stream sequence replay_give_up or discard_give_up takes. read_state's summary gives each consumer's newest seq, which takes all of its open give-ups"
       )
       .optional(),
+    // The series a change of a limit names, as every surface of admission by signals names it:
+    // the signal, and for the provider its part.
+    signal: z
+      .enum(LEGION_SIGNALS)
+      .describe("set_signal_limit's and clear_signal_limit's signal")
+      .optional(),
+    part: z
+      .enum(LEGION_SIGNAL_PARTS)
+      .describe(
+        "The provider's part for set_signal_limit and clear_signal_limit; no other signal takes one"
+      )
+      .optional(),
+    limit: z
+      .number()
+      .describe("set_signal_limit's limit, which the signal holds admission at or over")
+      .optional(),
   });
 }
 
@@ -676,6 +706,47 @@ function requiredString(
   if (typeof value !== "string" || value.trim() === "")
     throw new Error(`${operation} requires ${name}`);
   return value;
+}
+
+/** The action of each of the controller's four changes of admission by signals, as the daemon's
+ * route takes it (`LegionProjectSignalsRequest`). */
+const SIGNAL_ACTIONS: Readonly<Partial<Record<string, (typeof LEGION_SIGNAL_ACTIONS)[number]>>> = {
+  signals_on: "on",
+  signals_off: "off",
+  set_signal_limit: "set-limit",
+  clear_signal_limit: "clear-limit",
+};
+
+/** The daemon client's request, with the grant omitted so the tool can validate before minting. */
+const signalChangeRequest = LegionProjectSignalsRequest.omit({ grantId: true });
+type SignalChange = Omit<Parameters<LegionDaemonClient["projectSignals"]>[0], "grantId">;
+
+/** Checks required fields and validates their wire shape before the controller mints a grant. */
+function signalChange(
+  parameters: Record<string, unknown>,
+  operation: string,
+  action: SignalChange["action"]
+): SignalChange {
+  const reason = requiredString(parameters, operation, "reason");
+  const change: Record<string, unknown> = { action, reason };
+  if (action === "set-limit" || action === "clear-limit") {
+    change.signal = requiredString(parameters, operation, "signal");
+    if (parameters.part !== undefined) change.part = parameters.part;
+  }
+  if (action === "set-limit") {
+    if (typeof parameters.limit !== "number") throw new Error(`${operation} requires limit`);
+    change.limit = parameters.limit;
+  }
+  const parsed = signalChangeRequest.safeParse(change);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw new Error(
+      issue === undefined
+        ? `${operation}: invalid request`
+        : `${operation}: invalid ${issue.path.join(".") || "request"}: ${issue.message}`
+    );
+  }
+  return parsed.data;
 }
 
 /** A whole number from 1: a give-up's record id, a stream sequence, or an issue's Dispatch sequence
@@ -1238,6 +1309,12 @@ export function createLegionTool(deps: {
         "resume brings back a role the pause stopped. stop and suspend still run while the project is paused. An agent a " +
         "suspension holds when the project is resumed stays suspended until a resume_agent that may lift that " +
         "suspension, or the operator's legion claims resume, lifts it. " +
+        "Use signals_on or signals_off with a reason to turn admission by signals on or off. " +
+        "Use set_signal_limit or clear_signal_limit to set or clear a limit. Name the signal and, for provider, its part. " +
+        "Make a change only on a person's word. Cite their word in reason. Do not choose a change yourself. " +
+        "The tool refuses missing fields, blank reasons, unknown signal or part names, and limits that are not positive numbers. " +
+        "The daemon checks which part the signal takes and whether the limit is in range (SIGNAL_SETTING_INVALID). " +
+        "The answer gives changed (whether the setting changed) and the current settings. " +
         "The admission ceiling and signals stop only new runs, in Dispatch's delivery order. " +
         "A started run keeps its permission through waits and takes its slot back as soon as it is runnable, even above the ceiling. " +
         "No priority level bypasses admission. " +
@@ -1326,6 +1403,12 @@ export function createLegionTool(deps: {
           if (operation === "resume") {
             const { grantId } = await controllerGrant(active.sessionID);
             return jsonSuccess(await client.projectResume({ grantId }));
+          }
+          const action = SIGNAL_ACTIONS[operation];
+          if (action !== undefined) {
+            const change = signalChange(parameters, operation, action);
+            const { grantId } = await controllerGrant(active.sessionID);
+            return jsonSuccess(await client.projectSignals({ grantId, ...change }));
           }
           // The replay and the discard of the intake's give-ups name no issue either. Each is
           // validated whole, its selection and the discard's reason, before its grant is minted,

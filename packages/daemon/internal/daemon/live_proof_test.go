@@ -139,14 +139,21 @@ func newLiveProofOn(t *testing.T, natsURL string) liveProof {
 }
 
 // log is where the booted daemon writes its own log: the file liveDaemonLogEnv names, appended to
-// across a restart, and nowhere when it names none.
+// across a restart, and nowhere when it names none (logOn, on the proof's own test).
 func (p *liveProof) log() *slog.Logger {
 	p.t.Helper()
+	return p.logOn(p.t)
+}
+
+// logOn is log with the evidence file open until t ends (evidenceFile): a daemon that outlives the
+// subtest that boots it writes to a file the top-level test holds.
+func (p *liveProof) logOn(t *testing.T) *slog.Logger {
+	t.Helper()
 	path := os.Getenv(liveDaemonLogEnv)
 	if path == "" {
 		return quietLogger()
 	}
-	return slog.New(slog.NewTextHandler(evidenceFile(p.t, path), &slog.HandlerOptions{Level: slog.LevelDebug}))
+	return slog.New(slog.NewTextHandler(evidenceFile(t, path), &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
 // turnStartRecorded is whether the store holds a start of token's turn at or after since, the

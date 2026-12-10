@@ -585,15 +585,32 @@ func (p *projectPause) resumeOwedSpawn(token claim.Token, pause int64) {
 // (intake.ProjectResumed), keyed on the ended pause, through the workflow's handlers: admission's
 // pass rule runs the pass on it whatever it wrote (admit.Admission.Apply), and nothing else acts
 // on it. It is not the controller's tick, which would also queue the controller a tick notice:
-// the resume wakes nobody by itself. A failed pass is logged; the next pass the rule runs
-// promotes the line, the tick's at the latest, and any other fact that writes nothing runs none.
+// the resume wakes nobody by itself. The first try runs in the resume's own call, on ctx. A
+// failed try is tried again on the boot's backoff (retryUntilApplied), each failure logged as
+// retrying, until it lands or the daemon stops (admit's commitDeadline states why it must land).
+// The retries run on a goroutine of their own, on the daemon's context with a hold mark of its
+// own (store.ForConcurrentWorker), as the daemon's other retries of a fact do, so they never hold
+// the answer to the person who resumed. The event id names the pause, so a try whose commit's
+// answer was lost applies nothing a second time.
 func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause) {
 	w := p.workflow
 	eventID := fmt.Sprintf("project-resumed:%s:%d", p.project, ended.ID)
-	if _, err := intake.ApplyFact(ctx, w.pool, "pause", eventID, intake.ProjectResumed{}, w.handlers...); err != nil {
-		p.log.Error("pause: the resume's admission pass failed; the next admission pass promotes the line",
-			"pause", ended.ID, "error", err)
+	apply := func(ctx context.Context) error {
+		_, err := intake.ApplyFact(ctx, w.pool, "pause", eventID, intake.ProjectResumed{}, w.handlers...)
+		return err
 	}
+	failed := apply(ctx)
+	if failed == nil {
+		return
+	}
+	go retryUntilApplied(store.ForConcurrentWorker(p.ctx), bootRetryFirst, bootRetryMax, func(ctx context.Context, attempt int) error {
+		if attempt == 1 {
+			return failed // the resume's own try, made in its call
+		}
+		return apply(ctx)
+	}, func(attempt int, wait time.Duration, err error) {
+		p.log.Error("pause: the resume's admission pass failed; retrying", "pause", ended.ID, "attempt", attempt, "retryIn", wait, "error", err)
+	})
 }
 
 // endLiveHolds ends the hold of each pod of the project in which a role is live (decision 13): that

@@ -50,6 +50,7 @@ These add to them:
 - Fix a fault's cause where the cause is, and add no new gate, check or job for it.
 
 Read `skill://legion-controller/references/session.md` for who launched you, the `legion` tool, pull-request and Dispatch API reads, and a takeover by hand.
+Read `skill://legion-controller/references/signals.md` before a change of admission by signals.
 
 ## Every turn
 

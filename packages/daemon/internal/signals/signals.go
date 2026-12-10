@@ -15,6 +15,7 @@ package signals
 
 import (
 	"cmp"
+	"math"
 	"slices"
 	"sort"
 	"time"
@@ -83,6 +84,51 @@ func FirstChange(at time.Time, moments []time.Time, binds func(time.Time) bool) 
 		}
 	}
 	return time.Time{}, false
+}
+
+// KeepsDue says whether this writer must preserve a due deadline because it cannot
+// admit ordinary new runs. admit's commitDeadline states the timer rule.
+func KeepsDue(due time.Time, set bool, at time.Time, startsNewRuns bool) bool {
+	return set && !at.Before(due) && !startsNewRuns
+}
+
+// steps is the step of each series' value, by its name of Names().
+var steps = map[string]float64{Idle: 0.05, Queue: 0.25, Provider: 0.10, Kills: 5, Approvals: 5}
+
+// ValueMoved says whether value, the value of the series name now, moved against last, the value
+// it is compared with (nil for none): where there is none, where one of the two is recorded and
+// the other not, or where it moved by at least the series' step (steps), a difference equal to the
+// step included. A float's difference of a step is read with a margin of a billionth of the step,
+// so a share of 0.35 against 0.30, whose difference a float holds as just under 0.05, moves by the
+// step it reads as.
+func ValueMoved(name string, value Value, last *Value) bool {
+	switch {
+	case last == nil, value.Recorded != last.Recorded:
+		return true
+	case !value.Recorded:
+		return false
+	}
+	return math.Abs(value.Value-last.Value) >= steps[name]*(1-1e-9)
+}
+
+// SeriesMoved is the series-moved pass rule of one series, name, which decides whether a report
+// of model requests or the start or end of a turn of a slot holder runs an admission pass: holds
+// and value are what the series reads now, and lastHolds and last the hold and the value it is
+// compared with (last nil where there is none). The series moved where its hold differs from
+// lastHolds, or, for each series but the provider's headroom, where its value moved against last
+// (ValueMoved).
+func SeriesMoved(name string, holds bool, value Value, lastHolds bool, last *Value) bool {
+	return holds != lastHolds || name != Provider && ValueMoved(name, value, last)
+}
+
+// DeadlineAt is the moment a project's deadline is kept at for a crossing at at: at rounded up to
+// the microsecond, the daemon's store keeping no finer time. admit's commitDeadline states why.
+func DeadlineAt(at time.Time) time.Time {
+	kept := at.Truncate(time.Microsecond)
+	if kept.Before(at) {
+		kept = kept.Add(time.Microsecond)
+	}
+	return kept
 }
 
 // upTo is how many of the moments ts, in order, are at or before at.

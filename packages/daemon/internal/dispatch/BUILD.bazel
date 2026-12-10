@@ -25,6 +25,7 @@ go_test(
     srcs = [
         "artifact_changes_test.go",
         "broker_test.go",
+        "client_approvals_test.go",
         "client_plan_test.go",
         "client_results_test.go",
         "client_step_test.go",

@@ -12,10 +12,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/signals"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // Admission by signals: a pass admits a new run that takes a slot of the cap by the rule's own
@@ -32,6 +34,27 @@ func killsSnapshot(kills, limit float64) signals.Snapshot {
 	return signals.Snapshot{Readings: map[string]signals.Reading{
 		signals.Kills: {Value: signals.Value{Recorded: true, Value: kills}, Limit: new(limit)},
 	}}
+}
+
+// killsReader is what the reader useKillsReader registers gives each pass: the kills against their
+// limit, with the cap as a ceiling (signals.Ceiling), and whether admission by signals is on. A
+// test may change any of them between passes.
+type killsReader struct {
+	kills, limit float64
+	bySignals    bool
+}
+
+// useKillsReader registers as a's reader of the signals (Admission.UseSignals) one whose every pass
+// reads the snapshot of kills against limit (killsSnapshot) with the cap as a ceiling, with
+// admission by signals on where bySignals is. It answers what that reader reads.
+func useKillsReader(a *Admission, kills, limit float64, bySignals bool) *killsReader {
+	reader := &killsReader{kills: kills, limit: limit, bySignals: bySignals}
+	a.UseSignals(func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error) {
+		snapshot := killsSnapshot(reader.kills, reader.limit)
+		snapshot.Mode = signals.Ceiling
+		return snapshot, reader.bySignals, nil
+	})
+	return reader
 }
 
 // signalsRule is record.MainRule admitting new runs by signals with the cap as a ceiling
@@ -369,28 +392,30 @@ func TestTheCeilingAndSignalsStopOnlyNewRuns(t *testing.T) {
 // root in the first three cases and not in the last.
 func TestAnUnrecordedSignalOrAnUnsetLimitHoldsNoStart(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		snapshot signals.Snapshot
-		starts   bool
-	}{
-		{"a signal at its limit", killsSnapshot(2, 2), false},
-		{"a signal under its limit", killsSnapshot(1, 2), true},
-		{"a signal with no record in the span", signals.Snapshot{Readings: map[string]signals.Reading{
-			signals.Kills: {Value: signals.Value{Value: 9}, Limit: new(2.0)}}}, true},
-		{"a signal with a record and no limit", signals.Snapshot{Readings: map[string]signals.Reading{
-			signals.Kills: {Value: signals.Value{Recorded: true, Value: 9}}}}, true},
-		{"no reading of any signal", signals.Snapshot{}, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			const queued = "ACME-285"
-			acmeQueuedRoot(t, pool, queued, "a")
-			applyThrough(t, pool, signalAdmission(t, 3, signalsRule(), nil, tc.snapshot), "pause", "project-resumed", intake.ProjectResumed{})
-			if got := treeOpenForProject(t, pool, acmeProject, queued); got != tc.starts {
-				t.Errorf("the waiting root's tree is open after the pass of an event: %t, want %t", got, tc.starts)
-			}
-		})
+	for _, name := range signals.Names() {
+		for _, tc := range []struct {
+			name    string
+			reading signals.Reading
+			starts  bool
+		}{
+			{"at limit", signals.Reading{Value: signals.Value{Recorded: true, Value: 2}, Limit: new(2.0)}, false},
+			{"below limit", signals.Reading{Value: signals.Value{Recorded: true, Value: 1}, Limit: new(2.0)}, true},
+			{"missing input", signals.Reading{Value: signals.Value{Value: 9}, Limit: new(2.0)}, true},
+			{"unset limit", signals.Reading{Value: signals.Value{Recorded: true, Value: 9}}, true},
+			{"missing reading", signals.Reading{}, true},
+		} {
+			t.Run(name+"/"+tc.name, func(t *testing.T) {
+				pool := migratedPool(t)
+				const queued = "ACME-285"
+				acmeQueuedRoot(t, pool, queued, "a")
+				snapshot := signals.Snapshot{Readings: map[string]signals.Reading{name: tc.reading}}
+				applyThrough(t, pool, signalAdmission(t, 3, signalsRule(), map[string]record.Priority{queued: record.P0}, snapshot),
+					"pause", "project-resumed", intake.ProjectResumed{})
+				if got := record.Continues(issue(t, pool, queued)); got != tc.starts {
+					t.Errorf("new P0 run has permission %t, want %t", got, tc.starts)
+				}
+			})
+		}
 	}
 }
 
@@ -478,4 +503,324 @@ func TestTheSignalReaderReadsThroughThePassTransaction(t *testing.T) {
 	if want := []string{"1 mark of the deadline"}; !slices.Equal(read, want) {
 		t.Errorf("the reader read %q, want %q: the mark the deadline's fact wrote before its pass, through the pass's transaction", read, want)
 	}
+}
+
+// A reader registered over the live signals (UseSignals after UseLiveSignals, as a whole-daemon
+// proof's reader replaces the one openWorkflow registers) owns the pass whole, though the live
+// signals' switch is on with a limit: the pass of an event it holds at its limit commits and logs
+// the hold, the firing of a deadline the store never committed runs its pass, as every firing does
+// where admission keeps no live signals, and starts the root once the reader is under its limit,
+// and neither pass keeps a record of changes or a deadline, nor arms one.
+func TestAControlledSignalReaderReplacesLivePassBookkeeping(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	lt := newLiveTest(t, 2, nil, on(map[string]float64{signals.Kills: 1}))
+	reader := useKillsReader(lt.admission, 1, 1, true)
+	acmeQueuedRoot(t, pool, gateQueued, "b")
+
+	lt.resume(t, pool, "held-by-the-controlled-reader")
+	if record.Continues(issue(t, pool, gateQueued)) || holdsSlot(t, pool, gateQueued) {
+		t.Fatalf("after the event's pass %s has permission or a slot, want it held by the reader's kills at their limit", gateQueued)
+	}
+	if got, want := lt.heldLines(t), []string{gateQueued + " " + signals.Kills + "/ 1 at 1"}; !slices.Equal(got, want) {
+		t.Errorf("held lines = %q, want %q: the reader's own value and limit", got, want)
+	}
+
+	reader.kills = 0
+	applyThrough(t, pool, lt.admission, "signals", "uncommitted-deadline", intake.SignalDeadline{At: fixedNow, Fence: 1})
+	if got, want := lt.passesFrom(0), []signals.PassKind{signals.PassEvent, signals.PassDeadline}; !slices.Equal(got, want) {
+		t.Errorf("committed passes = %v, want %v: the firing runs its pass where admission keeps no live signals", got, want)
+	}
+	if !record.Continues(issue(t, pool, gateQueued)) || !holdsSlot(t, pool, gateQueued) {
+		t.Errorf("after the deadline's pass %s has no permission or no slot, want it started under the reader's limit", gateQueued)
+	}
+
+	if got := committedDeadline(t, pool); got != (record.SignalDeadline{}) {
+		t.Errorf("the committed deadline is %+v, want none: no pass under the reader keeps the live signals' deadline", got)
+	}
+	if armed, ok := lt.lastArmed(); ok {
+		t.Errorf("the deadline %+v was armed, want none", armed)
+	}
+	if entries := recordOf(t, pool); len(entries) != 0 {
+		t.Errorf("the record of changes holds %d entries, want none: no pass under the reader keeps a live reading", len(entries))
+	}
+}
+
+func TestNewRunSignalsEveryClassificationAndLimit(t *testing.T) {
+	t.Parallel()
+	for _, priority := range p0Priorities {
+		for _, name := range signals.Names() {
+			rows := seriesRows()
+			at := slices.IndexFunc(rows, func(r seriesRow) bool { return r.name == name })
+			if at < 0 {
+				t.Fatalf("no live input fixture for %s", name)
+			}
+			row := rows[at]
+			for _, tc := range []struct {
+				name   string
+				limit  float64
+				starts bool
+			}{{"below", row.under, true}, {"equal", row.value, false}, {"above", row.value / 2, false}} {
+				t.Run(priority.String()+"/"+name+"/"+tc.name, func(t *testing.T) {
+					pool := migratedPool(t)
+					// Classification and permission are the real persisted record, not a phase/slot seam.
+					lt := newPersistedLiveTest(t, 4, on(map[string]float64{name: tc.limit}))
+					row.arrange(t, pool, lt)
+					acmeQueuedRoot(t, pool, gateQueued, "z")
+					queued := issue(t, pool, gateQueued)
+					queued.Priority = priority
+					putIssue(t, pool, queued)
+					lt.resume(t, pool, "ordinary-new-run")
+					if got := issue(t, pool, gateQueued); record.Continues(got) != tc.starts || holdsSlot(t, pool, gateQueued) != tc.starts {
+						t.Fatalf("new run = permit %+v, slot %t; want starts %t", got.RunPermit, holdsSlot(t, pool, gateQueued), tc.starts)
+					}
+					signal, part := store.SignalPart(name)
+					var want []string
+					if !tc.starts {
+						want = []string{fmt.Sprintf("%s %s/%s %v at %v", gateQueued, signal, part, row.value, tc.limit)}
+					}
+					if got := lt.heldLines(t); !slices.Equal(got, want) {
+						t.Fatalf("held log = %v, want exact issue/signal/value/limit %v", got, want)
+					}
+				})
+			}
+		}
+	}
+}
+
+// newRunFact deliberately performs no fixture rank read. Rank-barrier tests must observe
+// exactly the stored decision, including its unread/expired/membership fences.
+func newRunFact(t *testing.T, pool *pgxpool.Pool, a *Admission, id string, fact intake.Fact) {
+	t.Helper()
+	result, err := intake.ApplyFact(t.Context(), pool, "new-run-signals", id, fact,
+		Handlers(record.NewStore(), a.project, a.engine, a)...)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("apply %s = %+v, %v", id, result.Refusal, err)
+	}
+}
+
+func TestNewRunSignalsUseTheJudgedLine(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"current inherited order", "unread", "expired", "membership mismatch"} {
+		t.Run(state, func(t *testing.T) {
+			pool := migratedPool(t)
+			a := ruledAdmission(t, 1, record.MainRule, silent())
+			firstAdmissionProject(t, pool, acmeProject)
+			const first, later = "ACME-860", "ACME-861"
+			acmeQueuedRoot(t, pool, first, "z")
+			acmeQueuedRoot(t, pool, later, "a")
+			// A Dispatch-only dependent donates effective rank to this prerequisite.
+			seedMirrorIn(t, pool, acmeProject, "ACME-862", "todo", first)
+			for key, priority := range map[string]record.Priority{first: record.P3, later: record.P0} {
+				i := issue(t, pool, key)
+				i.Priority = priority
+				putIssue(t, pool, i)
+			}
+			useKillsReader(a, 1, 2, true)
+			seedFixtureRank(t, pool, a)
+			rank := readTestRank(t, pool, a)
+			rank.Decision.ReadSet.Issues["ACME-862"] = 1
+			// Dispatch's effective P0 band places the prerequisite first despite its own P3/z.
+			// Consume that answer verbatim; this test supplies no rank comparator.
+			rank.Decision.Bands = []record.RankBand{{Band: record.P0.String(), Starting: []string{first, later}, Returned: []string{}}}
+			rank.Decision.First = first
+			switch state {
+			case "unread":
+				rank.Unread = &record.RankUnread{Reason: "Dispatch read failed", Since: fixedNow}
+			case "expired":
+				rank.Decision.HiddenInputs = true
+				rank.Decision.RequestedAt = fixedNow.Add(-record.HiddenRankTTL)
+			case "membership mismatch":
+				rank.Decision.Bands[0].Starting = []string{first}
+			}
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := a.store.PutRankState(t.Context(), tx, acmeProject, rank); err != nil {
+					t.Fatal(err)
+				}
+				read, err := a.readPass(t.Context(), tx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				judged, err := a.judge(t.Context(), tx, read)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if current := state == "current inherited order"; judged.judgedFacts.RankCurrent != current {
+					t.Fatalf("RankCurrent = %t, want %t (%s)", judged.judgedFacts.RankCurrent, current, judged.judgedFacts.RankReason)
+				}
+				if state == "current inherited order" && (len(judged.line) != 2 || judged.line[0].Issue.Key != first) {
+					t.Fatalf("stored effective decision produced line %+v, want %s first", judged.line, first)
+				}
+			})
+			newRunFact(t, pool, a, state, intake.ProjectResumed{})
+			if state == "current inherited order" {
+				if !record.Continues(issue(t, pool, first)) || record.Continues(issue(t, pool, later)) {
+					t.Fatal("signal admission did not preserve the judged effective order")
+				}
+			} else if len(slots(t, pool)) != 0 || record.Continues(issue(t, pool, first)) || record.Continues(issue(t, pool, later)) {
+				t.Fatal("a non-current rank decision started new work")
+			}
+		})
+	}
+}
+
+func TestNewRunSignalsCeilingAndSwitch(t *testing.T) {
+	t.Parallel()
+	for _, enabled := range []bool{false, true} {
+		for _, held := range []int{0, 1, 2} {
+			for _, priority := range p0Priorities {
+				t.Run(fmt.Sprintf("on=%t/held=%d/%s", enabled, held, priority), func(t *testing.T) {
+					pool := migratedPool(t)
+					a := ruledAdmission(t, 1, record.MainRule, silent())
+					for i := range held {
+						key := fmt.Sprintf("ACME-87%d", i)
+						acmeRoot(t, pool, key, phase.Implementing, "in_progress", key, nil, nil)
+						takeSlot(t, pool, key)
+					}
+					const queued = "ACME-879"
+					acmeQueuedRoot(t, pool, queued, "z")
+					i := issue(t, pool, queued)
+					i.Priority = priority
+					putIssue(t, pool, i)
+					reader := useKillsReader(a, 2, 2, enabled)
+					applyThrough(t, pool, a, "test", "binding-signal", intake.ProjectResumed{})
+					want := held == 0 && !enabled
+					if got := record.Continues(issue(t, pool, queued)); got != want {
+						t.Fatalf("new run has permit %t, want %t", got, want)
+					}
+					// Turning off removes only the signal restriction; it cannot enlarge the ceiling.
+					reader.bySignals = false
+					applyThrough(t, pool, a, "test", "switch-off", intake.ProjectResumed{})
+					if got := record.Continues(issue(t, pool, queued)); got != (held == 0) {
+						t.Fatalf("after off: permit %t at count %d, want %t", got, held, held == 0)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestNewRunSignalsKeepEligibilityHolds(t *testing.T) {
+	t.Parallel()
+	for _, row := range lineRows() {
+		if row.held == "" || row.hold == "priority" || row.hold == "full cap" {
+			continue
+		}
+		for _, enabled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/on=%t", row.hold, enabled), func(t *testing.T) {
+				pool := migratedPool(t)
+				a := ruledAdmission(t, row.cap, record.MainRule, silent())
+				row.arrange(t, pool, a)
+				useKillsReader(a, 1, 2, enabled)
+				applyThrough(t, pool, a, "test", "eligibility", intake.ProjectResumed{})
+				if got := issue(t, pool, row.held); record.Continues(got) || holdsSlot(t, pool, row.held) || len(startedOf(t, pool, []string{row.held})) != 0 {
+					t.Fatalf("%s admitted held new run %s: permit %+v", row.hold, row.held, got.RunPermit)
+				}
+			})
+		}
+	}
+}
+
+func TestNewRunSignalsUseSharedPermission(t *testing.T) {
+	t.Parallel()
+	bind := func(a *Admission) { useKillsReader(a, 2, 2, true) }
+	t.Run("resolved waits and send-back", func(t *testing.T) {
+		testContinuationNeedsNoFreeSlot(t, bind)
+	})
+	t.Run("architect design, idle release, restart, person wait and workflow exit", func(t *testing.T) {
+		pool := migratedPool(t)
+		firstAdmissionProject(t, pool, testProject)
+		a := quiet(t, 1)
+		const root, holder = "LEGION-880", "LEGION-881"
+		p0Queued(t, pool, root, "a", record.P0, nil)
+		seedFixtureRank(t, pool, a)
+		newRunFact(t, pool, a, "first-design-task", intake.ProjectResumed{})
+		before := issue(t, pool, root)
+		if before.Phase != phase.Admitted || !record.Continues(before) || before.RunPermit.Source != record.RunPermitAdmission {
+			t.Fatalf("architect design did not begin a real admitted run: %+v", before)
+		}
+		runBranchRows(t, pool, root)
+		if starts := startsOf(t, pool, root); len(starts) != 1 || starts[0].role != claim.RoleArchitect || !starts[0].claimable {
+			t.Fatalf("design's first task = %+v, want a claimable architect task before any phase worker", starts)
+		}
+		seedArchitectClaim(t, pool, root, true)
+		takeArchitectTask(t, pool, root)
+		pnReleasePod(t, pool, root)
+		seedSlottedInPhase(t, pool, testProject, holder, "z", phase.Implementing, nil)
+		// Rebuild both admission and its store, as a restarted daemon does. The stored permit
+		// is the authority; no phase, live process or free row supplies permission.
+		a = quiet(t, 1)
+		bind(a)
+		newRunFact(t, pool, a, "restart-after-idle-release", intake.ControllerTick{})
+		if got := issue(t, pool, root); got.RunPermit == nil || *got.RunPermit != *before.RunPermit || !holdsSlot(t, pool, root) {
+			t.Fatalf("restart/idle release changed permission or slot: %+v", got)
+		}
+		takeArchitectTask(t, pool, root)
+		seedHandBack(t, pool, root, "design-question", 5)
+		newRunFact(t, pool, a, "design-waits-for-person", intake.ControllerTick{})
+		if got := issue(t, pool, root); !got.AwaitingPerson() || !record.Continues(got) || holdsSlot(t, pool, root) {
+			t.Fatalf("design wait must retain permission and release capacity: %+v", got)
+		}
+		answerWait(t, pool, root, record.AnsweredByAsk, "design-question")
+		newRunFact(t, pool, a, "person-answer-at-full-ceiling", intake.ControllerTick{})
+		if got := issue(t, pool, root); got.Awaiting != nil || got.RunPermit == nil || *got.RunPermit != *before.RunPermit {
+			t.Fatalf("person's answer did not continue the same design run: %+v", got)
+		}
+		assertRowHolders(t, pool, root, holder)
+		if !runQueuedArchitectStarts(t, pool, root) {
+			t.Fatal("the answered architect had no resumable task")
+		}
+		seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "design-880", LatestVersion: 1})
+		newRunFact(t, pool, a, "design-approval-starts-first-worker", intake.DispatchArtifact{Key: root, ArtifactID: "design-880",
+			Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 8, At: reviewedAt}})
+		if got := issue(t, pool, root); got.Phase != phase.Planning || got.RunPermit == nil || *got.RunPermit != *before.RunPermit {
+			t.Fatalf("design approval failed to continue into planning: %+v", got)
+		}
+		runBranchRows(t, pool, root)
+		onItsSlot(t, pool, root, claim.RolePlanner, "design approval continues at the exceeded ceiling under binding signals")
+		newRunFact(t, pool, a, "workflow-exit", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets",
+			Seq: 10, Type: "issue.updated", Status: "backlog", Title: root, Rank: "a", HandedOver: true})
+		if got := issue(t, pool, root); got.RunPermit != nil || record.Continues(got) {
+			t.Fatalf("workflow exit kept permission: %+v", got.RunPermit)
+		}
+		newRunFact(t, pool, a, "reopen", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets",
+			Seq: 11, Type: "issue.updated", Status: "todo", Title: root, Rank: "a", HandedOver: true})
+		seedFixtureRank(t, pool, a)
+		newRunFact(t, pool, a, "new-generation-is-not-continuation", intake.ProjectResumed{})
+		if got := issue(t, pool, root); got.RunPermit != nil || holdsSlot(t, pool, root) || got.Generation <= before.Generation {
+			t.Fatalf("reopened run reused previous permission: %+v", got)
+		}
+	})
+	t.Run("authorized Force start and unauthorized control", func(t *testing.T) {
+		for _, authorized := range []bool{false, true} {
+			t.Run(fmt.Sprintf("authorized=%t", authorized), func(t *testing.T) {
+				// This drives the provider's actual preparation, authorization, admission,
+				// permit and task path. The Dispatch reader supplies a persisted request;
+				// credential issuance and real Dispatch delivery belong to the live proof.
+				pool, a, d := forceRig(t, false)
+				bind(a)
+				before := issue(t, pool, forceTarget)
+				if !authorized {
+					d.request.Scopes = nil
+				}
+				fact := prepareForce(t, pool, a, d)
+				result := applyForce(t, pool, a, "force", fact)
+				if !authorized {
+					if result.Refusal == nil || result.Refusal.Code != "FORCE_START_UNAUTHORIZED" {
+						t.Fatalf("unscoped Force start = %+v, want unauthorized", result.Refusal)
+					}
+					assertForceUntouched(t, pool, before)
+					return
+				}
+				got := issue(t, pool, forceTarget)
+				if result.Refusal != nil || !record.Continues(got) || got.RunPermit.Source != record.RunPermitForce ||
+					got.RunPermit.Owner != d.request.Actor.ID || forceStartCount(t, pool, forceTarget) != 1 {
+					t.Fatalf("authorized Force start = %+v, permit %+v; want one real force task", result.Refusal, got.RunPermit)
+				}
+				if got.Rank != before.Rank || got.Priority != before.Priority || len(slots(t, pool)) != 2 {
+					t.Fatal("Force start changed rank or failed to add exactly one run above the full ceiling")
+				}
+			})
+		}
+	})
 }

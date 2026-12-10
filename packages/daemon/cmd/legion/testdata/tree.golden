@@ -48,6 +48,11 @@ legion probe-image	hidden	--claude-code-pin string	--claude-root string	--daemon
 legion project
 legion project pause	--config string	--json bool	--operator-token-file string	--port int	--reason string
 legion project resume	--config string	--json bool	--operator-token-file string	--port int
+legion project signals
+legion project signals clear-limit	--config string	--json bool	--operator-token-file string	--part string	--port int	--reason string	--signal string
+legion project signals off	--config string	--json bool	--operator-token-file string	--port int	--reason string
+legion project signals on	--config string	--json bool	--operator-token-file string	--port int	--reason string
+legion project signals set-limit	--config string	--json bool	--limit float64	--operator-token-file string	--part string	--port int	--reason string	--signal string
 legion rank-readers	--config string	--dispatch-token-file string	--dispatch-url string	--since string
 legion restart
 legion sessions

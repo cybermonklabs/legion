@@ -371,6 +371,7 @@ const HISTORICAL_HEADINGS = [
   "Rolling back the release whose deployment defines roles",
   "Rolling out and rolling back the release whose status writes name their reading",
   "Rolling back the release that reads every head of a held pod",
+  "Rolling back the release that admits by signals",
 ];
 
 test("historical guide anchors retain their checked-in procedure destinations", () => {

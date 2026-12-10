@@ -161,6 +161,12 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ### [Scratch-only negative controls](docs/admission-continuation.md#scratch-only-negative-controls)
 
+## [admission-signals.sh](docs/admission-signals.md)
+
+### [Rows and observations](docs/admission-signals.md#rows-and-observations)
+
+### [Scratch-only negative controls](docs/admission-signals.md#scratch-only-negative-controls)
+
 ## [experiment.sh](docs/experiment.md)
 
 ## [plan-pointer-drive.sh](docs/plan-pointer-drive.md)

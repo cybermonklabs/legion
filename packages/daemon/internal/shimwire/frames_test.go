@@ -2,6 +2,7 @@ package shimwire
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1070,8 +1071,8 @@ func TestMemoryGuardSettingsValidateRefusesEachSideOfEachBound(t *testing.T) {
 }
 
 // A kill report is refused where the daemon could not apply it once or tell a role of it: no
-// guard, a sequence below 1, no process, no limit, or an executable over its bound, which is
-// taken at the bound itself.
+// guard, a sequence below 1, no process, no limit, an executable over its bound, which is taken at
+// the bound itself, or the guard's end of a role's own agent marked as a process of no role.
 func TestMemoryGuardKillValidateRefusesWhatTheDaemonCannotApply(t *testing.T) {
 	atBound := memoryKill()
 	atBound.Executable = strings.Repeat("c", MemoryKillExecutableBytes)
@@ -1089,6 +1090,8 @@ func TestMemoryGuardKillValidateRefusesWhatTheDaemonCannotApply(t *testing.T) {
 		{"a negative pid", func(k *LauncherMemoryKill) { k.PID = -1 }, "pid is -1"},
 		{"no limit", func(k *LauncherMemoryKill) { k.LimitBytes = 0 }, "carries no limitBytes"},
 		{"an executable over its bound", func(k *LauncherMemoryKill) { k.Executable = strings.Repeat("c", MemoryKillExecutableBytes+1) }, "executable is 257 bytes, limit 256"},
+		{"a role's agent marked of no role", func(k *LauncherMemoryKill) { k.Cause, k.NoRole = MemoryKillCauseGuardAgent, true },
+			`marks noRole with cause "guard-agent"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			k := memoryKill()
@@ -1221,23 +1224,40 @@ func TestMemoryKillAReportWithNoCauseIsTheGuardsOwn(t *testing.T) {
 	}
 }
 
-// A cause other than the four MemoryKillCause values is one no note says, and the frame's own
-// rule refuses it, naming the cause; the four it knows are taken.
+// A cause other than those in MemoryKillCauses is one no note says, and the frame's own rule
+// refuses it, naming the cause and the non-empty causes it knows; every cause in the list is taken,
+// and mutating the returned slice changes neither MemoryKillCauses nor Validate.
 func TestMemoryKillValidateRefusesACauseItDoesNotKnow(t *testing.T) {
-	for _, cause := range []MemoryKillCause{MemoryKillCauseGuard, MemoryKillCauseGuardAgent, MemoryKillCauseKernel, MemoryKillCauseKernelProtected} {
+	causes := MemoryKillCauses()
+	var named []string
+	for _, cause := range causes {
 		k := memoryKill()
 		k.Cause = cause
 		if err := k.Validate(); err != nil {
 			t.Fatalf("cause %q is refused: %v", cause, err)
 		}
+		if cause != "" {
+			named = append(named, fmt.Sprintf("%q", cause))
+		}
 	}
+	mutated := MemoryKillCauses()
+	mutated[0] = "mutated"
+	if got := MemoryKillCauses(); !reflect.DeepEqual(got, causes) {
+		t.Fatalf("MemoryKillCauses() after caller mutation = %v, want %v", got, causes)
+	}
+	bad := memoryKill()
+	bad.Cause = "mutated"
+	if err := bad.Validate(); !errors.Is(err, ErrMalformedFrame) {
+		t.Fatalf("Validate after caller mutation = %v, want ErrMalformedFrame", err)
+	}
+	wantList := strings.Join(named, ", ")
 	for _, cause := range []MemoryKillCause{"guard", "Kernel", " kernel", "oom", "protected", "kernel-Protected", "kernel-protected ",
 		"agent", "Guard-agent", "guard-agent ", "guard_agent"} {
 		t.Run(string(cause), func(t *testing.T) {
 			k := memoryKill()
 			k.Cause = cause
 			err := k.Validate()
-			want := fmt.Sprintf("launcher_memory_kill cause is %q, not \"guard-agent\", \"kernel\", \"kernel-protected\" or none", cause)
+			want := fmt.Sprintf("launcher_memory_kill cause is %q, not %s or none", cause, wantList)
 			if !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), want) {
 				t.Fatalf("Validate = %v, want ErrMalformedFrame naming %q", err, want)
 			}
@@ -1430,6 +1450,100 @@ func TestHelloAckEncodesKernelKillsOnlyWhenTrue(t *testing.T) {
 		}
 		if string(line) != tc.line {
 			t.Fatalf("%+v encodes as %s, want %s", tc.ack, line, tc.line)
+		}
+	}
+}
+
+// A report of a process of no role, of the guard's cause and each of the kernel's, crosses the
+// wire whole through the writer and the reader a launcher and the daemon speak,
+// `noRole` last, and the frame's own rule takes it: a process of no role can be one the guard
+// ends, or one the pod's kernel stops, protected or not. A report of a role's process carries no
+// noRole member, so it is the bytes it was before the member existed, and those bytes decode with
+// NoRole false.
+func TestMemoryKillANoRoleReportRoundTripsWithEachCauseAndARolesCarriesNoMember(t *testing.T) {
+	for _, tc := range []struct {
+		cause MemoryKillCause
+		line  string
+	}{
+		{MemoryKillCauseGuard, strings.TrimSuffix(memoryKillLine, "}") + `,"noRole":true}`},
+		{MemoryKillCauseKernel, strings.TrimSuffix(kernelKillLine, "}") + `,"noRole":true}`},
+		{MemoryKillCauseKernelProtected, strings.TrimSuffix(kernelProtectedKillLine, "}") + `,"noRole":true}`},
+	} {
+		t.Run(cmp.Or(string(tc.cause), "guard"), func(t *testing.T) {
+			kill := memoryKill()
+			kill.Cause, kill.NoRole = tc.cause, true
+			var wire bytes.Buffer
+			if err := NewWriter(&wire).WriteFrame(kill); err != nil {
+				t.Fatal(err)
+			}
+			if wire.String() != tc.line+"\n" {
+				t.Fatalf("the writer wrote %s, want %s", wire.String(), tc.line)
+			}
+			line, err := NewReader(&wire).ReadLine()
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, err := Decode(line)
+			if err != nil {
+				t.Fatalf("Decode(%s): %v", line, err)
+			}
+			if !reflect.DeepEqual(decoded, kill) {
+				t.Fatalf("Decode(%s) = %#v, want %#v", line, decoded, kill)
+			}
+			if err := decoded.(LauncherMemoryKill).Validate(); err != nil {
+				t.Fatalf("the decoded report of no role does not validate: %v", err)
+			}
+		})
+	}
+	for _, line := range []string{memoryKillLine, kernelKillLine, kernelProtectedKillLine} {
+		decoded, err := Decode([]byte(line))
+		if err != nil {
+			t.Fatalf("Decode(%s): %v", line, err)
+		}
+		kill, ok := decoded.(LauncherMemoryKill)
+		if !ok || kill.NoRole {
+			t.Fatalf("Decode(%s) = %#v, want a report of a role's process", line, decoded)
+		}
+		encoded, err := json.Marshal(kill)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(encoded) != line {
+			t.Fatalf("a role's report encodes as %s, want %s, with no noRole member", encoded, line)
+		}
+	}
+}
+
+// An acknowledgement without noRoleKills, an older daemon's or the controller pod's, decodes with
+// it false beside whatever else it carries, and encodes with no member, so it is byte for byte the
+// acknowledgement a daemon built before the member writes; one with it decodes true and carries
+// the member last.
+func TestHelloAckNoRoleKillsIsFalseWithoutTheMemberAndEncodedOnlyWhenTrue(t *testing.T) {
+	settings := &LauncherMemoryGuard{ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}
+	for _, tc := range []struct {
+		ack  LauncherHelloAck
+		line string
+	}{
+		{LauncherHelloAck{}, `{"type":"launcher_hello_ack"}`},
+		{LauncherHelloAck{MemoryGuard: settings, KernelKills: true},
+			`{"type":"launcher_hello_ack","memoryGuard":{"actPercent":85,"floorPercent":10,"waitSeconds":5,"intervalMilliseconds":100},"kernelKills":true}`},
+		{LauncherHelloAck{KernelKills: true, NoRoleKills: true}, `{"type":"launcher_hello_ack","kernelKills":true,"noRoleKills":true}`},
+		{LauncherHelloAck{MemoryGuard: settings, KernelKills: true, NoRoleKills: true},
+			`{"type":"launcher_hello_ack","memoryGuard":{"actPercent":85,"floorPercent":10,"waitSeconds":5,"intervalMilliseconds":100},"kernelKills":true,"noRoleKills":true}`},
+	} {
+		line, err := json.Marshal(tc.ack)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(line) != tc.line {
+			t.Fatalf("%+v encodes as %s, want %s", tc.ack, line, tc.line)
+		}
+		decoded, err := Decode([]byte(tc.line))
+		if err != nil {
+			t.Fatalf("Decode(%s): %v", tc.line, err)
+		}
+		if !reflect.DeepEqual(decoded, tc.ack) {
+			t.Fatalf("Decode(%s) = %#v, want %#v", tc.line, decoded, tc.ack)
 		}
 	}
 }

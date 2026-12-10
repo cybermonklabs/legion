@@ -242,6 +242,13 @@ func keptVolumeSince(s *sandbox) time.Time {
 // gVisor controller pod re-adopted after a change of runtime.kubernetes.sandbox.type, which runs
 // on until its next launch replaces it, keeps its guard.
 //
+// Every issue pod's launcher is told, too, that this daemon knows a report of a process of no role
+// (NoRoleKills), which it keeps for the issue's project as it keeps every kill of an issue pod and
+// tells no role of, whatever the guard's settings: its launcher sends such a report only where it
+// is told so, and the kills signal counts every kill the pod's lines name. The controller's
+// launcher is never told it: no kill of the controller's pod counts, and a report of no role there
+// has no reader.
+//
 // Every issue pod's launcher is told too that this daemon reads the guard's report of a role's own
 // agent (AgentKills, shimwire.MemoryKillCauseGuardAgent), whatever the guard's settings, so a
 // gVisor issue pod's guard may end a role's grown agent where it would give a rise up, and that
@@ -264,6 +271,7 @@ func (r *Runtime) launcherHelloAck(kind podKind, hello shimwire.LauncherHello) s
 			ack.MemoryGuard = r.memoryGuard
 		}
 		ack.VolumeTrim = r.volumeTrim
+		ack.NoRoleKills = true
 		ack.AgentKills = true
 	case controllerPod:
 		ack.MemoryGuard = r.controllerMemoryGuard

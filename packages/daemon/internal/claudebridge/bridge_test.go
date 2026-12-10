@@ -50,6 +50,8 @@ const fakeClaudeGateDeadlineEnv = "FAKE_CLAUDE_GATE_DEADLINE"
 // allows, and a hold of the bridge's on this clock that would pass the ceiling never ends. The
 // bridge has no wall-clock wait of its own to race the clock (TestTheBridgeWaitsOnlyOnItsClock).
 type stopClock struct {
+	// The reporting age check uses wall time when this clock only controls stop timers.
+	wallClock
 	mu      sync.Mutex
 	raised  bool
 	now     time.Duration // the clock's time since raise
@@ -590,9 +592,11 @@ func playStopFixture(record *os.File, file string, message json.RawMessage, read
 // out-refusal.jsonl, out-e529.jsonl and out-e429.jsonl these are). A stream is one recording
 // trimmed to the lines a case needs, and commandBlockInTurn is the only one whose lines stand in
 // another order than the recorded one, which its own comment says. command-init-first.jsonl is
-// made by hand, not recorded. subagent-turn.jsonl is the one recording of another release, Claude
-// Code 2.1.311, which .claude-code-pin pins. It is the whole stream of one session against a
-// stand-in endpoint. TestASubagentLineEndsNoResponse says what that endpoint served.
+// made by hand, not recorded. subagent-turn.jsonl and model-requests-subagent-turn.jsonl are the
+// recordings of another release, Claude Code 2.1.311, which .claude-code-pin pins. Each is the
+// whole stream of one session against a stand-in endpoint. TestASubagentLineEndsNoResponse says
+// what that endpoint served for subagent-turn.jsonl, and capturedSession's comment in
+// modelrequests_test.go for model-requests-subagent-turn.jsonl.
 func replay(record *os.File, file string) {
 	raw, err := os.ReadFile(filepath.Join("testdata", file))
 	if err != nil {
@@ -686,6 +690,10 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	outR, outW := io.Pipe()
 	logged := &lockedBuffer{}
 	cfg.Stdin, cfg.Stdout, cfg.Log, cfg.Clock = inR, outW, logged, clock
+	// A row of the model requests' window moves the window alone (windowClock.window).
+	if windows, ok := clock.(*windowClock); ok {
+		cfg.requestWindows = windows.window
+	}
 	r := &rig{t: t, daemon: inW, frames: make(chan map[string]any, 100), record: record, gate: gate,
 		log: logged, done: make(chan int, 1)}
 	ctx, cancel := context.WithCancel(context.Background())

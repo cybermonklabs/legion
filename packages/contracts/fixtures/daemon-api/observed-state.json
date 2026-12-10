@@ -338,7 +338,8 @@
       ],
       "readAt": "2126-09-22T09:17:30Z",
       "unread": null
-    }
+    },
+    "signalChanges": []
   },
   "issues": {
     "LEGION-207": {

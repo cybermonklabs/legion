@@ -6,6 +6,7 @@ go_library(
         "agentname.go",
         "branch.go",
         "claim.go",
+        "modelrequests_generated.go",
         "sessionwork.go",
         "token.go",
         "tree.go",
@@ -24,10 +25,20 @@ go_test(
         "sessionwork_test.go",
         "token_test.go",
         "tree_test.go",
+        "wire_test.go",
     ],
     data = [
         "//packages/contracts:fixtures/project-tokens.json",  # keep
         "//packages/envoy/internal/contracts:generated.go",  # keep
     ],
     embed = [":claim"],
+)
+
+# The file packages/contracts/scripts/gen-go.ts writes here and its --check compares, read by
+# relative path by //packages/contracts's tests (its _GO_READS).
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["modelrequests_generated.go"],
+    visibility = ["//packages/contracts:__pkg__"],
 )

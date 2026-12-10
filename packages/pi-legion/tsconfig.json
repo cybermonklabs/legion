@@ -33,6 +33,8 @@
     "extensions/legion-session-activity-omp.test.ts",
     "extensions/legion-stall-watchdog-omp.test.ts",
     "extensions/capability-host-omp.test.ts",
+    "extensions/legion-model-requests.test.ts",
+    "extensions/legion-role-claim.test.ts",
     "test/*.ts",
     "preload/*.ts",
     "../pi-shared/src/omp-host.d.ts",

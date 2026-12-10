@@ -231,8 +231,8 @@ type LauncherHello struct {
 
 // LauncherHelloAck admits a launcher to receive child process commands, and hands it the
 // settings its memory guard and its cache trimmer run by, when this daemon has any to hand it,
-// whether this daemon knows a kill report the pod's own kernel made, and whether it knows the
-// guard's report of a role's own agent.
+// whether this daemon knows a kill report the pod's own kernel made, whether it knows a kill
+// report of a process of no role, and whether it knows the guard's report of a role's own agent.
 type LauncherHelloAck struct {
 	// MemoryGuard is absent rather than zero when no settings are sent, and that absence is what
 	// turns the guard off: a daemon built before the guard and a deployment that turned it off
@@ -260,6 +260,13 @@ type LauncherHelloAck struct {
 	// ignores it and sends its guard's reports where MemoryGuard came. It is left out when false,
 	// so an acknowledgement without it is the bytes an older daemon writes.
 	KernelKills bool `json:"kernelKills,omitempty"`
+	// NoRoleKills says the daemon accepts LauncherMemoryKill.NoRole reports from an issue pod:
+	// it keeps them for the kills signal and notifies no role. Set on every issue pod launcher's
+	// ack and never on the controller pod's. A launcher sends a NoRole report only on a connection
+	// whose ack sets NoRoleKills beside its role-kill ack capability (MemoryGuard for gVisor,
+	// KernelKills for microVM), so an older daemon never attributes a no-role kill to a role.
+	// Omitted when false so older daemons see identical bytes.
+	NoRoleKills bool `json:"noRoleKills,omitempty"`
 	// AgentKills says the daemon reads a launcher_memory_kill whose cause is
 	// MemoryKillCauseGuardAgent, the memory guard's end of a role's own agent, and tells that role
 	// why its agent stopped. The daemon sets it on every issue pod launcher's acknowledgement and
@@ -361,10 +368,13 @@ const (
 	MemoryGuardIssueEarlierActDefault = 85
 )
 
-// LauncherMemoryKill is one process of a role that was stopped because the pod was out of memory:
-// ended with SIGKILL by the launcher's memory guard, or, in a microVM pod, stopped by the pod's own
-// kernel (Cause). The launcher sends it, unasked, on the connection of the role whose process it
-// was, and the daemon tells that role why the process is gone (INFRA-3557).
+// LauncherMemoryKill is one process of an issue pod or of the controller's pod that was stopped
+// because the pod was out of memory: ended with SIGKILL by the launcher's memory guard, or, in a
+// microVM pod, stopped by the pod's own kernel (Cause). The launcher sends it, unasked, on the
+// connection of the role whose process it was, and the daemon tells that role why the process is
+// gone. A process of no role of an issue pod (NoRole) has no role whose connection is
+// its own: its report goes on the connection of one role of the pod, and the daemon keeps it and
+// tells no role.
 //
 // Guard is the identifier the guard minted for itself when the launcher process started, and
 // Sequence the guard's own count of its kills, from 1: together they name the kill once, so a
@@ -384,6 +394,14 @@ const (
 // of that kernel reports with an identifier and a count of its own in Guard and Sequence. It is
 // left out when empty, so the guard's report is the bytes it was before the member existed;
 // Validate refuses any other value.
+//
+// NoRole marks the kill of a process of no role of an issue pod: one no role-init is the ancestor
+// of and that shares no role-init's PID namespace, such as the test database's server or a
+// process a `kubectl exec` started. The launcher writes the same `launcher: memory guard: ended`
+// line for it as for a role's, and sends its report only on a connection whose acknowledgement
+// carried LauncherHelloAck.NoRoleKills. It is left out when false, so a role's report is the bytes
+// it was before the member existed, and a launcher built before it, which reports no such kill,
+// sends none.
 type LauncherMemoryKill struct {
 	Guard        string          `json:"guard"`
 	Sequence     uint64          `json:"sequence"`
@@ -395,12 +413,13 @@ type LauncherMemoryKill struct {
 	LimitBytes   uint64          `json:"limitBytes"`
 	At           time.Time       `json:"at"`
 	Cause        MemoryKillCause `json:"cause,omitempty"`
+	NoRole       bool            `json:"noRole,omitempty"`
 }
 
 // MemoryKillCause is what stopped the process a launcher_memory_kill names, which chooses the
-// note its role is told. It is one kind with four values, since a kill has exactly one of them,
-// and its empty value, MemoryKillCauseGuard, is the guard's own kill, which every launcher built
-// before the member reports.
+// note its role is told. It is one kind with the values in MemoryKillCauses, since a kill has
+// exactly one of them, and its empty value, MemoryKillCauseGuard, is the guard's own kill, which
+// every launcher built before the member reports.
 //
 // MemoryKillCauseGuardAgent is a role's own agent, the Oh My Pi process its shim started, that a
 // gVisor issue pod's memory guard ended: where it would otherwise give a rise up, the agent that
@@ -425,6 +444,12 @@ const (
 	MemoryKillCauseKernel          MemoryKillCause = "kernel"
 	MemoryKillCauseKernelProtected MemoryKillCause = "kernel-protected"
 )
+
+var memoryKillCauses = []MemoryKillCause{MemoryKillCauseGuard, MemoryKillCauseGuardAgent, MemoryKillCauseKernel, MemoryKillCauseKernelProtected}
+
+// MemoryKillCauses returns every MemoryKillCause, in the order they are declared: the causes
+// LauncherMemoryKill.Validate takes.
+func MemoryKillCauses() []MemoryKillCause { return slices.Clone(memoryKillCauses) }
 
 // MemoryKillExecutableBytes is the most bytes of a process's name a launcher_memory_kill carries:
 // a base name on Linux is at most 255 bytes, so the bound holds whole any name that needs no
@@ -1816,8 +1841,12 @@ func (g LauncherMemoryGuard) Validate() error {
 // Validate refuses a kill report the daemon could not apply once or tell a role of: one naming no
 // guard or a sequence below the 1 the guard counts from, which together are the report's
 // identity; one naming no process or no limit; one whose executable is longer than the bound a
-// role's note is held to; and one whose cause is none of the four MemoryKillCause values, which
-// no note says.
+// role's note is held to; one whose cause is not in MemoryKillCauses, which no note says; and one
+// that marks NoRole with MemoryKillCauseGuardAgent, since that cause is the guard's end of a role's
+// own agent, which is never of no role. It takes NoRole either way with each other cause: a
+// process of no role is one the guard may end, or one the pod's kernel stops among those the guard
+// may end or among those the launcher protects (the test database's server), and its report is
+// kept with the same identity.
 func (f LauncherMemoryKill) Validate() error {
 	switch {
 	case f.Guard == "":
@@ -1830,10 +1859,18 @@ func (f LauncherMemoryKill) Validate() error {
 		return fmt.Errorf("%w: launcher_memory_kill carries no limitBytes", ErrMalformedFrame)
 	case len(f.Executable) > MemoryKillExecutableBytes:
 		return fmt.Errorf("%w: launcher_memory_kill executable is %d bytes, limit %d", ErrMalformedFrame, len(f.Executable), MemoryKillExecutableBytes)
-	case f.Cause != MemoryKillCauseGuard && f.Cause != MemoryKillCauseGuardAgent && f.Cause != MemoryKillCauseKernel &&
-		f.Cause != MemoryKillCauseKernelProtected:
-		return fmt.Errorf("%w: launcher_memory_kill cause is %q, not %q, %q, %q or none",
-			ErrMalformedFrame, f.Cause, MemoryKillCauseGuardAgent, MemoryKillCauseKernel, MemoryKillCauseKernelProtected)
+	case !slices.Contains(memoryKillCauses, f.Cause):
+		named := make([]string, 0, len(memoryKillCauses))
+		for _, c := range memoryKillCauses {
+			if c != "" {
+				named = append(named, strconv.Quote(string(c)))
+			}
+		}
+		return fmt.Errorf("%w: launcher_memory_kill cause is %q, not %s or none",
+			ErrMalformedFrame, f.Cause, strings.Join(named, ", "))
+	case f.NoRole && f.Cause == MemoryKillCauseGuardAgent:
+		return fmt.Errorf("%w: launcher_memory_kill marks noRole with cause %q, which is only a role's own agent",
+			ErrMalformedFrame, f.Cause)
 	}
 	return nil
 }

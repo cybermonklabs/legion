@@ -334,10 +334,8 @@ export interface ToolResultEvent {
 /** One of a run's messages, as far as an `agent_end` handler reads it. */
 export interface AgentEndMessage {
   readonly role?: string;
-  /** The provider and the model id of the request an assistant reply answers
-   * (`AssistantMessage.provider` and `.model`, `packages/ai/src/types.ts:1509-1510` at the pinned
-   * tag): the route that produced the reply, whichever route the session serves on by the time an
-   * `agent_end` handler reads it. */
+  /** The request's provider and model (`AssistantMessage.provider` and `.model` at the
+   * pinned host), not the route selected when a later message_end or agent_end reads it. */
   readonly provider?: string;
   readonly model?: string;
   /** How an assistant reply ended: `stop` settled normally, `aborted` was an interrupt, `error` a
@@ -361,6 +359,24 @@ export interface AgentEndMessage {
    * to `prompt_result.error.httpStatus` (`rpc-prompt-results.ts`'s `promptError` at that tag).
    * The outcome of a refused turn carries it if valid (`packages/pi-legion/src/turn-outcome.ts`). */
   readonly errorStatus?: number;
+  /** The provider's id of its response, where its API gives one (`AssistantMessage.responseId`,
+   * `packages/ai/src/types.ts:1466` at `v18.18.6-sami.20261203-095017`): absent on a message the
+   * host wrote itself, a gate's stop or a request that never reached the provider. */
+  readonly responseId?: string;
+  /** The tokens of the request this message ended (`Usage`, `packages/catalog/src/types.ts:211-221`
+   * at `v18.18.6-sami.20261203-095017`): `input` is the fresh input, `cacheWrite` the input written
+   * to the prompt cache and `cacheRead` the input read from it. Each is 0 on a request the provider
+   * answered with HTTP 429 (measured: the capture in `packages/pi-legion/src/model-requests.ts`). */
+  readonly usage?: {
+    readonly input?: number;
+    readonly output?: number;
+    readonly cacheRead?: number;
+    readonly cacheWrite?: number;
+  };
+  /** When the response finished, in milliseconds since the epoch: the session stamps it at
+   * `message_end` before any extension sees it (`AssistantMessage.completedAt`,
+   * `session/agent-session.ts:5807-5810` at `v18.18.6-sami.20261203-095017`). */
+  readonly completedAt?: number;
   /** When the host made the reply (`AssistantMessage.timestamp`, epoch ms,
    * `packages/ai/src/types.ts:1609` at the pinned tag). With `provider` and `model` it names one
    * reply, in the `assistant_message` event that finalizes it and in the run's `agent_end`. */

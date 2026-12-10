@@ -49,6 +49,9 @@ type supervisor struct {
 	// beforeDecision is overrides.beforeDecision, run on a claim's feed before its machine decides
 	// each event (add); nil runs nothing. It is set before the first machine is added.
 	beforeDecision func(claim.Token, supervise.Event)
+	// turnEdge is the one callback every machine of this supervisor tells the edges of its turns
+	// to (supervise.Machine.OnTurnEdge says which edges, and when). Nil tells nobody.
+	turnEdge func(supervise.Claim, bool, time.Time)
 
 	mu      sync.RWMutex
 	stopped bool
@@ -116,8 +119,9 @@ func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 //
 // It reads each machine's published claim rather than any record of turns kept beside them, and
 // it iterates the lock-free snapshot of the machines (supervised) rather than taking s.mu:
-// publishing takes a machine's own lock, OnDurableState takes s.mu and then every machine's, and a
-// reader here holding s.mu while a machine decides would be those two locks taken in both orders.
+// publishing takes a machine's own lock, OnDurableState and OnTurnEdge take s.mu and then every
+// machine's, and a reader here holding s.mu while a machine decides would be those two locks
+// taken in both orders.
 // View never waits on the decision a machine is making either, so answering this can never be
 // held up by another claim's launch or stop.
 func (s *supervisor) claimInTurn(issue string, except claim.Token) (claim.Token, bool) {
@@ -238,6 +242,17 @@ func (s *supervisor) OnDurableState(callback func(supervise.Claim, supervise.Cla
 	}
 }
 
+// OnTurnEdge applies one turn-edge callback to every current and future machine
+// (supervise.Machine.OnTurnEdge says which edges each machine tells it, and when).
+func (s *supervisor) OnTurnEdge(callback func(supervise.Claim, bool, time.Time)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.turnEdge = callback
+	for _, member := range s.everyMember {
+		member.machine.OnTurnEdge(callback)
+	}
+}
+
 // Create stores a new claim, queued, and supervises it. An explicit operator prompt is kept
 // under the state directory as a test override; ordinary claims have no override and the specs
 // composer supplies their role prompt parts. A claim the daemon already supervises is returned as
@@ -340,6 +355,7 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 // add supervises m, starting the goroutine that feeds it. The caller holds mu.
 func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 	m.OnDurableState(s.durableState)
+	m.OnTurnEdge(s.turnEdge)
 	queue := newInbox()
 	s.members.Store(token, &member{machine: m, inbox: queue, issue: m.Claim().Issue})
 	var all []*supervise.Machine

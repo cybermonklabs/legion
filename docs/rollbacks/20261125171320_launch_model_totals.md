@@ -1,7 +1,7 @@
 20261125171320_launch_model_totals adds the table `claim_launches` and the column `step_starts.start_totals`, and touches none of the six, so the block holds over it.
 A rollback past it first runs the way back of [its own section](#rolling-back-the-release-that-counts-each-steps-models), which drops both and deletes its version row.
 
-A rollback of a store that the release that counts each step's models migrated runs [its way back](#rolling-back-the-release-that-counts-each-steps-models), which deletes the row of 20261125171320, before every other way back in [`docs/rollbacks/`](README.md), the line of [`20261127193428_claim_left`](20261127193428_claim_left.md)'s among them.
+A rollback of a store that the release that counts each step's models migrated runs [its way back](#rolling-back-the-release-that-counts-each-steps-models), which deletes the row of 20261125171320, before every other way back in [`docs/rollbacks/`](README.md), the line of [`20261127193428_claim_left`](20261127193428_claim_left.md)'s among them, except those that run before it, in this order: the way back of `20261208143936_step_commits` ([Rolling back the release that names the commits of each step's run](20261208143936_step_commits.md#rolling-back-the-release-that-names-the-commits-of-each-steps-run)) where the store recorded it and the release the rollback goes to does not hold it, and then, on a store that also carries the release that admits by signals, that release's seven ways back ([Rolling back the release that admits by signals](20261203151000_outbox_kind_queue_timeline_read.md#rolling-back-the-release-that-admits-by-signals)).
 
 # Rolling back the release that counts each step's models
 

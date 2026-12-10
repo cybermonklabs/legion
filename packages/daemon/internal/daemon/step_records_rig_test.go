@@ -56,6 +56,12 @@ type stepRecordsRig struct {
 	github   *stepRecordsGitHub
 	issues   []walkIssue
 	claims   map[claim.Token]*stepClaimant
+	// root, where set, is the top-level test, whose life the stack's is, as rig.root is: the daemon
+	// a step boots, its evidence log, the API port it listens on and each pane's connection a step
+	// dials outlive that step, which r.t is while it runs (stackTest). A boot's or a dial's failure
+	// stays r.t's; the daemon's own reads (daemon.t) and the port's hold fail on root, as the
+	// daemon the top-level test boots does. nil keeps all of them r.t's.
+	root *testing.T
 	// reviews counts the reviews published, which numbers each.
 	reviews int
 	// waits names the claim of each agent's request that began its wait for the claim's machine
@@ -351,8 +357,16 @@ func (r *stepRecordsRig) boot() {
 	if r.tune != nil {
 		r.tune(&o)
 	}
-	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
-	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
+	logger := slog.New(slog.NewMultiHandler(r.logOn(r.stackTest()).Handler(), slog.NewJSONHandler(r.logs, nil)))
+	r.d = startDaemonLoggingFor(r.stackTest(), r.t, r.cfg, o, logger)
+}
+
+// stackTest is the test whose life the stack's is (root), r.t where none is set.
+func (r *stepRecordsRig) stackTest() *testing.T {
+	if r.root != nil {
+		return r.root
+	}
+	return r.t
 }
 
 // onRead sets f as the hook of each read of an agent's calls (overrides.totalsRead). A nil f
@@ -443,7 +457,7 @@ func (r *stepRecordsRig) restartWith(between func()) {
 // held since its launch, its turn and its session as they were.
 func (r *stepRecordsRig) reboot() {
 	r.t.Helper()
-	rebindHeldPorts(r.t, &r.cfg)
+	rebindHeldPorts(r.stackTest(), &r.cfg)
 	r.boot()
 	for _, c := range r.claims {
 		c.reconnect()
@@ -1233,7 +1247,7 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 	address := r.built.address
 	r.built.mu.Unlock()
 	c := &stepClaimant{r: r, token: token, issue: issue, tree: r.key, role: role, session: "ses_" + string(role) + "_" + randomSuffix(t)[:6], model: stepRecordsModel,
-		setModel: stepRecordsModel, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
+		setModel: stepRecordsModel, bootToken: launch.BootToken, sh: dialCountingShim(r.stackTest(), t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
 	c.secret = c.register(launch.BootToken)
 	sh, d := c.sh, r.d
 	sh.serve(func() { c.serve(sh, d) })
@@ -1250,7 +1264,7 @@ func (c *stepClaimant) reconnect() {
 	c.r.built.mu.Lock()
 	address := c.r.built.address
 	c.r.built.mu.Unlock()
-	sh, err := ackedHello(c.r.t, address, countingHello(c.bootToken))
+	sh, err := ackedHello(c.r.stackTest(), c.r.t, address, countingHello(c.bootToken))
 	if err != nil {
 		c.r.t.Fatal(c.refusedHello(err))
 	}
@@ -1277,7 +1291,7 @@ func (c *stepClaimant) attach(launch runtime.SpawnSpec) {
 	address := c.r.built.address
 	c.r.built.mu.Unlock()
 	c.closeConn()
-	sh := dialCountingShim(t, address, launch.BootToken)
+	sh := dialCountingShim(c.r.stackTest(), t, address, launch.BootToken)
 	secret := c.register(launch.BootToken)
 	c.mu.Lock()
 	c.sh, c.bootToken, c.secret, c.open, c.inTurn = sh, launch.BootToken, secret, nil, false
@@ -1866,10 +1880,11 @@ func (c *stepClaimant) holdSocket(sh *shim) {
 
 // dialCountingShim dials the worker stream at address as a shim that counts its launch's calls
 // (Hello2.ModelTotals). It dials again after a refused hello until one is acked
-// (dialHelloUntilAcked).
-func dialCountingShim(t *testing.T, address, bootToken string) *shim {
+// (dialHelloUntilAcked). The connection is t's and every failure fail's.
+func dialCountingShim(t, fail *testing.T, address, bootToken string) *shim {
 	t.Helper()
-	return dialHelloUntilAcked(t, address, countingHello(bootToken))
+	fail.Helper()
+	return dialHelloUntilAcked(t, fail, address, countingHello(bootToken))
 }
 
 // countingHello is the hello of a pane's shim that counts its agent's calls, with bootToken.

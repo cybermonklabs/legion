@@ -73,6 +73,7 @@ func runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t *testing.T, conn *wayBac
 		releaseWayBack{waitedStartsVersion, waitedStartsRelease},
 		releaseWayBack{stepWaitVersion, stepWaitRelease},
 		releaseWayBack{taskHeldVersion, taskHeldRelease},
+		releaseWayBack{queueTimelineReadKindVersion, queueTimelineReadKindRelease},
 		releaseWayBack{claimSessionAgentVersion, claimSessionAgentRelease},
 		releaseWayBack{phaseStepKeyVersion, phaseStepKeyRelease},
 		releaseWayBack{migrations.OutboxKinds, outboxKindsRelease},

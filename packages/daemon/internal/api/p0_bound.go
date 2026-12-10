@@ -40,6 +40,6 @@ func LegacyP0BoundLiveViewOf(live store.LegacyP0BoundLive, found bool) *P0BoundL
 	if !found {
 		return nil
 	}
-	return &P0BoundLiveView{Bound: live.Bound, SetBy: pauseActorViewOf(live.By),
+	return &P0BoundLiveView{Bound: live.Bound, SetBy: live.By,
 		SetAt: live.At, Reason: live.Reason}
 }

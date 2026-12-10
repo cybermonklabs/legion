@@ -1048,6 +1048,7 @@ func (c *Claim) endSignOffMark() {
 func (m *Machine) EndSignOffMark(ctx context.Context, row int64) error {
 	m.mu.Lock()
 	defer m.unlock()
+	m.section = "EndSignOffMark"
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
@@ -1956,6 +1957,14 @@ type Machine struct {
 	log            *slog.Logger
 	claim          Claim
 	onDurableState func(Claim, ClaimState)
+	// onTurnEdge is the callback a turn's edges are told to (OnTurnEdge says which, and when).
+	// storedStart and storedEnd are the claim's last turn start and end as the store holds them,
+	// which claimLanded writes. toldStart and toldEnd are the ones the machine last took to tell
+	// (untoldTurnEdges): NewMachine sets them to the edges it was built with, and a rebuild keeps
+	// them (rebuild).
+	onTurnEdge             func(Claim, bool, time.Time)
+	storedStart, storedEnd time.Time
+	toldStart, toldEnd     time.Time
 
 	timers map[TimerKind]armed
 	seq    uint64
@@ -1986,12 +1995,10 @@ type Machine struct {
 	// failed write left unchanged — which is the same claim a crash between a decision and its
 	// write has always left behind.
 	owedWrite *owedClaimWrite
-	// rowState is the state the claim's row holds as far as this machine knows: the state of the
-	// claim it was built from (NewMachine), and then of each claim write that landed — a write of
-	// the claim's row, alone or with a delivery, a retirement, an admission, a release of names and
-	// a pause's stop; a write of the delivery alone leaves it. It is what RefusedWriteLine and
-	// the refusal hook name as the stored state beside memory's, since a refused write leaves the
-	// row where the last landed one put it.
+	// rowState is the state the claim's row holds as far as this machine knows, which claimLanded
+	// writes: the state of the claim it was built from (NewMachine), and then of each claim write
+	// that landed. It is what RefusedWriteLine and the refusal hook name as the stored state beside
+	// memory's, since a refused write leaves the row where the last landed one put it.
 	rowState ClaimState
 	// refusal is the claim write the rule refused in the decision now running, nil for none
 	// (refusedWrite). While it stands, no other claim write of that decision reaches the store:
@@ -2655,9 +2662,8 @@ type armed struct {
 }
 
 // NewMachine builds the machine for one claim: a new one the spawn route just stored, or one the
-// daemon read back at boot (build, which names a confirmation it finds in doubt there by the event
-// "daemon restart"). A new claim holds no confirmed delivery, so its build finds none. ctx bounds
-// the machine's own work — its timers and its sends.
+// daemon read back at boot (build, which names a confirmation in doubt "daemon restart").
+// It takes the stored turn edges as told (OnTurnEdge). ctx bounds its timers and sends.
 func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	if err := deps.check(); err != nil {
 		return nil, err
@@ -2668,6 +2674,7 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	m := &Machine{ctx: ctx, deps: deps, log: deps.Log.With("claim", string(c.Token))}
 	m.idle = sync.NewCond(&m.mu)
 	m.build(c, doubtEventRestart)
+	m.toldStart, m.toldEnd = m.storedStart, m.storedEnd
 	return m, nil
 }
 
@@ -2700,7 +2707,8 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 // gave back what it told), and outside ready, idle and working nothing waits for a result
 // (resultPending is false), so settle retires it.
 func (m *Machine) build(c Claim, event string) {
-	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
+	m.claim, m.sessionFrom = copyClaim(c), c.Generation
+	m.claimLanded(c)
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
 	m.send, m.helloDuringSend, m.heldSend, m.unsaved, m.owedWrite = nil, false, "", false, nil
@@ -3855,26 +3863,24 @@ func (m *Machine) stoppingProcess() func() {
 // (endRefreshLane) — takes the start of a launch parked at its issue pod's gate out of the gate
 // where the decision took that launch's wake off the machine (endPodPark), settles the session
 // load of a process the decision left registered, or ends the load of one it left no longer
-// booting, which gives its issue pod's start to the next role (endPodLoad), writes the drop line
-// of a launch whose join was logged and which the decision took off the machine without running it
-// (endLoggedWake), tells the daemon of a wait for the wake pacing that began or ended in the
-// decision (tellWakeQueue), publishes the claim, says the machine decides nothing and that no
-// section holds mu, then releases mu. While a read of the claim's row is owed after a refused
-// claim write (Machine.rereadOwed), it publishes nothing: memory holds what that decision left, and
-// the view stays the one published before it.
+// booting (endPodLoad), records a dropped launch (endLoggedWake), reports wake pacing
+// (tellWakeQueue), publishes the claim and takes its untold stored turn edges (untoldTurnEdges).
+// It then marks the decision and locked section ended, releases mu and reports those edges
+// (OnTurnEdge) outside the lock. A refused write awaiting a reread publishes nothing;
+// an edge that landed earlier in the decision is still taken from storedStart and storedEnd.
 //
 // Every decision of a machine ends here, which is what makes it the place those are kept: every
 // locked section that can change the wake, the credit, the intent or the claim's process, or write
 // the claim, ends in unlock, and a section that takes mu without it reads the claim or counts
 // goroutines and changes none of them. The sections that defer it are Handle, which every event
-// and every timer of this package comes through, ReleaseUncertainLaunch, markRound
+// and every timer of this package comes through, EndSignOffMark, ReleaseUncertainLaunch, markRound
 // (PodUpdateTold), PublishUpdateAsk, StartedBy, EntryGiven, RetireStoppedTask, RetireLookTask,
 // ReleaseNames, ReadProcess, ReviewHeadHolds, Retree, ForgetLaunchFailures, TakeReadmission and
 // the refresh gate's reclaimCredit; each but Handle names itself as it takes mu (Machine.section),
 // so a wake it drops names it as the cause (decisionCause). The sections that take mu without it
-// are Claim, OnDurableState, Wait, compaction and the two goroutine tails in delivery.go and
-// secrets.go. It is that rule a section added later has to keep, rather than this list of the
-// sections there are now.
+// are Claim, OnDurableState, OnTurnEdge, Wait, compaction and the three goroutine tails in
+// delivery.go, reviewhead.go and secrets.go. It is that rule a section added later has to keep,
+// rather than this list of the sections there are now.
 func (m *Machine) unlock() {
 	if m.refusal != nil {
 		m.settleRefusal(m.worker())
@@ -3889,9 +3895,74 @@ func (m *Machine) unlock() {
 	if m.rereadOwed == "" {
 		m.publish()
 	}
+	edges := m.untoldTurnEdges()
 	m.decide(nil)
 	m.section = ""
 	m.mu.Unlock()
+	edges.tell()
+}
+
+// OnTurnEdge installs the daemon callback for each start and each end of a turn whose claim write
+// landed in the store (Claim.LastTurnStart, Claim.LastTurnEnd), whoever asked for the decision:
+// an event the daemon's feed hands Handle, a request its outbox or a route hands Handle directly, a
+// timer, a send's outcome, or the repair of an owed or withheld write. Each edge is told once,
+// with the claim as the decision published it and the moment as the store keeps it, to the
+// microsecond (claimLanded), on the goroutine of the decision that landed the write carrying it,
+// after that decision has released the machine's lock (unlock), so the store holds the edge when
+// the callback runs and the callback may read any machine and apply a fact. An edge whose write
+// failed or was withheld stays untold until a claim write carrying it lands; a start is told before
+// an end landed in the same decision. A refused claim write tells no edge of its own and takes
+// none back: an edge a write of the same decision landed before it, and one the row read after it
+// holds that no decision told, are told at that decision's end (settleRefusal, rebuild), and an
+// edge told already is not told again when a rebuild brings its row back. An edge the machine was
+// built with (NewMachine) is never told, nor is one whose write landed before a callback was
+// installed. A machine keeps one callback.
+func (m *Machine) OnTurnEdge(callback func(Claim, bool, time.Time)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onTurnEdge = callback
+}
+
+// turnEdges is the edges of a turn the last landed claim write carried that no earlier decision
+// took (untoldTurnEdges): the claim as published, the landed start and end times not yet told
+// (zero for none), and the callback they are told to, nil for none.
+type turnEdges struct {
+	callback   func(Claim, bool, time.Time)
+	claim      *Claim
+	start, end time.Time
+}
+
+// untoldTurnEdges takes each edge of a turn the last landed claim write carried (storedStart,
+// storedEnd) that differs from the one taken last (toldStart, toldEnd), and marks it taken,
+// whether or not a callback is installed to tell it to. The caller holds mu.
+func (m *Machine) untoldTurnEdges() turnEdges {
+	var edges turnEdges
+	if !m.storedStart.IsZero() && !m.storedStart.Equal(m.toldStart) {
+		edges.start = m.storedStart
+	}
+	if !m.storedEnd.IsZero() && !m.storedEnd.Equal(m.toldEnd) {
+		edges.end = m.storedEnd
+	}
+	m.toldStart, m.toldEnd = m.storedStart, m.storedEnd
+	if edges.start.IsZero() && edges.end.IsZero() {
+		return turnEdges{}
+	}
+	edges.callback = m.onTurnEdge
+	edges.claim = &m.view.Load().Claim
+	return edges
+}
+
+// tell tells the callback each edge of e, the start first.
+func (e turnEdges) tell() {
+	if e.callback == nil {
+		return
+	}
+	if !e.start.IsZero() {
+		e.callback(*e.claim, true, e.start)
+	}
+	if !e.end.IsZero() {
+		e.callback(*e.claim, false, e.end)
+	}
 }
 
 // OnDurableState installs the daemon callback for the durable transitions it acts on: ready,
@@ -6980,7 +7051,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutClaim(ctx, c) })
 	m.publishAnswered(err)
 	if err == nil {
-		m.rowState = c.State
+		m.claimLanded(c)
 		m.settleOwedWrite(ctx, "PutClaim")
 	}
 	m.recorded(ctx, err)
@@ -7082,13 +7153,27 @@ func (m *Machine) markDeliveryRan(ctx context.Context) error {
 // memory's own, each changed first; and putClaimAndPending, which passes memory's own claim with
 // memory's own pending delivery and is the call that settles both. Each caller puts the failure
 // to the rule itself (claimWriteFailed, writeFailed). A write that lands moves the row to c's
-// state (Machine.rowState), whatever else of c is ahead of memory.
+// state and turn edges (claimLanded), whatever else of c is ahead of memory.
 func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
 	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutClaimAndDelivery(ctx, c, d) }); err != nil {
 		return err
 	}
-	m.rowState = c.State
+	m.claimLanded(c)
 	return nil
+}
+
+// claimLanded records the state and turn edges the last landed claim write carried (rowState,
+// storedStart, storedEnd), and build records those of the row the machine is built over. Every
+// path by which a claim write lands — PutClaim, PutClaimAndDelivery, RetireDelivery, AdmitClaim,
+// PauseStopped and ReleaseHolds — records it here so untoldTurnEdges tells an edge only once a
+// write carrying it has landed in the store; a write of the delivery alone (PutDelivery) records
+// nothing. The edges are kept to the microsecond, as the store keeps them (claims.last_turn_start
+// and last_turn_end are timestamptz), while the machine stamps them with the clock's nanoseconds:
+// so an edge is told as the store holds it, and reads equal to the one a row read back carries,
+// which a rebuild then does not tell again (rebuild).
+func (m *Machine) claimLanded(c Claim) {
+	m.rowState = c.State
+	m.storedStart, m.storedEnd = c.LastTurnStart.Truncate(time.Microsecond), c.LastTurnEnd.Truncate(time.Microsecond)
 }
 
 // putClaimAndPending writes the claim as the machine holds it together with the delivery it holds

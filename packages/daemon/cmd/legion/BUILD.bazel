@@ -136,6 +136,7 @@ go_binary(
 go_test(
     name = "legion_test",
     srcs = [
+        "admission_signals_test.go",
         "bounds_test.go",
         "branch_refused_test.go",
         "claims_compact_test.go",
@@ -310,6 +311,7 @@ go_test(
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/signals",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/supervise",

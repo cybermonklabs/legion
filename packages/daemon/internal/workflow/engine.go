@@ -310,6 +310,11 @@ func (e *Engine) SlotRule() record.SlotRule { return e.cfg.SlotRule }
 // which names the phase the issue stands in beside the task's (issuePhase).
 const phaseHeldLine = "workflow: a phase is held"
 
+// memoryKillNoRoleLine is the line the engine writes once its fact commits for each memory kill of
+// a process of no role that an issue pod's launcher reported (memoryGuardKill), naming the issue,
+// the role's connection the launcher reported it on, the pod and the kill.
+const memoryKillNoRoleLine = "workflow: a memory kill of a process of no role is told to no role"
+
 // ExperimentSource is the random source every `random` experiment is drawn with
 // (Config.ExperimentSource): this engine's draw of each child it records, and admission's of each
 // tree and issue it records, which reads it here rather than holding a second one.
@@ -330,6 +335,9 @@ func (e *Engine) byReviewApp(login string) bool {
 // sameRepository is whether a and b name one repository: the same name, compared without case as
 // GitHub compares names, or the two names of a configured rename (Config.RepositoryRenames).
 func (e *Engine) sameRepository(a, b string) bool { return e.cfg.RepositoryRenames.Same(a, b) }
+
+// RepositoryRenames is the deployment's configured repository equivalence (Config.RepositoryRenames).
+func (e *Engine) RepositoryRenames() ghrepo.Renames { return e.cfg.RepositoryRenames }
 
 // Apply changes workflow-owned phase state for one durable intake fact. It never performs I/O;
 // every externally visible consequence is an outbox row committed with the record change.
@@ -2464,10 +2472,19 @@ func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused, tellsA
 // handler does: the agent's end ends the role's generation, and the role starts again in its own
 // session through that generation's exit (supervise's died), as for any exit of a role's process.
 //
+// A NoRole kill (shimwire.LauncherMemoryKill.NoRole) is logged without notifying any role;
+// admission still keeps it (admit's keepSignalFacts).
+//
 // An issue the daemon does not record has no role of the workflow's to tell, so the fact is
-// logged and dropped.
+// logged and no role is told; admission keeps the kill all the same.
 func (e *Engine) memoryGuardKill(ctx context.Context, tx pgx.Tx, fact intake.MemoryGuardKill) (intake.Result, error) {
 	report := fact.Report
+	if report.NoRole {
+		e.logOnCommit(ctx, memoryKillNoRoleLine,
+			"issue", fact.Issue, "connection", fact.Token, "pod", fact.PodUID, "guard", report.Guard, "sequence", report.Sequence, "pid", report.PID,
+			"cause", report.Cause, "sizeBytes", report.SizeBytes, "limitBytes", report.LimitBytes)
+		return intake.Result{}, nil
+	}
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil {
 		return intake.Result{}, err
@@ -2621,6 +2638,11 @@ func kernelKillLead(report shimwire.LauncherMemoryKill) string {
 // it, claim.ProjectToken, which is how the sandbox names the controller pod's claim) is no kill of
 // this controller's program: the runtime hands only the controller's pod a session of no issue, so
 // it is logged and dropped rather than told to a reader whose program it was not.
+//
+// A report marked as of no role (the report's NoRole) is no kill of the controller's program
+// either: the daemon never tells the controller pod's launcher that it knows such a report
+// (runtime/sandbox's launcherHelloAck), so its launcher sends none, and one that came anyway is
+// logged and told to nobody, as memoryGuardKill tells no role of one.
 func (e *Engine) controllerMemoryGuardKill(ctx context.Context, tx pgx.Tx, fact intake.ControllerMemoryGuardKill) (intake.Result, error) {
 	report := fact.Report
 	project, err := claim.ProjectToken(e.cfg.Project)
@@ -2629,6 +2651,11 @@ func (e *Engine) controllerMemoryGuardKill(ctx context.Context, tx pgx.Tx, fact 
 	}
 	if fact.Token != claim.ControllerToken(project) {
 		e.logOnCommit(ctx, "workflow: a controller memory guard kill names a token that is not this project's controller, so nobody is told",
+			"role", fact.Token, "pod", fact.PodUID, "guard", report.Guard, "sequence", report.Sequence, "pid", report.PID, "cause", report.Cause)
+		return intake.Result{}, nil
+	}
+	if report.NoRole {
+		e.logOnCommit(ctx, "workflow: a controller pod's memory kill of a process of no role is told to nobody",
 			"role", fact.Token, "pod", fact.PodUID, "guard", report.Guard, "sequence", report.Sequence, "pid", report.PID, "cause", report.Cause)
 		return intake.Result{}, nil
 	}

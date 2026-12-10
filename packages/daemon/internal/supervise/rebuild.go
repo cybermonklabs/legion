@@ -311,7 +311,8 @@ func (m *Machine) giveBackHeld() {
 //
 //   - mu, idle, decidingMu, deciding: the lock the decision holds, and its waiters.
 //   - ctx, deps, log: the values NewMachine was given.
-//   - onDurableState: the daemon installs it after NewMachine (internal/daemon's supervisor.add).
+//   - onDurableState, onTurnEdge: the daemon installs them after NewMachine (internal/daemon's
+//     supervisor.add).
 //   - view: readers hold the pointer, and build publishes the rebuilt claim into it.
 //   - stopping: true only inside a runtime call of this decision.
 //   - turnsEnded: a count the daemon reads across decisions (internal/daemon's supervisor.add).
@@ -335,6 +336,9 @@ func (m *Machine) giveBackHeld() {
 //     there by unlock against the rebuilt claim (giveBackHeld, endLoggedWake).
 //   - askDelivered: a publish of an update round's ask that happened and whose mark the store
 //     refused (PublishUpdateAsk), which the row read again does not hold.
+//   - toldStart, toldEnd: the turn edges last taken to tell (untoldTurnEdges), so the decision's
+//     end tells an edge the row holds that no decision told, the one a write of this decision
+//     landed before the refused one among them, and tells none again (OnTurnEdge).
 //
 // Set by the rebuild, the state of the rule itself: refusal, cleared as the rebuild begins
 // (settleRefusal); rereadOwed and rereadDropped, set while no read of the row has landed and

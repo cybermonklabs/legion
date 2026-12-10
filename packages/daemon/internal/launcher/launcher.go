@@ -358,11 +358,13 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 	}
 	check := newCheckInstall(os.Getenv(leakguard.TagVariable), cfg.LeakCheckDir, buildDir, guard.starter())
 	if cfg.RolesDir == "" {
-		return []*manager{{
+		m := &manager{
 			cfg: cfg, role: cfg.Role, token: cfg.Token, private: cfg.PrivateDir, launcherID: randomID(),
 			stderr: redact.Writer(cfg.Stderr), requests: map[string]request{}, check: check, guard: guard,
 			acknowledged: make(chan struct{}),
-		}}, nil
+		}
+		m.memoryReports = newRoleReports(m)
+		return []*manager{m}, nil
 	}
 	log := &roleLog{stdout: redact.Writer(cfg.Stdout), stderr: redact.Writer(cfg.Stderr)}
 	managers := make([]*manager, 0, len(cfg.Roles))
@@ -379,12 +381,14 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 		// each generation's child through writers of its own (command), so no launcher line is
 		// glued onto a line the child has not finished, and no generation's onto another's.
 		_, own := log.writers(role)
-		managers = append(managers, &manager{
+		m := &manager{
 			cfg: cfg, role: role, token: strings.TrimSpace(string(token)), namespaced: true,
 			private: filepath.Join(cfg.RolesDir, role, RolePrivateDir), launcherID: randomID(),
 			log: log, stderr: own, requests: map[string]request{}, check: check, guard: guard,
 			acknowledged: make(chan struct{}),
-		})
+		}
+		m.memoryReports = newRoleReports(m)
+		managers = append(managers, m)
 	}
 	return managers, nil
 }
@@ -483,7 +487,7 @@ func (m *manager) serve(ctx context.Context, address string) error {
 			m.writer = nil
 		}
 		if m.reportWriter == writer {
-			m.reportWriter, m.reportsCarried, m.reportsAgentKills = nil, false, false
+			m.reportWriter, m.reportsCarried, m.reportsNoRole, m.reportsAgentKills = nil, false, false, false
 		}
 		m.mu.Unlock()
 	}()
@@ -497,12 +501,14 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	// a daemon that sends guard settings and no KernelKills, as one from before the controller's
 	// pod ran in a microVM answers the controller, would tell a role of the kernel's kill in the
 	// guard's words. A report of this role's agent goes only where the acknowledgement carried
-	// AgentKills too (sendMemoryKills).
+	// AgentKills too (reportCarrier). The pod's reports of processes of no role may go on it too
+	// where the acknowledgement carried NoRoleKills as well (noRoleReports): a daemon without it
+	// would tell this role of a kill that was not its own.
 	carried := ack.MemoryGuard != nil
 	if m.cfg.runsGuest() {
 		carried = ack.KernelKills
 	}
-	m.openMemoryReports(writer, carried, ack.AgentKills)
+	m.openMemoryReports(writer, carried, carried && ack.NoRoleKills, ack.AgentKills)
 	commands := newCommandQueue()
 	go commands.read(reader, m.frameDecoded)
 	// A stop the reader has already read is obeyed even where serve returns before its turn (an
@@ -975,24 +981,17 @@ type manager struct {
 	// its container's first process, which runs none, and in a microVM pod's launcher, an issue
 	// pod's or the controller's, which runs the guest watch instead (serveMemoryGuard).
 	memoryGuard *memoryguard.Guard
-	// memoryKills are the reports of this role's processes stopped for memory that no connection
-	// has carried yet, oldest first, at most maxWaitingMemoryKills (queueMemoryKill). reportWriter
-	// is the connection they go on, this role's current one from its state frame on, nil while
-	// none is up; reportsCarried is whether that connection's acknowledgement says the daemon
-	// behind it knows the report: guard settings for a gVisor pod's launcher, KernelKills for a
-	// microVM pod's (serve, openMemoryReports); reportsAgentKills is whether it carried AgentKills,
-	// which a report of the role's agent needs besides. memorySending is the sequence of the oldest
-	// report while it is being written, 0 while none is, since a guard counts its kills from 1
-	// (sendMemoryKills). All five are guarded by mu.
-	memoryKills       []shimwire.LauncherMemoryKill
+	// memoryReports queues this role's unsent kill reports (newRoleReports); reportWriter,
+	// reportsCarried, reportsNoRole and reportsAgentKills track the active connection and its ack
+	// capabilities (see openMemoryReports and shimwire.LauncherHelloAck), all guarded by mu.
+	memoryReports     killReportQueue
 	reportWriter      *shimwire.Writer
 	reportsCarried    bool
+	reportsNoRole     bool
 	reportsAgentKills bool
-	memorySending     uint64
-	// memoryWake tells this role's report sender a report is waiting (sendMemoryKillsUntil), and
-	// memorySend holds one send of the waiting reports at a time (sendMemoryKills).
-	memoryWake chan struct{}
-	memorySend sync.Mutex
+	// noRoleReports is the pod's shared queue for no-role kill reports (newNoRoleReports);
+	// nil in single-role controller pods or when no memory watch runs.
+	noRoleReports *killReportQueue
 	// volumeTrimSettings is what the latest acknowledgement of this role handed the pod's cache
 	// trimmer, and nil when it handed none (shimwire.LauncherHelloAck.VolumeTrim): on nil the
 	// trimmer reads and deletes nothing, as on settings it refuses (volumeTrimRuns), and a report

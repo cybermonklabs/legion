@@ -159,9 +159,8 @@ type waitingIssue struct {
 // promotion, a child held at admitted is not in the line at all and stands in `admission.held`,
 // under whichever word the ladder gives it. An issue a person moved to backlog is in none of the four lists,
 // since nothing of it is waiting for Legion. An issue at work on nothing is in
-// `admission.active` alone. The `admission` object carries the existing keys and the delivery
-// rank state: every current reader (the controller, the plugin, and `legion state`) reads the
-// same object.
+// `admission.active` alone. Every current reader receives the same admission object,
+// including delivery rank and signalChanges (empty before the first signal change).
 func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	const (
 		startedLink  = "LEGION-210"
@@ -262,10 +261,8 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	if err := json.Unmarshal(body, &served); err != nil {
 		t.Fatalf("decode the state %s: %v", body, err)
 	}
-	// The admission block of this daemon's own body carries no `p0Holders` and no `p0Bound`
-	// (retiredP0BoundContract): the ceiling counts every holder alike.
-	if got, want := slices.Sorted(maps.Keys(served.Admission)), []string{"active", "blocked", "cap", "held", "rank", "slots", "trees", "waiting"}; !slices.Equal(got, want) {
-		t.Fatalf("the admission object carries %v, want %v, including the delivery rank state and the slots reading", got, want)
+	if got, want := slices.Sorted(maps.Keys(served.Admission)), []string{"active", "blocked", "cap", "held", "rank", "signalChanges", "slots", "trees", "waiting"}; !slices.Equal(got, want) {
+		t.Fatalf("the admission object carries %v, want %v, including rank, signal changes and slots", got, want)
 	}
 
 	var state api.State

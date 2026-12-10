@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  The daemon adds admission by signals (daemon API entry `20261203164610`): it keeps the inputs of
+  the five signals (`idle`, `queue`, `provider` `headroom`, `kills`, `approvals`), applies them to
+  ordinary new runs in the judged effective order when enabled, preserves shared continuation
+  permission and authorized Force start, shows the signals and their change record in
+  `legion state`, lets operators and the controller change settings through
+  `legion project signals`, and has `legion claude-bridge` report model requests and issue-pod
+  launchers report kills of processes of no role.
+  `docs/site/src/content/docs/legion/admission-signals.md` describes the rule, signals,
+  configuration keys (`signal_token_limit_per_minute`, `signal_token_model_pattern`) and commands;
+  `packages/daemon/internal/claudebridge/modelrequests.go` (`modelRequests`) states the bridge's
+  reporting rules; and `docs/kubernetes.md` ("Rolling back the release that admits by signals")
+  covers the seven migrations and their way back.
+time: 2026-11-26T01:22:27Z
+custom:
+    Issue: pr5603

@@ -4,10 +4,12 @@ package admit
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"regexp"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -168,10 +170,25 @@ type Admission struct {
 	// until the daemon registers it, when the tick judges no released claim stranded.
 	releasedWakes func(ctx context.Context, tx pgx.Tx, claims []supervise.Claim) ([]workflow.ReleasedWake, error)
 
-	// signalRead is the signals a pass admits new runs by (UseSignals, gateFor), read through the
-	// pass's own transaction: nil in the daemon until a person turns admission by signals on, when
-	// every pass admits new runs below the ceiling. No run that continues is offered to it.
+	// observer is told the kind of each pass once its fact commits (UsePassObserver,
+	// observePass), a test seam: nil in the daemon, where a pass tells nobody.
+	observer func(PassView)
+
+	// signalRead reads the signals for ordinary new runs through the pass's transaction.
+	// Every daemon boot registers the live reader (UseLiveSignals), which also reads the
+	// switch. An admission with no reader uses only the ceiling. Continuations never reach it.
 	signalRead func(ctx context.Context, tx pgx.Tx, at time.Time) (signals.Snapshot, bool, error)
+
+	// live is the daemon's live signals and armDeadline the arming of the project's one deadline
+	// (UseLiveSignals; commitDeadline states when it arms): nil in an admission that registers no
+	// live signals, as a test's may, where a pass keeps no marks and no deadline, and every firing
+	// of a deadline runs its pass.
+	live        *LiveSignals
+	armDeadline func(record.SignalDeadline)
+
+	// tokenLimit and tokenModels hold the model provider config registered by UseModelRequests.
+	tokenLimit  int64
+	tokenModels *regexp.Regexp
 
 	// lingerWake is the wake UseLingerWake registers, which queueAdmissionBlock tells, numbering
 	// its reports from passes; nil, which a test that registers none leaves, tells nothing.
@@ -284,9 +301,13 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // first (applyReread), before anything of the fact itself is recorded or promoted. The entry
 // sweep (intake.EntrySweep) promotes nothing: it converges the phase entries and does no more
 // (convergeEntries). The linger deadline (intake.LingerDeadline) does nothing at all but end its
-// pass. Every fact, those two included, ends at endPass: the project's admission block, judged
-// where the block rule below has it and written where it moved, the free-slot wake, and the tick's
-// own wake, all from one judgement of the project after the fact's last write.
+// pass. Before any of it, the fact's inputs of a signal of admission by signals are kept
+// (keepSignalFacts), so the pass this fact runs reads them. Every fact, those two included, ends
+// at endPass: the project's admission block, judged where the block rule below has it and written
+// where it moved, the free-slot wake, and the tick's own wake, all from one judgement of the
+// project after the fact's last write. The one fact that ends before it is a firing of the signal
+// deadline that runs no pass (deadlineRuns): it took no judgement and released no slot, so
+// endPass would do nothing of it.
 //
 // The pass rule, which every other comment of this package refers to. A fact runs the pass where
 // its transaction wrote a record admission reads (record.RecordsWritten), and also where a
@@ -294,7 +315,11 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // the pass that release owes, whatever it wrote, and a pass a pause skipped pays nothing of it.
 // The Dispatch consumer's position runs it whatever it wrote, whether or not it releases a hold
 // (release), and so do the controller tick and the facts passFact names. Any other fact that
-// wrote nothing runs none (promoteWritten).
+// wrote nothing runs none (promoteWritten). Each keep of a signal's input marks its write where
+// it changed a row, so it runs the pass; a report of model requests and a turn edge mark it only
+// where the series-moved pass rule finds a series moved (signalFactMoved). A firing of the signal
+// deadline (intake.SignalDeadline) runs its pass only where deadlineRuns says so; commitDeadline
+// states the rule.
 //
 // The block rule, which endPass and queueAdmissionBlock refer to. A fact judges the admission
 // block where it took a pass's read or a judgement of the line (last, which every pass that runs
@@ -311,6 +336,24 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // against (queueAdmissionBlock).
 func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	a.last = nil
+	// A person's change of a setting is kept apart from the other inputs because its route answers
+	// whether this fact's own transaction moved the setting (intake.Result.Changed).
+	var changed bool
+	var err error
+	if setting, ok := fact.(intake.SignalSettingChanged); ok {
+		changed, err = a.keepSignalSetting(ctx, tx, setting.Change)
+	} else {
+		err = a.keepSignalFacts(ctx, tx, fact)
+	}
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if deadline, ok := fact.(intake.SignalDeadline); ok {
+		runs, early, err := a.deadlineRuns(ctx, tx, deadline)
+		if err != nil || !runs {
+			return intake.Result{Unspent: early}, err
+		}
+	}
 	if _, force := fact.(intake.ForceStart); force {
 		_, refusal, err := a.applyFact(ctx, tx, fact)
 		return intake.Result{Refusal: refusal}, err
@@ -333,7 +376,7 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 		block = true
 	}
 	_, tick := fact.(intake.ControllerTick)
-	return intake.Result{Refusal: refusal}, a.endPass(ctx, tx, released, tick, block)
+	return intake.Result{Refusal: refusal, Changed: changed}, a.endPass(ctx, tx, released, tick, block)
 }
 
 // endPass ends each applied fact, boot reconciliation or repository recovery with its readers of
@@ -399,7 +442,11 @@ func (a *Admission) queueAdmissionBlock(ctx context.Context, tx pgx.Tx, final fu
 	if err != nil {
 		return err
 	}
-	if _, err := a.store.QueueAdmissionBlock(ctx, tx, a.project, judged.admission(a.cap).Block); err != nil {
+	block, err := WithSignalChanges(ctx, tx, a.project, judged.admission(a.cap).Block)
+	if err != nil {
+		return err
+	}
+	if _, err := a.store.QueueAdmissionBlock(ctx, tx, a.project, block); err != nil {
 		return err
 	}
 	if a.lingerWake != nil {
@@ -407,6 +454,23 @@ func (a *Admission) queueAdmissionBlock(ctx context.Context, tx pgx.Tx, final fu
 		afterCommit(ctx, func() { a.lingerWake(pass, deadline) })
 	}
 	return nil
+}
+
+// WithSignalChanges is block with the entries of project's record of changes of admission by
+// signals that the state event it queues carries (record.AdmissionBlock.SignalChanges,
+// store.PublishedSignalChangesTx), read through tx: every entry written since the block published
+// before, and never fewer than the newest 50. queueAdmissionBlock hands every block it queues
+// through it, in the pass's transaction, so the entries a pass wrote are on the block that pass
+// queues.
+func WithSignalChanges(ctx context.Context, tx pgx.Tx, project string, block record.AdmissionBlock) (record.AdmissionBlock, error) {
+	changes, err := store.PublishedSignalChangesTx(ctx, tx, project)
+	if err != nil {
+		return record.AdmissionBlock{}, err
+	}
+	if block.SignalChanges, err = json.Marshal(changes); err != nil {
+		return record.AdmissionBlock{}, fmt.Errorf("encode the entries of admission by signals of %s: %w", project, err)
+	}
+	return block, nil
 }
 
 // afterCommit runs fn once ctx's transaction commits (store.OnCommit), and at once for a pass
@@ -528,7 +592,7 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	if _, ok := fact.(intake.ControllerTick); ok {
 		// The tick promotes, as a tick's pass (signals.PassTick), and its wake is the end of its
 		// pass (endPass, tickWake), which reads the pass's final judgement after this promotion.
-		_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassTick)
+		_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassTick, time.Time{})
 		return returned, nil, err
 	}
 	if handover, ok := fact.(intake.Handover); ok {
@@ -544,9 +608,9 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		// A signal's deadline (intake.SignalDeadline) is the timer fact whose pass admits new runs
 		// once a signal crosses back under its limit: it runs its pass whatever it wrote, as a
 		// deadline's pass (signals.PassDeadline), which the pass rule's promote would run as an
-		// event's.
-		if _, deadline := fact.(intake.SignalDeadline); deadline {
-			_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassDeadline)
+		// event's, with the deadline's moment for its gate (commitDeadline states the rule).
+		if deadline, ok := fact.(intake.SignalDeadline); ok {
+			_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassDeadline, deadline.At)
 			return returned, nil, err
 		}
 		promote := a.promoteWritten
@@ -908,7 +972,7 @@ func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, obs
 }
 
 // tickReading is what the tick controller notice carries beside the open capabilities: the three
-// lists tickRead reads, and the project's slots reading (slotsReading), nil where a read of the
+// lists tickRead reads, and the project's slots reading (slotHolders), nil where a read of the
 // reading failed, with that read's error in unread.
 type tickReading struct {
 	held    []record.HeldIssue
@@ -948,17 +1012,12 @@ type tickReading struct {
 // list is judged from and nothing is read twice in this one transaction.
 //
 // The slots reading beside the three lists is assembled from that same judgement of the line and
-// those same two lists (slotsReading), so the reading the controller is told and the lists it is
+// those same two lists (slotHolders), so the reading the controller is told and the lists it is
 // told beside it are one reading of one record.
 //
-// The reading's reads run under a savepoint of the tick's transaction (tx.Begin), released once
-// they are read. A failed statement aborts the transaction it runs in, so where a read of the
-// reading fails the savepoint is rolled back, which leaves the transaction as the promotion left
-// it, and tickRead answers the three lists with no reading and that error (unread): the tick's
-// promotion, its wake and its fact then commit as they would without the reading. A savepoint
-// that does not open, roll back or release leaves the transaction in a state tickRead cannot tell,
-// so that error is tickRead's own and the fact rolls back, as TransactWith rolls back a
-// transaction whose joined write's savepoint did not end (store's errSavepointNotEnded).
+// The reading is read under a savepoint, by slotHolders' rule: where its read fails, tickRead
+// answers the three lists with no reading and that read's error in unread, and the tick's
+// promotion, its wake and its fact commit as they would without the reading.
 func (a *Admission) tickRead(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) (tickReading, error) {
 	judged, err := final()
 	if err != nil {
@@ -970,51 +1029,66 @@ func (a *Admission) tickRead(ctx context.Context, tx pgx.Tx, final func() (*pass
 	}
 	block := judged.admission(a.cap).Block
 	a.logUnclassified(block.Held, judged.issues)
-	read := tickReading{held: block.Held, blocked: block.Blocked, silent: silent}
-	savepoint, err := tx.Begin(ctx)
-	if err != nil {
-		return tickReading{}, fmt.Errorf("open the savepoint the slots reading is read under: %w", err)
-	}
-	reading, err := a.slotsReading(ctx, savepoint, blockers.SlotsInputs{Cap: a.cap, Issues: judged.issues,
+	reading, _, unread, err := a.slotHolders(ctx, tx, blockers.SlotsInputs{Cap: a.cap, Issues: judged.issues,
 		Slots: judged.slots, Rows: judged.rows, Facts: judged.judgedFacts,
 		Line: judged.line, Blocked: block.Blocked})
 	if err != nil {
-		if ended := savepoint.Rollback(ctx); ended != nil {
-			return tickReading{}, errors.Join(err, fmt.Errorf("roll back the savepoint of the slots reading that failed: %w", ended))
-		}
-		read.unread = err
-		return read, nil
+		return tickReading{}, err
 	}
-	if err := savepoint.Commit(ctx); err != nil {
-		return tickReading{}, fmt.Errorf("release the savepoint of the slots reading: %w", err)
+	read := tickReading{held: block.Held, blocked: block.Blocked, silent: silent, unread: unread}
+	if unread == nil {
+		read.slots = &reading
 	}
-	read.slots = &reading
 	return read, nil
 }
 
-// slotsReading is the project's slots reading over in, the tick's judgement of the line and its
-// two lists, with the roles of the project's slot holders and the claims among them nothing will
-// wake filled in: one narrow read of the roles (record.Store.HolderClaims, the statement the
-// state's source reads them through, over the slots this transaction holds, the ones reread read),
-// which carries each start of a role on its way — a start row the outbox holds, a role's first
-// included, and a released pod's wake — and, where one of them stands stopped, the daemon's own
-// judgement of which nothing will wake (workflow.Stranded), so a holder reads `working` for a
-// start on its way and `stopped` for a stranded claim here as it does in `legion state`. The
-// released wakes that judgement reads a released claim by are the daemon's (UseReleasedWakes); an
-// admission given none judges no released claim stranded.
-func (a *Admission) slotsReading(ctx context.Context, tx pgx.Tx, in blockers.SlotsInputs) (record.SlotsReading, error) {
-	project, err := claim.ProjectToken(a.project)
+// slotHolders is the project's slots reading over in, the tick's judgement of the line and its
+// two lists, and each slot holder by its key with its state and the time it entered it, with the
+// roles of the project's slot holders and the claims among them nothing will wake filled in: one
+// narrow read of the roles (record.Store.HolderClaims, the statement the state's source reads them
+// through, over the slots this transaction holds, the ones reread read), which carries each start
+// of a role on its way — a start row the outbox holds, a role's first included, and a released
+// pod's wake — and, where one of them stands stopped, the daemon's own judgement of which nothing
+// will wake (workflow.Stranded), so a holder reads `working` for a start on its way and `stopped`
+// for a stranded claim here as it does in `legion state`. The released wakes that judgement reads
+// a released claim by are the daemon's (UseReleasedWakes); an admission given none judges no
+// released claim stranded. The idle signal reads the holders (idleHolders).
+//
+// The holders' claims are read under a savepoint of tx (tx.Begin), released once they are read.
+// A failed statement aborts the transaction it runs in, so where a read fails the savepoint is
+// rolled back, which leaves tx as the caller left it, and slotHolders answers no reading, no
+// holders and that read's error in unread: the pass that asked (tickRead, idleHolders) goes on
+// without the reading. A savepoint that does not open, roll back or release leaves tx in a state
+// no caller can tell, so that error is err, which each caller answers as its own, and the fact
+// rolls back, as TransactWith rolls back a transaction whose joined write's savepoint did not end
+// (store's errSavepointNotEnded).
+func (a *Admission) slotHolders(ctx context.Context, tx pgx.Tx, in blockers.SlotsInputs) (reading record.SlotsReading, holders map[string]record.SlotHolder, unread, err error) {
+	savepoint, err := tx.Begin(ctx)
 	if err != nil {
-		return record.SlotsReading{}, err
+		return record.SlotsReading{}, nil, nil, fmt.Errorf("open the savepoint the slot holders' claims are read under: %w", err)
 	}
-	if in.Claims, err = a.store.HolderClaims(ctx, tx, project); err != nil {
-		return record.SlotsReading{}, err
+	unread = func() error {
+		project, err := claim.ProjectToken(a.project)
+		if err != nil {
+			return err
+		}
+		if in.Claims, err = a.store.HolderClaims(ctx, savepoint, project); err != nil {
+			return err
+		}
+		in.Stranded, err = a.strandedClaims(ctx, savepoint, project, in.Claims)
+		return err
+	}()
+	if unread != nil {
+		if ended := savepoint.Rollback(ctx); ended != nil {
+			return record.SlotsReading{}, nil, nil, errors.Join(unread, fmt.Errorf("roll back the savepoint of the slot holders' claims whose read failed: %w", ended))
+		}
+		return record.SlotsReading{}, nil, unread, nil
 	}
-	if in.Stranded, err = a.strandedClaims(ctx, tx, project, in.Claims); err != nil {
-		return record.SlotsReading{}, err
+	if err = savepoint.Commit(ctx); err != nil {
+		return record.SlotsReading{}, nil, nil, fmt.Errorf("release the savepoint of the slot holders' claims: %w", err)
 	}
-	reading, _ := blockers.SlotsReading(in)
-	return reading, nil
+	reading, holders = blockers.SlotsReading(in)
+	return reading, holders, nil, nil
 }
 
 // strandedClaims is, of claims, every one nothing will wake (workflow.Stranded), judged over the
@@ -2988,7 +3062,7 @@ func (a *Admission) logOnCommit(ctx context.Context, msg string, args ...any) {
 func (a *Admission) promote(ctx context.Context, tx pgx.Tx) (int, []string, error) {
 	// The pass of an event: every fact but the controller's tick and a signal's deadline, which
 	// run their own (applyFact).
-	return a.promoteHolds(ctx, tx, true, signals.PassEvent)
+	return a.promoteHolds(ctx, tx, true, signals.PassEvent, time.Time{})
 }
 
 // promoteHolds is promote; respectHolds false is release's own call, once every held key's own
@@ -2997,7 +3071,9 @@ func (a *Admission) promote(ctx context.Context, tx pgx.Tx) (int, []string, erro
 // pending set itself only clears after that whole call's transaction commits (see release), so
 // without this, the pass's own membership check would hold every one of them back in the very
 // call that released them. A queued root a live tree took in (adoptQueuedRoots) leaves the line
-// before anything else reads it.
+// before anything else reads it. kind is the kind of the pass, and firing, zero for every pass but
+// a deadline's, the moment of the deadline whose firing runs it, which promoteHolds hands to its
+// gate (gateFor; commitDeadline states the rule).
 //
 // It makes one read of each kind for the whole pass and shares it: one read of the project's
 // pause, which also gives the floor the pass's stall readings count from (readStallFloor), one
@@ -3019,8 +3095,9 @@ func (a *Admission) promote(ctx context.Context, tx pgx.Tx) (int, []string, erro
 // candidate the promotion passes over, in one line once the fact commits where any slot moved
 // (logPassMoves), whichever return ends the pass. The one other path is the release of a
 // re-admitted root's tree while its project is paused, which writes a line of its own
-// (releaseTreeSlots).
-func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bool, kind signals.PassKind) (int, []string, error) {
+// (releaseTreeSlots). A pass that ends with no error tells the admission's pass observer of its
+// kind once its fact commits (observePass), a test seam the daemon registers none of.
+func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bool, kind signals.PassKind, firing time.Time) (int, []string, error) {
 	var moves passMoves
 	defer a.logPassMoves(ctx, &moves)
 	// A paused project promotes nothing (decision 11 of dispatch://INFRA-3759): no slot, no owed
@@ -3042,9 +3119,9 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.cutOverRunPermits(ctx, tx); err != nil {
 		return 0, nil, err
 	}
-	// The signals are read once for the pass, beside the pause (gateFor), and the stall measure
-	// and the promotion below judge the new runs under them (capHold).
-	gate, err := a.gateFor(ctx, tx, kind)
+	// All readers share this gate and the reading kept for the pass's record and deadline.
+	ctx = withPassReading(ctx)
+	gate, err := a.gateFor(ctx, tx, kind, firing)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -3216,11 +3293,12 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.tellStalledTrees(ctx, tx, issues, facts, slots, line, dropped, rows, floor, gate); err != nil {
 		return 0, released, err
 	}
+	startsNewRuns := signals.StartsNewRuns(gate.mode(facts.Rule), kind)
 	// A line no current delivery rank decision orders starts no new run. Continuations
 	// still go on; ask only after their promotions leave the final transaction's line.
 	line, heldNew := promotable(line, facts.RankCurrent && a.cap > 0)
 	if len(line) == 0 && a.cap <= 0 {
-		return 0, released, a.needFinalRank(ctx, tx)
+		return 0, released, a.endPromotion(ctx, tx, gate, startsNewRuns, &moves)
 	}
 	// What the loop below reads of each candidate's wait is logged once the pass commits, a wait
 	// once until its issues change and its end once (logWaits, waitsLogged).
@@ -3444,7 +3522,19 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// every pass rather than waiting for a fact about it. The other half that once needed a pass
 	// of its own — a merger's READY the dropped step refused — went with READY: the merger merges
 	// the head it read and no gate refuses a completion (dispatch://INFRA-714 R2).
-	return admitted, released, a.needFinalRank(ctx, tx)
+	return admitted, released, a.endPromotion(ctx, tx, gate, startsNewRuns, &moves)
+}
+
+// endPromotion is the end of a pass that judged the line under gate (promoteHolds), at either
+// return the pass ends by after that: what the pass keeps of the signals (afterSignalPass, with
+// startsNewRuns), its kind told to the pass observer (observePass), and the rank read its final
+// line needs (needFinalRank).
+func (a *Admission) endPromotion(ctx context.Context, tx pgx.Tx, gate passGate, startsNewRuns bool, moves *passMoves) error {
+	if err := a.afterSignalPass(ctx, tx, gate, startsNewRuns, moves); err != nil {
+		return err
+	}
+	a.observePass(ctx, gate.kind)
+	return a.needFinalRank(ctx, tx)
 }
 
 // reread takes this pass's shared reads again, after the pass has itself written something that
@@ -3507,14 +3597,12 @@ func (a *Admission) capLets(entry record.LineEntry, held record.SlotHolders, fac
 	return a.capHold(entry, held, facts, gate) == ""
 }
 
-// capHold is why the ceiling's half holds entry, the word the pass's record gives for it, and ""
-// where it lets it through (capLets). A run that continues is never held, and never reaches the
-// signals. A ceiling that admits nothing holds every other entry. Every new run is decided by
-// the rule's half of admission by signals (record.SlotRule.SignalsLet) when a snapshot is
-// supplied (UseSignals), which
-// holds it at a tick's pass (record.PassedTick), by a signal over its limit (record.PassedSignal)
-// or by the active count at the ceiling (record.PassedCap); without one it starts while the active
-// count stands below the ceiling. It gives no slot back: a holder is never judged here.
+// capHold is why the ceiling holds an ordinary new run, or "" when it lets it through.
+// A permitted continuation never reaches the ceiling or signals. Where the pass's mode
+// (passGate.mode) is not signals.Off, the rule's own half decides (record.SlotRule.SignalsLet),
+// which also holds new runs at ticks and at a configured signal's limit; in signals.Off the
+// ceiling alone decides. It neither releases holder rows nor changes permission. Force start uses
+// startNewCandidate directly.
 func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, facts record.LineFacts, gate passGate) record.SlotPassedReason {
 	if record.Continues(entry.Issue) {
 		return ""
@@ -3523,22 +3611,22 @@ func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, fac
 		return record.PassedCap
 	}
 	capped := facts.Rule.CapCounted(held)
-	if gate.bySignals {
-		switch facts.Rule.SignalsLet(gate.kind, gate.snapshot, capped, a.cap) {
-		case signals.Starts:
-			return ""
-		case signals.HeldByTick:
-			return record.PassedTick
-		case signals.HeldBySignal:
-			return record.PassedSignal
-		default:
-			return record.PassedCap
-		}
+	var verdict signals.Verdict
+	if gate.mode(facts.Rule) != signals.Off {
+		verdict = facts.Rule.SignalsLet(gate.kind, gate.snapshot, capped, a.cap)
+	} else {
+		verdict = signals.Decide(signals.Off, gate.kind, gate.snapshot, capped, a.cap)
 	}
-	if capped < a.cap {
+	switch verdict {
+	case signals.Starts:
 		return ""
+	case signals.HeldByTick:
+		return record.PassedTick
+	case signals.HeldBySignal:
+		return record.PassedSignal
+	default:
+		return record.PassedCap
 	}
-	return record.PassedCap
 }
 
 // held says whether Reconcile still holds key for the Dispatch consumer to reach the stream
@@ -3899,7 +3987,7 @@ func (a *Admission) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 				"count", len(releasing), "ack_floor", position.AckFloorStream, "idle", position.Idle, "admitted", admitted)
 		})
 	}
-	admitted, returned, err := a.promoteHolds(ctx, tx, !caughtUp, signals.PassEvent)
+	admitted, returned, err := a.promoteHolds(ctx, tx, !caughtUp, signals.PassEvent, time.Time{})
 	if err != nil {
 		return nil, err
 	}
