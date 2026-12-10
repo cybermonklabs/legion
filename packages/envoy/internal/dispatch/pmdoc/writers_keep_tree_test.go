@@ -12,19 +12,19 @@ import (
 // Both of Dispatch's Markdown writers, Go's Render and the live Proof editor's serializer (gen.ts's
 // `serialize`, the one a person's browser runs), write each editor state below as Markdown that
 // both readers, Go's Parse and the browser editor's engine, read back as the tree the editor held,
-// as far as Markdown can hold it (asMarkdownHoldsIt). The states are the inputs of a measurement of
-// the live editor, each a seed and one edit, built here in Go as the editor held them: the seed
-// parsed, then the edit made on the tree. They are an empty item that Enter leaves at the third or
-// fourth list level, or under an item it empties, where a line of list markers alone must read as
-// neither a rule nor code and each sublist must stay under its item; a line feed typed at the end
-// of a paragraph in a quote, whose empty line must keep the quote's marker so that the quote does
-// not end there; Shift+Enter at the end of a paragraph, a hard break no Markdown can end a block
-// with, which is written as nothing; a block after a quote, a sublist ending in words or a table in
-// a tight item, which must stay a block of the item rather than read as part of the block before
-// it; and the grid of block pairs in an item: a table, a quote, a sublist and a code block, each
-// followed by each kind of block, in a tight and a spread item whose first paragraph holds words or
-// is empty, at the top level and in a quote. A few rows also give the exact Markdown each writer
-// writes.
+// as far as Markdown can hold it (asMarkdownHoldsIt). The states are those of gen/editor-states.ts,
+// under its names: each a seed and one edit a person makes in the live editor, built here in Go as
+// the editor held them: the seed parsed, then the edit made on the tree. They are an empty item that
+// Enter leaves at the third or fourth list level, or under an item it empties, where a line of list
+// markers alone must read as neither a rule nor code and each sublist must stay under its item; a
+// line feed typed at the end of a paragraph in a quote, whose empty line must keep the quote's
+// marker so that the quote does not end there; Shift+Enter at the end of a paragraph, a hard break
+// no Markdown can end a block with, which is written as nothing; a block after a quote, a sublist
+// ending in words or a table in a tight item, which must stay a block of the item rather than read
+// as part of the block before it; and the grid of block pairs in an item: a table, a quote, a
+// sublist and a code block, each followed by each kind of block, in a tight and a spread item whose
+// first paragraph holds words or is empty, at the top level and in a quote. A few rows also give the
+// exact Markdown each writer writes.
 //
 // Spread is left out of the compared tree, since Markdown holds an item's spread only as blank lines
 // between its blocks, and the editor can hold spread true on an item of one block, as Enter leaves
@@ -33,24 +33,42 @@ import (
 // that hold one assert that item's spread (writerTreeRow.goSpread).
 func TestBothWritersKeepTheEditorsTreeForBothReaders(t *testing.T) {
 	t.Parallel()
-	for _, row := range writerTreeRows(t) {
+	rows := writerTreeRows(t)
+	docs := make([]string, len(rows))
+	renderings := make([]string, len(rows))
+	renderErrs := make([]error, len(rows))
+	for index, row := range rows {
+		encoded, err := row.doc.JSON()
+		if err != nil {
+			t.Fatalf("%s: the JSON of the tree: %v", row.name, err)
+		}
+		docs[index] = string(encoded)
+		renderings[index], renderErrs[index] = Render(row.doc)
+	}
+	live := liveProofWritings(t, docs)
+	// The engine reads every row's writings in one batch: Go's, where Go renders the tree, and then
+	// the Proof editor's. firstWriting is the index of each row's first writing in that batch.
+	writings := make([][]treeWriting, len(rows))
+	firstWriting := make([]int, len(rows))
+	markdowns := make([]string, 0, 2*len(rows))
+	for index, row := range rows {
+		if renderErrs[index] == nil {
+			writings[index] = append(writings[index], treeWriting{"Go", renderings[index], row.goWrites, row.goSpread})
+		}
+		writings[index] = append(writings[index], treeWriting{"the Proof editor", live[index], row.proofWrites, row.proofSpread})
+		firstWriting[index] = len(markdowns)
+		for _, writing := range writings[index] {
+			markdowns = append(markdowns, writing.markdown)
+		}
+	}
+	readings := engineReadings(t, markdowns)
+	for index, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			want := asMarkdownHoldsIt(row.doc)
-			encoded, err := row.doc.JSON()
-			if err != nil {
-				t.Fatalf("the JSON of the tree: %v", err)
-			}
-			var writings []treeWriting
-			if rendered, err := Render(row.doc); err != nil {
+			if err := renderErrs[index]; err != nil {
 				t.Errorf("Go does not render the tree: %v", err)
-			} else {
-				writings = append(writings, treeWriting{"Go", rendered, row.goWrites, row.goSpread})
 			}
-			live := liveProofWritings(t, []string{string(encoded)})[0]
-			writings = append(writings, treeWriting{"the Proof editor", live, row.proofWrites, row.proofSpread})
-			markdowns := make([]string, len(writings))
-			for index, writing := range writings {
-				markdowns[index] = writing.markdown
+			want := asMarkdownHoldsIt(row.doc)
+			for _, writing := range writings[index] {
 				if writing.exact != "" && writing.markdown != writing.exact {
 					t.Errorf("%s writes the tree as %q, want %q", writing.writer, writing.markdown, writing.exact)
 				}
@@ -60,9 +78,8 @@ func TestBothWritersKeepTheEditorsTreeForBothReaders(t *testing.T) {
 					writing.check(t, "Go", back, want)
 				}
 			}
-			for index, engine := range engineReadings(t, markdowns) {
-				writing := writings[index]
-				if engine == nil {
+			for offset, writing := range writings[index] {
+				if engine := readings[firstWriting[index]+offset]; engine == nil {
 					t.Errorf("%s writes the tree as %q, which the engine does not read", writing.writer, writing.markdown)
 				} else {
 					writing.check(t, "the engine", engine, want)
@@ -72,7 +89,8 @@ func TestBothWritersKeepTheEditorsTreeForBothReaders(t *testing.T) {
 	}
 }
 
-// spreadWant is what a test asserts of the spread one item reads back with (r5Item).
+// spreadWant is what a test asserts of the spread one item reads back with
+// (itemHoldingBlockAfterContainer).
 type spreadWant int
 
 const (
@@ -93,8 +111,8 @@ type writerTreeRow struct {
 	// goWrites and proofWrites are the exact Markdown Go's Render and the Proof editor write for
 	// doc, compared where set.
 	goWrites, proofWrites string
-	// goSpread and proofSpread are the spread the item r5Item finds reads back with from Go's and
-	// from the Proof editor's Markdown.
+	// goSpread and proofSpread are the spread the item itemHoldingBlockAfterContainer finds reads
+	// back with from Go's and from the Proof editor's Markdown.
 	goSpread, proofSpread spreadWant
 }
 
@@ -105,7 +123,8 @@ type treeWriting struct {
 }
 
 // check asserts that reader reads writing back as want, which is the tree its writer wrote as
-// Markdown holds it, and that the item r5Item finds reads back with the spread the row asserts.
+// Markdown holds it, and that the item itemHoldingBlockAfterContainer finds reads back with the
+// spread the row asserts.
 func (writing treeWriting) check(t *testing.T, reader string, reading, want *Node) {
 	t.Helper()
 	for _, kind := range []string{"hr", "code_block"} {
@@ -122,7 +141,7 @@ func (writing treeWriting) check(t *testing.T, reader string, reading, want *Nod
 	if writing.spread == spreadUnasserted {
 		return
 	}
-	item := r5Item(reading)
+	item := itemHoldingBlockAfterContainer(reading)
 	if item == nil {
 		t.Errorf("%s writes the tree as %q, which %s reads back with no item holding a table, a quote or a list before another block", writing.writer, writing.markdown, reader)
 		return
@@ -158,9 +177,10 @@ func codeLanguages(node *Node) []string {
 	return languages
 }
 
-// r5Item is the first list item at or under node, in document order, that holds a table, a quote or
-// a list followed by another block: the item whose spread a blank line between the two decides.
-func r5Item(node *Node) *Node {
+// itemHoldingBlockAfterContainer is the first list item at or under node, in document order, that
+// holds a table, a quote or a list followed by another block: the item whose spread a blank line
+// between the two decides.
+func itemHoldingBlockAfterContainer(node *Node) *Node {
 	if node.Type == "list_item" {
 		for _, child := range node.Children[:max(len(node.Children)-1, 0)] {
 			if child.Type == "table" || child.Type == "blockquote" || isList(child) {
@@ -169,7 +189,7 @@ func r5Item(node *Node) *Node {
 		}
 	}
 	for _, child := range node.Children {
-		if item := r5Item(child); item != nil {
+		if item := itemHoldingBlockAfterContainer(child); item != nil {
 			return item
 		}
 	}
@@ -317,7 +337,8 @@ func spreadingFrom(word string) treeEdit {
 	}
 }
 
-// tightening sets spread false on every list and list item, as the measurement made a row tight.
+// tightening sets spread false on every list and list item, as gen/editor-states.ts's delete edit
+// does where it tightens: the editor's Enter and Tab make tight lists.
 func tightening(t *testing.T, doc *Node) {
 	Walk(doc, func(node *Node) bool {
 		if isList(node) || node.Type == "list_item" {
@@ -353,18 +374,18 @@ func indented(block string, width int) string {
 	return strings.Join(lines, "\n")
 }
 
-// bareDashAfterTable is what Go's Render writes, as it does at main, by the item's marker, for a
-// tight item whose first paragraph is empty and which holds a table and then a list whose only item
-// is empty: the bare `-` on the line right after the table's last row, which both readers read as
-// an empty item there, and the item tight. The Proof editor writes a blank line before that list.
+// bareDashAfterTable is what Go's Render writes, by the item's marker, for a tight item whose first
+// paragraph is empty and which holds a table and then a list whose only item is empty: the bare `-`
+// on the line right after the table's last row, which both readers read as an empty item there, and
+// the item tight. The Proof editor writes a blank line before that list.
 var bareDashAfterTable = map[string]string{
 	"- ":  "- | a |\n  | --- |\n  | b |\n  - \n",
 	"1. ": "1. | a |\n   | --- |\n   | b |\n   - \n",
 }
 
-// writerTreeRows is the rows of TestBothWritersKeepTheEditorsTreeForBothReaders, named as the
-// measurement names its inputs: each built from a seed that Parse reads as the tree the editor's
-// seed made, then edited as the editor edited it.
+// writerTreeRows is the rows of TestBothWritersKeepTheEditorsTreeForBothReaders, named as
+// gen/editor-states.ts names its states: each built from a seed that Parse reads as the tree the
+// editor's seed made, then edited as the editor edited it.
 func writerTreeRows(t *testing.T) []writerTreeRow {
 	t.Helper()
 	var rows []writerTreeRow
@@ -439,8 +460,8 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	// `y` after a quote or a sublist that ends in a paragraph would read as a lazy line of that
 	// paragraph, so both writers write a blank line before it, and the item holding it reads back
 	// spread. Inside a quote, a sublist's item followed by that blank line reads back tight in both
-	// readers, from every writer's Markdown, main's too: neither reads the line `>` there as a
-	// blank line between the outer item's blocks.
+	// readers, from every writer's Markdown, Go's Render's included: neither reads the line `>`
+	// there as a blank line between the outer item's blocks.
 	for _, after := range []struct{ name, seed string }{
 		{"a quote and then y in a tight sub-item whose first paragraph is empty, bullet sublist under a bullet list", "- P\n  - > q\n\n    y\n  - b\n- Q\n"},
 		{"a quote and then y in a tight sub-item whose first paragraph is empty, ordered sublist under a bullet list", "- P\n  1. > q\n\n     y\n  2. b\n- Q\n"},
@@ -604,11 +625,10 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		}
 	}
 
-	// The exact Markdown of a few rows, as the measurement recorded each writer's: the markers of an
-	// empty item each on a line of their own, the quote's marker on the line a line feed opens, and
-	// the blank line after a table. Its editor held each table cell aligned left, where Parse reads
-	// `| - |` as no alignment, so a table's delimiter row here is `| --- |` and `| - |` rather than
-	// the recorded `| :--- |` and `| :- |`.
+	// The exact Markdown each writer writes for a few rows: the markers of an empty item each on a
+	// line of their own, the quote's marker on the line a line feed opens, and the blank line after a
+	// table. Parse reads a seed's `| - |` as a column with no alignment, whose delimiter row Go's
+	// Render writes as `| --- |` and the Proof editor as `| - |`.
 	written := map[string]struct{ goWrites, proofWrites string }{
 		"Enter before Bravo, three markers": {"- Alpha\n- \n  - \n    - \n    - Bravo\n", "* Alpha\n*\n  *\n    *\n    * Bravo\n"},
 		`"Zed\n" typed as one text at the start of the outer item of the Bravo line, in a quote`:                      {"> - Alpha\n> - Zed\n>\n>   - Bravo\n> - Charlie\n", ""},

@@ -709,8 +709,9 @@ func opensWithUnwrittenParagraph(item *Node) bool {
 
 // writesSublistOnMarkerLine reports whether list item item, which opens with an empty paragraph
 // written as nothing (opensWithUnwrittenParagraph), writes the list after it on its marker's line:
-// a bullet list or an ordered list starting at 1, whose first item's first line holds more than list
-// markers (firstLineHoldsMarkersAlone). Both parsers decide once for a line whether it interrupts the
+// a list that opens on the line after a paragraph alone (opensAfterParagraphAlone), a bullet list or
+// an ordered list starting at 1, whose first item's first line holds more than list markers
+// (firstLineHoldsMarkersAlone). Both parsers decide once for a line whether it interrupts the
 // paragraph above it, and a marker with nothing after it, or an ordered marker past 1, does not
 // (emptyItemGuard), whatever stands before it on the line: `- P\n  - - ` reads back as an item
 // holding the text `-`, and `- P\n  - 2. B` as one holding `2. B`. A line of markers alone can be a
@@ -720,22 +721,16 @@ func opensWithUnwrittenParagraph(item *Node) bool {
 // (packages/proof-editor/src/empty-list-paragraph.ts), but writes every block that is not such a
 // list on a line of its own, where this writer writes it on the marker's line.
 func writesSublistOnMarkerLine(item *Node) bool {
-	if !opensWithUnwrittenParagraph(item) || !isList(item.Children[1]) {
-		return false
-	}
-	list := item.Children[1]
-	if list.Type == "ordered_list" && IntOr(attrsOf[OrderedListAttrs](list.Attrs.Core).Order, 1) != 1 {
-		return false
-	}
-	return !firstLineHoldsMarkersAlone(list.Children[0])
+	return opensWithUnwrittenParagraph(item) && isList(item.Children[1]) && opensAfterParagraphAlone(item.Children[1])
 }
 
 // firstLineHoldsMarkersAlone reports whether the first line list item item writes holds its list
 // markers and nothing after them: it opens with an empty paragraph and holds nothing else, or a list
 // after it that it does not write on its marker's line (writesSublistOnMarkerLine), so its marker
 // stands alone on that line. Every other block after an empty paragraph is written on the marker's
-// line (list). The two functions call each other one list level deeper each time, down the first
-// items alone, so the tree's depth bounds them.
+// line (list). It calls writesSublistOnMarkerLine, which calls opensAfterParagraphAlone, which calls
+// it again on the first item of the list after the empty paragraph: each round goes one list level
+// deeper, down the first items alone, so the tree's depth bounds them.
 func firstLineHoldsMarkersAlone(item *Node) bool {
 	if !opensWithEmptyParagraph(item) {
 		return false

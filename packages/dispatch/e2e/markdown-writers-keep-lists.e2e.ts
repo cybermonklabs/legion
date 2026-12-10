@@ -30,7 +30,8 @@ interface Step {
   readonly lands: string | null;
 }
 
-/** One run of the issue's browser check, made on both surfaces. */
+/** One run of this test: an edit, made on both surfaces, an issue's spec and a priority's
+ *  description. */
 interface Run {
   /** The row's title: the property it holds. */
   readonly property: string;
@@ -66,7 +67,10 @@ interface Run {
 
 const NO_BLOCK = { code: 0, quoted: 0, rules: 0 } as const;
 
-// The four runs of the issue's check, each on the shape the defect was found on.
+// One run for each list or quote shape whose stored Markdown can read back as another document:
+// list markers alone on a line, which can read as a rule; words and a hard break typed into an
+// empty outer item in a quote; an empty sub-item under the item Enter splits off; and a hard break
+// at the end of a quote's paragraph, which a backslash would turn into text.
 const RUNS: readonly Run[] = [
   {
     property:
@@ -117,7 +121,7 @@ const RUNS: readonly Run[] = [
     // ArrowLeft at the start of Bravo puts the caret in the empty paragraph that opens the outer
     // item of Bravo's line.
     caret: { edge: "before", quote: "Bravo", move: "ArrowLeft", at: ["", 0] },
-    // The line break is a hard break, Shift+Enter, as the issue's record makes this state.
+    // The line break is Shift+Enter, a hard break.
     steps: [
       { keys: (page) => page.keyboard.type("Zed"), lands: "Zed" },
       { keys: (page) => page.keyboard.press("Shift+Enter"), lands: null },

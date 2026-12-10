@@ -6,6 +6,7 @@ import { Transform } from "@milkdown/kit/prose/transform";
 import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { type MarksEditor, press, typeText, withMarksEditor } from "./marks-editor";
+import { placeCaret } from "./paste";
 
 type Json = { readonly attrs?: Readonly<Record<string, unknown>>; readonly content?: Json[] };
 // The editor's Enter and Tab make tight lists.
@@ -409,11 +410,12 @@ test("authored HTML inside a list is not stripped", async () => {
   });
 });
 
-// The exact-tree rows: the states a reader makes in the live editor from a seed and one edit,
-// each as the measurement of the three writers (Go's renderer, the headless engine and the live
-// editor) makes it, where a bare marker line, the line after a block or a paragraph's end decides
-// how Markdown reads back. Each row writes the state with the live editor's writer and with the
-// headless engine's, and each writing must read back as the tree the editor shows, as Markdown can
+// The exact-tree rows: states of packages/envoy/internal/dispatch/pmdoc/gen/editor-states.ts,
+// each a seed and one edit a person makes in the live editor, which compare-writers.ts beside it
+// writes with three writers (Go's renderer, the headless engine and the live editor), where a
+// bare marker line, the line after a block or a paragraph's end decides how Markdown reads back.
+// Each row writes the state with the live editor's writer and with the headless engine's, and
+// each writing must read back as the tree the editor shows, as Markdown can
 // hold it (`heldByMarkdown`), with no rule or code block that a misread line would make. Spread is
 // left out but in two kinds of row, where each writing must read back with the spread both readers
 // read Go's writing of the state with: an item that holds `y` after a quote or a sublist reads
@@ -518,15 +520,11 @@ function tightenEveryList(view: MarksEditor["view"]): void {
   view.dispatch(tr);
 }
 
-function caretAt(view: MarksEditor["view"], at: number): void {
-  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
-}
-
 /** Enter with the caret at the start of `word`, or at its end where `atEnd`. */
 const enterAt =
   (word: string, atEnd: boolean) =>
   ({ view }: MarksEditor) => {
-    caretAt(view, wordAt(view.state.doc, word) + (atEnd ? word.length : 0));
+    placeCaret(view, wordAt(view.state.doc, word) + (atEnd ? word.length : 0));
     view.dom.focus();
     press(view, "Enter", { keyCode: 13 });
   };
@@ -540,7 +538,7 @@ const shiftEnterAt =
     if (empty) view.dispatch(view.state.tr.delete(at, at + word.length));
     else at += word.length;
     if (deleteAfter > 0) view.dispatch(view.state.tr.delete(at, at + deleteAfter));
-    caretAt(view, at);
+    placeCaret(view, at);
     view.dom.focus();
     for (let n = 0; n < times; n++) press(view, "Enter", { keyCode: 13, shiftKey: true });
   };
@@ -549,7 +547,7 @@ const shiftEnterAt =
 const typeAfter =
   (word: string, text: string) =>
   ({ view }: MarksEditor) => {
-    caretAt(view, wordAt(view.state.doc, word) + word.length);
+    placeCaret(view, wordAt(view.state.doc, word) + word.length);
     typeText(view, text);
   };
 
@@ -562,7 +560,7 @@ const typeInOuterItem =
     let depth = $word.depth;
     for (let items = 0; depth > 0; depth--)
       if ($word.node(depth).type.name === "list_item" && ++items === levels) break;
-    caretAt(view, $word.start(depth) + 1);
+    placeCaret(view, $word.start(depth) + 1);
     view.dom.focus();
     typeText(view, text);
     if (lineBreak) press(view, "Enter", { keyCode: 13, shiftKey: true });
