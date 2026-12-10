@@ -595,7 +595,7 @@ func (socket *relaySocket) subscribe(frame relayClientFrame) {
 	sid := *frame.SID
 	subject := bus.DeliverSubject(socket.session)
 	if frame.Subject != subject {
-		socket.refuse(frame.SID, relayErrSubjectNotGranted)
+		socket.refuse(frame.SID, relayErrPublishNotGranted)
 		return
 	}
 	socket.subsMu.Lock()
