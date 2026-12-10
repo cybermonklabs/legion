@@ -4,26 +4,25 @@ This package is the Envoy delivery harness: a Job in the build farm's `builds` n
 It never runs in an issue pod and never loads production.
 
 This README is the harness's interface: the run file, the event catalogue, the checks, the profiles file, the results and the corpus manifest.
-Other work reads it before the code exists, so it says what each command and file does, not that a command ran.
+It says what each command and file does, not that a command ran.
 
 - **The existing load test is apart.**
   `loadtest/README.md` describes the Dispatch outage load on one machine (`loadgen run`, `stack.sh`, the cluster copy and the deployment's virtual machines).
   This harness changes none of it.
   It shares the `loadgen` binary, whose `envoy-*` subcommands it adds to the switch of `loadtest/main.go`, and the relay frame reader of `loadtest/listenerclient`.
 
-- **A command exists only once its code is in your checkout.**
-  The `envoy-*` subcommands below arrive with the tasks that build the harness.
-  `go run ./loadtest` with no argument, from `packages/envoy`, prints the subcommands your checkout holds; a subcommand it does not list is not built yet, and no result of it exists.
+- **The `envoy-*` subcommands are those of `loadtest/main.go`.**
+  `go run ./loadtest` with no argument, from `packages/envoy`, prints each with the form of its flags, and `loadtest/README.md` lists what each does.
 
 - **The harness drives today's listener.**
   It drives the listener's HTTP registration and its relay frames, at any build by digest or commit.
   It claims no coverage of a native NATS session path.
-  A later native driver reuses the interfaces this README names ("Interfaces other work reuses").
+  A driver of another session path implements the interface `Sessions` (`sessions.go`), the only session interface the workload and the events call ("Interfaces other work reuses").
 
 - **The counters it proves come from two other changes.**
   This README calls them the delivery change (delivery outcomes, refusals, consumer and restart counts, the relay log records, the probe and the alert rules) and the traffic change (the recipient histogram, the traffic, census and JetStream API series, and the service durables' counts).
-  Both are planned interfaces until their code is on this branch; the harness binds to the names in the code at its head, never to the names this README gives them.
-  So are the settings this README names as theirs: the delivery change's relay log setting `ENVOY_RELAY_LOG`, its rules files under `packages/envoy/alerts/` and its `promtool` row of `.github/ci-tools.yaml`, and the traffic change's inbox prefix settings `ENVOY_INBOX_PREFIX` and `DISPATCH_NATS_INBOX_PREFIX` and its `bus.SubjectFamily`.
+  The harness binds to the names in the code at its head, never to the names this README gives them.
+  So it does for the settings this README names as theirs: the delivery change's relay log setting `ENVOY_RELAY_LOG`, its rules files under `packages/envoy/alerts/` and its `promtool` row of `.github/ci-tools.yaml`, and the traffic change's inbox prefix settings `ENVOY_INBOX_PREFIX` and `DISPATCH_NATS_INBOX_PREFIX` and its `bus.SubjectFamily`.
 
 - **R1 to R10 are the requirements of the harness's specification.**
   R3 is the events, counts and planted faults, R4 the NATS memory and latency reads, R5 the durable results, R7 the webhook replay, R8 the drive events and R10 the JetStream API audit tally.
@@ -31,7 +30,7 @@ Other work reads it before the code exists, so it says what each command and fil
 The harness has two sides.
 Side A, which this README covers, is the Job, the profiles, the events and faults, the reads, the API audit tally, the replay, the drives and the results.
 Side B is the comparison of the two changes' counters with the harness's own counts, the probe and its alerts.
-Side B's makers, checks, comparator and its `comparison` field contract are in `COUNTERS.md` in this directory, which side B writes; this README holds none of them.
+Side B's makers, checks, comparator and its `comparison` field contract go in `COUNTERS.md` in this directory, which side B writes; this README holds none of them.
 
 ## Interfaces other work reuses
 
@@ -94,7 +93,7 @@ The effective run records both resolved values.
 
 ### Capture CLI and the initial spike Job
 
-`loadgen envoy-capture scrub` exists independently of the later `envoy-job` runtime.
+`loadgen envoy-capture scrub` works on a capture apart from any run.
 It reads a raw capture directory and writes a **new** directory; it never edits the raw evidence.
 
 ```sh
@@ -360,14 +359,16 @@ Each knob exists for a control, but `drop_concurrency`, a setting of the stop me
 executor: external_test
 external_test:
   source_commit: head
-  argv: [go, test, -count=1, -run, '^TestCaptureConsumerContractShapes$', ./loadtest/envoyload, -capture]
+  argv: [bash, -c, 'go test -count=1 -json -run "^TestTheCountAtSendFaultHasIndependentEvidence$" ./loadtest/envoyload > "$RUN/go-test.json"']
   env:
-    DISPATCH_TEST_DATABASE_URL: $LEGION_TEST_PG_DSN
-    ENVOY_CONTRACT_CAPTURE_DIR: $RUN/contract
+    RUN: $RUN
   max_duration: 40m
-  expected_artifacts: [contract/catalogue.json]
-  mode: capture
+  expected_artifacts: [go-test.json]
+  mode: normal
 ```
+
+The command runs in `packages/envoy` of the checkout at `source_commit` (`sourceDir` in `run.go`, the `Dir` of `RunExternalTest`'s command), so `./loadtest/envoyload` names the package.
+The driver expands no `argv`, so the example's `bash` writes `go test -json`'s output, one JSON event a line, to `$RUN/go-test.json` through `RUN`, which `env` sets.
 
 | Field | What it sets |
 | --- | --- |
@@ -415,7 +416,7 @@ Every measured process generation has identities of its own, set before its firs
   A measured generation without a user of its own is refused.
 
 The harness's own observers have users and inbox prefixes of their own, apart from every measured program.
-The record's program map (`programs` in `results.json`) gives each generation's identities, its account, whether it is measured, its build, its process id, its start and end, the connection names the servers saw from it (`/connz` and the servers' logs), and the relay log's process id once side B reads it.
+The record's program map (`programs` in `results.json`) gives each generation's identities, its account, whether it is measured, its build, its process id, its start and end, the connection names the servers saw from it (`/connz` and the servers' logs), and, where side B reads it, the relay log's process id.
 A connection that no row of the map owns makes every comparison that needs it incomplete; no harness identity absorbs an unknown connection.
 A mode the run does not start is listed in `programs_not_run` with its reason, never recorded as a measured zero: Dispatch's `redeliver-webhooks` mode needs a stand-in for GitHub's hook-deliveries API, which no run of this harness starts.
 
@@ -491,7 +492,7 @@ Each session's own registration is a keep-alive, sent only after 1.5 of its sche
 
 Each name between the two markers below is an event, a planted fault or a drive event of side A.
 Each has a maker in `events.go`, `faults.go` or `drives.go`, and a record field in `testdata/results-v1.schema.json`: `events.<name>`, `faults.<name>` or `drives.<name>`.
-`TestEveryEventOfTheCatalogueHasAMakerAndARecord` reads the names between the markers, and side B's catalogue between the same markers in `COUNTERS.md` once that file exists.
+`TestEveryEventOfTheCatalogueHasAMakerAndARecord` reads the names between the markers, and side B's catalogue between the same markers in `COUNTERS.md` where that file is present.
 An event names the evidence outside the program under test that shows it happened; side B's relay-record comparison adds the records each event must cause.
 
 <!-- envoyload:catalogue:begin -->
@@ -517,7 +518,7 @@ An event names the evidence outside the program under test that shows it happene
 | `paused_former_holder` | fault | none | Pauses a role's former holder while the role moves on. | the sender's status, the recipients' transcripts and the committed effect | `faults.paused_former_holder` |
 | `role_transfer_unread_mail` | fault | none | Transfers a role while its mail is unread. | the sender's status, the recipients' transcripts and the committed effect | `faults.role_transfer_unread_mail` |
 | `expired_or_restored_stream` | fault | none | Lets the stream's messages expire, or restores the stream from a backup taken with `nats stream backup` and `nats stream restore`. | the sender's status, the recipients' transcripts and the committed effect | `faults.expired_or_restored_stream` |
-| `interest_registration` | drive | `topics`, `total_bytes` | Registers one session of its own, with a client instance of its own, with that many topics of that total size, then sends its heartbeat, then removes its interest record, an unsubscribe of all its topics, so the chunk reaper collects its chunks (INFRA-4297's step 5). That is the drive's interest removal, no session end. | reads `interest_keys_after_register`, `interest_keys_after_heartbeat` and `interest_keys_after_deregister` (after the interest removal): the listener's interest-store keys after each | `drives.interest_registration` |
+| `interest_registration` | drive | `topics`, `total_bytes` | Registers one session of its own, with a client instance of its own, with that many topics of that total size, then sends its heartbeat, then removes its interest record, an unsubscribe of all its topics, so the chunk reaper collects its chunks. That is the drive's interest removal, no session end. | reads `interest_keys_after_register`, `interest_keys_after_heartbeat` and `interest_keys_after_deregister` (after the interest removal): the listener's interest-store keys after each | `drives.interest_registration` |
 | `held_first_delivery_mention` | drive | none | Holds the first delivery of an issue's event to one session while Dispatch stores a mention of the same issue for that session. | reads `held_delivery` and `stored_mention` | `drives.held_first_delivery_mention` |
 | `role_holder_kill` | drive | none | Kills a role's holder. | reads `deliveries_to_next_holder` | `drives.role_holder_kill` |
 | `takeover_stalled_handback` | drive | knob `handback_proxy` | Forces a take-over of a hold while the hand-back's bytes stay in the client's own kernel send queue, behind `internal/stallrelay`, a proxy that stops reading the client's socket. | reads `deliveries`, `naks` and `client_send_queue` (the client socket's `tx_queue` from `/proc/net/tcp` in the driver container) | `drives.takeover_stalled_handback` |
@@ -531,7 +532,8 @@ An event names the evidence outside the program under test that shows it happene
 <!-- envoyload:catalogue:end -->
 
 A drive event runs at whatever build its run names, so the work that runs the drives can run each at its fix's build and at that build's first parent.
-The log lines a drive parses are read from `testdata/captured/logs/<drive>.txt`, captured at the drive's first run at its fix's build.
+A drive's parse is checked against a real run's lines only through `testdata/captured/logs/<drive>.txt`, the lines of the drive's first run at its fix's build, which that run's native proof Job captures.
+No such file is committed, so no drive's parse of a real run's lines has been checked; `TestEachDriveParsesItsCapturedLogLines` checks each parse against lines written in each program's own format.
 A store fault's record compares three observations of it, the sender's status, the recipients' transcripts and the committed effect, and says whether they agree and whether the fault was seen; a fault run whose record does not show its fault fails its check.
 
 An event's `evidence` entries hold JSON in `detail` for these four `kind` values:
@@ -747,15 +749,17 @@ gs://<bucket>/results/<folder>/envoy-harness/<run id>/<pod uid>/
 A retried pod has another pod UID, so a retry never writes over an earlier attempt.
 The driver writes through the storage JSON API with the pod's metadata credential; no token goes in the Job's text.
 Before a run, check that no age-based deletion rule of the bucket matches the folder: some `results/<name>/` prefixes have one.
-Inputs staged under `gs://<bucket>/in/<folder>/envoy-harness/` (a corpus, a git bundle) expire after 14 days, so stage them again when needed; a run reads back each input's recorded generation and SHA-256 and refuses one that differs.
+Inputs staged under `gs://<bucket>/in/<folder>/envoy-harness/` (a corpus, a git bundle) expire after 14 days, so stage them again when needed.
+The Job reads a git bundle at the generation its render names and checks its SHA-256.
+The driver reads a corpus's staged objects as they are when it reads them, at no pinned generation: it refuses a `manifest.json` whose SHA-256 is not the run's `manifest_sha256` and a file that differs from the manifest, and records the generation of the `manifest.json` it read.
 
 Each object is written once: it is created on the condition that no object of its name exists (`ifGenerationMatch=0`), and the record cites it by its name, size, SHA-256 and generation.
 
 | Object | Written | Holds |
 | --- | --- | --- |
 | `started.json` | once, before any build | `$defs.started` of `testdata/results-v1.schema.json` |
-| `events-<n>.jsonl` | one each 60 seconds, from `events-0.jsonl` | the minute's observations, one `$defs.event_part_line` a line ("Event parts") |
-| `steps/<phase>/<index>/<server>/heap.pb.gz`, `heap-debug1.txt`, `varz.json`, `jsz-page-<n>.json`, `raftz.json`, `memory.current`, `memory.stat`, `subsz-<account>.json` | at the end of each step | R4's reads ("Step reads") |
+| `events-<n>.jsonl` | from `events-0.jsonl`: one part each time the driver records an observation, and after a replay its `webhook_delivery` lines, at most 1,000 a part | the observations, one `$defs.event_part_line` a line ("Event parts") |
+| `reads/<sequence>-<server>-<path>` | at the end of each step, and once for the notification stream's description (`reads/<sequence>-cluster-stream-info.json`) when the cluster is prepared | each R4 read's raw answer ("Step reads"): the heap profile and its `debug=1` text, `/varz`, each `/jsz` page, `/raftz`, `memory.current`, `memory.stat` and each `/subsz` read, named by the run's six-digit read sequence, the server and the read's monitor path or cgroup file with each `/`, `?` and `&` written `_` (`reads/<sequence>-nats-0-_raftz`) |
 | `audit/<server>/…` | in the audit run | its `/subsz` readiness reads, its quiet, step and drain `/varz` reads and its system-account answer |
 | `audit-subjects.json` | at the audit run's end | the tally by whole API subject |
 | `output/<instance id>/<stream>-<n>` | while each child runs | its stdout or stderr, part by part ("Process output") |
@@ -768,7 +772,7 @@ Each object is written once: it is created on the condition that no object of it
 | Row | State | Event | After |
 | --- | --- | --- | --- |
 | A1 | none | the driver starts | `started.json`, before any build |
-| A2 | started | 60 seconds pass | one more `events-<n>.jsonl` |
+| A2 | started | the driver records an observation | one more `events-<n>.jsonl` |
 | A3 | started | a build cannot be fetched (a digest that does not exist) | `failed.json` with the build's error, `status: failed` and `load_offered: false` |
 | A4 | started | the workload ends and every child output and finalizer has finished | `results.json` with `status: complete`, written once, only after the final `process_output` manifests and the finalizers' verdicts; a drain, EOF, flush or finalizer that fails or passes the bound writes `status: incomplete`, never `complete` |
 | A5 | started | the pod is killed (memory, the deadline, a lost node) | no end object; once the Job's conditions read `Complete` or `Failed`, the judge reads the attempt as killed, which fails the check |
@@ -969,7 +973,7 @@ Every path in it is relative to that directory.
 A reader ignores a field it does not know.
 
 `loadgen envoy-corpus` builds the fixture corpus from the committed bodies of `scripts/fixtures/github/` and the Slack bodies of `internal/webhook/testdata/slack-*.json`, byte for byte.
-GitHub's handler refuses a delivery without `X-GitHub-Delivery` and `X-GitHub-Event`, so `envoy-corpus` writes each GitHub delivery's headers: its event from the committed map of fixture file to event in `corpus_events.go`, a delivery id, and the hook id the run states.
+GitHub's handler refuses a delivery without `X-GitHub-Delivery` and `X-GitHub-Event`, so `envoy-corpus` writes those two headers of each GitHub delivery: `X-GitHub-Event`, its event from the committed map of fixture file to event in `corpus_events.go`, and `X-GitHub-Delivery`, `fixture-<the fixture's file name without .json>`.
 The fixture corpus's name is `fixtures-<sha256>`, where `<sha256>` is the hex SHA-256 of `manifest.json` as `envoy-corpus` writes it with `name` set to the empty string; a fixture that another change adds makes a new name, never a drift under the old one.
 The fixture corpus holds only this public repository's committed test bodies, so it holds no delivery that another build may not read.
 
@@ -990,7 +994,8 @@ Before it hands anything to a send or an upload, the reader checks every entry o
 It then requires `deliveries.jsonl` among `files`, and refuses a line that does not decode, a route other than `github` or `slack`, a GitHub line with no event, a line whose `body` is no entry of `files` or whose `bytes` differ from that entry's, and a count of lines other than `deliveries` plus the large bodies.
 It ignores a field it does not know.
 
-The replay takes the lines in file order: each on the route `/webhook/github` for `github` and `/webhook/slack` for `slack`, with its headers, its body, the SHA-256 of that body's `files` entry, its event and its action.
+The replay sends the lines in a seeded order, not in file order: `ReplayCorpus` draws a permutation of the deliveries from the run's `seed` (`rng.Perm`) and takes them in that order, from its start again once each was sent, as it does for a version 1 corpus.
+Each goes on the route `/webhook/github` for `github` and `/webhook/slack` for `slack`, with its headers, its body, the SHA-256 of that body's `files` entry, its event and its action.
 The corpus's name is `webhook-corpus-<sha256>`, where `<sha256>` is the hex SHA-256 of its `manifest.json`, and its source is `webhook-corpus`; a run's `corpus` names it by that name and that SHA-256.
 The `test_secret` signatures of the lines are never sent: the replay signs each delivery again ("Signing").
 The judge's `replay.public-input` passes only the fixture corpus, whose bodies are this repository's committed test bodies; a replay of the generator's corpus leaves it incomplete, since its record carries no such proof.

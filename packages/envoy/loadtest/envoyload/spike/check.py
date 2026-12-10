@@ -11,12 +11,26 @@
 # object whose response field is a JSON string decoding to a JSON object with a non-null error
 # object; --audit-no-client holds a frame whose payload is a JSON object where client is absent or
 # null, or is an object with kind "JetStream" and empty or absent name and user), the -ERR lines
-# that match --err, and whether the file ends inside a frame (truncated), which the spike reports
-# as a broken capture. With --list it also prints the SID, subject and reply of each matching
-# frame, so that the spike can join two captures by them. It judges presence alone: the harness's
-# readers of these captures are written against them later, and this check parses a payload only
-# for a JSON test.
+# that match --err, and whether the capture is broken (truncated). It frames each MSG and HMSG as
+# the harness's own reader of these captures does (readAuditWire in api_audit.go): its sizes are
+# decimal integers whose header size is at least 0 and at most the total, and its payload is
+# followed by CRLF. A file that ends inside a frame, or a frame whose line or sizes do not hold or
+# whose payload is not followed by CRLF, is truncated; the read stops there, so that frame and
+# everything after it count as no frame, no matching frame and no -ERR line. The spike reports a
+# truncated capture as broken. With --list it also prints the SID, subject and reply of each
+# matching frame, so that the spike can join two captures by them. It judges presence alone:
+# the harness's readers of these captures judge their content, and this check parses a payload
+# only for a JSON test.
 import json, re, sys
+
+# SIZE is a frame size as strconv.Atoi reads it: an optional sign, then decimal digits.
+SIZE = re.compile(rb"[+-]?[0-9]+")
+
+
+def size(field):
+    if not SIZE.fullmatch(field):
+        raise ValueError(field)
+    return int(field)
 
 
 def holds(payload, fields):
@@ -116,15 +130,17 @@ def main(argv):
         if parts[0] in (b"MSG", b"HMSG"):
             try:
                 if parts[0] == b"MSG" and len(parts) in (4, 5):
-                    hdr, total = 0, int(parts[-1])
+                    hdr, total = 0, size(parts[-1])
                 elif parts[0] == b"HMSG" and len(parts) in (5, 6):
-                    hdr, total = int(parts[-2]), int(parts[-1])
+                    hdr, total = size(parts[-2]), size(parts[-1])
                 else:
+                    raise ValueError(line)
+                if not 0 <= hdr <= total:
                     raise ValueError(line)
             except ValueError:
                 truncated = True
                 break
-            if pos + total + 2 > len(data):
+            if pos + total + 2 > len(data) or data[pos + total:pos + total + 2] != b"\r\n":
                 truncated = True
                 break
             subject, sid = parts[1], parts[2]
