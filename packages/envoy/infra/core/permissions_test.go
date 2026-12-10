@@ -179,14 +179,44 @@ func TestListenerHostPermissions(t *testing.T) {
 	}, core.ListenerHostPermissions("example-host-a"))
 }
 
-// The webhook listener's set is the listener-host set with GitHub's lane taken off its deny: the
-// listener that receives GitHub's webhook publishes every GitHub event, and still no Dispatch event.
+// The webhook listener's set is the listener-host set with GitHub's lane taken off its deny and the
+// CI revisions' subjects after its publish list: the listener that receives GitHub's webhook
+// publishes every GitHub event, and its revision loop each head's CI revision into the stream
+// ENVOY_CI_REVISIONS, and it still publishes no Dispatch event.
 func TestWebhookListenerHostPermissions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
-		Publish:   core.Rules{Allow: listenerPublish, Deny: []string{"notifications.dispatch.>"}},
+		Publish:   core.Rules{Allow: append(append([]string{}, listenerPublish...), "envoy.ci.revisions.>"), Deny: []string{"notifications.dispatch.>"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>")},
 	}, core.WebhookListenerHostPermissions("example-host-a"))
+}
+
+// Only the webhook listener's set publishes the CI revisions, envoy.ci.revisions.<owner>.<repo>.<head
+// SHA>, which that listener's revision loop sends into the stream ENVOY_CI_REVISIONS, and it
+// publishes every head's: every other set holds no publish entry, and no set a subscribe entry, that
+// any of those subjects matches, by nats-server's rule for two subjects one literal subject could
+// both match (SubjectsCollide), a queue group's subscribe entry included. natsgrant's
+// TestOnlyTheWebhookListenerPublishesTheCIRevisions holds the same over every grant natsgrant
+// builds, the auth service's webhook-listener kind's among them.
+func TestOnlyTheWebhookListenersSetPublishesTheCIRevisions(t *testing.T) {
+	t.Parallel()
+	const revisions = "envoy.ci.revisions.>"
+	for name, p := range permissionSets(t) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			writer := name == "webhook listener host"
+			require.Equal(t, writer, publishes(p.Publish, "envoy.ci.revisions.o.r.sha"), "the %s set publishes a head's CI revision", name)
+			require.Equal(t, writer, slices.Contains(p.Publish.Allow, revisions), "the %s set publishes every head's CI revisions, %s", name, revisions)
+			for _, entry := range slices.Concat(p.Publish.Deny, p.Subscribe.Allow, p.Subscribe.Deny) {
+				require.False(t, natsserver.SubjectsCollide(strings.Fields(entry)[0], revisions), "the %s set's entry %q reaches %s", name, entry, revisions)
+			}
+			if !writer {
+				for _, entry := range p.Publish.Allow {
+					require.False(t, natsserver.SubjectsCollide(entry, revisions), "the %s set's publish entry %q reaches %s", name, entry, revisions)
+				}
+			}
+		})
+	}
 }
 
 // TestOnlyDispatchMayPublishItsLane (lanes_test.go) reads the webhook listener's set through

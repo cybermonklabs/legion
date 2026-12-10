@@ -5272,13 +5272,18 @@ keeps the base entries' deny of Dispatch's lane and GitHub's lane.
 
 `WebhookListenerHostPermissions(machineID)` is the grant of the user of the listener that
 receives GitHub's webhook, whose `ENVOY_WEBHOOKS` names `github`: `ListenerHostPermissions(machineID)`
-with GitHub's lane, `notifications.github.>`, taken off its publish deny. It still denies
-Dispatch's lane. A `gcp:NatsHub` user with `listenerMachineId` and `githubWebhook: true` holds it.
-The auth service answers such a listener, listed as a `webhook-listener` entry of
+with GitHub's lane, `notifications.github.>`, taken off its publish deny, and with the CI
+revisions' subjects, `envoy.ci.revisions.>`, after its publish list: that listener's revision loop
+publishes each head's CI revision on `envoy.ci.revisions.<owner>.<repo>.<head SHA>` into the stream
+`ENVOY_CI_REVISIONS` (`ENVOY_CI_REVISIONS` in `packages/envoy/deploy/README.md`). No other set
+publishes or subscribes those subjects, and none holds a consumer, a pull, a stored-message get, a
+direct get or a snapshot of that stream. It still denies Dispatch's lane. A `gcp:NatsHub` user
+with `listenerMachineId` and `githubWebhook: true` holds it. The auth service answers such a
+listener, listed as a `webhook-listener` entry of
 `BROKER_NATS_SERVICES`, with the same grant in its `ListenerPermissions` form,
 `natsgrant.WebhookListener`. A listener that receives GitHub's webhook under any other set or
 kind has every GitHub event it publishes refused, its webhook deliveries and its CI settlements
-alike.
+alike, and every revision it sends, which it keeps owed.
 
 `EdgePermissions(machineID, projects)` is the grant of an edge listener's own NATS user: the
 listener that serves the sessions of an outside person's projects (`ENVOY_EDGE_PROJECTS`), which no

@@ -996,6 +996,16 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 // added to the package, in natsgrant.go or in a file beside it such as lanes.go, is walked by every
 // test that reads the table, or this test names it.
 func TestTheGrantTableNamesEveryGrant(t *testing.T) {
+	requireTheGrantTableNamesEveryGrant(t, grantTable(t))
+}
+
+// requireTheGrantTableNamesEveryGrant requires that grants, the table a test walks (grantTable),
+// has a row for every exported function a non-test .go file of the package declares that returns
+// Permissions, read from the source by go/ast, and that every row names one of them. A test that
+// walks the table calls it first, so a grant function added to the package fails that test too
+// until the table lists it.
+func requireTheGrantTableNamesEveryGrant(t *testing.T, grants map[string]natsgrant.Permissions) {
+	t.Helper()
 	entries, err := os.ReadDir(".")
 	require.NoError(t, err)
 	files := token.NewFileSet()
@@ -1012,21 +1022,30 @@ func TestTheGrantTableNamesEveryGrant(t *testing.T) {
 			if !ok || fn.Recv != nil || !fn.Name.IsExported() || fn.Type.Results == nil {
 				continue
 			}
-			if result, ok := fn.Type.Results.List[0].Type.(*ast.Ident); ok && result.Name == "Permissions" {
-				declared[fn.Name.Name] = path
+			for _, result := range fn.Type.Results.List {
+				if result, ok := result.Type.(*ast.Ident); ok && result.Name == "Permissions" {
+					declared[fn.Name.Name] = path
+				}
 			}
 		}
 	}
 	require.NotEmpty(t, declared, "the package's files declare no grant function: the reading enumerated nothing")
 	listed := map[string]bool{}
-	for call := range grantTable(t) {
-		name, _, _ := strings.Cut(call, "(")
+	for call := range grants {
+		name := grantFunction(call)
 		require.NotEmpty(t, declared[name], "grantTable lists %s, which no file of the package declares as a grant", call)
 		listed[name] = true
 	}
 	for name, path := range declared {
 		require.True(t, listed[name], "%s declares the grant %s, which grantTable does not list", path, name)
 	}
+}
+
+// grantFunction is the name of the function a row of grantTable calls: its key up to the
+// parenthesis that opens its argument.
+func grantFunction(call string) string {
+	name, _, _ := strings.Cut(call, "(")
+	return name
 }
 
 // The buckets envoy-infra buckets copies, whose infos the operator reads outside a hold and whose

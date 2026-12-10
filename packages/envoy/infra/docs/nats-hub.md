@@ -155,9 +155,11 @@ It refuses:
   session's consumer. Set `githubWebhook: true` beside it on the user of the one listener that
   receives GitHub's webhook (its `ENVOY_WEBHOOKS` names `github`). That user is granted
   `WebhookListenerHostPermissions(listenerMachineId)`: the same set, which may also publish
-  GitHub's lane, `notifications.github.>`. Every other set denies that lane, so the server
-  refuses every GitHub event a webhook listener publishes as a user without the flag, its webhook
-  deliveries and its CI settlements alike.
+  GitHub's lane, `notifications.github.>`, and the CI revisions' subjects, `envoy.ci.revisions.>`,
+  on which its revision loop sends each head's revision into the stream `ENVOY_CI_REVISIONS`.
+  Every other set denies that lane and holds none of those subjects, so the server refuses every
+  GitHub event and every CI revision a webhook listener publishes as a user without the flag, its
+  webhook deliveries and its CI settlements alike.
 - `dispatchMachineId`: the user shared by `envoy-dispatch` and the listener beside it, granted
   `DispatchPermissions(dispatchMachineId)`. Give it that listener's `machineId`, since the set
   names its durable consumer and queue group. A `gcp:Dispatch` given `natsAudience` needs no such
@@ -913,6 +915,12 @@ while `HostPermissions`, `DispatchPermissions`, `SessionPermissions` and `Daemon
 nothing of it; that changes the rendered users of every hub with a `listener` or a
 `listenerMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
 and a hub with neither keeps its VM.
+The release that lets the webhook listener publish the CI revisions adds `envoy.ci.revisions.>` to
+`WebhookListenerHostPermissions` alone, and to the auth service's `webhook-listener` kind; every
+other set is unchanged. That changes the rendered user of every hub with a `listenerMachineId` user
+that sets `githubWebhook: true`: upgrading such a hub to it replaces its VM once, with the outage
+below, and a hub with none keeps its VM. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
