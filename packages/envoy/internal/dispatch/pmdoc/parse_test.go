@@ -937,6 +937,30 @@ func TestAPieceKeepsItsLeadingByteOrderMark(t *testing.T) {
 	}
 }
 
+// PieceMarkdown writes a piece that starts with U+FEFF so that the display read of it alone reads
+// it as its text reads it: in every display mode, each such piece - the mark before an underscore
+// run a character reference would let open, before a heading's marker, before four spaces and
+// before a task item's marker - draws the block it draws as the second block of `Intro.\n\n` and
+// the piece, a paragraph whose text starts with the mark. A piece that does not start with the
+// mark is answered as it came.
+func TestAPieceReadAloneReadsAsInItsText(t *testing.T) {
+	t.Parallel()
+	for _, piece := range []string{"\ufeff_a_", "\ufeff# x", "\ufeff    code", "\ufeff- [x] task"} {
+		for _, mode := range []DisplayMode{DisplayLatest, DisplayVersion, DisplayBody} {
+			alone, inText := ReadForDisplay(PieceMarkdown(piece), mode), ReadForDisplay("Intro.\n\n"+piece, mode)
+			if len(alone.Children) != 1 || len(inText.Children) != 2 || !alone.Children[0].Equal(inText.Children[1]) {
+				got, _ := alone.JSON()
+				want, _ := inText.JSON()
+				t.Errorf("the piece %q read alone in mode %v draws\n\t%s\nwant the second block of %q\n\t%s", piece, mode, got, "Intro.\n\n"+piece, want)
+			}
+		}
+	}
+	const unmarked = "_a_ without the mark"
+	if got := PieceMarkdown(unmarked); got != unmarked {
+		t.Errorf("PieceMarkdown(%q) = %q, want the piece as it came", unmarked, got)
+	}
+}
+
 // A whole text that starts with a byte order mark is read as the same text without it, and each
 // start ParseWithSourceStarts answers is that text's start three bytes on, an offset into the text
 // as given: front matter starts at 3, the mark belonging to no block, also where U+0000 or CR LF

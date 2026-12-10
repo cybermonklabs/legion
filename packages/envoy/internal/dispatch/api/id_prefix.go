@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -27,13 +28,20 @@ import (
 // its tree beside it, as every other stored text is given, read in the mode of the text it was cut
 // from (texttrees.ModeOfKind). A document's first line is its file's name, which the dashboard
 // draws as the characters it is, so it has none. A first line is a cut, which the table holds no
-// row of, so the ten candidates at most are read where they stand (shapeBuilt).
+// row of, so the ten candidates at most are read where they stand (shapeBuilt). A document block's
+// first line is cut from inside its document's markdown, so a U+FEFF it starts with is read as the
+// character it is there (pmdoc.PieceMarkdown); an item's starts its whole body and is read as the
+// whole text it starts.
 func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.ErrPrefixAmbiguous) {
 	candidates := ambiguous.Candidates
 	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
 		for index := range candidates {
 			if candidate := &candidates[index]; candidate.Kind != "artifact" {
-				reader.textIn(texttrees.ModeOfKind(candidate.Kind), &candidate.FirstLineTree, candidate.FirstLine)
+				firstLine := candidate.FirstLine
+				if candidate.Kind == "block" {
+					firstLine = pmdoc.PieceMarkdown(firstLine)
+				}
+				reader.textIn(texttrees.ModeOfKind(candidate.Kind), &candidate.FirstLineTree, firstLine)
 			}
 		}
 	})

@@ -4,7 +4,10 @@ body: |-
   that one mark before the first line, so `\ufeff- [x] done` is a checked task on the server too,
   its task counts and drawing agree with the page's, and front matter behind the mark is front
   matter. A second mark, a mark written as a character reference and a mark after the first
-  character stay text.
+  character stay text, and so does a U+FEFF that starts a piece of a text read alone, such as a
+  later block of a comment or a message: its block tree and a reply's quote of it read the
+  character, as the whole text does there. The mark a body starts with belongs to none of its
+  blocks, so its first block starts past it.
   Every byte position the server answers, a block's start, a typed block's range, a search
   snippet's cut and a code range, still points into the text as it is stored. A document whose
   rendering would start with a U+FEFF that is content is written with `&#xFEFF;` in its place, so

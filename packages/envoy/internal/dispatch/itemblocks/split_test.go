@@ -69,6 +69,34 @@ func TestSplitOfAnEmptyBodyIsNoBlocks(t *testing.T) {
 	}
 }
 
+// A U+FEFF the body starts with is the byte order mark the parser drops, which belongs to no
+// block: the first block starts past it, at byte 3, by the parser's starts and at blank lines
+// alike, and a body of the mark and whitespace has no block. Every other U+FEFF is the body's
+// content, and a block whose text starts with one keeps it, whatever its index: a later block, and
+// the first block of a body whose first lines are blank.
+func TestSplitLeavesTheBodysByteOrderMarkOutOfEveryBlock(t *testing.T) {
+	const marked = "\ufeff# Heading\n\nWords.\n"
+	if blocks := Split(marked); len(blocks) == 0 || blocks[0].From != 3 {
+		t.Errorf("Split(%q) = %+v, want block 0 to start at byte 3, past the mark", marked, blocks)
+	}
+	assertSplit(t, marked, []typed{{"heading", "# Heading"}, {"paragraph", "Words."}})
+	assertSplit(t, "Intro\n\n\ufeff# x\n", []typed{{"paragraph", "Intro"}, {"paragraph", "\ufeff# x"}})
+	const blankFirst = "\n\n\ufeffx"
+	if blocks := Split(blankFirst); len(blocks) == 0 || blocks[0].From != 2 {
+		t.Errorf("Split(%q) = %+v, want block 0 to start at byte 2, on the mark", blankFirst, blocks)
+	}
+	assertSplit(t, blankFirst, []typed{{"paragraph", "\ufeffx"}})
+
+	refused := "\ufeff<div>\nx\n</div>\n\nNext."
+	if _, err := pmdoc.Parse(refused); err == nil {
+		t.Fatalf("pmdoc.Parse(%q) accepted the body this test needs refused", refused)
+	}
+	assertSplit(t, refused, []typed{{"text", "<div>\nx\n</div>"}, {"text", "Next."}})
+	if blocks := Split("\ufeff \n\n"); len(blocks) != 0 {
+		t.Errorf("Split(%q) = %+v, want no blocks", "\ufeff \n\n", blocks)
+	}
+}
+
 // pmdoc.Render pads the short row to two cells and writes the item's `2.` as `2\.`; a block keeps
 // the body's own bytes.
 func TestSplitKeepsTheTextAsWritten(t *testing.T) {

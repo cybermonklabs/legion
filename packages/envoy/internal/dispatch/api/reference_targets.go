@@ -283,7 +283,9 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // is handed to calledFootnotes, which reads its document for them; every other block registers its
 // text as it stands.
 // A block of a comment's or a message's body is read in the body mode its post is read in, and a
-// document's block, a part of an ask and a finding in the latest mode (blockTextMode).
+// document's block, a part of an ask and a finding in the latest mode (blockTextMode). A block of
+// a document or of a comment's or a message's body is a piece of the text it is cut from, and a
+// part of an ask and a finding are whole texts (blockTextIsAPiece, blockTreeSource.piece).
 //
 // A document's block that stands in a list item, a quote or a footnote definition, a list or a
 // quote among them, has the prefix its containers write before each of its lines after the
@@ -419,7 +421,9 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []mode
 	}
 	for index, target := range named {
 		if answers[index].Kind == "block" && !answers[index].Gone {
-			registerBlockTree(trees, blockTextMode(target), &answers[index].TextTree, contents[target], called[target])
+			source := called[target]
+			source.piece = blockTextIsAPiece(target)
+			registerBlockTree(trees, blockTextMode(target), &answers[index].TextTree, contents[target], source)
 		}
 	}
 	return nil
@@ -433,6 +437,18 @@ func blockTextMode(target refs.Target) pmdoc.DisplayMode {
 		return texttrees.ModeOfKind(string(item))
 	}
 	return pmdoc.DisplayLatest
+}
+
+// blockTextIsAPiece reports whether the text of block target is cut from inside a whole text: a
+// document's block (the target kind "block"), cut from its document's markdown, and a block of a
+// comment's or a message's body (itemBodyBlock). A part of an ask, its question, an option or its
+// answer whole, and a finding of a lens, whose node id names no item, are whole texts.
+func blockTextIsAPiece(target refs.Target) bool {
+	if target.Kind == "block" {
+		return true
+	}
+	item, _, _, ok := refs.ParseItemBlockNode(target.ID)
+	return ok && itemBodyBlock(item)
 }
 
 // blockTextContent is the markdown a block's text_tree is read from, given the block's whole
@@ -477,7 +493,11 @@ func blockTextMode(target refs.Target) pmdoc.DisplayMode {
 // several, that end a code block which ends the content, an indented block or a fenced one its
 // own fence does not close, wherever the opening line stands, though the item's own parse holds
 // them in the code. A first line `---` is written `***`, the same rule: at the start of a
-// document of its own, `---` opens front matter, which it does not in the block.
+// document of its own, `---` opens front matter, which it does not in the block. And content
+// that starts with U+FEFF is written with one line feed before it (pmdoc.PieceMarkdown): the
+// content never stands at its text's start, so the character is content there, where a read of
+// the cut as a whole text would drop it as a byte order mark at its first byte. The two cannot
+// both hold, since a first line `---` starts with no U+FEFF.
 //
 // The text is cut only where its last line is a fence and the text, a document's with its
 // containers' prefix off, reads back as one typed block (pmdoc.ParseRendering). The parse checks
@@ -492,10 +512,12 @@ func blockTextMode(target refs.Target) pmdoc.DisplayMode {
 // a rendering of the block's content does (blockContent), and it is the same bytes except in
 // lines that read as nothing or as the same text: an escape that keeps a line from closing the
 // block, the blank line of an empty code block, the blank lines a rendering writes for the empty
-// paragraph an ask holds ahead of a list. One shape reads otherwise. In a footnote definition, a
-// blank line of code is written without the definition's indentation, and the prefix taken off
-// cannot tell those columns from the code's, so such a line can keep other spaces than the
-// document reads in it (withoutPrefix).
+// paragraph an ask holds ahead of a list, and the start of content that starts with U+FEFF: the
+// cut writes a line feed before that character, where the rendering writes it as `&#xFEFF;`, and
+// both read it as the first character of the content's first line. One shape reads otherwise. In
+// a footnote definition, a blank line of code is written without the definition's indentation,
+// and the prefix taken off cannot tell those columns from the code's, so such a line can keep
+// other spaces than the document reads in it (withoutPrefix).
 func blockTextContent(whole string, document bool, prefix string) string {
 	whole = withoutPrefix(whole, prefix)
 	opening, rest, _ := strings.Cut(whole, "\n")
@@ -523,9 +545,9 @@ func blockTextContent(whole string, document bool, prefix string) string {
 	}
 	content := withoutBlankEnds(columnsOff(inner, columns))
 	if first, _, _ := strings.Cut(content, "\n"); strings.TrimRight(first, " \t") == "---" {
-		return "***" + content[len("---"):]
+		content = "***" + content[len("---"):]
 	}
-	return content
+	return pmdoc.PieceMarkdown(content)
 }
 
 // columnsOff is lines with columns columns of indentation taken off each line, as the item's own

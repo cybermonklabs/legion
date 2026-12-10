@@ -543,9 +543,10 @@ var byteOrderMarkRows = []struct {
 // ask block behind one mark is refused, naming the block the reader draws its card in, and
 // so is one behind one mark carrying no attributes, or written with lone carriage returns or CR LF
 // pairs, while the same body behind two marks is stored, since the reader and the parser drop one
-// mark alone and the second leaves them reading a paragraph. Every row's blocks are still the body
-// as it was written, marks and all, which is what Split hands the indexer and what a write path
-// stores.
+// mark alone and the second leaves them reading a paragraph. Every row's blocks hold every mark
+// the body was written with but the one it starts with, the byte order mark the parser drops,
+// which belongs to no block: that is what Split hands the indexer, and the body a write path
+// stores keeps it.
 func TestCheckReadsTheByteOrderMarkTheReaderDrops(t *testing.T) {
 	for _, test := range byteOrderMarkRows {
 		t.Run(test.name, func(t *testing.T) {
@@ -566,8 +567,12 @@ func TestCheckReadsTheByteOrderMarkTheReaderDrops(t *testing.T) {
 			for _, block := range Split(test.body) {
 				marks += strings.Count(block.Text, "\ufeff")
 			}
-			if want := strings.Count(test.body, "\ufeff"); marks != want {
-				t.Fatalf("the body's blocks hold %d byte-order marks, want the %d it was written with",
+			want := strings.Count(test.body, "\ufeff")
+			if strings.HasPrefix(test.body, "\ufeff") {
+				want--
+			}
+			if marks != want {
+				t.Fatalf("the body's blocks hold %d byte-order marks, want %d: every mark it was written with but the one it starts with",
 					marks, want)
 			}
 		})

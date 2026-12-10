@@ -25,16 +25,24 @@ import (
 // block (proposedFootnotes). labels is the footnotes that markdown calls that its document
 // defines outside it: the ones the block's node calls (pmdoc.CalledFootnoteLabels), or, for a
 // text no node of the document's parse holds, the ones it writes as a call (footnotesCalledIn).
+// Each caller sets piece itself: the reads of footnotes answer labels alone.
 type blockTreeSource struct {
 	labels []string
+	// piece is whether markdown is a piece cut from inside a text, whose leading U+FEFF is
+	// content where it stands: the text of a document's block or of a block of a comment's or a
+	// message's body, a typed block's content, or a cut of one. Unset, markdown is a whole text
+	// read from its start, whose leading U+FEFF is the byte order mark a read drops: a part of an
+	// ask, a finding of a lens, a run's words, the head of an item's text, a name, or a decision
+	// entry's text.
+	piece bool
 }
 
-// registerBlockTree registers with trees, as field, the display tree of markdown, the content of
-// a document's block, read with source beside it. Every read that answers a block's tree
-// registers it here: the coverage read's requirements, the results read's checks, the batched
-// reference read's blocks, the decisions read's decisions, the reference graph read's texts of
-// documents' blocks and the proposed-node read's excerpts of documents' blocks, so one block
-// answers one tree in each read that draws it whole, and each of them reads a call as the
+// registerBlockTree registers with trees, as field, the display tree of markdown, the text of a
+// block, a cut of one or a text a read draws beside them, read with source beside it. Every read
+// that answers a block's tree registers it here: the coverage read's requirements, the results
+// read's checks, the batched reference read's blocks, the decisions read's decisions, the
+// reference graph read's texts and the proposed-node read's excerpts (registerGraphText), so one
+// block answers one tree in each read that draws it whole, and each of them reads a call as the
 // document does. The markdown is cut out of the document, so it holds no definition the document
 // writes outside the block, and read alone it reads a call of such a label as text, where the
 // document reads, and the browser editor holds, a reference. So the markdown of a block with
@@ -42,6 +50,13 @@ type blockTreeSource struct {
 // (pmdoc.WithStandInDefinitions), and the stand-ins, those the markdown refers to and those it
 // does not, are taken out of the tree before it is set (withoutStandInDefinitions); a block with
 // none registers its markdown as it stands.
+//
+// A U+FEFF that starts a piece (blockTreeSource.piece) does not stand at the start of the text
+// the piece is cut from, so it is content there, where the display read drops a U+FEFF its text
+// starts with as a byte order mark. So a piece's markdown is written so that the read keeps that
+// character as the first of its first line (pmdoc.PieceMarkdown) before anything reads it: the
+// tree with the stand-ins, the tree of the markdown alone and the key the display cache and the
+// stored trees hold it under all read the same markdown. A whole text is read as it stands.
 //
 // mode is the reading of the text the markdown is cut from (texttrees.ModeOfKind): the latest one
 // for a document's block, and the body mode for a block of a comment's or a message's body or a
@@ -63,6 +78,9 @@ type blockTreeSource struct {
 func registerBlockTree(trees *displayTreeReader, mode pmdoc.DisplayMode, field *model.DisplayTree, markdown string, source blockTreeSource) {
 	if trees == nil || markdown == "" {
 		return
+	}
+	if source.piece {
+		markdown = pmdoc.PieceMarkdown(markdown)
 	}
 	if len(source.labels) == 0 {
 		trees.textIn(mode, field, markdown)

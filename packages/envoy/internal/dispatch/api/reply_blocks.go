@@ -29,6 +29,15 @@ func replyBlockOwner(nodeID string) refs.ItemKind {
 	return refs.ItemComment
 }
 
+// itemBodyBlock reports whether a block of an item of kind is cut from inside the item's body
+// (itemblocks.Split), a comment's or a message's, so that its text read alone is a piece whose
+// leading U+FEFF is content there and is read so (pmdoc.PieceMarkdown). A part of an ask is its
+// question, an option or its answer whole, a whole text whose leading U+FEFF a read drops as a
+// byte order mark, as the reads of the ask's own texts drop it.
+func itemBodyBlock(kind refs.ItemKind) bool {
+	return kind == refs.ItemComment || kind == refs.ItemMessage
+}
+
 // namedBlock is the block of its parent a reply names (reply_to_block, in_reply_to_block): the
 // kind of item holding it, since a comment's reply may name a block of the comment it answers or
 // a part of the ask it was asked under, the node id replies_to_block stores, the item holding the
@@ -215,12 +224,17 @@ func replyQuoteRefusal(code apicode.Code, field string, block, quote *string, oc
 
 // setQuote checks quote against text, the block's whole markdown read as its plain text
 // (pmdoc.QuoteFinder.FindPlain), and keeps on the block the quote with the occurrence the reply
-// stores with it: the one sent, or 0 for a quote the text holds once. A quote the text does not
-// hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more
-// than once with no occurrence 409 TARGET_AMBIGUOUS, as a document anchor's quote is answered
-// (handler_errors.go), but with no candidates: a position inside the tree of one block means
-// nothing to the reply's writer. A refused quote leaves the block as it was.
+// stores with it: the one sent, or 0 for a quote the text holds once. A block of a comment's or a
+// message's body is a piece of that body, so a U+FEFF its text starts with is read as the
+// character it is there (itemBodyBlock); a part of an ask is read as the whole text it is. A quote
+// the text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a
+// quote it holds more than once with no occurrence 409 TARGET_AMBIGUOUS, as a document anchor's
+// quote is answered (handler_errors.go), but with no candidates: a position inside the tree of one
+// block means nothing to the reply's writer. A refused quote leaves the block as it was.
 func (block *namedBlock) setQuote(text string, quote *string, occurrence *int) error {
+	if itemBodyBlock(block.kind) {
+		text = pmdoc.PieceMarkdown(text)
+	}
 	doc, err := pmdoc.Parse(text)
 	if err != nil {
 		return fmt.Errorf("read the text of block %s of %s %s: %w", block.id, block.kind, block.item, err)

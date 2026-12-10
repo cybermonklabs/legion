@@ -76,6 +76,13 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 		{"a document's empty block", document, "",
 			":::requirement{#e1}\n\n:::",
 			""},
+		// The content never stands at its text's start, so a U+FEFF it opens with is its first
+		// character, which a read of the content as a whole text would drop at its first byte: the
+		// cut writes a line feed before it, so the character opens the content's first line, as it
+		// does in the block.
+		{"a document's block whose content opens with U+FEFF", document, "",
+			":::requirement{#m1}\n\ufeffMarked.\n:::",
+			"\n\ufeffMarked.\n"},
 
 		{"an item's block holding another, neither written with an id", item, "",
 			"::::callout{}\n:::callout{}\nInner words.\n:::\n::::",
@@ -83,6 +90,9 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 		{"an item's block opening with a rule `---` and holding a second one", item, "",
 			":::callout{}\n---\n\nAfter a rule.\n\n---\n\nTail.\n:::",
 			"***\n\nAfter a rule.\n\n---\n\nTail.\n"},
+		{"an item's block whose content opens with U+FEFF", item, "",
+			":::callout{}\n\ufeffMarked.\n:::",
+			"\n\ufeffMarked.\n"},
 		{"an item's block whose fence stands two spaces in, over a line at column 0", item, "",
 			":::callout{}\nText of the callout.\n  :::",
 			"Text of the callout.\n"},

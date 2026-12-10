@@ -534,3 +534,47 @@ func TestBodyModeReachesEveryReferenceTextOfAComment(t *testing.T) {
 		})
 	}
 }
+
+// A U+FEFF that opens a later block of a comment is the comment's text: it does not stand at the
+// body's start, so the body's read keeps it, and so does each read of that block alone, where a
+// read of a whole text drops such a character as a byte order mark (pmdoc.PieceMarkdown). A reply
+// that quotes the block's words from that character on is accepted and stores its quote, and the
+// block's own text in the reference graph, the batched reference read's tree of the block and the
+// reply's quoted block each draw one paragraph whose text starts with the character. A part of an
+// ask is its question whole, a whole text, so its tree drops the mark the question starts with,
+// as every read of the question does.
+func TestALaterBlockKeepsTheUFEFFItOpensWith(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "MARKED")
+	issue := createReferenceAPIIssue(t, handler, "MARKED")
+	const words, quote = "\ufeffQuoted words", "\ufeffQuoted"
+	comment := createReferenceAPIComment(t, handler, issue.Key, "Intro\n\n"+words)
+	replied := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+		withQuote(map[string]any{"body": "On the marked words.", "reply_to": comment.ID}, "reply_to_block", "b2", quote, -1), "alice")
+	reply := createdID(t, replied)
+	requireQuoted(t, "the reply's 201", replied.Body.Bytes(), reply, quoting(quote, 0))
+	requireQuoted(t, "GET /api/v1/comments/{id}", getRaw(t, handler, "/api/v1/comments/"+reply), reply, quoting(quote, 0))
+	ask := createReferenceAPIAsk(t, handler, issue.Key, "\ufeffWhich one ships?")
+
+	block := "dispatch://" + issue.Key + "/comment/" + comment.ID + "#b-b2"
+	part := "dispatch://" + issue.Key + "/ask/" + ask.ID + "#b-b1"
+	target := func(ref string) string { return "/api/v1/reference-targets?" + url.Values{"ref": {ref}}.Encode() }
+	for _, row := range []struct{ name, target, path, text string }{
+		{"the text of the comment's block", "/api/v1/references?" + url.Values{"to": {block}}.Encode(), "node.text_tree", words},
+		{"a reference target of the comment's block", target(block), "targets.0.text_tree", words},
+		{"the reply's quoted block", "/api/v1/comments/" + reply, "comment.reply_block.text_tree", words},
+		{"a reference target of the ask's question, a whole text", target(part), "targets.0.text_tree", "Which one ships?"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tree := treeAt(t, handler, row.target, row.path)
+			var root snippetNode
+			if err := json.Unmarshal(tree, &root); err != nil {
+				t.Fatalf("decode %s's tree %s: %v", row.name, tree, err)
+			}
+			if len(root.Content) != 1 || root.Content[0].Type != "paragraph" || treeText(t, tree) != row.text {
+				t.Fatalf("%s draws\n\t%s\nwant one paragraph of %q", row.name, tree, row.text)
+			}
+		})
+	}
+}

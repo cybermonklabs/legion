@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // Block is one top-level block of an item's body: its Proof type and its text, the slice of the
@@ -29,6 +30,12 @@ type Block struct {
 // one starts, less the spaces, tabs and line endings that end it. A body the parser refuses, or
 // one whose blocks' starts it cannot place, splits at blank lines into blocks of type "text", so
 // every body splits and no item is refused for its shape. A body of only whitespace has no blocks.
+//
+// A U+FEFF the body starts with is the byte order mark the parser drops before the first line
+// (text.WithoutLeadingMark), and it belongs to no block: the first line starts past it, so the
+// first block of such a body starts at byte 3 and its text holds no mark. Every other U+FEFF is
+// the body's content, so a block whose text starts with one keeps it, whatever its index: block 0
+// of `\n\n\ufeffx` starts at byte 2 with the mark.
 func Split(body string) []Block {
 	blocks, _ := split(body)
 	return blocks
@@ -39,7 +46,8 @@ func Split(body string) []Block {
 // a body the parser reads: Check reads the ask blocks of this document rather than parsing
 // the body a second time, since it runs on every body write. A body the parser refused is read
 // once more, by the reader that answers no refusal (pmdoc.FindDecisionCard), which is the only
-// way to see what the browser reader draws for it.
+// way to see what the browser reader draws for it. Both cuts, by the parser's starts and at blank
+// lines, leave out the byte order mark body may start with, as the parser does.
 //
 // Where the parse stands but bySourceStarts cannot place its block starts, the blocks are the
 // blank-line fallback's while the document is still the parser's, so the two count their
@@ -69,18 +77,21 @@ func split(body string) ([]Block, *pmdoc.Node) {
 
 // bySourceStarts cuts body at the parser's block starts. Each start is taken back to the start of
 // its line: every top-level block begins a line, and the parser counts a tab before a block as the
-// columns it spans, so its start can land inside the line. It reports false unless every start is
-// known, the starts strictly increase, and every block holds text.
+// columns it spans, so its start can land inside the line. The first line starts past the byte
+// order mark body may start with, which the parser drops and no block holds, so a start is never
+// taken back before it. It reports false unless every start is known, the starts strictly
+// increase, and every block holds text.
 func bySourceStarts(body string, doc *pmdoc.Node, starts []int) ([]Block, bool) {
 	if len(starts) != len(doc.Children) {
 		return nil, false
 	}
+	_, mark := text.WithoutLeadingMark(body)
 	blocks := make([]Block, len(starts))
 	for index, start := range starts {
 		if start < 0 || start > len(body) {
 			return nil, false
 		}
-		start = strings.LastIndexByte(body[:start], '\n') + 1
+		start = max(strings.LastIndexByte(body[:start], '\n')+1, mark)
 		if index > 0 && start <= blocks[index-1].From {
 			return nil, false
 		}
@@ -101,11 +112,15 @@ func bySourceStarts(body string, doc *pmdoc.Node, starts []int) ([]Block, bool) 
 	return blocks, true
 }
 
+// byBlankLines cuts body at its blank lines, each run of lines that are not blank one block of
+// type "text". The walk starts past the byte order mark body may start with, which the parser
+// drops and no block holds, so the first line is read from byte 3 of such a body.
 func byBlankLines(body string) []Block {
 	var blocks []Block
+	_, mark := text.WithoutLeadingMark(body)
 	from := -1 // the start of the block being read, -1 between blocks
 	to := 0    // the end of its last line that is not blank
-	for start := 0; start < len(body); {
+	for start := mark; start < len(body); {
 		end := strings.IndexByte(body[start:], '\n')
 		if end < 0 {
 			end = len(body)

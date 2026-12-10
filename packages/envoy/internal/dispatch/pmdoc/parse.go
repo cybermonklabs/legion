@@ -256,7 +256,7 @@ func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 // onto a block the markdown leaves unchanged (carryBlockIDs), and a block naming none is minted
 // one, as a new document's is.
 func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
-	doc, err := parseUnstamped(LineFeeds(markdown), fromStart, true, NewWriteBudget())
+	doc, err := parseUnstamped(LineFeeds(markdown), NewWriteBudget())
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
@@ -390,13 +390,12 @@ func LineFeedAttrs(attrs map[string]any) map[string]any {
 	return out
 }
 
-// parseUnstamped is Parse before EnsureBlockIDs: blocks keep the ids their markdown names, and a
-// block that names none has none yet. Without readFrontmatter a closed front-matter block is read
-// as the blocks its lines make. at is where markdown stands in what the caller wrote, which a
-// refusal's line number counts from. markdown is a whole text, so the byte order mark it may start
-// with is dropped (dropLeadingMark).
-func parseUnstamped(markdown string, at origin, readFrontmatter bool, budget *WriteBudget) (*Node, error) {
-	return parseMarkdown(blockReader, markdown, at, dropLeadingMark, readFrontmatter, "", budget, nil)
+// parseUnstamped is Parse before EnsureBlockIDs of markdown, a whole text read from its start:
+// blocks keep the ids their markdown names, and a block that names none has none yet. A closed
+// front-matter block opening it is front matter, a refusal's line number counts from its first
+// line, and the byte order mark it may start with is dropped (dropLeadingMark).
+func parseUnstamped(markdown string, budget *WriteBudget) (*Node, error) {
+	return parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", budget, nil)
 }
 
 // leadingMark is what a parse makes of a U+FEFF its markdown starts with. A whole text read from
@@ -412,6 +411,27 @@ const (
 	keepLeadingMark leadingMark = iota
 	dropLeadingMark
 )
+
+// PieceMarkdown is piece, a text cut from inside a whole text to be read alone - a block's text,
+// its excerpt, a typed block's content, the block a reply quotes - written so that a reader of a
+// whole text reads it as the piece: as it is, but where it starts with U+FEFF, with one line feed
+// before it. A read of a whole text drops a U+FEFF at the text's first byte as a byte order mark
+// (dropLeadingMark, ReadForDisplay), and one at no other byte, so a piece read alone through such
+// a reader would lose a character that is content where the piece stands in its text. Behind the
+// line feed the character stands at no text's first byte, and the piece's first line still starts
+// with it, as that line does in its text, so the line opens the block it opens there and each
+// delimiter on it flanks as it does there; the blank line before it reads as nothing. A character
+// reference (`&#xFEFF;`, which the renderer writes at a rendering's first byte) would read as the
+// character too, but as punctuation to the flanking rules, so `_a_` after it would open emphasis
+// the text does not. The line feed moves every offset and line number the read takes one on, so
+// a caller reads none of them from it: a tree, a quote's matches, a block's words. A piece that
+// does not start with the mark is answered as it came, uncopied.
+func PieceMarkdown(piece string) string {
+	if strings.HasPrefix(piece, text.ByteOrderMark) {
+		return "\n" + piece
+	}
+	return piece
+}
 
 // parseMarkdown is parseUnstamped whose top-level children are those of a block of type within
 // where within names one (validateWithin), of markdown leading says is a whole text or a piece of
