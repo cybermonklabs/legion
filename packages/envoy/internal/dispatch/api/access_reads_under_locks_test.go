@@ -11,14 +11,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
 // A write that reads an access fact before its locks reads it again under them, and the second
 // read decides (internal/dispatch/store/advisorystore/README.md names each one). Each test holds
-// the lock the write takes before its second read, starts the write, sees it wait, makes the fact
-// refuse the write in the holder's transaction, commits, and sees the write refused: a write that
-// stood on its first read would have gone through.
+// the lock the write takes before its second read, starts the write on a backend of its own, sees
+// that backend queue behind the lock, makes the fact refuse the write in the holder's transaction,
+// commits, and sees the write refused: a write that stood on its first read would have gone
+// through.
 
 // scopedRig is a test server with two projects, ALPHA and BETA, and a token that names BETA.
 type scopedRig struct {
@@ -41,24 +43,48 @@ func newScopedRig(t *testing.T) scopedRig {
 	return rig
 }
 
-// asBeta sends a request with the token that names BETA from another goroutine, and answers its
-// response on the channel it returns.
-func (r scopedRig) asBeta(t *testing.T, method, path string, body any) <-chan *httptest.ResponseRecorder {
+// asBeta sends a request with the token that names BETA from another goroutine (sendAlone), and
+// answers its response on the channel it returns, with the backend process id the request runs
+// on.
+func (r scopedRig) asBeta(t *testing.T, method, path string, body any) (<-chan *httptest.ResponseRecorder, uint32) {
 	t.Helper()
-	request := r.caller.presenting(t, method, path, r.token, body)
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- r.serve(request) }()
-	return answered
+	return r.sendAlone(t, r.caller.presenting(t, method, path, r.token, body))
 }
 
-// asPersonAsync sends a request as the rig's person from another goroutine, and answers its
-// response on the channel it returns.
-func (r scopedRig) asPersonAsync(t *testing.T, method, path string, body any) <-chan *httptest.ResponseRecorder {
+// asPersonAsync sends a request as the rig's person from another goroutine (sendAlone), and
+// answers its response on the channel it returns, with the backend process id the request runs
+// on.
+func (r scopedRig) asPersonAsync(t *testing.T, method, path string, body any) (<-chan *httptest.ResponseRecorder, uint32) {
 	t.Helper()
-	request := withPerson(brokerRequest(t, method, path, body, "", ""), brokerTestPerson)
+	return r.sendAlone(t, withPerson(brokerRequest(t, method, path, body, "", ""), brokerTestPerson))
+}
+
+// sendAlone serves request from another goroutine through the rig's routes on a store of one
+// connection of its own (oneConnectionHandler), and answers its response on the channel it
+// returns, with that connection's backend process id. The test watches that one backend queue
+// behind the lock it holds (requireQueuedBehind): background work can satisfy a count of the
+// database's waiters.
+func (r scopedRig) sendAlone(t *testing.T, request *http.Request) (<-chan *httptest.ResponseRecorder, uint32) {
+	t.Helper()
+	handler, pid := oneConnectionHandler(t, r.deps)
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- r.serve(request) }()
-	return answered
+	go func() {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		answered <- response
+	}()
+	return answered, pid
+}
+
+// requireQueuedBehind waits for backend pid, the one the request what names runs on, to queue
+// behind hold, directly or behind an earlier waiter (storetest.WaitForQueuedBehind). A request
+// that answers first never waited for hold's lock, so no read under that lock decided its answer:
+// the test fails with that answer, whatever its status.
+func requireQueuedBehind(t *testing.T, hold *lockstep.Hold, pid uint32, answered <-chan *httptest.ResponseRecorder, what string) {
+	t.Helper()
+	if answer, early := storetest.WaitForQueuedBehind(t, hold.Tx, pid, answered); early {
+		t.Fatalf("%s answered %d %s before it queued behind %s", what, answer.Code, answer.Body.String(), hold.Name)
+	}
 }
 
 func (r scopedRig) issueIn(t *testing.T, project, title string) string {
@@ -94,10 +120,10 @@ func TestACreateIsRefusedWhenItsProjectTurnsPrivateBetweenItsTwoReads(t *testing
 	t.Parallel()
 	rig := newScopedRig(t)
 	hold := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: "ALPHA's owner lock"}, store.ProjectOwner("ALPHA"))
-	answered := rig.asBeta(t, http.MethodPost, "/api/v1/issues", map[string]any{
+	answered, backend := rig.asBeta(t, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "ALPHA", "title": "Filed into a project that turns private", "spec": "# Spec", "force": true,
 	})
-	awaitLockWaiters(t, rig.database, 1)
+	requireQueuedBehind(t, hold, backend, answered, "the create into ALPHA")
 	makePrivate(t, hold.Tx, "ALPHA")
 	if created := awaitAnswer(t, answered, "the create into ALPHA"); created.Code != http.StatusNotFound {
 		t.Fatalf("a create into a project that turned private under its owner lock: status=%d body=%s, want 404", created.Code, created.Body.String())
@@ -135,8 +161,8 @@ func runDependencyVisibilityRace(t *testing.T, write string) {
 				path = "/api/v1/issues/" + own
 			}
 			hold := holdDependencyLock(t, rig, "ALPHA")
-			answered := rig.asBeta(t, method, path, body)
-			awaitLockWaiters(t, rig.database, 1)
+			answered, backend := rig.asBeta(t, method, path, body)
+			requireQueuedBehind(t, hold, backend, answered, "the "+write)
 			makePrivate(t, hold.Tx, "ALPHA")
 			requireRefusedAs(t, "a "+write+" whose "+field+" target's project turned private under the dependency locks",
 				awaitAnswer(t, answered, "the "+write), http.StatusBadRequest, code)
@@ -187,13 +213,13 @@ func TestACreateIsRefusedWhenItsP0ScopeGoesBetweenItsTwoReads(t *testing.T) {
 	parent := rig.issueIn(t, "BETA", "Parent that turns P0")
 
 	hold := holdDependencyLock(t, rig, "BETA")
-	patchAnswered := rig.asPersonAsync(t, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"priority": 0})
-	awaitLockWaiters(t, rig.database, 1)
+	patchAnswered, patchBackend := rig.asPersonAsync(t, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"priority": 0})
+	requireQueuedBehind(t, hold, patchBackend, patchAnswered, "the person's P0 PATCH of "+parent)
 
-	createAnswered := rig.asBeta(t, http.MethodPost, "/api/v1/issues", map[string]any{
+	createAnswered, createBackend := rig.asBeta(t, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "BETA", "title": "Child under parent that turns P0", "parent": parent, "spec": "# Spec", "force": true,
 	})
-	awaitLockWaiters(t, rig.database, 2)
+	requireQueuedBehind(t, hold, createBackend, createAnswered, "the create under "+parent)
 	hold.Release()
 
 	patched := awaitAnswer(t, patchAnswered, "the person's P0 PATCH of "+parent)
@@ -230,8 +256,8 @@ func TestACloseIsRefusedWhenItsSpecWriterRoleGoesBetweenItsTwoReads(t *testing.T
 	}
 
 	hold := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: issue + "'s owner lock"}, store.IssueOwner(issue))
-	answered := rig.asBeta(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
-	awaitLockWaiters(t, rig.database, 1)
+	answered, backend := rig.asBeta(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
+	requireQueuedBehind(t, hold, backend, answered, "the close of "+issue)
 	if _, err := hold.Tx.Exec(context.Background(), `delete from issue_role_holders where issue_key = $1`, issue); err != nil {
 		t.Fatalf("clear %s's role holders: %v", issue, err)
 	}
@@ -266,10 +292,10 @@ func TestARetractionIsRefusedWhenItsCheckIsUncoveredBetweenItsTwoReads(t *testin
 	result := decodeBody[recordedResult](t, recorded).Result
 
 	hold := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: approved + "'s owner lock"}, store.IssueOwner(approved))
-	answered := rig.asBeta(t, http.MethodPost, "/api/v1/results/"+result.ID+"/retract", map[string]any{
+	answered, backend := rig.asBeta(t, http.MethodPost, "/api/v1/results/"+result.ID+"/retract", map[string]any{
 		"reason": "The run was against the wrong commit.",
 	})
-	awaitLockWaiters(t, rig.database, 1)
+	requireQueuedBehind(t, hold, backend, answered, "the retraction of "+result.ID)
 	makePrivate(t, hold.Tx, "ALPHA")
 	requireRefusedAs(t, "a retraction whose check's project turned private under its owner lock",
 		awaitAnswer(t, answered, "the retraction of "+result.ID), http.StatusForbidden, "PROJECT_SCOPE")
@@ -288,12 +314,12 @@ func TestACommentIsRefusedWhenItsIssueClosesBetweenItsTwoReads(t *testing.T) {
 	rig := newScopedRig(t)
 	issue := rig.issueIn(t, "BETA", "Open issue that closes during a suggestion")
 	hold := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: issue + "'s owner lock"}, store.IssueOwner(issue))
-	answered := rig.asBeta(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+	answered, backend := rig.asBeta(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 		"body":       "Proposing an edit while the issue closes.",
 		"suggestion": map[string]any{"replace_with": "after"},
 		"mentions":   []map[string]any{{"target": "session:s1"}},
 	})
-	awaitLockWaiters(t, rig.database, 1)
+	requireQueuedBehind(t, hold, backend, answered, "the suggestion comment on "+issue)
 	if _, err := hold.Tx.Exec(context.Background(), `update issues set status = 'done', closed_at = now() where key = $1`, issue); err != nil {
 		t.Fatalf("close %s: %v", issue, err)
 	}

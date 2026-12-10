@@ -44,13 +44,25 @@ LOCK_ORDER_TESTS=(
 
 # tests_of prints the top-level tests of the files, as the anchored alternation -run takes, and
 # fails on each file that is gone or holds no test: inside the $(...) that calls it, errexit is
-# off, so each file is checked on its own rather than through one grep over all of them.
+# off, so each file is checked on its own rather than through one awk over all of them. A test is
+# what go runs as one, read as go-tagged-tests.sh reads it: a `func TestXxx(` whose Xxx does not
+# start with a lower-case letter, and never TestMain, which runs the package's tests and is none of
+# them, so a file that holds only a TestMain fails too. Fuzz and Example functions are left out:
+# go-tagged-tests.sh names them because no job but its own runs a tagged file's, and a file named
+# here carries no build tag, so its package's own job runs them and this job runs its tests alone.
 tests_of() {
   local file
+  local program='
+    /^func[[:space:]]+Test([^a-z][A-Za-z0-9_]*)?[[:space:]]*\(/ {
+      name = $0
+      sub(/^func[[:space:]]+/, "", name)
+      sub(/[[:space:]]*\(.*$/, "", name)
+      if (name != "TestMain") { print name }
+    }'
   for file in "$@"; do
-    grep -qE '^func Test[A-Za-z0-9_]+\(' "$file" || { echo "dispatch-lock-order.sh: $file is gone or holds no test" >&2; return 1; }
+    [ -n "$(awk "$program" "$file")" ] || { echo "dispatch-lock-order.sh: $file is gone or holds no test" >&2; return 1; }
   done
-  printf '^(%s)$\n' "$(grep -hoE '^func Test[A-Za-z0-9_]+\(' "$@" | sed -E 's/^func (Test[A-Za-z0-9_]+)\(/\1/' | sort -u | paste -sd '|' -)"
+  printf '^(%s)$\n' "$(awk "$program" "$@" | sort -u | paste -sd '|' -)"
 }
 
 mkdir -p "$events" "$DISPATCH_LOCK_ORDER_RECORD"

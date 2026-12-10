@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testpool"
 )
 
 func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
@@ -26,7 +27,7 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 		t.Skip("DISPATCH_TEST_DATABASE_URL is not set")
 	}
 	database := testdb.DatabaseOn(t, base, "", "dispatch_advisory")
-	config, err := pgxpool.ParseConfig(database)
+	config, err := testpool.ParseConfig(database)
 	if err != nil {
 		t.Fatal("invalid advisory test database configuration")
 	}
