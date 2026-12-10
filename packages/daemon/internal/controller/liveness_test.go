@@ -308,9 +308,7 @@ func TestProbeLogsNoCredentialOfTheEnvoyURL(t *testing.T) {
 	withUser := func(base, user string) string { return strings.Replace(base, "://", "://"+user+"@", 1) }
 	l := &listener{status: http.StatusInternalServerError, body: `{"error":"kv"}`}
 	served := l.serve(t)
-	unreached := httptest.NewServer(http.NotFoundHandler())
-	gone := unreached.URL
-	unreached.Close()
+	gone := "http://" + testport.Refused(t)
 	for name, base := range map[string]string{"refused": served, "unreachable": gone} {
 		for _, user := range []string{userToken, quotedUserinfo} {
 			var log bytes.Buffer
@@ -371,12 +369,8 @@ func TestProbeLogsNoCredentialOfTheEnvoyURL(t *testing.T) {
 // the port can be a password's digits, so the line writes it as the mark, as it writes the host.
 // The password is made up.
 func TestProbeLogsNoPortOfAnEnvoyURLWithUserinfo(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	_, port, err := net.SplitHostPort(testport.Refused(t))
 	if err != nil {
-		t.Fatal(err)
-	}
-	port := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
-	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
 	var log bytes.Buffer
