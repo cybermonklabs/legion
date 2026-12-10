@@ -42,7 +42,7 @@ body: |-
 
   `DELETE /api/v1/comments/{id}` and `DELETE /api/v2/comments/{id}` declare the
   `409 EDIT_LOST_TO_CONCURRENT_CHANGE` they answer when the delete's reject of a pending insert
-  suggestion joined two paragraphs and a concurrent change removed the text it wrote again. That
+  suggestion rewrote kept text and a concurrent change removed that text before version capture. That
   409's `participants` now name the connected sessions a reader may see, and its message names the
   text that rejecting the suggestion wrote again, not an accepted suggestion's text.
 time: 2026-11-25T22:56:01Z

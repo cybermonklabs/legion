@@ -135,7 +135,7 @@ func actorWriteAnswerProbes() map[string]actorWriteAnswerProbe {
 	add(http.MethodPut, "/api/v1/projects/{key}/spec-sources/{owner}/{repo}", "200", actorWriteSourceSave)
 	both(http.MethodPut, "/projects/{key}/legion/daemon", "200", actorWriteDaemon)
 	both(http.MethodPut, "/settings/delivery", "200", actorWriteDeliverySettings)
-	// The seven lost-edit refusals register their own stored-row expectation (actorWriteLostEdit),
+	// The lost-edit refusals register their own stored-row expectation (actorWriteLostEdit),
 	// so they are not routed through add: its actorWriteExpectStored reads an /edits answer's
 	// version, which a 409 does not have.
 	for _, name := range []string{
@@ -711,7 +711,7 @@ const (
 // deletes the login's own comment on a pending insert suggestion that split a paragraph in two
 // (actorWriteSplitInsert). Its writer is never T, whom lostWriteParticipants would leave out as
 // the writer: an edit's bearer caller names a session, so the edit names U, whom both readers see;
-// the accept and the delete, which take the person's own credential and a body naming no writer,
+// the accept and the delete, which take the person's own credential and name no writer,
 // are the login's person. The write is held after its first append (docs.PauseAfterFirstAppend),
 // holding the document's advisory lock, while T's socket removes a paragraph; once the room holds
 // T's change the write goes on, finds its text gone from the room, and is refused, naming T.

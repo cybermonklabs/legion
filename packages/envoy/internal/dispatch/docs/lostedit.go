@@ -290,8 +290,8 @@ type ErrEditLost struct {
 	// Suggestion names the suggestion, by its mark id, when the refused write is an accept or a
 	// reject of it, which has one implicit operation and no operation index.
 	Suggestion string
-	// Rejected says the refused write is a reject of Suggestion: the text it lost is what the
-	// reject's update wrote again where it joined the blocks an insert split.
+	// Rejected says the refused write is a reject of Suggestion: the text it lost is kept
+	// text the reject's update reinserted while removing the suggested insert.
 	Rejected bool
 	// Participants are the document's other connected actors at the moment of the check, on
 	// this process and on every other one that answered (lostWriteParticipants). Rooms track a

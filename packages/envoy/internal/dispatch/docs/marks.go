@@ -382,7 +382,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 
 		// An accept or a reject is one implicit operation, so every run its own update inserts is
 		// its own and no tree diff tells them apart: recordInsertedText reads the blocks it
-		// inserted into and this hands them straight back (editBatch.writes, LEGION-269). It
+		// inserted into and this hands them straight back (editBatch.writes). It
 		// stamps no block ids - a replacement's blocks are minted by pmdoc.Parse already, and
 		// EnsureBlockIDs would also repair a repeat the live document carries, which is
 		// settlement's to repair and a write's to leave as it found it
@@ -399,13 +399,11 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 				return updateErr
 			})
 		}
-		// A reject removes the text a browser insert added, which gives back the document the
-		// insert started from, so none of the refusals below, which judge the replacement an
-		// accept writes in, apply to it. Its update is still checked for the text it writes again
-		// where it joins the blocks an insert split: pmdoc.Update keeps the left block's element
-		// and writes the right block's text into it under this write's client ID, and a concurrent
-		// change that deletes that block takes the text. A reject inside one block inserts
-		// nothing, so it arms no check.
+		// A reject removes the marked insert and skips the accept-only checks below. Its update
+		// can still reinsert kept text under this write's client ID: a block join keeps one
+		// element and rewrites the other's kept text, and a single text diff can rewrite text
+		// between separate marked runs within one block. A concurrent deletion can take that
+		// reinserted text, so the loss check protects it as it protects an accept's text.
 		if !accept {
 			next, err := rejectedInsert(tree, id)
 			if err != nil {

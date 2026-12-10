@@ -2286,7 +2286,7 @@ func participantsOrEmpty(participants []model.Actor) []model.Actor {
 // the transaction as the handler's return would, and the deferred Discard and Rollback after it
 // find nothing left. A lost edit is refused only at a version capture (docs' captureWrite, under
 // SnapshotVersion, SettleVersion and NamedVersion), and only ApplyOps, AcceptSuggestion and a
-// reject that rewrites text - one that joins the blocks an insert split - arm the loss check it
+// reject whose update reinserts kept text arm the loss check it
 // refuses on, so this is called after each capture the API makes that follows one of those writes:
 // applyEdits' two (NamedVersion and SnapshotVersion), for the edits routes, the suggestion
 // accept's named version (commentActionAs), and the comment delete's settled version, after its
