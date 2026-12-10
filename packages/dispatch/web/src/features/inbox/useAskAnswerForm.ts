@@ -59,6 +59,7 @@ import { ownWords } from "../threads/quote-reply";
 import { stoppedNote } from "../writes/useKeyedWrite";
 import { answerAskInput } from "./answer-ask";
 import { clearAnswerDraft, setAnswerDraft, useAnswerDraft } from "./answer-drafts";
+import { formPlaceAtPress } from "./answer-form-press";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
@@ -73,7 +74,6 @@ import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-la
 import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
-import { handOffPlace } from "./useAnswerFormFocus";
 import { useAskThreadRead } from "./useAskThreadRead";
 
 interface UseAskAnswerFormOptions {
@@ -538,6 +538,8 @@ export function useAskAnswerForm({
     }
     return false;
   };
+  const keptPressOf = (id: number) =>
+    pressOfKeptRetry(queryClient, id, refusalSurface, formRefusalVersionsOf(displayedAsk));
   // The card says why an answer was refused, in the ask's own words, beside the draft it holds;
   // the shell's indicator shows the answer only while it is out. The row's removal from the
   // Inbox and its restore on a refusal are the decline's too, and are written once, beside the
@@ -556,25 +558,9 @@ export function useAskAnswerForm({
     // versions it draws now, and handles it as a refusal of its own press. The Retry's captured
     // press survives a remount; the refusal starts no new focus watch.
     onKeptError: (error, write) =>
-      handleAnswerRefusal(
-        error,
-        ask,
-        pressOfKeptRetry(
-          queryClient,
-          write.id,
-          refusalSurface,
-          formRefusalVersionsOf(displayedAsk)
-        ),
-        true,
-        true
-      ),
+      handleAnswerRefusal(error, ask, keptPressOf(write.id), true, true),
     onKeptSuccess: (updatedAsk, write, body) => {
-      const at = pressOfKeptRetry(
-        queryClient,
-        write.id,
-        refusalSurface,
-        formRefusalVersionsOf(displayedAsk)
-      );
+      const at = keptPressOf(write.id);
       justAnsweredByReader.current = at.byReader;
       settlePress(at);
       setKeptRefusal(null);
@@ -847,18 +833,9 @@ export function useAskAnswerForm({
       setKeptRefusal(null);
       setFormRefusal(formRefusalKey, undefined);
       const answerSelection = isApproval || hasOptions ? selected : [];
-      // The surface pressed is the form the focus is in at the press, with the place its own
-      // hand-off puts the focus (`handOffPlace`). A press made with the focus on no control, as a
-      // pointer press in WebKit is, which focuses no button, is of no form the focus is in, and
-      // any move of the focus after it is the reader's.
-      const form = document.activeElement?.closest("form") ?? null;
       mutation.mutate({
         ask,
-        at: pressOn(
-          refusalSurface,
-          formRefusalVersionsOf(displayedAsk),
-          (node) => form !== null && (form.contains(node) || node === handOffPlace(form))
-        ),
+        at: pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk), formPlaceAtPress()),
         inboxSend: inInbox,
         input: answerAskInput(displayedAsk, answerSelection, text, replacing.current),
         questionWords: question.line(),
@@ -1037,6 +1014,22 @@ export function useAskAnswerForm({
       ? answerFailure({ error: keptRefusal.error, method: undefined })
       : null;
   const keptAnswer = mutation.kept;
+  const answerMutation =
+    keptAnswer === undefined
+      ? mutation
+      : {
+          ...mutation,
+          kept: {
+            ...keptAnswer,
+            retry: () => {
+              pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk), formPlaceAtPress(), {
+                id: keptAnswer.id,
+                queryClient,
+              });
+              keptAnswer.retry();
+            },
+          },
+        };
 
   return {
     answerFailure:
@@ -1065,25 +1058,7 @@ export function useAskAnswerForm({
     formRefusal: formRefusal ?? null,
     inInbox,
     isApproval,
-    mutation:
-      keptAnswer === undefined
-        ? mutation
-        : {
-            ...mutation,
-            kept: {
-              ...keptAnswer,
-              retry: () => {
-                const form = document.activeElement?.closest("form") ?? null;
-                pressOn(
-                  refusalSurface,
-                  formRefusalVersionsOf(displayedAsk),
-                  (node) => form !== null && (form.contains(node) || node === handOffPlace(form)),
-                  { id: keptAnswer.id, queryClient }
-                );
-                keptAnswer.retry();
-              },
-            },
-          },
+    mutation: answerMutation,
     onFormAttached,
     otherSelected,
     questionBackOut,
