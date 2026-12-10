@@ -16,8 +16,9 @@ name: CI job envoy-go-build
 # tests are envoy-go-checks' and run in the merge queue only
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
-# Three of the job's commands run through .github/scripts/harness-pool.sh, beside its Bazel steps:
-# the pack of the release's listener archives, the Go format check and the pmdoc differential.
+# Four of the job's commands run through .github/scripts/harness-pool.sh, beside its Bazel steps:
+# the pack of the release's listener archives, the Go format check, the README guard and the pmdoc
+# differential.
 # Each of their steps queues its command and returns, the commands run beside each other and
 # beside the Bazel steps, no more of them at once than the runner has cores, and the step "Wait
 # for the script harnesses and judge them" before the uploads and the ci-ok report is their
@@ -34,10 +35,8 @@ name: CI job envoy-go-build
 # "Write the migration base the edited-migrations check, the README guard and the pmdoc
 # differential compare with" (it is the job's one command that fetches with a depth, through
 # .github/scripts/edited-migrations-base.sh and .github/scripts/fetch-depth-if-shallow.sh, and it
-# writes GITHUB_OUTPUT, which a pooled command cannot write for later steps); the README guard,
-# "Check that a pull request that adds a route or a setting leaves the server README alone", after
-# the migration base and before the differential is queued; and every step that runs bazel, since
-# one Bazel server runs one command at a time and a second waits for the first.
+# writes GITHUB_OUTPUT, which a pooled command cannot write for later steps); and every step that
+# runs bazel, since one Bazel server runs one command at a time and a second waits for the first.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -215,8 +214,8 @@ jobs:
       # the step's own directory and environment, beside the others and beside the Bazel steps, and
       # "Wait for the script harnesses and judge them" is their verdict and prints each one's log.
       # Each is queued after what it needs has run: the pack and the format check right after the
-      # two cache restores, longest first, and the pmdoc differential right after the README guard,
-      # the plain step after the one that writes its base. A multi-line script is the body of a
+      # two cache restores, longest first, and the README guard and then the pmdoc differential right
+      # after the plain step that writes their base. A multi-line script is the body of a
       # shell function, pooled_<entry>, which the step exports and queues under `bash -e`, as GitHub
       # runs a step's own script: nothing of it expands before the pool runs it, and actionlint's
       # ShellCheck reads it as code (.github/ci-notes/ci.md#the-harness-pool says why).
@@ -266,6 +265,10 @@ jobs:
         run: |
           base=$(.github/scripts/edited-migrations-base.sh)
           echo "base=$base" >> "$GITHUB_OUTPUT"
+      # The README guard builds the base and head servers with the host go when the README changed,
+      # which took 206 s and 211 s as a plain step; in the pool it runs beside the Bazel steps, and
+      # 8 minutes (--minutes 8) leaves room for a slower runner and for the cores those steps take.
+      # Its refusal fails the job in "Wait for the script harnesses and judge them".
       # The command is built and then run, not run through `go run`, which turns its exit 2, a
       # check that could not be taken, into an exit 1.
       # why: .github/ci-notes/ci.md#why-envoy-go-build-guards-the-dispatch-server-readme
@@ -273,8 +276,12 @@ jobs:
         env:
           BASE: ${{ steps.migration-base.outputs.base }}
         run: |
-          go build -o "$RUNNER_TEMP/dispatch-readme-guard" ./cmd/dispatch-readme-guard
-          "$RUNNER_TEMP/dispatch-readme-guard" --base "$BASE"
+          pooled_readme_guard() {
+            go build -o "$RUNNER_TEMP/dispatch-readme-guard" ./cmd/dispatch-readme-guard
+            "$RUNNER_TEMP/dispatch-readme-guard" --base "$BASE"
+          }
+          export -f pooled_readme_guard
+          ../../.github/scripts/harness-pool.sh start --minutes 8 readme-guard bash -e -c pooled_readme_guard
         working-directory: packages/envoy
       # The pmdoc differential (gen/differential.sh): Go's reading of pmdoc's corpus against the
       # browser editor's, the base against the head, and the head's display reads against the
@@ -348,7 +355,7 @@ jobs:
       # The verdict on the commands the steps above queued: it waits for the last of them, prints
       # each one's log in a group of its own with its wall and CPU seconds, and fails naming each
       # command that failed (.github/scripts/harness-pool.sh). A job that passed every step to here
-      # queued all three, so a wait that finds none fails it; one that failed before its pooled
+      # queued all four, so a wait that finds none fails it; one that failed before its pooled
       # steps has nothing to judge, and --allow-none keeps that from adding a second error to the
       # first. `!cancelled()` rather than `always()`: the runner signals a running step on a cancel
       # only when its condition no longer holds, and the wait answers that signal by naming each
