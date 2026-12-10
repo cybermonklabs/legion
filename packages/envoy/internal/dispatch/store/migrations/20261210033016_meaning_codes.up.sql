@@ -51,35 +51,34 @@
 -- transition tables:
 --
 --   meaning_codes_a_insert   after insert: writes the inserted window rows with a vector
---   meaning_codes_b_update   after update: forgets the keys that left, writes the rows whose
+--   meaning_codes_b_update   after update: reconciles keys that left, writes the rows whose
 --                            vector, model or embedded_at changed or that came under a new key,
 --                            and moves changed covers alone, writing the whole row of a window
 --                            that has none yet, so one whose covers change before the fill
 --                            reaches it is coded at once
---   meaning_codes_d_delete   after delete: forgets the deleted window rows' keys
+--   meaning_codes_d_delete   after delete: reconciles the deleted window rows' keys
 --   meaning_codes_e_truncate after truncate
 --
--- meaning_codes_write(kinds, ids) writes a batch of keys in one statement: a code and a
+-- meaning_codes_write(kinds, ids) reconciles a batch of keys in one statement: a code and a
 -- half-precision row for each whose row holds a vector, a model, an embedded_at and an owner, each
--- upsert guarded by `is distinct from`, and the key forgotten otherwise; meaning_codes_forget(kinds,
--- ids) deletes a batch's codes and half-precision rows. Once a statement rather than once a row,
--- because the work for a batch is one statement's where a row trigger ran three for each row: in a
+-- upsert guarded by `is distinct from`, and the key forgotten otherwise. Once a statement rather
+-- than once a row, because the work for a batch is one statement's where a row trigger ran three
+-- for each row: in a
 -- commit of 3,000 vectors through embedqueue's commitEmbeddings the row triggers' functions took
 -- 1.06 to 1.31 s and these 0.51 to 0.59 s, measured side by side on one database (INFRA-8556's
 -- review of c49b480eedf7). The rows old and new are matched by `except`, a hashed or sorted set
 -- operation, never by a join: a transition table has no statistics, and a join of two read as one
 -- row each was planned as a nested loop that took 5.8 s for 3,000 rows.
 --
--- A vector changed is told from one kept without reading either: an update that does not set the
--- vector keeps its TOAST pointer, so pg_column_toast_chunk_id (PostgreSQL 17, which
--- 20261210033015 requires) answers the same chunk, and an update that sets it stores a new one; a
--- vector small enough to stay in the row (a set of few dimensions) is compared by value. So the
--- queue's claims and retries (next_attempt_at, attempt_count, dead) write no code, and a vector
--- written again is written again, a no-op under the `is distinct from` guards. A set of
--- embedding_set_rows reads only its own rows of each transition table (set_id), so a row moved
--- into it from another set under another key takes no code of the row at that key. Each trigger
--- runs inside the writing transaction, after the statement has locked its source rows, whichever
--- build wrote them.
+-- A vector or covers value changed is told from one kept without reading an external value: an
+-- update that does not set it keeps its TOAST pointer, so pg_column_toast_chunk_id (PostgreSQL 17,
+-- which 20261210033015 requires) answers the same chunk. Inline values are compared by value.
+-- The queue's claims and retries (next_attempt_at, attempt_count, dead) write no code. Each set of
+-- embedding_set_rows reads only its own rows of each transition table (set_id). Delete and update
+-- triggers reconcile old keys from the current source rather than blindly forgetting them: another
+-- operation in the same data-modifying statement may already have inserted a replacement at that
+-- key. Each trigger runs inside the writing transaction, after the statement has locked its source
+-- rows, whichever build wrote them.
 --
 -- meaning_owner_removed, after delete of a doc artifact, deletes that document's windows from the
 -- sources of every set, so every build's removal of a document takes its codes with it: the
@@ -225,14 +224,6 @@ begin
 
   execute pg_catalog.format($f$create function public.%I(p_kinds text[], p_ids text[]) returns void
 language sql as $body$
-  with keys as (select distinct k.kind, k.id from unnest(p_kinds, p_ids) as k (kind, id)),
-  comments as (delete from public.%I c using keys k where k.kind = 'comment_block' and c.id = k.id),
-  documents as (delete from public.%I c using keys k where k.kind = 'document_block' and c.id = k.id)
-  delete from public.%I h using keys k where h.kind = k.kind and h.id = k.id;
-$body$$f$, v_prefix || '_forget', v_comment, v_document, v_halfvecs);
-
-  execute pg_catalog.format($f$create function public.%I(p_kinds text[], p_ids text[]) returns void
-language sql as $body$
   with keys as (
     select distinct k.kind, k.id from unnest(p_kinds, p_ids) as k (kind, id)
      where k.kind in ('comment_block', 'document_block')
@@ -320,25 +311,29 @@ begin
   if v_kinds is not null then
     perform public.%I(v_kinds, v_ids);
   end if;
-  update public.%I h set covers = c.covers
-    from (select n.kind, n.id, n.covers from new_rows n
-           where %sn.kind in ('comment_block', 'document_block') and n.embedding is not null
-          except
-          select o.kind, o.id, o.covers from old_rows o where %so.kind in ('comment_block', 'document_block')) c
-   where h.kind = c.kind and h.id = c.id and h.covers is distinct from c.covers;
   select array_agg(c.kind), array_agg(c.id) into v_kinds, v_ids
-    from (select n.kind, n.id, n.covers from new_rows n
-           where %sn.kind in ('comment_block', 'document_block') and n.embedding is not null
+    from (select n.kind, n.id, pg_catalog.pg_column_toast_chunk_id(n.covers),
+                 case when pg_catalog.pg_column_toast_chunk_id(n.covers) is null then n.covers end
+            from new_rows n where %sn.kind in ('comment_block', 'document_block') and n.embedding is not null
           except
-          select o.kind, o.id, o.covers from old_rows o where %so.kind in ('comment_block', 'document_block')) c
-   where not exists (select 1 from public.%I h where h.kind = c.kind and h.id = c.id);
+          select o.kind, o.id, pg_catalog.pg_column_toast_chunk_id(o.covers),
+                 case when pg_catalog.pg_column_toast_chunk_id(o.covers) is null then o.covers end
+            from old_rows o where %so.kind in ('comment_block', 'document_block')) c;
   if v_kinds is not null then
-    perform public.%I(v_kinds, v_ids);
+    update public.%I h set covers = e.covers
+      from public.%I e join unnest(v_kinds, v_ids) as k(kind, id) on e.kind = k.kind and e.id = k.id
+     where %se.embedding is not null and h.kind = e.kind and h.id = e.id and h.covers is distinct from e.covers;
+    select array_agg(k.kind), array_agg(k.id) into v_kinds, v_ids
+      from unnest(v_kinds, v_ids) as k(kind, id)
+     where not exists (select 1 from public.%I h where h.kind = k.kind and h.id = k.id);
+    if v_kinds is not null then
+      perform public.%I(v_kinds, v_ids);
+    end if;
   end if;
   return null;
 end;
-$body$$f$, v_prefix || '_updated', v_in_o, v_in_n, v_prefix || '_forget', v_model_n, v_in_n, v_model_o, v_in_o,
-     v_prefix || '_write', v_halfvecs, v_in_n, v_in_o, v_in_n, v_in_o, v_halfvecs, v_prefix || '_write');
+$body$$f$, v_prefix || '_updated', v_in_o, v_in_n, v_prefix || '_write', v_model_n, v_in_n, v_model_o, v_in_o,
+     v_prefix || '_write', v_in_n, v_in_o, v_halfvecs, v_source, v_in_e, v_halfvecs, v_prefix || '_write');
 
   execute pg_catalog.format($f$create function public.%I() returns trigger
 language plpgsql as $body$
@@ -354,7 +349,7 @@ begin
   end if;
   return null;
 end;
-$body$$f$, v_prefix || '_deleted', v_in_o, v_prefix || '_forget');
+$body$$f$, v_prefix || '_deleted', v_in_o, v_prefix || '_write');
 
   execute pg_catalog.format($f$create function public.%I() returns trigger
 language plpgsql as $body$
@@ -405,8 +400,7 @@ begin
   end if;
   execute pg_catalog.format('drop function if exists public.%I(), public.%I(), public.%I(), public.%I()',
     v_prefix || '_inserted', v_prefix || '_updated', v_prefix || '_deleted', v_prefix || '_truncated');
-  execute pg_catalog.format('drop function if exists public.%I(text[], text[]), public.%I(text[], text[])',
-    v_prefix || '_write', v_prefix || '_forget');
+  execute pg_catalog.format('drop function if exists public.%I(text[], text[])', v_prefix || '_write');
   execute pg_catalog.format('drop table if exists public.%I, public.%I, public.%I',
     'meaning_codes_comment' || p_suffix, 'meaning_codes_document' || p_suffix, 'meaning_halfvecs' || p_suffix);
   delete from public.meaning_codes_sets where suffix = p_suffix;
@@ -456,14 +450,6 @@ create table public.meaning_halfvecs (
   covers text[] storage main,
   primary key (kind, id)
 );
-
-create function public.meaning_codes_forget(p_kinds text[], p_ids text[]) returns void
-language sql as $body$
-  with keys as (select distinct k.kind, k.id from unnest(p_kinds, p_ids) as k (kind, id)),
-  comments as (delete from public.meaning_codes_comment c using keys k where k.kind = 'comment_block' and c.id = k.id),
-  documents as (delete from public.meaning_codes_document c using keys k where k.kind = 'document_block' and c.id = k.id)
-  delete from public.meaning_halfvecs h using keys k where h.kind = k.kind and h.id = k.id;
-$body$;
 
 create function public.meaning_codes_write(p_kinds text[], p_ids text[]) returns void
 language sql as $body$
@@ -540,7 +526,7 @@ begin
           except
           select n.kind, n.id from new_rows n where n.kind in ('comment_block', 'document_block')) g;
   if v_kinds is not null then
-    perform public.meaning_codes_forget(v_kinds, v_ids);
+    perform public.meaning_codes_write(v_kinds, v_ids);
   end if;
   select array_agg(c.kind), array_agg(c.id) into v_kinds, v_ids
     from (select n.kind, n.id, n.model, n.embedded_at, pg_catalog.pg_column_toast_chunk_id(n.embedding),
@@ -553,20 +539,24 @@ begin
   if v_kinds is not null then
     perform public.meaning_codes_write(v_kinds, v_ids);
   end if;
-  update public.meaning_halfvecs h set covers = c.covers
-    from (select n.kind, n.id, n.covers from new_rows n
-           where n.kind in ('comment_block', 'document_block') and n.embedding is not null
-          except
-          select o.kind, o.id, o.covers from old_rows o where o.kind in ('comment_block', 'document_block')) c
-   where h.kind = c.kind and h.id = c.id and h.covers is distinct from c.covers;
   select array_agg(c.kind), array_agg(c.id) into v_kinds, v_ids
-    from (select n.kind, n.id, n.covers from new_rows n
-           where n.kind in ('comment_block', 'document_block') and n.embedding is not null
+    from (select n.kind, n.id, pg_catalog.pg_column_toast_chunk_id(n.covers),
+                 case when pg_catalog.pg_column_toast_chunk_id(n.covers) is null then n.covers end
+            from new_rows n where n.kind in ('comment_block', 'document_block') and n.embedding is not null
           except
-          select o.kind, o.id, o.covers from old_rows o where o.kind in ('comment_block', 'document_block')) c
-   where not exists (select 1 from public.meaning_halfvecs h where h.kind = c.kind and h.id = c.id);
+          select o.kind, o.id, pg_catalog.pg_column_toast_chunk_id(o.covers),
+                 case when pg_catalog.pg_column_toast_chunk_id(o.covers) is null then o.covers end
+            from old_rows o where o.kind in ('comment_block', 'document_block')) c;
   if v_kinds is not null then
-    perform public.meaning_codes_write(v_kinds, v_ids);
+    update public.meaning_halfvecs h set covers = e.covers
+      from public.embeddings e join unnest(v_kinds, v_ids) as k(kind, id) on e.kind = k.kind and e.id = k.id
+     where e.embedding is not null and h.kind = e.kind and h.id = e.id and h.covers is distinct from e.covers;
+    select array_agg(k.kind), array_agg(k.id) into v_kinds, v_ids
+      from unnest(v_kinds, v_ids) as k(kind, id)
+     where not exists (select 1 from public.meaning_halfvecs h where h.kind = k.kind and h.id = k.id);
+    if v_kinds is not null then
+      perform public.meaning_codes_write(v_kinds, v_ids);
+    end if;
   end if;
   return null;
 end;
@@ -582,7 +572,7 @@ begin
     from old_rows o
    where o.kind in ('comment_block', 'document_block');
   if v_kinds is not null then
-    perform public.meaning_codes_forget(v_kinds, v_ids);
+    perform public.meaning_codes_write(v_kinds, v_ids);
   end if;
   return null;
 end;

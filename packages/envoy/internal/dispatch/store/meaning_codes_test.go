@@ -206,7 +206,7 @@ func meaningCodeSetCatalog(t *testing.T, database *Store, suffix string) []strin
 	t.Helper()
 	tables := []string{"meaning_codes_comment" + suffix, "meaning_codes_document" + suffix, "meaning_halfvecs" + suffix}
 	prefix := "meaning_codes" + suffix
-	functions := []string{prefix + "_forget", prefix + "_write", prefix + "_inserted", prefix + "_updated", prefix + "_deleted", prefix + "_truncated"}
+	functions := []string{prefix + "_write", prefix + "_inserted", prefix + "_updated", prefix + "_deleted", prefix + "_truncated"}
 	triggers := []string{prefix + "_a_insert", prefix + "_b_update", prefix + "_d_delete", prefix + "_e_truncate"}
 	rows, err := database.Pool.Query(context.Background(), `
 		select 'column ' || c.relname || ' ' || a.attnum || ' ' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
@@ -612,7 +612,7 @@ func TestACoversChangeOnAnUncodedWindowWritesItsRow(t *testing.T) {
 	// The control.
 	uncodeMeaningWindows(t, database)
 	updated := meaningCodesFunctionDef(t, database, "meaning_codes_updated")
-	const missingRow = "where not exists (select 1 from public.meaning_halfvecs h where h.kind = c.kind and h.id = c.id)"
+	const missingRow = "where not exists (select 1 from public.meaning_halfvecs h where h.kind = k.kind and h.id = k.id)"
 	if !strings.Contains(updated, missingRow) {
 		t.Fatal("meaning_codes_updated holds no missing-row branch for the control to take out")
 	}

@@ -132,6 +132,8 @@ go_test(
         "meaning_code_sets_test.go",
         "meaning_codes_fill_test.go",
         "meaning_codes_test.go",
+        "meaning_covers_cost_test.go",
+        "meaning_mixed_writes_test.go",
         "meaning_owner_removed_test.go",
         "merge_window_passes_watched_at_migration_test.go",
         "migrate_approval_documents_test.go",

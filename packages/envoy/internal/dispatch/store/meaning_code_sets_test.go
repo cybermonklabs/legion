@@ -166,13 +166,15 @@ func TestAMoveBetweenSetsForgetsNoCodeOfTheDestinationsRow(t *testing.T) {
 		t.Errorf("set 8 holds %d codes after the move; want 2, its own row's and the moved row's", codes)
 	}
 
-	// The control: set 8's function reading the old rows of every set where it looks for the keys
-	// its rows left (its first read of old_rows).
+	// The original unsafe control forgot keys from every set. Restoring both
+	// that forget and the missing set filter demonstrates the former defect.
 	updated := meaningCodesFunctionDef(t, database, "meaning_codes_s8_updated")
 	if !strings.Contains(updated, "o.set_id = 8 and ") {
 		t.Fatal("set 8's update function reads no set of its old rows for the control to take out")
 	}
 	unguarded := strings.Replace(updated, "o.set_id = 8 and ", "", 1)
+	installOldForgetForControl(t, database, sets[8])
+	unguarded = strings.Replace(unguarded, "perform public.meaning_codes_s8_write(v_kinds, v_ids);", "perform public.test_meaning_forget(v_kinds, v_ids);", 1)
 	execMeaning(t, database.Pool, unguarded)
 	moveInto8(seeded.documentWindows[1])
 	differences := differencesOf(8)

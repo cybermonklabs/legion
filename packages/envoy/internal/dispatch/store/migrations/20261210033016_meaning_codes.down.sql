@@ -13,7 +13,6 @@ drop function if exists public.meaning_codes_updated();
 drop function if exists public.meaning_codes_deleted();
 drop function if exists public.meaning_codes_truncated();
 drop function if exists public.meaning_codes_write(text[], text[]);
-drop function if exists public.meaning_codes_forget(text[], text[]);
 drop function if exists public.meaning_codes_drop_set(text);
 drop function if exists public.meaning_codes_create_set(text, bigint, text, text, integer);
 drop function if exists public.meaning_code_owner(text, text);
