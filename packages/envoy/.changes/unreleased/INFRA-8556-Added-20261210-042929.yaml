@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  Dispatch keeps, beside each comment and document window that holds a vector, the window's binary
+  key (`binary_quantize`, `bit(1536)`) with its owner's id, issue, project and author, in
+  `meaning_codes_comment` and `meaning_codes_document`, and its half-precision vector with the
+  blocks it covers in `meaning_halfvecs` (migrations `20261210033015` to `20261210033017`). No
+  search reads them yet; a later release ranks meaning search's comment and document arms by an
+  exact scan of the keys, which today read every vector of their kind and time out. Triggers keep
+  the tables in step with every write of a window's vector, in the writing transaction, whichever
+  build writes it, and a document's removal now deletes its windows through a trigger on
+  `artifacts`. One server process codes the vectors stored before the deploy, in the background
+  under the lease `meaning-codes-fill`, on the embeddings `project_key` fill's lease-pool
+  connection, so no connection count changes; it paces itself by `DISPATCH_MEANING_FILL_DUTY`
+  (0.25) and `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND` (2 MiB), and records each set's progress
+  in `meaning_codes_sets`. On a deployment whose vectors predate the deploy the fill starts paused,
+  and its row refuses to unpause until a backup is recorded (`cmd/dispatch/README.md`, "Meaning
+  codes"). The migrations refuse a database whose `vector` extension is older than 0.7.0, and three
+  more build `document_search_created_at`, `comments_written_at` and `issues_status_project`
+  concurrently (`20261210033018` to `20261210033020`), for the scan's filters.
+time: 2026-12-10T04:29:29Z
+custom:
+    Issue: INFRA-8556

@@ -2463,7 +2463,8 @@ What the two processes share, and what each keeps to itself:
 - The embeddings `project_key` fill (lease `embeddings-project-key-fill`, `api.RunEmbeddingProjectKeyFill`) is leased and is no loop of a cadence: it is one pass of one to two hours that labels the rows stored before migration `20261109120000`, started once at boot, and it takes its lease with no period because the cursor row of `20261109120100` says when there is nothing left to do, so the process of a roll that finds the lease held logs the skip and fills nothing.
   That process then tries for the lease again every five minutes until that cursor row reads done, so a holder killed mid-pass costs the labelling one wait rather than lasting until something next boots, and each process's goroutine and its lease-pool connection go back for good once the rows are labelled.
   The search items fill (lease `search-items-fill`, `api.RunSearchItemsFill`, Search below) is leased the same way and for the same reason: it is one pass that writes the row of every searchable item stored before migration `20261201082432`'s triggers, and the record of `search_items_fill` says when it is done.
-  Twenty-five names are leased in all: the sixteen leased loops of the two items above, the CI reconcile among them, the CI verify loop (`ci-verify`, taken only by a verify pass that lists a request to answer), one per durable for its intake's take-over (the two delivery durables and the Legion state intake's `legion-state-events`), the two fills, the boot's one-time parent status fix (lease `parent-status-fix`, `api.RunParentStatusFixAtBoot`), the merge window reconcile (lease `merge-window-reconcile`, Merge window, above) and the merge window's evaluator (lease `merge-window`, The `merge-window` check run, above), and the lease pool holds a connection for each of those callers, for each of the six callers of the three intakes' holds and for each of the two callers of the keyword fill's hold, thirty-three (`store.LeasePoolSize`'s comment in `internal/dispatch/store/pool.go` lists the names; every caller reserves its connection by name at boot and `store.LeaseCallers.Complete` refuses to serve unless the reservations are exactly the pool's size).
+  The meaning codes fill (lease `meaning-codes-fill`, `api.RunMeaningCodesFill`, Meaning codes below) is leased the same way, follows the embeddings fill on its goroutine and its lease-pool connection, and tries for its lease again every minute rather than every five, so a set an operator unpauses starts within a minute; it stops for good once every set of `meaning_codes_sets` reads done.
+  Twenty-six names are leased in all: the sixteen leased loops of the two items above, the CI reconcile among them, the CI verify loop (`ci-verify`, taken only by a verify pass that lists a request to answer), one per durable for its intake's take-over (the two delivery durables and the Legion state intake's `legion-state-events`), the three fills, of which the embeddings fill and the meaning codes fill share one caller, the boot's one-time parent status fix (lease `parent-status-fix`, `api.RunParentStatusFixAtBoot`), the merge window reconcile (lease `merge-window-reconcile`, Merge window, above) and the merge window's evaluator (lease `merge-window`, The `merge-window` check run, above), and the lease pool holds a connection for each of those callers, for each of the six callers of the three intakes' holds and for each of the two callers of the keyword fill's hold, thirty-three (`store.LeasePoolSize`'s comment in `internal/dispatch/store/pool.go` lists the names; every caller reserves its connection by name at boot and `store.LeaseCallers.Complete` refuses to serve unless the reservations are exactly the pool's size).
   The delivery live hub, the event-stream relay, the process's shared listener connection, with the document rooms' room sync and the woken loops' wakes on it, the document rooms' timers and the GitHub rate reading stay per-process by design (below), the embedding queue and the task progress reconciliation claim their own work, the outbox publishes under its hold (above), and the keyword fill writes under a hold of its own (Background loops, below);
   the embedding queue's coverage pass runs in every process with no lease, each of its steps safe beside another process's, and only the processes whose embedder has the one active identity embed or drop a vector (Search, below);
   the search items worker runs in every process with no lease, since each of its batches takes the one transaction lock every writer of `search_items` takes (Background loops, below);
@@ -7147,6 +7148,76 @@ The sweep is woken by event commits and judges a suggestion once the events that
 a pending suggestion nothing writes to costs it nothing.
 A ranking or latency change is measured on a restored copy of the production corpus:
 `packages/envoy/scripts/corpus-copy.sh` restores one, `search-smoke.sh` prints what a searcher sees for a list of queries from any build, and `search-latency-compare.sh` runs `TestSearchLatencyOnCorpus` from a base checkout and this one alternately and gates on the difference (`packages/envoy/scripts/README.md`, "Measuring search on a copy of the corpus").
+
+### Meaning codes
+
+Each comment and document window that holds a vector also has a binary key and a half-precision copy of that vector, kept beside it (migration `20261210033016`):
+`meaning_codes_comment` and `meaning_codes_document` hold one row per window, with its owner's id, issue, project and author, its model and `embedded_at`, and its key, `binary_quantize(embedding)` as `bit(1536)`;
+`meaning_halfvecs` holds the window's vector as `halfvec(1536)` and the blocks it covers.
+No search reads them in this release.
+A later release ranks the comment and document arms of meaning search by an exact Hamming scan of the keys, with every filter of the search applied below the scan's limit, and rescores the nearest few thousand by their half-precision vectors, since the arms today read every vector of their kind and cannot answer inside the search's bound.
+
+Triggers keep the tables in step with every write of a window's vector, in the writing transaction, whichever build writes it:
+the queue's embed, its settling of a window with nothing to embed, the window writer's drop of a window or change of its covers, an embedder's change of identity, a deleted comment's tombstone, the seed, a truncate.
+A document's removal deletes the document's windows too, through `meaning_owner_removed` on `artifacts`, so its codes go with it.
+The queue's claims and retries write no code.
+Each set of vectors search can read has its own tables:
+the current set, the vectors of `embeddings`, is the one above, and a later set of `embedding_set_rows` gets the same three tables with the suffix `_s<id>`, made and dropped by `meaning_codes_create_set` and `meaning_codes_drop_set`.
+
+The vectors stored before the triggers are coded by the meaning codes fill (`api.RunMeaningCodesFill`, lease `meaning-codes-fill`, Running more than one process, above), which records each set's progress in its row of `meaning_codes_sets`:
+`fill` codes each window with a vector in key order, 500 a batch, comments then documents;
+`sweep` codes what the fill skipped while a writer held it and that writer rolled back, and counts the windows still uncoded after each pass;
+`reconcile` deletes each code whose window no longer holds a vector of its model, and each half-precision row with no code;
+`done` is the end.
+A sweep or reconcile that still finds rows after three passes stops and logs `dispatch: the meaning codes fill stopped at a set whose passes are spent` at ERROR; the set stays in its phase, and `update meaning_codes_sets set sweeps = 0 where suffix = '<suffix>'` lets it try again.
+Each batch is one short transaction that waits on no row a writer holds and replaces no row a trigger wrote.
+After each batch the fill sleeps the longer of what `DISPATCH_MEANING_FILL_DUTY` and `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND` ask for (Required configuration, above).
+It logs `dispatch: the meaning codes fill began a set`, then `dispatch: the meaning codes fill is coding` every 30 s with the set, phase, kind, codes written, batches, write-ahead log bytes a second and duty it kept, and `dispatch: the meaning codes fill finished a set` with its totals and duration.
+
+The fill starts paused on a deployment whose `embeddings` already held comment or document window vectors when migration `20261210033017` registered the current set, as production's does:
+its first pass writes a code and a half-precision row for every such window, some 20 GB on production, so an operator records a backup taken after the deploy before it runs.
+A fresh database, a test template and the seed's database start done, and their triggers code every vector they gain.
+While a set is paused the fill writes nothing, logs `dispatch: the meaning codes fill of a set is paused; it starts once the set's row is unpaused` once, and reads the row again every minute.
+
+To run the first fill on a deployment:
+
+1. After the deploy, read the set's row:
+   `select suffix, phase, kind, id, sweeps, paused, requires_backup, backup_ref from meaning_codes_sets;`
+   The current set (`suffix = ''`) reads `fill`, paused, requiring a backup.
+
+2. Take a backup of the database (on Cloud SQL, an on-demand backup of the instance), and note its id and time.
+
+3. Record it and unpause, in one statement:
+   `update meaning_codes_sets set backup_ref = '<backup id and time>', paused = false where suffix = '';`
+   The row's check refuses `paused = false` while `requires_backup` holds and `backup_ref` is empty.
+
+4. Within a minute the log reads `dispatch: the meaning codes fill began a set`.
+   Watch `dispatch: the meaning codes fill is coding` for its rate and the database's write-ahead log and replication lag, and the instance's free storage.
+
+5. Pause it when the instance's free storage falls under 10 GB, or the lag grows past what the deployment allows:
+   `update meaning_codes_sets set paused = true where suffix = '';`.
+   The batch running finishes, the next does not start, and the cursor stays where it stands; unpausing resumes from it.
+
+Once the row reads `done`, these two counts are both 0 (each reads the window rows' keys and no vector):
+
+```sql
+select count(*) from embeddings e
+ where e.kind in ('comment_block', 'document_block')
+   and e.embedding is not null and e.model is not null and e.embedded_at is not null
+   and not exists (select 1 from meaning_halfvecs h where h.kind = e.kind and h.id = e.id)
+   and exists (select 1 from meaning_code_owner(e.kind, e.id));
+select (select count(*) from meaning_codes_comment c
+         where not exists (select 1 from embeddings e where e.kind = 'comment_block' and e.id = c.id
+                             and e.embedding is not null and e.embedded_at is not null and e.model = c.model))
+     + (select count(*) from meaning_codes_document c
+         where not exists (select 1 from embeddings e where e.kind = 'document_block' and e.id = c.id
+                             and e.embedding is not null and e.embedded_at is not null and e.model = c.model));
+```
+
+The full comparison of every row, key and vector included, is `store.MeaningCodesDifferences`; it reads every window's vector, so it is for a restored copy of the corpus (`packages/envoy/scripts/corpus-copy.sh`), not production.
+
+Rolling back past this release is an image rollback alone: nothing in it reads the tables, and the triggers keep them current under the earlier build's writes too.
+The migrations' `down.sql` files remove them by hand, in reverse version order, `20261210033020` to `20261210033015`.
 
 ## Answering a question
 

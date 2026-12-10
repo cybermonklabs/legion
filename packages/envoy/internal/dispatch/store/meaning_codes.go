@@ -104,8 +104,8 @@ func setIDText(setID *int64) string {
 // key, its half-precision vector and its covers. It answers one line for each key that differs -
 // "<kind> <id>: missing", "extra", or "differs" with the columns - by kind and key, none where
 // the tables hold exactly that. It reads every vector of the set's windows, so it is a check for a
-// test or an operator, not for a request (cmd/dispatch/README.md, "Meaning codes", gives its
-// statement for the current set).
+// test or for a restored copy of the corpus, not for a request or production
+// (cmd/dispatch/README.md, "Meaning codes", gives the two counts an operator reads instead).
 func (s *Store) MeaningCodesDifferences(ctx context.Context, set MeaningCodeSet) ([]string, error) {
 	source := sourceOf(set, 1)
 	dimension := fmt.Sprint(set.Dimension)

@@ -1295,7 +1295,9 @@ const documentBlockState = `coalesce(v.version::text, '')`
 // when the column arrived. The one statement that writes a document's windows clears it,
 // beside the stamp of the version those windows were written from (WriteDocumentWindows,
 // writeWindows), so the clear and the windows cannot come apart; that statement's own
-// `dropped` is the only delete of a window row in the server, and a route that removes one
+// `dropped` is the only delete of a window row of a document that stands - the trigger
+// meaning_owner_removed (store migration 20261210033016) deletes a document's windows as the
+// document is removed, which leaves no owner to window - and a route that removes one
 // otherwise marks its owner here, or this read will not see it.
 //
 // The reading this replaced decided owedness from state - whether a stamp stood at the
