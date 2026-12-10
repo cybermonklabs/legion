@@ -263,6 +263,13 @@ import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
 import { canListThreadRows } from "./write-scope";
 
+/** CONTROL ONLY: the limit a helper builds a row's grid track from. */
+const ROW_LIMIT = 2000;
+const rowTrack = (): string => `minmax(0, ${ROW_LIMIT}px)`;
+
+/** CONTROL ONLY: text far longer than any cap a control puts on a row. */
+const CONTROL_LONG = "Long words that run past the cap of this row ".repeat(30);
+
 /** One of the **Filter** panel's five controls that opens a popover of its own: one of the four
  *  filter fields, or the assignee control beside them. */
 type InboxFilterPanel = InboxFilterField | "assignee";
@@ -526,6 +533,7 @@ function ShortRowFrame({
       section={section}
       selected={selected}
     >
+      <div style={{ display: "grid", gridTemplateColumns: rowTrack() }}>
       <div className="flex h-14 items-center gap-3 px-3" data-inbox-compact-row="">
         <span className="relative flex shrink-0 items-center gap-3" data-inbox-row-lead="">
           <span className="flex shrink-0 items-center justify-center" data-inbox-row-check="">
@@ -549,6 +557,7 @@ function ShortRowFrame({
             </span>
             <RowStatusMark status={status} />
             {keyPart}
+            <span className="min-w-0 truncate">{CONTROL_LONG}</span>
             {title === null ? (
               <span className="min-w-0 flex-1" />
             ) : (
@@ -589,6 +598,7 @@ function ShortRowFrame({
             {actions}
           </div>
         </div>
+      </div>
       </div>
       {children}
     </InboxRowShell>
