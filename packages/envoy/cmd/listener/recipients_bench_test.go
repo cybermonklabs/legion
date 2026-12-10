@@ -89,9 +89,22 @@ func benchmarkRecipientCounts(b *testing.B, remembered, machines int) {
 // broadTopicRecords is the benchmark's records: broadFollowers sessions that follow broadTopics,
 // each live, with a known-session record, an interest row and a session entry, and remembered
 // sessions that stopped a day ago, each with a known-session record and an interest row on its own
-// agent subject, one of a thousand team topics and a wildcard over one of a thousand GitHub
-// repositories, none of which matches broadTopics. The interest rows go to machines machines by
-// turns.
+// agent subject, one of a thousand team topics, a wildcard over one of a thousand GitHub
+// repositories and one of nine wildcards that part from a topic of broadTopics only past its last
+// token (nearMisses), none of which matches broadTopics. The interest rows go to machines machines
+// by turns.
+//
+// Each of nearMisses is a topic of broadTopics with one token more, so it matches neither topic,
+// and with none, some or all of that topic's last tokens replaced by `*`: the eight GitHub ones are
+// every choice of the token or `*` at each of the last three tokens of
+// notifications.github.broad.pr.1, and the team one replaces the last token of
+// notifications.team.broad. A walk of either topic through a tree of the stored topics by token
+// (internal/store's subject index) so enters every branch the ones that extend it add, down to the
+// topic's last token, where each of them still has a token left. Remembered session i follows
+// nearMisses[i%9] in its record and its row, and its row lies on machine i%machines: 9 and 50
+// share no factor, so the first nine remembered sessions on each of 50 machines follow all nine,
+// as those on one machine do, and the sessions and their topics are the same on 1 machine as on
+// 50, only the machines their rows and entries name differ.
 func broadTopicRecords(remembered, machines int, now time.Time) storedRecords {
 	machine := func(i int) string { return fmt.Sprintf("bench-machine-%02d", i%machines) }
 	records := storedRecords{
@@ -106,6 +119,17 @@ func broadTopicRecords(remembered, machines int, now time.Time) storedRecords {
 		records.row(id, machine(i), topics, now)
 		records.entry(id, machine(i), now)
 	}
+	nearMisses := [...]string{
+		"notifications.github.broad.pr.1.*",
+		"notifications.github.broad.pr.*.review",
+		"notifications.github.broad.*.1.comment",
+		"notifications.github.broad.*.*.mention",
+		"notifications.github.*.pr.1.*",
+		"notifications.github.*.pr.*.review",
+		"notifications.github.*.*.1.comment",
+		"notifications.github.*.*.*.mention",
+		"notifications.team.*.oncall",
+	}
 	stoppedAt := now.Add(-24 * time.Hour)
 	for i := range remembered {
 		id := fmt.Sprintf("ses_bench_remembered_%06d", i)
@@ -113,6 +137,7 @@ func broadTopicRecords(remembered, machines int, now time.Time) storedRecords {
 			contracts.LegacyAgentSubject(id),
 			fmt.Sprintf("notifications.github.repo-%03d.>", i%1000),
 			fmt.Sprintf("notifications.team.squad-%03d", i%1000),
+			nearMisses[i%len(nearMisses)],
 		}
 		records.follows(id, topics, stoppedAt)
 		records.row(id, machine(i), topics, stoppedAt)
