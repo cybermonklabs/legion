@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  Issue folders keep document identity, addresses, versions and links while their placement
+  changes. Folder routes return ISSUE_NOT_FOUND for a missing issue, and folder writes keep
+  the store's owner, node, event and tuple lock order.
+
+  Before deploying this release, deploy a baseline release containing migrations through
+  20261210003352_events_issue_session_writes. The folder type migration,
+  20261210120000_graph_supertags_folder, needs the question-map triggers on graph_nodes and
+  graph_tuples (20261203165024 and 20261203165025) and the later function changes, including
+  20261209083726_primary_version_issue_lock_order, applied before its pre-deploy census.
+  Pending trigger or function changes prevent bounded-write admission. The folder seed
+  inserts two literal node rows and nine literal tuple rows, adds no block type and leaves
+  the block schema version unchanged. Roll back the image alone; leave the additive seed
+  in the store.
+time: 2026-12-10T20:29:58Z
+custom:
+    Issue: issue-folders

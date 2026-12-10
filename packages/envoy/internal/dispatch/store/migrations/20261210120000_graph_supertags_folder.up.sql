@@ -8,6 +8,14 @@
 -- order, nodes before tuples, so the pre-deploy migration census admits both as bounded writes on
 -- `graph_nodes` and `graph_tuples` above the table size limit. Every row carries source_event 0
 -- and the fixed timestamp '2026-12-10 12:00:00+00'.
+--
+-- Deploy a release containing migrations through 20261210003352_events_issue_session_writes
+-- before this one. That baseline installs the question-map triggers of graph_nodes and
+-- graph_tuples (20261203165024 and 20261203165025) and the later function changes, including
+-- 20261209083726_primary_version_issue_lock_order. The census reads the catalog before pending
+-- migrations apply, so it cannot admit this seed's bounded writes beside those pending changes.
+-- Once they are installed, none of these tuples is copied_from to an ask, so the census proves
+-- that graph_tuples' question-map triggers run for none of the seed's rows.
 
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values

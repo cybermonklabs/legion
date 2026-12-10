@@ -6625,6 +6625,15 @@ It leaves the `creatable_since` of `decision`, `reading`, `decision`'s eight att
 It moves `creatable_since` from 15 to 16 on `plan_role` and on `check`'s `ci_repo` attribute node, by the same rule: this release writes neither, so a build at version 15 creates none of them.
 Its release follows `legion-envoy-v35.69.0` for the same reason as `20261201075933`'s.
 
+Migration `20261210120000_graph_supertags_folder` adds the non-block `folder` supertag and its string `name` attribute with two literal node rows and nine literal tuple rows.
+It sets no `block_type` and leaves the block schema version unchanged.
+Deploy a release containing migrations through `20261210003352_events_issue_session_writes` before the release that adds folders.
+That baseline installs the question-map triggers on `graph_nodes` and `graph_tuples` (`20261203165024` and `20261203165025`) and the later function changes, including `20261209083726_primary_version_issue_lock_order`.
+The pre-deploy census reads keys, rules and triggers before any pending migration applies, so pending changes to the store's triggers prevent bounded-write admission.
+With those triggers installed, the proof that none of `graph_tuples`' question-map triggers runs also refuses earlier pending function or trigger changes.
+The baseline applies those changes first; the folder migration then inserts only literal rows, with no `copied_from` tuple to an ask, which runs none of the tuple triggers.
+`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` models this deploy boundary, and `TestTheFolderTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema` holds the seed to bounded writes over that baseline while preserving the block schema and backfilled rows.
+
 ### The view over the store
 
 Migration `20261109215947_graph_edges_tuples` re-states `graph_edges` with one arm over the current tuples and a `node_kind is null` test on each of the four arms whose relations the store now writes.

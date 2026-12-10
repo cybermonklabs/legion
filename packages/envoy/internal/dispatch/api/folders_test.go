@@ -374,6 +374,32 @@ func TestAFolderCannotMoveIntoItselfOrItsDescendant(t *testing.T) {
 	}
 }
 
+func TestFolderRoutesRefuseAMissingIssue(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "FMI", "Missing folder owner", "Spec.\n")
+	missing := strings.Split(issue.Key, "-")[0] + "-999999"
+
+	for _, version := range []string{"v1", "v2"} {
+		for _, route := range []struct {
+			method string
+			suffix string
+			body   any
+		}{
+			{http.MethodGet, "/folders", nil},
+			{http.MethodGet, "/folder-entries", nil},
+			{http.MethodPost, "/folders", map[string]any{"name": "Missing owner"}},
+		} {
+			t.Run(version+"/"+route.method+route.suffix, func(t *testing.T) {
+				response := dispatchRequest(t, handler, route.method, "/api/"+version+"/issues/"+missing+route.suffix, route.body, "alice")
+				if response.Code != http.StatusNotFound || responseCode(t, response) != "ISSUE_NOT_FOUND" {
+					t.Fatalf("missing folder owner: status=%d body=%s, want 404 ISSUE_NOT_FOUND", response.Code, response.Body.String())
+				}
+			})
+		}
+	}
+}
+
 func TestFolderRoutesRefuseAnotherIssuesFolderAndANonIssueDocument(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -559,10 +585,12 @@ func TestAPlacementIsReadByItsDocumentsCreateEvent(t *testing.T) {
 		insert into events (issue_key, seq, type, actor, payload, notify)
 		values ($1, (select last_seq + 1 from issues where key = $1), 'artifact.created',
 		        '{"kind":"user","id":"alice"}',
-		        jsonb_build_object('artifact', jsonb_build_object('id', $2::text)), false);
-		update issues set last_seq = last_seq + 1 where key = $1;
+		        jsonb_build_object('artifact', jsonb_build_object('id', $2::text)), false)
 	`, issue.Key, u2ID); err != nil {
 		t.Fatalf("insert U2 artifact.created event: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update issues set last_seq = last_seq + 1 where key = $1`, issue.Key); err != nil {
+		t.Fatalf("advance issue sequence after U2 artifact.created: %v", err)
 	}
 
 	gotU2 := readTestArtifactFolder(t, handler, u2ID)
@@ -666,9 +694,11 @@ func TestFilingADocumentAnEarlierBuildMadeWritesItsOwnNodeFirst(t *testing.T) {
 					insert into events (issue_key, seq, type, actor, payload, notify)
 					values ($1, (select last_seq + 1 from issues where key = $1), 'artifact.created',
 					        '{"kind":"user","id":"alice"}',
-					        jsonb_build_object('artifact', jsonb_build_object('id', $2::text)), false);
-					update issues set last_seq = last_seq + 1 where key = $1;
+					        jsonb_build_object('artifact', jsonb_build_object('id', $2::text)), false)
 				`, issueKey, id); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := database.Pool.Exec(ctx, `update issues set last_seq = last_seq + 1 where key = $1`, issueKey); err != nil {
 					t.Fatal(err)
 				}
 				return model.Artifact{ID: id, RefKey: refKey, Slug: slug}
@@ -691,9 +721,11 @@ func TestFilingADocumentAnEarlierBuildMadeWritesItsOwnNodeFirst(t *testing.T) {
 					insert into events (issue_key, seq, type, actor, payload, notify)
 					values ($1, (select last_seq + 1 from issues where key = $1), 'artifact.created',
 					        '{"kind":"user","id":"alice"}',
-					        jsonb_build_object('artifact', jsonb_build_object('id', $2::text)), false);
-					update issues set last_seq = last_seq + 1 where key = $1;
+					        jsonb_build_object('artifact', jsonb_build_object('id', $2::text)), false)
 				`, issueKey, id); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := database.Pool.Exec(ctx, `update issues set last_seq = last_seq + 1 where key = $1`, issueKey); err != nil {
 					t.Fatal(err)
 				}
 				return model.Artifact{ID: id, RefKey: refKey, Slug: slug}
@@ -758,7 +790,7 @@ func TestEveryFolderWriterTakesTheStoreLockOrder(t *testing.T) {
 		},
 		{
 			name:  "moveFolderV2 (queueFolderOp)",
-			steps: []storeStep{ownerLockStep(store.IssueOwner(rig.issue)), eventAppendStep(), tupleAppendStep()},
+			steps: []storeStep{ownerLockStep(store.IssueOwner(rig.issue)), eventAppendStep(), plainTupleAppendStep()},
 			ready: func(t *testing.T, _ context.Context) storeWriterRun {
 				parent := createTestFolder(t, rig.handler, rig.issue, rig.fresh("lock-move-parent"), nil)
 				child := createTestFolder(t, rig.handler, rig.issue, rig.fresh("lock-move-child"), nil)
@@ -780,7 +812,7 @@ func TestEveryFolderWriterTakesTheStoreLockOrder(t *testing.T) {
 		},
 		{
 			name:  "placeArtifactV2 (queueFolderOp)",
-			steps: []storeStep{ownerLockStep(store.IssueOwner(rig.issue)), eventAppendStep(), tupleAppendStep()},
+			steps: []storeStep{ownerLockStep(store.IssueOwner(rig.issue)), eventAppendStep(), plainTupleAppendStep()},
 			ready: func(t *testing.T, _ context.Context) storeWriterRun {
 				folder := createTestFolder(t, rig.handler, rig.issue, rig.fresh("lock-place"), nil)
 				doc := emptyDocument(t, rig.handler, rig.issue, rig.fresh("lock-doc")+".md")

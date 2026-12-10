@@ -1268,6 +1268,9 @@ func (s *server) createFolderV2(w http.ResponseWriter, r *http.Request) {
 	}
 	input := v2Body[createFolderInput](r)
 	key := r.PathValue("key")
+	if !s.requireIssueV2(w, r, key) {
+		return
+	}
 	tx, project, ok := s.beginFolderIssueWrite(w, r, key)
 	if !ok {
 		return

@@ -215,7 +215,7 @@ expect lifecycle "notes.md identity and versions intact" \
 
 person_api GET "/api/v2/references?to=$(q "dispatch://$issue_key/artifact/$doc_slug")"
 want_status 200 lifecycle "read references to moved notes.md"
-jq -e --arg cid "$comment_id" '.items[]? | select(.node.id == $cid)' "$work/body" >/dev/null ||
+jq -e --arg cid "$comment_id" '.items[]? | select(.node.kind == "block" and .node.id == ("comment/" + $cid + "#b1"))' "$work/body" >/dev/null ||
   fail lifecycle "references after move" "comment $comment_id missing from references: $(body)"
 pass lifecycle "comment link to moved notes.md preserved"
 

@@ -327,6 +327,38 @@ func TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t 
 	}
 }
 
+const (
+	folderTypeMigration = 20261210120000
+	releaseBeforeFolder = 20261210003352
+)
+
+// TestTheFolderTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema holds the folder seed to
+// bounded writes over its required deploy baseline, with the question-map triggers installed.
+// The seed adds no block type and must preserve both the file's schema and the backfilled rows.
+func TestTheFolderTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
+	t.Parallel()
+	database := openAtTheBackfill(t)
+	ctx := context.Background()
+	pool := database.Pool
+
+	writeRowsBeforeTheStore(t, ctx, pool)
+	runTheBackfill(t, ctx, database)
+	backfilled := backfilledRows(t, ctx, pool)
+	if err := database.MigrateThrough(ctx, releaseBeforeFolder); err != nil {
+		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforeFolder, err)
+	}
+	migrations := loadStoreMigrations(t)
+	judged := requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, migrations, folderTypeMigration)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply %d and the migrations after it over the release before: %v", folderTypeMigration, err)
+	}
+
+	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
+	if judged != 1 {
+		t.Fatalf("the census judged %d type migrations numbered through %d; want the folder migration alone", judged, folderTypeMigration)
+	}
+}
+
 // backfillComments is how many comments writeRowsBeforeTheStore writes, each a node and its tuples
 // once the backfill states them.
 const backfillComments = 20
@@ -543,26 +575,28 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // pending migration after it, and a deployment applies it before any later migration that needs
 // them: the release that holds the type migration 20261203111020_graph_supertags_ask_waits_on_person
 // follows the first release that holds it (the change entry typed-document-attributes of
-// packages/envoy says so). A deployment meets each migration numbered above one of these over a
-// store where it is applied already, and the census judges it there
+// packages/envoy says so).
+// The folder type migration follows releaseBeforeFolder, through 20261210003352: that baseline
+// installs 20261203165024's graph_nodes triggers and 20261203165025's graph_tuples triggers before
+// the census judges the seed. Pending trigger changes take bounded-write admission away, since
+// the census reads the pre-migration catalog. With those triggers installed, the graph_tuples
+// proof also refuses earlier pending function or trigger changes, including
+// 20261209083726_primary_version_issue_lock_order, so the baseline includes those too.
+// A deployment meets each later type migration over a store where its required baseline is
+// applied already, and the census judges it there
 // (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
-var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918}
+var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918, releaseBeforeFolder}
 
 // deploySteps is the newest version of each step in which a deployment meets the migrations
 // pending over the store, in order, the newest of this tree's migrations last. A step ends at each
-// pending migration of appliedBeforeLaterMigrations (see its comment). Each of them holds a
-// statement that takes the census's size exemption from every pending migration after it
-// (cmd/dispatch/README.md, "Pre-deploy census": "So does every statement that creates, alters,
-// renames or drops a type, a domain, a cast, a schema, an extension or a role", and "Every other
-// statement … takes the exemption from every later migration"), and the admission for bounded
-// writes with it ("neither the migration nor an earlier pending one may hold a statement whose
-// effect the census cannot read"). So a census that read a type migration pending after one of
-// them would refuse that type migration at any size, and its release ships before the type
-// migrations after it, as 20261125125703_btree_gin says of itself ("ships in a release before the
-// index"). The next release's census meets the migrations after it once the runner has applied
-// it. One census over every migration pending after the backfill would read the migrations of
-// appliedBeforeLaterMigrations pending ahead of the type migrations numbered after them, which no
-// deployment's census reads.
+// pending migration of appliedBeforeLaterMigrations (see its comment). A step ends before a
+// later type migration needs catalog facts that the census cannot prove while that step is still
+// pending: statements that take the size exemption away (cmd/dispatch/README.md, "Pre-deploy
+// census"), changes to a store table's triggers, or code changes the graph_tuples unfired-trigger
+// proof refuses. Each required baseline ships before the type migration that needs it. The next
+// release's census meets the later migrations once the runner has applied that baseline.
+// One census over every migration pending after the backfill would read the baselines pending
+// ahead of the type migrations numbered after them, which no supported deployment's census reads.
 func deploySteps(t *testing.T, ctx context.Context, pool *store.Pool, migrations []pgmigrate.Migration) []int {
 	t.Helper()
 	var recorded []int64
