@@ -1284,16 +1284,21 @@ background job the controller runs, since the controller reports no activity.
   claim's `generation=`, not at every sweep.
   `hold=` says why the relaunch waits.
   `background` is a report that names work of the process's own still running, whose kinds are
-  under `kinds=` (`async-job`, `subagent`, `claude-background-task`): nothing is owed of you, since
-  the process reports again when that work ends, and the relaunch follows within a minute, plus
-  the pacing's wait.
+  under `kinds=` (`async-job`, `subagent`, `claude-background-task`): the process reports again
+  when that work ends, and the relaunch follows within a minute, plus the pacing's wait.
+  The claim's next task waits with it, with no bound while that work runs, so a job that never
+  ends, such as a forgotten dev server or a hung subagent, holds the relaunch and the task until
+  you suspend the claim and resume it (below).
+  A report sent in a turn raises the relaunch at that turn's end; after a daemon restart over a
+  task the claim never confirmed, that end first waits out the restart's doubt about which turn ran
+  the task, one `worker_rpc_timeout_seconds`, so the relaunch comes that long after the turn's end.
   `unreported` is no report at this generation, or none dated at or after the start of the claim's
   last turn (compare `reportedAt=` with `lastTurnStart=`): a worker that has sent no report in its
   launch, such as a Claude Code role under tmux that has run no turn, waits on its old plugin until
   it reports.
-  Where that wait does not end, suspend the claim and resume it (`legion claims suspend`, then
-  `legion claims resume`), which stops the old process and whatever it still runs, and launches
-  one on the current plugin.
+  Where a `background` or an `unreported` wait does not end, suspend the claim and resume it
+  (`legion claims suspend`, then `legion claims resume`), which stops the old process and whatever
+  it still runs, the job included, and launches one on the current plugin.
   `read-failed` is a read of the report that the store did not answer, with the store's error under
   `error=`: look at the daemon's database, since each sweep reads again and the relaunch follows
   the first read that finds no work running.
@@ -1309,8 +1314,8 @@ background job the controller runs, since the controller reports no activity.
   controller's, a claim in a turn, and a claim held for its report or for the lack of one.
   A line at every sweep with `credited=0`, and no `supervise: the stale-plugin refresh gate is
   full` line beside it, says that every claim the pass posted waits on a turn or on its process's
-  report: read their hold lines, and act only on an `unreported` that does not end or on a
-  `read-failed`.
+  report: read their hold lines, and act only on a `background` or an `unreported` that does not
+  end, or on a `read-failed`.
 
 A job that a turn starts after the turn's last report of no running work, and that no report names
 before the turn ends, is not waited for: the turn's end decides from that last report and can

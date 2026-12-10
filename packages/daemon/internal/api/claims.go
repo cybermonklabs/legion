@@ -61,12 +61,14 @@ type Supervisor interface {
 	// operator answer about one claim reads it here (operatorAnswer), as the listing of them all
 	// reads it with the claims. A claim the store no longer holds has the zero record.
 	Step(ctx context.Context, token claim.Token) (supervise.StepRecord, error)
-	// Post queues ev for the claim's machine, which decides it on its own feed after the request
-	// that posted it has been answered, and reports whether it was delivered: false for a claim
-	// the daemon does not supervise and for supervision that is stopping. The activity route posts
-	// a stale claim's refresh this way once its process reports that nothing of its own runs
-	// (activity), so the refresh is decided outside the reporter's request.
-	Post(token claim.Token, ev supervise.Event) bool
+	// RaiseStaleRefresh raises the automatic stale-plugin refresh of the claim token, for the
+	// pass or the request trigger names, and answers whether it was raised. The daemon raises it
+	// only for a claim its stale-plugin lane takes by the lane's own rule, and posts it to the
+	// claim's machine, which decides it on its own feed after the request that raised it has been
+	// answered (internal/daemon's raiseStaleRefresh). The activity route raises it once a stale
+	// claim's process reports that nothing of its own runs (activity), so the refresh is decided
+	// outside the reporter's request.
+	RaiseStaleRefresh(token claim.Token, trigger string) bool
 }
 
 // register is the agent's first call: its pane's boot token, and the session it became. The token
@@ -493,15 +495,18 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 // can move onto the current one (supervise.StaleRefusesCalls), in a turn or not, is handed to the
 // claim's machine (supervise.RequestActivity, storeStaleActivity), which writes it in the order of
 // its own decisions and fences it by its launch and then its session (supervise's
-// recordActivity). The automatic refresh of such a claim waits for the work its process reported
-// (supervise.ReplacementHold), so this report is how the end of that work reaches the refresh:
-// once it says nothing of the process's own runs and the claim is in no turn, the route posts the
-// machine the claim's refresh (supervise.StalePlugin, trigger `activity`) through Supervisor.Post
-// before it answers. The machine decides the post on its own feed, so nothing is relaunched inside
-// this request, and a post the supervisor does not take is left to the next sweep; a claim in a
-// turn has its refresh marked for that turn's end by the machine itself. Every other claim's
-// report is written by the route directly (storeActivity) and posts nothing, since it decides
-// nothing about the claim.
+// recordActivity), and nothing else. The automatic refresh of such a claim waits for the work its
+// process reported (supervise.ReplacementHold), so this report is how the end of that work reaches
+// the refresh: once it says nothing of the process's own runs, the route raises the claim's refresh
+// (Supervisor.RaiseStaleRefresh, trigger `activity`) before it answers, whatever the claim's turn
+// state, and reads nothing of the claim after the machine's decision. The daemon raises it only for
+// a claim its stale-plugin lane takes by the lane's own rule, so a claim the lane leaves to another
+// replacement, such as a reviewer whose issue pod is below the contract floor, is raised nothing,
+// and it posts the claim's machine a StalePlugin, which the machine decides on its own feed: a
+// claim in a turn has its refresh held for that turn's end, and an idle one is replaced where
+// nothing it reported runs. So nothing is relaunched inside this request, and a refresh the daemon
+// does not raise is left to the next sweep. Every other claim's report is written by the route
+// directly (storeActivity) and raises nothing, since it decides nothing about the claim.
 //
 // It refuses as its siblings do — a blank field with the field's name, and a body it cannot decode
 // with 400, from a stale claim as from any other — and a claim this daemon does not hold or a wrong
@@ -543,8 +548,8 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	if !stored {
 		return
 	}
-	if stale && !req.Activity.BackgroundWork.Running && m.Claim().State != supervise.StateWorking {
-		s.supervisor.Post(req.ClaimToken, supervise.StalePlugin{Claim: req.ClaimToken, Trigger: "activity"})
+	if stale && !req.Activity.BackgroundWork.Running {
+		s.supervisor.RaiseStaleRefresh(req.ClaimToken, "activity")
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

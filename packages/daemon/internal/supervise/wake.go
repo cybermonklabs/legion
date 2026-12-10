@@ -668,7 +668,7 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 // lane's own wake, and the two a stale re-registration parks (wake.readsHold). A claim that is no
 // longer stale, that has started a turn since, or whose process has reported work of its own
 // running since the park, or whose report the store cannot read, is relaunched by this wake not at
-// all (staleReplacementOverturned, replacementHold, dispatch://INFRA-2712 R2). Such a claim keeps
+// all (staleReplacementOverturned, holdsReplacement, dispatch://INFRA-2712 R2). Such a claim keeps
 // its turn and the task that turn is working, gives back at the end of this decision the credit the
 // gate admitted it on, and is left watched exactly as the lifecycle refusal below leaves one
 // (watchAgain), its probe left to the sweep's next observation. The wake is spent and the relaunch

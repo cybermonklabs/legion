@@ -8,11 +8,13 @@ package supervise
 // (staleRegistration), and the turn of every parked wake that starts the replacement (runWake).
 // A hold parks no wake, takes no credit of the refresh gate, charges nothing and keeps the
 // process, its task and the mark of the last relaunch; the claim stays stale, which is the refresh
-// still owed, and one line names the hold and what the machine read (holdReplacement). The hold
+// still owed, and one line names the hold and what the machine read (holdsReplacement). The hold
 // for a turn keeps the line it has always had (holdStaleRelaunch). The project controller keeps
 // its immediate relaunch; a launch over a claim that records no process reads no hold, since it
 // lets no process go; and neither does the wake an initial registration raises, since no report
-// can exist at that process's launch.
+// can exist at that process's launch. The row of each automatic replacement path is
+// plugin_hold_paths_test.go's (TestEveryAutomaticReplacementPathReadsTheHold), over the rig this
+// file builds.
 
 import (
 	"errors"
@@ -26,7 +28,7 @@ import (
 )
 
 // holdLine is the one line a replacement the rule holds writes, for a hold other than a turn's
-// (holdReplacement).
+// (holdsReplacement).
 const holdLine = "supervise: the process speaks another plugin contract; its relaunch waits for the work its process reported"
 
 // turnHoldLine is the line of a replacement held for the agent's turn (holdStaleRelaunch).
@@ -43,10 +45,11 @@ var errActivityRead = errors.New("the claim store did not answer the activity re
 // The rule itself, over each reading of the claim and its report, in the order it reads them: a
 // claim that records no process is never held, since no launch over it lets a process go; the
 // project controller is never held; a claim in a turn is held for that turn; a read the store
-// failed is held; no report, a report the store answers as of another launch and a report with no
-// time are held as unreported; and a report is read against the claim's last turn's start
-// (claim.ReadSessionWork): one read before it is unreported, and one read at or after it holds for
-// background work it names running and lets the replacement through where it names none.
+// failed is held; no report, which is how the store answers a launch that has reported nothing and
+// a report of another launch, and a report with no time are held as unreported; and a report is
+// read against the claim's last turn's start (claim.ReadSessionWork): one read before it is
+// unreported, and one read at or after it holds for background work it names running and lets the
+// replacement through where it names none.
 func TestReplacementHoldOfEachReading(t *testing.T) {
 	lastTurn := epoch.Add(time.Hour)
 	// Each claim records the process the fixture's live states record (fixture).
@@ -67,37 +70,37 @@ func TestReplacementHoldOfEachReading(t *testing.T) {
 	}
 
 	for _, row := range []struct {
-		name     string
-		claim    Claim
-		report   ActivityReport
-		reported bool
-		readErr  error
-		want     RefreshHold
+		name    string
+		claim   Claim
+		report  ActivityReport
+		readErr error
+		want    RefreshHold
 	}{
 		{name: "none", claim: worker, want: HoldUnreported},
-		// The store answers a report of another launch as no report (store.Store.ClaimActivity),
-		// so the rule reads it unreported whatever the row held.
-		{name: "other-generation", claim: worker, report: settled(lastTurn.Add(time.Minute)), want: HoldUnreported},
-		{name: "null-at", claim: worker, reported: true, want: HoldUnreported},
-		{name: "before-last-turn", claim: worker, report: settled(lastTurn.Add(-time.Nanosecond)), reported: true, want: HoldUnreported},
-		{name: "running-before-last-turn", claim: worker, report: running(lastTurn.Add(-time.Nanosecond)), reported: true, want: HoldUnreported},
-		{name: "at-last-turn", claim: worker, report: settled(lastTurn), reported: true, want: HoldNone},
-		{name: "after-last-turn", claim: worker, report: settled(lastTurn.Add(time.Nanosecond)), reported: true, want: HoldNone},
-		{name: "running", claim: worker, report: running(lastTurn), reported: true, want: HoldBackground},
-		{name: "settled", claim: worker, report: settled(lastTurn.Add(time.Second)), reported: true, want: HoldNone},
-		{name: "ready-with-no-turn", claim: ready, report: settled(epoch), reported: true, want: HoldNone},
-		{name: "read-failed", claim: worker, report: settled(lastTurn.Add(time.Second)), reported: true, readErr: errActivityRead,
-			want: HoldReadFailed},
-		{name: "turn", claim: working, report: running(lastTurn), reported: true, readErr: errActivityRead, want: HoldTurn},
-		{name: "no-process", claim: noProcess, report: running(lastTurn), reported: true, readErr: errActivityRead, want: HoldNone},
+		// The store answers a report of another launch as no report, the zero report, whatever the
+		// row holds (store.Store.ClaimActivity): TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader
+		// and TestAnOldGenerationSettledReportLeavesTheCurrentRunningReport in internal/store hold
+		// that answer, so the rule reads such a report as it reads none.
+		{name: "other-generation", claim: worker, report: ActivityReport{}, want: HoldUnreported},
+		// A report with no time is no report, whatever else it names.
+		{name: "null-at", claim: worker, report: ActivityReport{Background: true, Kinds: []string{"async-job"}}, want: HoldUnreported},
+		{name: "before-last-turn", claim: worker, report: settled(lastTurn.Add(-time.Nanosecond)), want: HoldUnreported},
+		{name: "running-before-last-turn", claim: worker, report: running(lastTurn.Add(-time.Nanosecond)), want: HoldUnreported},
+		{name: "at-last-turn", claim: worker, report: settled(lastTurn), want: HoldNone},
+		{name: "after-last-turn", claim: worker, report: settled(lastTurn.Add(time.Nanosecond)), want: HoldNone},
+		{name: "running", claim: worker, report: running(lastTurn), want: HoldBackground},
+		{name: "settled", claim: worker, report: settled(lastTurn.Add(time.Second)), want: HoldNone},
+		{name: "ready-with-no-turn", claim: ready, report: settled(epoch), want: HoldNone},
+		{name: "read-failed", claim: worker, report: settled(lastTurn.Add(time.Second)), readErr: errActivityRead, want: HoldReadFailed},
+		{name: "turn", claim: working, report: running(lastTurn), readErr: errActivityRead, want: HoldTurn},
+		{name: "no-process", claim: noProcess, report: running(lastTurn), readErr: errActivityRead, want: HoldNone},
 		{name: "controller-idle", claim: controller, readErr: errActivityRead, want: HoldNone},
-		{name: "controller-turn", claim: controllerWorking, report: running(lastTurn), reported: true, readErr: errActivityRead,
-			want: HoldNone},
+		{name: "controller-turn", claim: controllerWorking, report: running(lastTurn), readErr: errActivityRead, want: HoldNone},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if got := ReplacementHold(row.claim, row.report, row.reported, row.readErr); got != row.want {
-				t.Errorf("ReplacementHold(%s claim, %+v, reported %v, error %v) = %q, want %q",
-					row.claim.State, row.report, row.reported, row.readErr, got, row.want)
+			if got := ReplacementHold(row.claim, row.report, row.readErr); got != row.want {
+				t.Errorf("ReplacementHold(%s claim, %+v, error %v) = %q, want %q",
+					row.claim.State, row.report, row.readErr, got, row.want)
 			}
 		})
 	}
@@ -325,511 +328,6 @@ func wantAttr(t *testing.T, line loggedRecord, key string, want any) {
 	if g, w := fmt.Sprint(got.Resolve().Any()), fmt.Sprint(want); g != w {
 		t.Errorf("the line %q names %s=%s, want %s", line.message, key, g, w)
 	}
-}
-
-// Every automatic replacement path reads the hold, one row for each cell of the plan's entry
-// point and case cross table that names this test: the boot pass and the sweep (refreshPlugin,
-// posted with a credit, which a hold gives back), the turn-end retry (afterTurn), a stale
-// re-registration (reregister, staleRegistration), the activity trigger (RequestActivity, and the
-// post internal/api makes after it for a claim in no turn) and the turn of a parked wake
-// (runWake). Each row reads the outcome of the decision table: a hold replaces nothing and names
-// itself once (wantHeld), a turn's hold keeps its own line (wantTurnHeld), and a replacement the
-// rule lets through parks the wake the lane always parked (wantRelaunchedAtItsWake). A held
-// re-registration is accepted: no refusal, which an old plugin exits on, no relaunch and no
-// charge. Beside the cells: a current claim, repeated passes and registrations, the project
-// controller, the contracts around the daemon's own, the operator's stop and suspension of a held
-// claim, a re-registration over a parked wake, and the one line a hold writes for each change of
-// what holds it.
-func TestEveryAutomaticReplacementPathReadsTheHold(t *testing.T) {
-	type row struct {
-		name string
-		run  func(t *testing.T)
-	}
-	var rows []row
-	for _, trigger := range []string{"boot", "sweep"} {
-		rows = append(rows,
-			row{trigger + "/turn", func(t *testing.T) {
-				r := newHoldRig(t, StateWorking)
-				r.mark()
-				r.pass(trigger)
-				r.wantTurnHeld(trigger)
-			}},
-			row{trigger + "/background", func(t *testing.T) {
-				r := newHoldRig(t, StateIdle)
-				r.queueTask()
-				r.reportActivity("async-job")
-				r.mark()
-				r.pass(trigger)
-				r.wantHeld(HoldBackground, trigger, ActivityReport{At: r.clock.Now(), Kinds: []string{"async-job"}}, nil)
-			}},
-			row{trigger + "/settled", func(t *testing.T) {
-				r := newHoldRig(t, StateIdle)
-				r.reportActivity()
-				r.mark()
-				r.pass(trigger)
-				r.wantRelaunchedAtItsWake(WakePluginRefresh)
-			}},
-			row{trigger + "/unreported", func(t *testing.T) {
-				r := newHoldRig(t, StateIdle)
-				r.queueTask()
-				r.mark()
-				r.pass(trigger)
-				r.wantHeld(HoldUnreported, trigger, ActivityReport{}, nil)
-			}},
-			row{trigger + "/read-failed", func(t *testing.T) {
-				r := newHoldRig(t, StateIdle)
-				r.queueTask()
-				r.reportActivity()
-				r.store.fail("ClaimActivity", errActivityRead)
-				r.mark()
-				r.pass(trigger)
-				r.wantHeld(HoldReadFailed, trigger, ActivityReport{}, errActivityRead)
-			}},
-		)
-	}
-	rows = append(rows,
-		row{"sweep/repeated", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
-			r.reportActivity("subagent")
-			r.mark()
-			for range 3 {
-				r.pass("sweep")
-			}
-			r.wantHeld(HoldBackground, "sweep", ActivityReport{At: r.clock.Now(), Kinds: []string{"subagent"}}, nil)
-			r.gate.wantAsks(t, "three passes over a held claim", refreshAsks{asked: 3, granted: 3, released: 3})
-		}},
-
-		// The turn-end retry: the relaunch the claim's turn held is decided again at that turn's
-		// end, under the trigger that raised it (afterTurn).
-		row{"turn-end/turn", func(t *testing.T) {
-			// A turn under a compaction: its end leaves the claim working for the compaction, so
-			// the relaunch still waits (turnEnded), and the compaction's end decides it.
-			r := newHoldRig(t, StateIdle)
-			r.reportActivity()
-			release, compacted := r.compactHeld()
-			r.must(StreamTurnStart{Claim: r.token})
-			r.mark()
-			r.pass("sweep")
-			r.mustQuiet(StreamTurnEnd{Claim: r.token})
-			r.wantState(StateWorking)
-			r.wantTurnHeld("sweep")
-			release()
-			if err := <-compacted; err != nil {
-				t.Fatalf("the compaction answered %v, want nil", err)
-			}
-			r.m.Wait()
-			r.wantRelaunchedAtItsWake(WakePluginRefresh)
-		}},
-		row{"turn-end/background", func(t *testing.T) {
-			r := newHoldRig(t, StateWorking)
-			r.pass("sweep")
-			r.reportActivity("async-job")
-			r.mark()
-			r.must(StreamTurnEnd{Claim: r.token})
-			r.wantHeld(HoldBackground, "sweep", ActivityReport{At: r.clock.Now(), Kinds: []string{"async-job"}}, nil)
-		}},
-		row{"turn-end/settled", func(t *testing.T) {
-			r := newHoldRig(t, StateWorking)
-			r.pass("sweep")
-			r.reportActivity()
-			r.mark()
-			r.must(StreamTurnEnd{Claim: r.token})
-			r.wantRelaunchedAtItsWake(WakePluginRefresh)
-		}},
-		row{"turn-end/unreported", func(t *testing.T) {
-			// The process reported before this turn began, and its report of the turn is not in
-			// when the turn ends.
-			r := newHoldRig(t, StateIdle)
-			r.reportActivity()
-			reported := r.clock.Now()
-			r.advance(time.Second)
-			r.must(RequestDeliver{Claim: r.token, Task: "implement the plan", ID: "outbox:42", Row: 42, Generation: 7})
-			r.must(StreamTurnStart{Claim: r.token})
-			r.wantState(StateWorking)
-			r.pass("sweep")
-			r.mark()
-			r.mustQuiet(StreamTurnEnd{Claim: r.token})
-			r.wantHeld(HoldUnreported, "sweep", ActivityReport{At: reported}, nil)
-		}},
-		row{"turn-end/read-failed", func(t *testing.T) {
-			r := newHoldRig(t, StateWorking)
-			r.pass("sweep")
-			r.reportActivity()
-			r.store.fail("ClaimActivity", errActivityRead)
-			r.mark()
-			r.must(StreamTurnEnd{Claim: r.token})
-			r.wantHeld(HoldReadFailed, "sweep", ActivityReport{}, errActivityRead)
-		}},
-
-		// A stale re-registration: held, it is accepted, so an old plugin that sent it keeps
-		// running; let through, it is refused and relaunched as it always was.
-		row{"reregister/turn", func(t *testing.T) {
-			r := newHoldRig(t, StateWorking)
-			r.mark()
-			if err := r.reregister(); err != nil {
-				t.Fatalf("the stale re-registration in a turn = %v, want it accepted", err)
-			}
-			r.wantTurnHeld("registration")
-		}},
-		row{"reregister/background", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
-			r.queueTask()
-			r.reportActivity("async-job")
-			r.mark()
-			if err := r.reregister(); err != nil {
-				t.Fatalf("the stale re-registration over background work = %v, want it accepted", err)
-			}
-			r.wantHeld(HoldBackground, "registration", ActivityReport{At: r.clock.Now(), Kinds: []string{"async-job"}}, nil)
-		}},
-		row{"reregister/settled", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
-			r.reportActivity()
-			r.mark()
-			var refusal claim.Refusal
-			if err := r.reregister(); !errors.As(err, &refusal) || refusal != claim.StalePluginContract(staleContract, refreshContract) {
-				t.Fatalf("the stale re-registration of a settled process = %v, want the refusal naming %d and %d", err, staleContract, refreshContract)
-			}
-			r.wantRelaunchedAtItsWake(WakeLaunch)
-			r.wantBudgets(r.budgets)
-		}},
-		row{"reregister/unreported", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
-			r.queueTask()
-			r.mark()
-			if err := r.reregister(); err != nil {
-				t.Fatalf("the stale re-registration of a process that has not reported = %v, want it accepted", err)
-			}
-			r.wantHeld(HoldUnreported, "registration", ActivityReport{}, nil)
-		}},
-		row{"reregister/read-failed", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
-			r.queueTask()
-			r.reportActivity()
-			r.store.fail("ClaimActivity", errActivityRead)
-			r.mark()
-			if err := r.reregister(); err != nil {
-				t.Fatalf("the stale re-registration whose report the store cannot read = %v, want it accepted", err)
-			}
-			r.wantHeld(HoldReadFailed, "registration", ActivityReport{}, errActivityRead)
-		}},
-		row{"reregister/repeated", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
-			r.reportActivity("subagent")
-			r.mark()
-			for i := range 3 {
-				if err := r.reregister(); err != nil {
-					t.Fatalf("stale re-registration %d over background work = %v, want it accepted", i+1, err)
-				}
-			}
-			r.wantHeld(HoldBackground, "registration", ActivityReport{At: r.clock.Now(), Kinds: []string{"subagent"}}, nil)
-		}},
-
-		// The activity trigger: the machine records the report of a stale claim, and a settled
-		// one raises the refresh it is owed, at the turn's end for a claim in a turn and through
-		// internal/api's post for a claim in none.
-		row{"activity/turn", func(t *testing.T) {
-			r := newHoldRig(t, StateWorking)
-			r.mark()
-			if err := r.reportsThroughTheMachine(); err != nil {
-				t.Errorf("the settled report of a stale claim in a turn = %v, want it recorded", err)
-			}
-			r.wantStoredReport(r.clock.Now(), false)
-			r.wantTurnHeld("activity")
-			r.must(StreamTurnEnd{Claim: r.token})
-			r.wantRelaunchedAtItsWake(WakePluginRefresh)
-			if lines := r.logs.lines("relaunching it onto the current plugin", "trigger=activity"); len(lines) != 1 {
-				t.Errorf("logged %v, want one relaunch raised by the activity trigger", lines)
-			}
-		}},
-		row{"activity/settled", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
-			r.mark()
-			if err := r.reportsThroughTheMachine(); err != nil {
-				t.Errorf("the settled report of a stale claim = %v, want it recorded", err)
-			}
-			r.wantStoredReport(r.clock.Now(), false)
-			r.must(StalePlugin{Claim: r.token, Trigger: "activity"})
-			r.gate.wantAsks(t, "the activity trigger's post, which carries no credit", refreshAsks{asked: 1, granted: 1})
-			r.wantRelaunchedAtItsWake(WakePluginRefresh)
-		}},
-		row{"activity/read-failed", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
-			r.queueTask()
-			if err := r.reportsThroughTheMachine(); err != nil {
-				t.Errorf("the settled report of a stale claim = %v, want it recorded", err)
-			}
-			r.wantStoredReport(r.clock.Now(), false)
-			r.store.fail("ClaimActivity", errActivityRead)
-			r.mark()
-			r.must(StalePlugin{Claim: r.token, Trigger: "activity"})
-			r.wantHeld(HoldReadFailed, "activity", ActivityReport{}, errActivityRead)
-			r.gate.wantAsks(t, "the held activity post", refreshAsks{})
-		}},
-		row{"activity/repeated", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
-			r.mark()
-			for i := range 3 {
-				if err := r.reportsThroughTheMachine(); err != nil {
-					t.Errorf("settled report %d of a stale claim = %v, want it recorded", i+1, err)
-				}
-				r.must(StalePlugin{Claim: r.token, Trigger: "activity"})
-			}
-			r.wantStoredReport(r.clock.Now(), false)
-			r.gate.wantAsks(t, "three activity posts over one refresh", refreshAsks{asked: 1, granted: 1})
-			r.wantRelaunchedAtItsWake(WakePluginRefresh)
-			r.wantWakeLine(r.token, "kind=plugin-refresh")
-		}},
-		row{"activity/turn-moved", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
-			r.queueTask()
-			if err := r.reportsThroughTheMachine(); err != nil {
-				t.Errorf("the settled report of a stale claim = %v, want it recorded", err)
-			}
-			reported := r.clock.Now()
-			r.wantStoredReport(reported, false)
-			r.ownTurn()
-			r.mark()
-			r.must(StalePlugin{Claim: r.token, Trigger: "activity"})
-			r.wantHeld(HoldUnreported, "activity", ActivityReport{At: reported}, nil)
-		}},
-
-		// The turn of a parked wake: admitted while the process said nothing runs, the refresh
-		// is decided again where it would let the process go.
-		row{"wake/turn", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
-			r.reportActivity()
-			r.mark()
-			r.pass("sweep")
-			waiting := r.wantWaitingWake(WakePluginRefresh)
-			r.must(RequestDeliver{Claim: r.token, Task: "review the pull request", ID: "outbox:42", Row: 42, Generation: 7})
-			r.must(StreamTurnStart{Claim: r.token})
-			r.advance(waiting.At.Sub(r.clock.Now()))
-			r.wantState(StateWorking)
-			r.wantStarts(r.token, r.started)
-			if lines := r.records.of(overturnedLine); len(lines) != 1 {
-				t.Errorf("logged %d lines that the refresh's fact is gone, want one", len(lines))
-			}
-			if lines := r.records.of(holdLine); len(lines) != 0 {
-				t.Errorf("logged %d hold lines, want none: the turn keeps its own line", len(lines))
-			}
-			r.gate.wantAsks(t, "the wake whose turn found a turn", refreshAsks{asked: 1, granted: 1, released: 1})
-		}},
-		row{"wake/background", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
-			r.reportActivity()
-			r.pass("sweep")
-			waiting := r.wantWaitingWake(WakePluginRefresh)
-			r.queueTask()
-			r.reportActivity("subagent")
-			reported := r.clock.Now()
-			r.mark()
-			r.advance(waiting.At.Sub(r.clock.Now()))
-			r.wantHeld(HoldBackground, "", ActivityReport{At: reported, Kinds: []string{"subagent"}}, nil)
-		}},
-		row{"wake/settled", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
-			r.reportActivity()
-			r.mark()
-			r.pass("sweep")
-			r.wantRelaunchedAtItsWake(WakePluginRefresh)
-			r.gate.wantAsks(t, "the refresh that ran its turn", refreshAsks{asked: 1, granted: 1, released: 1})
-		}},
-		row{"wake/unreported", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
-			r.reportActivity()
-			reported := r.clock.Now()
-			r.pass("sweep")
-			waiting := r.wantWaitingWake(WakePluginRefresh)
-			r.ownTurn()
-			r.mark()
-			r.advance(waiting.At.Sub(r.clock.Now()))
-			r.wantHeld(HoldUnreported, "", ActivityReport{At: reported}, nil)
-		}},
-		row{"wake/read-failed", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
-			r.reportActivity()
-			r.pass("sweep")
-			waiting := r.wantWaitingWake(WakePluginRefresh)
-			r.queueTask()
-			r.store.fail("ClaimActivity", errActivityRead)
-			r.mark()
-			r.advance(waiting.At.Sub(r.clock.Now()))
-			r.wantHeld(HoldReadFailed, "", ActivityReport{}, errActivityRead)
-		}},
-
-		// A claim whose recorded contract is the daemon's is decided nothing, by a pass or by a
-		// registration, whatever it has reported.
-		row{"current", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
-			r.m.deps.PluginContract = r.claim().PluginContract
-			r.mark()
-			r.pass("sweep")
-			if err := r.handle(RequestRegister{Claim: r.token, Generation: r.generation(), Session: session,
-				SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: r.m.deps.PluginContract}); err != nil {
-				t.Fatalf("the current re-registration = %v, want it accepted", err)
-			}
-			r.wantStarts(r.token, r.started)
-			if held := r.m.View().WakeWaiting; held != nil {
-				t.Errorf("the current claim holds the wake %+v, want none", held)
-			}
-			for _, message := range []string{holdLine, turnHoldLine} {
-				if lines := r.records.of(message); len(lines) != 0 {
-					t.Errorf("logged %d lines %q, want none: a current claim is no stale one", len(lines), message)
-				}
-			}
-			r.gate.wantAsks(t, "a pass over a current claim", refreshAsks{asked: 1, granted: 1, released: 1})
-		}},
-
-		// Three re-registrations and three passes over a claim held for its background work:
-		// nothing is relaunched, charged or marked, and the hold is named once.
-		row{"repeated", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
-			r.queueTask()
-			r.reportActivity("async-job")
-			r.mark()
-			for i := range 3 {
-				r.pass("sweep")
-				if err := r.reregister(); err != nil {
-					t.Fatalf("stale re-registration %d over background work = %v, want it accepted", i+1, err)
-				}
-			}
-			r.wantHeld(HoldBackground, "sweep", ActivityReport{At: r.clock.Now(), Kinds: []string{"async-job"}}, nil)
-			r.gate.wantAsks(t, "three passes over a held claim", refreshAsks{asked: 3, granted: 3, released: 3})
-		}},
-
-		// The project controller keeps its immediate relaunch, outside the pacing, whatever it
-		// has reported and whether or not it is in a turn: its plugin reports no activity.
-		row{"controller-idle", func(t *testing.T) { wantControllerRelaunchedAtOnce(t, StateReady) }},
-		row{"controller-turn", func(t *testing.T) { wantControllerRelaunchedAtOnce(t, StateWorking) }},
-
-		// The contracts beside the daemon's own: one below it and one above it are stale and
-		// held while the process has not reported; the daemon's own is current.
-		row{"contract-below", func(t *testing.T) { wantContractHeld(t, 1) }},
-		row{"contract-above", func(t *testing.T) { wantContractHeld(t, -1) }},
-		row{"contract-equal", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
-			r.m.deps.PluginContract = r.claim().PluginContract
-			r.mark()
-			r.pass("sweep")
-			r.wantStarts(r.token, r.started)
-			if lines := r.records.of(holdLine); len(lines) != 0 {
-				t.Errorf("logged %d hold lines over a claim at the daemon's contract, want none", len(lines))
-			}
-		}},
-
-		// The operator's stop and suspension of a held claim keep their authority: each stops
-		// the process the hold kept, and nothing is relaunched.
-		row{"operator-stop", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
-			r.reportActivity("async-job")
-			r.mark()
-			r.pass("sweep")
-			r.wantHeld(HoldBackground, "sweep", ActivityReport{At: r.clock.Now(), Kinds: []string{"async-job"}}, nil)
-			r.must(RequestStop{Claim: r.token, By: SuspendedByOperator})
-			if c := r.claim(); c.State != StateRetired || c.Locator != nil {
-				t.Errorf("the claim is %s recording %+v, want it retired with the held process let go", c.State, c.Locator)
-			}
-			r.wantStarts(r.token, r.started)
-		}},
-		row{"operator-suspend", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
-			r.reportActivity("async-job")
-			r.mark()
-			r.pass("sweep")
-			r.wantHeld(HoldBackground, "sweep", ActivityReport{At: r.clock.Now(), Kinds: []string{"async-job"}}, nil)
-			r.must(RequestSuspend{Claim: r.token, Reason: "the operator drains the tree", By: SuspendedByOperator})
-			if c := r.claim(); c.State != StateSuspended || c.SuspendedBy != SuspendedByOperator || c.Locator != nil {
-				t.Errorf("the claim is %s suspended by %q recording %+v, want it suspended by the operator with the held process let go",
-					c.State, c.SuspendedBy, c.Locator)
-			}
-			if stops := r.calls("Suspend"); len(stops) != 1 || stops[0].Locator != r.kept {
-				t.Errorf("stopped %+v, want the held process %+v once", stops, r.kept)
-			}
-			r.wantStarts(r.token, r.started)
-		}},
-
-		// A re-registration over the wake a settled claim's refresh parked: the existing refusal,
-		// no second relaunch and no charge, and the wake's turn relaunches once (launchWaits).
-		row{"reregister-over-wake", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
-			r.reportActivity()
-			r.mark()
-			r.pass("sweep")
-			waiting := r.wantWaitingWake(WakePluginRefresh)
-			var refusal claim.Refusal
-			if err := r.reregister(); !errors.As(err, &refusal) || refusal != claim.StalePluginContract(staleContract, refreshContract) {
-				t.Fatalf("the re-registration over the parked wake = %v, want the refusal naming %d and %d", err, staleContract, refreshContract)
-			}
-			r.wantStarts(r.token, r.started)
-			r.wantWakeDueAt(waiting)
-			r.wantBudgets(r.budgets)
-			r.wantRelaunchedAtItsWake(WakePluginRefresh)
-			r.wantBudgets(r.budgets)
-		}},
-
-		// One hold line for each change of what holds the claim, not one for each pass.
-		row{"one-line", func(t *testing.T) {
-			r := newHoldRig(t, StateIdle)
-			r.reportActivity("async-job")
-			r.mark()
-			for range 3 {
-				r.pass("sweep")
-			}
-			r.ownTurn()
-			for range 3 {
-				r.pass("sweep")
-			}
-			r.wantNothingReplaced()
-			lines := r.records.of(holdLine)
-			if len(lines) != 2 {
-				t.Fatalf("logged %d hold lines over six passes, want two: one for the background work and one once the turn left it unreported", len(lines))
-			}
-			wantAttr(t, lines[0], "hold", string(HoldBackground))
-			wantAttr(t, lines[1], "hold", string(HoldUnreported))
-		}},
-	)
-	for _, row := range rows {
-		t.Run(row.name, row.run)
-	}
-}
-
-// wantControllerRelaunchedAtOnce is the project controller's stale claim in state, with no
-// report, relaunched where the pass finds it and outside the pacing, with no hold line.
-func wantControllerRelaunchedAtOnce(t *testing.T, state ClaimState) {
-	t.Helper()
-	h, gate := gatedHarness(t, wakeRate)
-	h.deps.PluginContract = refreshContract
-	c := stalePluginClaim(controllerClaim(), staleContract)
-	c.State = state
-	if state == StateWorking {
-		c.Pending = &Delivery{ID: "delivery-1", Task: controllerStart, QueuedAt: epoch, DeliveredAt: epoch, ConfirmedAt: epoch}
-	}
-	controller := h.machineFor(c)
-	h.must(RequestSpawn{Claim: h.token})
-
-	h.mustPostTo(controller, StalePlugin{Claim: c.Token, Trigger: "sweep"})
-
-	h.wantStarts(c.Token, 1)
-	h.wantWakeLine(c.Token, "kind=plugin-refresh", "waited=false", "paced=false")
-	for _, message := range []string{holdLine, turnHoldLine} {
-		if lines := h.records.of(message); len(lines) != 0 {
-			t.Errorf("logged %d lines %q, want none: the controller is never held", len(lines), message)
-		}
-	}
-	gate.wantAsks(t, "the controller's relaunch", refreshAsks{})
-}
-
-// wantContractHeld is a claim whose recorded contract is the daemon's less below, whose process
-// has not reported, held as unreported by the pass: a contract above the daemon's is as stale as
-// one below it.
-func wantContractHeld(t *testing.T, below int) {
-	t.Helper()
-	r := newHoldRig(t, StateIdle)
-	r.m.deps.PluginContract = r.claim().PluginContract + below
-	r.queueTask()
-	r.mark()
-	r.pass("sweep")
-	r.wantHeld(HoldUnreported, "sweep", ActivityReport{}, nil)
 }
 
 // Every launch that starts a stale-plugin replacement reads the hold at its turn, whatever lets
@@ -1113,5 +611,50 @@ func TestAStaleReregistrationInATurnIsAcceptedAndRelaunchedAtTheTurnsEnd(t *test
 	r.wantBudgets(Budgets{})
 	if c := r.claim(); c.PluginRelaunchFor != refreshContract {
 		t.Errorf("the claim after the relaunch is marked for %d, want %d", c.PluginRelaunchFor, refreshContract)
+	}
+}
+
+// The machine fences a stale claim's activity report as it fences a ready (fence, fenceRequest): a
+// report naming the generation the claim has left, and one naming another session than the claim
+// records, are each refused claim.InvalidSecret with the fence's own reason (claim.StaleGeneration,
+// claim.SameAgentRefusal), and write nothing: the report the current launch's process sent stands.
+// internal/api's secret check reaches neither: it authenticates the claim's current secret and hands
+// the machine the generation it read with it and the session the request names (internal/api's
+// activity, storeStaleActivity), so a relaunch between that check and this decision, or a request
+// that names another session with the secret, is the machine's to refuse.
+func TestTheMachineFencesAnActivityReportByItsLaunchAndItsSession(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		// generation is the launch the report names, over the claim relaunched once.
+		generation func(h *harness) uint64
+		session    string
+		reason     error
+	}{
+		{name: "the generation the claim has left", generation: func(h *harness) uint64 { return h.generation() - 1 },
+			session: session, reason: claim.StaleGeneration},
+		{name: "another session", generation: (*harness).generation, session: "ses_intruder", reason: claim.SameAgentRefusal},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(StateReady)
+			// The process dies and the claim's relaunch brings its session back on the next launch,
+			// whose process reports an async job of its own running.
+			h.observe(runtime.Gone)
+			h.relaunched()
+			h.reportActivity("async-job")
+			kept := h.clock.Now()
+
+			err := h.handle(RequestActivity{Claim: h.token, Generation: row.generation(h), Session: row.session,
+				Activity: claim.SessionActivity{At: kept.Add(time.Second)}})
+
+			if !errors.Is(err, claim.InvalidSecret) || !errors.Is(err, row.reason) {
+				t.Errorf("the report of %s = %v, want claim.InvalidSecret with the fence's reason %v", row.name, err, row.reason)
+			}
+			report, held, readErr := h.store.ClaimActivity(h.ctx, h.token, h.generation())
+			if readErr != nil || !held || !report.At.Equal(kept) || !report.Background {
+				t.Errorf("the store holds the report %+v (held %v, error %v) of launch %d, want the running one read at %s: a fenced report writes nothing",
+					report, held, readErr, h.generation(), kept)
+			}
+		})
 	}
 }

@@ -1444,13 +1444,16 @@ provider_keys:
   async job, a subagent, a Claude Code background task). A worker's pane out of a turn that waits
   for such a report logs `supervise: the process speaks another plugin contract; its relaunch waits
   for the work its process reported`, with `hold=` naming why, once for each change of hold or
-  generation, and its plugin's ready and activity reports are served meanwhile. The relaunch
-  follows within a minute, plus the pacing's wait, after a report that names no work running. A
-  pane that has sent no report, such as a Claude Code pane that has run no turn, waits until it
-  reports: to relaunch it sooner, suspend its claim and resume it (`legion claims suspend`, then
-  `legion claims resume`), which stops whatever it still runs. A job that a turn starts after the
-  turn's last report of no running work, and that no report names before the turn ends, is not
-  waited for.
+  generation, and its plugin's ready and activity reports are served meanwhile. Its next task is
+  held with it, since a stale claim is handed no task, and a hold for running work
+  (`hold=background`) has no bound while that work runs. The relaunch follows within a minute, plus
+  the pacing's wait, after a report that names no work running. A pane that has sent no report
+  (`hold=unreported`), such as a Claude Code pane that has run no turn, waits until it reports.
+  Where a `background` or an `unreported` wait does not end, such as for a forgotten dev server or
+  a hung subagent, suspend the claim and resume it (`legion claims suspend`, then `legion claims
+  resume`), which stops whatever it still runs, the job included, and relaunches it on the current
+  plugin. A job that a turn starts after the turn's last report of no running work, and that no
+  report names before the turn ends, is not waited for.
 
 ## How workspaces are provisioned on the host
 

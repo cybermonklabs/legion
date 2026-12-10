@@ -100,10 +100,9 @@ func rowReads(t *testing.T, h *harness, token claim.Token, generation uint64, wa
 // with it the work the hold keeps, so no answer here is the stale refusal or a 409, and the daemon
 // writes no stale refusal line. The re-registration relaunches nothing: the work still runs.
 //
-// The report of running work posts nothing to the claim's machine, since that work holds the
-// refresh. A later report that nothing runs any more posts the claim's machine exactly one
-// StalePlugin with the trigger `activity`, after its 204, so the owed refresh is raised now rather
-// than at the next sweep.
+// The report of running work raises nothing, since that work holds the refresh. A later report
+// that nothing runs any more raises exactly one refresh of the claim, with the trigger
+// `activity`, before its 204, so the owed refresh is raised now rather than at the next sweep.
 func TestAStaleClaimsReadyActivityAndReregistrationAreServedWhileItsRefreshIsHeld(t *testing.T) {
 	h, logs := newDrainHarness(t)
 	worker := staleIdleWorker(t, h)
@@ -125,8 +124,8 @@ func TestAStaleClaimsReadyActivityAndReregistrationAreServedWhileItsRefreshIsHel
 	if served("the activity report naming a running async job", worker.reportOver(worker.secret, running), http.StatusNoContent) {
 		rowReads(t, h, worker.token, generation, running, "after the report of the running job")
 	}
-	if posts := h.supervisor.posts(); len(posts) != 0 {
-		t.Errorf("the report of running work posted %+v, want nothing: that work holds the refresh", posts)
+	if raises := h.supervisor.raises(); len(raises) != 0 {
+		t.Errorf("the report of running work raised %+v, want nothing: that work holds the refresh", raises)
 	}
 
 	served("the ready", h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
@@ -151,13 +150,9 @@ func TestAStaleClaimsReadyActivityAndReregistrationAreServedWhileItsRefreshIsHel
 		if served("the report that nothing runs any more", worker.reportOver(registered.Secret, settled), http.StatusNoContent) {
 			rowReads(t, h, worker.token, generation, settled, "after the report that nothing runs")
 		}
-		posts := h.supervisor.posts()
-		if len(posts) != 1 {
-			t.Errorf("the settled report of an idle stale claim posted %+v, want exactly one StalePlugin with the trigger activity", posts)
-		} else if refresh, ok := posts[0].ev.(supervise.StalePlugin); !ok || posts[0].token != worker.token ||
-			refresh.Claim != worker.token || refresh.Trigger != "activity" || refresh.Credit != nil {
-			t.Errorf("the settled report posted %+v to %s, want StalePlugin{Claim: %s, Trigger: activity} with no credit",
-				posts[0].ev, posts[0].token, worker.token)
+		raises := h.supervisor.raises()
+		if want := []raisedRefresh{{token: worker.token, trigger: "activity"}}; !slices.Equal(raises, want) {
+			t.Errorf("the settled report of an idle stale claim raised %+v, want exactly %+v", raises, want)
 		}
 	}
 
@@ -169,6 +164,49 @@ func TestAStaleClaimsReadyActivityAndReregistrationAreServedWhileItsRefreshIsHel
 	}
 	if lines := logs.lines(staleRefusalLine); len(lines) != 0 {
 		t.Errorf("the daemon wrote the stale refusal line %d times, want none: %q", len(lines), lines)
+	}
+}
+
+// The settled report of a stale claim in a turn raises its refresh too, as the one in no turn
+// does: the route reads nothing of the claim's turn after the machine's decision, and the machine
+// holds the refresh it is posted for that turn's end (supervise's holdStaleRelaunch). The report
+// of running work in the same turn raises nothing. Neither report takes the claim out of its turn
+// or relaunches its process.
+func TestASettledReportOfAStaleClaimInATurnRaisesItsRefreshToo(t *testing.T) {
+	h, _ := newDrainHarness(t)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	// newLiveClaim delivers the run's task and starts its turn through the machine.
+	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	h.makeStale(t, worker.token, worker.session, worker.secret, DaemonAPIVersion()-1)
+	c := h.stored(worker.token)
+	if c.State != supervise.StateWorking || c.UpdateRound != "" || c.PluginContract != DaemonAPIVersion()-1 {
+		t.Fatalf("the stale worker is %s in round %q on contract %d, want it in a turn in no round on contract %d",
+			c.State, c.UpdateRound, c.PluginContract, DaemonAPIVersion()-1)
+	}
+	resumes := len(h.runtime.CallsOf("Resume"))
+
+	running := runningJob(time.Now().Add(-time.Minute))
+	if recorder := worker.reportOver(worker.secret, running); recorder.Code != http.StatusNoContent {
+		t.Fatalf("the report of a running job in the turn = %d %s, want 204", recorder.Code, recorder.Body)
+	}
+	if raises := h.supervisor.raises(); len(raises) != 0 {
+		t.Errorf("the report of running work in the turn raised %+v, want nothing: that work holds the refresh", raises)
+	}
+
+	settled := claim.SessionActivity{At: time.Now().UTC().Truncate(time.Microsecond)}
+	if recorder := worker.reportOver(worker.secret, settled); recorder.Code != http.StatusNoContent {
+		t.Fatalf("the report that nothing runs, sent in the turn = %d %s, want 204", recorder.Code, recorder.Body)
+	}
+	rowReads(t, h, worker.token, c.Generation, settled, "after the report that nothing runs, sent in the turn")
+	if raises, want := h.supervisor.raises(), []raisedRefresh{{token: worker.token, trigger: "activity"}}; !slices.Equal(raises, want) {
+		t.Errorf("the settled report of a stale claim in a turn raised %+v, want exactly %+v", raises, want)
+	}
+	if after := h.stored(worker.token); after.State != supervise.StateWorking || after.Generation != c.Generation {
+		t.Errorf("the claim is %s at generation %d after the reports, want it still in its turn at generation %d",
+			after.State, after.Generation, c.Generation)
+	}
+	if got := len(h.runtime.CallsOf("Resume")); got != resumes {
+		t.Errorf("the runtime was asked for %d resumes, want %d: a report relaunches nothing", got, resumes)
 	}
 }
 

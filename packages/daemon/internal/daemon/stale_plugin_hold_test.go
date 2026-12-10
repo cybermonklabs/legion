@@ -8,23 +8,32 @@ package daemon
 // (seedWorkflowTree), with each report written through the store's own write
 // (store.Store.PutClaimActivity). The cases that count what one refresh pass admits and says
 // drive that pass directly over a bare supervisor (newPluginSupervisor), as refresh_drop_test.go
-// does, since what they pin is the pass's own count for each call of it.
+// does, since what they pin is the pass's own count for each call of it. The case of a report the
+// lane leaves to an issue pod's round drives the activity route over the pod update rig
+// (newPodUpdateRigWith), whose supervision holds the reviewer floor rule the daemon ships.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -33,7 +42,7 @@ import (
 
 const (
 	// replacementHeldLine is the line a machine writes where its stale-plugin refresh is held
-	// for what the process reported (supervise's holdReplacement), once for each change of hold
+	// for what the process reported (supervise's holdsReplacement), once for each change of hold
 	// or generation.
 	replacementHeldLine = "supervise: the process speaks another plugin contract; its relaunch waits for the work its process reported"
 	// stalePassLine is the line each stale-plugin pass that posts at least one claim writes
@@ -170,15 +179,17 @@ func resentAs(t *testing.T, logs *syncBuffer, token claim.Token, delivery string
 // recorded, with the task it held still waiting for the next process. Two rows, by where the
 // report that nothing runs lands:
 //
-//   - between turns: the activity route takes it while the claim is idle, and posts the claim's
-//     machine its refresh (supervise.StalePlugin, trigger `activity`) after its 204;
+//   - between turns: the activity route takes it while the claim is idle, and raises the claim's
+//     refresh before its 204 (raiseStaleRefresh, which posts its machine supervise.StalePlugin
+//     with trigger `activity`);
 //   - in a turn: the plugin sends a turn's end report before the host publishes the turn's end,
-//     so the report lands while the claim works, and the turn's end raises the refresh
-//     (supervise's afterTurn). The daemon booted over a claim holding a task it never confirmed,
-//     so the restart's question reads the agent's turn as possibly that task's
+//     so the report lands while the claim works; the route raises the refresh all the same, the
+//     machine holds it for the turn's end (supervise's holdStaleRelaunch), and the turn's end
+//     runs it (supervise's afterTurn). The daemon booted over a claim holding a task it never
+//     confirmed, so the restart's question reads the agent's turn as possibly that task's
 //     (supervise.AwaitsResultLine, event "restart question"), and the turn's end waits out the
 //     bound of that doubt (supervise.TimerRestoredResult, one Timeouts.RPC) before afterTurn
-//     raises the refresh: after such a restart the refresh comes one RPC timeout after the turn's
+//     runs the refresh: after such a restart the refresh comes one RPC timeout after the turn's
 //     end, not at once.
 //
 // The orphan sweep is an hour out, so the relaunch each row waits for is the one the report or
@@ -290,19 +301,29 @@ func TestADaemonRestartOverAHeldStaleClaimHoldsItAgain(t *testing.T) {
 // claim and relaunches it, and posts each held claim with no credit: no held claim takes a credit
 // that a settled claim behind it then waits a sweep for. Every claim is idle and stale, and the
 // held ones come first in the pass's order.
+//
+// The machines are restored before any process reports, and the reports are written to the store
+// after, as a sweep meets reports its machines never read: the pass reads each report from the
+// store's row it walks, merged into the claim its machine published (withRowActivity), so a pass
+// that read the published claim alone would hold every claim as unreported and admit none.
 func TestHeldStaleClaimsTakeNoRefreshCredit(t *testing.T) {
 	t.Parallel()
 	const rate = 4
 	sup, rt := newPluginSupervisor(t, 24, true)
 	claims := staleIdleClaims(t, 2*rate)
-	held := reportedWith(t, sup, runningJobAt(time.Now().Add(-time.Minute)), claims[:rate]...)
-	settled := reportedSettled(t, sup, claims[rate:]...)
-	claims = append(slices.Clone(held), settled...)
 	if _, err := sup.restore(t.Context(), claims); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
+	held := reportedWith(t, sup, runningJobAt(time.Now().Add(-time.Minute)), claims[:rate]...)
+	settled := reportedSettled(t, sup, claims[rate:]...)
+	rows := append(slices.Clone(held), settled...)
+	for _, c := range rows {
+		if m, _ := sup.Machine(c.Token); !m.Published().ActivityAt.IsZero() {
+			t.Fatalf("the machine of %s published a report, want none: it was restored before its process reported", c.Token)
+		}
+	}
 	var admitted []claim.Token
-	s := &supervision{log: quietLogger(), supervisor: sup, claims: claims, plan: plan{pluginRelaunchable: true},
+	s := &supervision{log: quietLogger(), supervisor: sup, claims: rows, plan: plan{pluginRelaunchable: true},
 		refreshGate: supervise.NewRefreshGate(rate),
 		afterRefreshAdmit: func(token claim.Token, _ *supervise.RefreshCredit) {
 			admitted = append(admitted, token)
@@ -340,17 +361,24 @@ func TestHeldStaleClaimsTakeNoRefreshCredit(t *testing.T) {
 // gate and how many with none. A held claim and a claim in a turn are posted with none; a settled
 // idle claim is posted with a credit. A pass that posts nothing writes no line, so the line is
 // the operator's sign that the lane still has claims and the harness's sign that a sweep ran.
+// The machines are restored before any process reports, as in TestHeldStaleClaimsTakeNoRefreshCredit,
+// so the pass's counts are read from the reports of the store's rows it walks.
 func TestTheStalePluginPassNamesWhatItPosted(t *testing.T) {
 	t.Parallel()
 	sup, rt := newPluginSupervisor(t, 24, true)
 	claims := staleIdleClaims(t, 4)
-	held := reportedWith(t, sup, runningJobAt(time.Now().Add(-time.Minute)), claims[0])[0]
-	working := claims[1]
-	working.State = supervise.StateWorking
-	settled := reportedSettled(t, sup, claims[2:]...)
-	claims = append([]supervise.Claim{held, working}, settled...)
+	claims[1].State = supervise.StateWorking
 	if _, err := sup.restore(t.Context(), claims); err != nil {
 		t.Fatalf("restore: %v", err)
+	}
+	held := reportedWith(t, sup, runningJobAt(time.Now().Add(-time.Minute)), claims[0])[0]
+	working := claims[1]
+	settled := reportedSettled(t, sup, claims[2:]...)
+	claims = append([]supervise.Claim{held, working}, settled...)
+	for _, c := range []supervise.Claim{held, settled[0], settled[1]} {
+		if m, _ := sup.Machine(c.Token); !m.Published().ActivityAt.IsZero() {
+			t.Fatalf("the machine of %s published a report, want none: it was restored before its process reported", c.Token)
+		}
 	}
 	logs := &syncBuffer{}
 	s := &supervision{log: slog.New(slog.NewJSONHandler(logs, nil)), supervisor: sup, claims: claims,
@@ -392,5 +420,103 @@ func TestTheStalePluginPassNamesWhatItPosted(t *testing.T) {
 	s.refreshStalePlugins(nil, "sweep")
 	if lines = passLines(); len(lines) != 2 {
 		t.Fatalf("a pass that posted nothing wrote a line; the passes wrote %d, want two: %v", len(lines), lines)
+	}
+}
+
+// stalePosts is every StalePlugin event the claims' feeds took, by claim, with its trigger, as each
+// feed hands the event to its machine (supervisor.beforeDecision).
+type stalePosts struct {
+	mu       sync.Mutex
+	triggers map[claim.Token][]string
+}
+
+// note is the feeds' hook (podUpdateRigOptions.beforeDecision): it keeps the trigger of each
+// StalePlugin event and passes over every other event.
+func (p *stalePosts) note(token claim.Token, ev supervise.Event) {
+	stale, ok := ev.(supervise.StalePlugin)
+	if !ok {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.triggers[token] = append(p.triggers[token], stale.Trigger)
+}
+
+// of is the trigger of each StalePlugin event token's feed took, in order.
+func (p *stalePosts) of(token claim.Token) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.triggers[token])
+}
+
+// A stale worker's report that nothing of its own runs raises its refresh only where the
+// stale-plugin lane takes the claim by the lane's own rule (raiseStaleRefresh, staleForTheLane). A
+// reviewer whose issue pod is below the contract floor is out of the lane (reviewerPods.behind):
+// its relaunch in place is one the runtime refuses until the pod's round replaces the pod. So its
+// settled report, sent between turns through the activity route, is written and answered 204, and
+// its machine is posted nothing: the reviewer is not relaunched, and its generation does not move.
+// An implementer of the same pod, which the lane takes, sends the same report and is posted one
+// StalePlugin with the trigger `activity`, and is relaunched once, at the next generation.
+func TestASettledReportRaisesNoRefreshOfAReviewerTheLaneLeavesToItsPodsRound(t *testing.T) {
+	t.Parallel()
+	const secret = "the-stale-worker-secret"
+	for _, tc := range []struct {
+		role   claim.Role
+		raised bool
+	}{{role: claim.RoleReviewer}, {role: claim.RoleImplementer, raised: true}} {
+		t.Run(string(tc.role), func(t *testing.T) {
+			t.Parallel()
+			posts := &stalePosts{triggers: map[claim.Token][]string{}}
+			made := beforeReviewerClone(t)
+			rig := newPodUpdateRigWith(t, podUpdateRigOptions{
+				beforeDecision: posts.note,
+				reviewerPods: func(*fake.Runtime) func(string) (sandbox.PodContract, bool) {
+					return scriptedPodContracts(made, true)
+				},
+			}, podUpdateRole{role: tc.role, state: supervise.StateIdle, session: true, inPod: true,
+				contract: api.DaemonAPIVersion() - 1, secret: secret})
+			token := rig.tokens[tc.role]
+			if behind := rig.s.reviewerPods.behind(rig.claimOf(tc.role)); behind == tc.raised {
+				t.Fatalf("the floor rule reads the %s behind = %v, want %v", tc.role, behind, !tc.raised)
+			}
+			handler := api.NewServer("127.0.0.1", 0, api.Options{
+				Supervisor: rig.sup, Project: podUpdateProject, DispatchProject: "LEGION", PluginRelaunchable: true,
+				NoPluginInstall: func(c supervise.Claim) bool { return noPluginInstall(rig.s.cfg, c) },
+				ClaimActivity:   rig.st, Log: quietLogger(),
+			}).Handler
+
+			settled := claim.SessionActivity{At: time.Now().UTC().Truncate(time.Microsecond)}
+			body, err := json.Marshal(claim.ActivityRequest{ClaimToken: token, SessionID: "ses_" + string(tc.role), Secret: secret, Activity: settled})
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer := httptest.NewRecorder()
+			handler.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/legion/v1/claims/activity", bytes.NewReader(body)))
+			if answer.Code != http.StatusNoContent {
+				t.Fatalf("the %s's report that nothing runs = %d %s, want 204", tc.role, answer.Code, answer.Body)
+			}
+			if report, held, err := rig.st.ClaimActivity(rig.ctx, token, 1); err != nil || !held || !report.At.Equal(settled.At) || report.Background {
+				t.Fatalf("the %s's row holds the report %+v (held %v, %v), want the settled one read at %s", tc.role, report, held, err, settled.At)
+			}
+			// Whatever the report raised was posted before its 204, so the mark goes behind it.
+			rig.awaitPosted(tc.role)
+
+			if !tc.raised {
+				if got := posts.of(token); len(got) != 0 {
+					t.Fatalf("the reviewer's machine was posted StalePlugin with triggers %v, want nothing: the lane leaves it to its pod's round", got)
+				}
+				if c := rig.claimOf(tc.role); c.Generation != 1 || c.State != supervise.StateIdle || len(rig.launchesOf(tc.role)) != 0 {
+					t.Fatalf("the reviewer is %s at generation %d after %d launches, want it idle at generation 1 and never relaunched",
+						c.State, c.Generation, len(rig.launchesOf(tc.role)))
+				}
+				return
+			}
+			if got := posts.of(token); !slices.Equal(got, []string{"activity"}) {
+				t.Fatalf("the implementer's machine was posted StalePlugin with triggers %v, want one with the trigger activity", got)
+			}
+			testwait.Eventually(t, "the implementer's relaunch at generation 2", func() bool {
+				return rig.claimOf(tc.role).Generation == 2 && len(rig.launchesOf(tc.role)) == 1
+			})
+		})
 	}
 }

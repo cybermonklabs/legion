@@ -133,6 +133,7 @@ go_test(
         "pause_test.go",
         "plain_cause_order_test.go",
         "plain_cause_test.go",
+        "plugin_hold_paths_test.go",
         "plugin_hold_test.go",
         "plugin_refresh_gate_test.go",
         "plugin_refresh_hold_test.go",

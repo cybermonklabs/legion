@@ -269,19 +269,21 @@ type Timer struct {
 // every claim, so a relaunch the tree lifecycle or the store refuses — which leaves the claim
 // live, its contract unchanged, and nothing else re-tried — rides that same pass rather than a
 // timer of its own; without the sweep's re-post the claim would stay stale for the rest of the
-// daemon's life. Trigger says which pass posted it — "boot" or "sweep", or "activity" for
-// internal/api's post after the settled report of a claim in no turn — for the log line the
-// relaunch writes; a claim still launching is left to its own registration, which decides the
-// comparison the moment it arrives. The machine decides each post by the replacement hold
-// (refreshPlugin, replacementHold): a process whose report names work of its own running, that
-// has not reported since its last turn began, or whose report the store cannot read is not
+// daemon's life. Trigger says which pass posted it — "boot" or "sweep", or "activity" for the
+// raise internal/api makes after a stale claim's settled report, in a turn or not
+// (internal/daemon's raiseStaleRefresh) — for the log line the relaunch writes; a claim still
+// launching is left to its own registration, which decides the comparison the moment it arrives.
+// The machine decides each post by the replacement hold (refreshPlugin, holdsReplacement): a
+// process in a turn waits for that turn's end, and one whose report names work of its own running,
+// that has not reported since its last turn began, or whose report the store cannot read is not
 // replaced, and the post that finds it so changes nothing but the hold's line.
 type StalePlugin struct {
 	Claim   claim.Token
 	Trigger string
 	// Credit is the credit of the stale-plugin refresh gate the pass that posted this took for
-	// this claim, or nil: the pass posts the controller's claim and a claim it read in a turn
-	// with none (internal/daemon's refreshStalePlugins). The decision of this post gives the
+	// this claim, or nil: the pass posts the controller's claim and a claim the replacement hold
+	// holds with none (internal/daemon's refreshStalePlugins), and the activity raise posts every
+	// claim with none (internal/daemon's raiseStaleRefresh). The decision of this post gives the
 	// credit back unless the machine takes it as its own (Machine.Handle, settleUntakenCredit,
 	// refreshPlugin): a row that ignores the post, a settle or fence that returns first, and a
 	// post over a credit already held all give it back as that decision ends. A credit the
@@ -2997,10 +2999,15 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 // The held relaunch is the refresh gate's second asker (RefreshGate, dispatch://INFRA-2712 R1):
 // the claim took no credit while its turn ran (holdStaleRelaunch), so the relaunch run here
 // reaches refreshPlugin with none and asks the gate at that guard, which is where every
-// uncredited relaunch of this lane asks: refreshPlugin's doc names the three roads that reach it
+// uncredited relaunch of this lane asks: refreshPlugin's doc names the five roads that reach it
 // holding none, this one among them. The claim here is never the controller's, which that guard
-// spares: m.staleRelaunch is written by holdStaleRelaunch alone, and that is reached under
-// StateWorking and no controller.
+// spares: m.staleRelaunch is written by holdStaleRelaunch alone, whose one caller is the
+// replacement hold's turn step (holdsReplacement, claimHold), which answers only for a claim in a
+// turn that records a process and is not the controller's. Every road that marks a claim goes
+// through it: a pass, the activity raise of a report sent inside the turn, the turn-end retry of
+// a claim still working, and a stale re-registration in a turn. At this end the relaunch reads the
+// hold again, so a process whose last report names work still running, or that has sent none since
+// the turn began, is held as any pass would hold it.
 // Refused, the relaunch is left to the next sweep, which posts StalePlugin for a claim that is
 // idle by then and relaunches it on the first credit that comes free — a minute at the rate the
 // lane is held to, against the hours a lane with no gate costs every other wake of the daemon.

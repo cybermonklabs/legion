@@ -2253,10 +2253,11 @@ type Machine struct {
 	// mark finds the same claim again, and letGo drops it with the process it was made for.
 	staleRelaunch *string
 	// loggedHold is the replacement hold the machine last named in its line, and the launch it
-	// named it for (holdReplacement), so the sweep that finds the same held claim every minute
+	// named it for (holdsReplacement), so the sweep that finds the same held claim every minute
 	// writes that line once for each change of hold or launch. It is memory only, and is cleared
-	// with the process it was read for (letGo, build): a restart names the hold again at its boot
-	// pass.
+	// where the rule lets a replacement through (holdsReplacement), so a hold that comes back
+	// names itself again, and with the process it was read for (letGo, build): a restart names the
+	// hold again at its boot pass.
 	loggedHold loggedHold
 	// reregistering is whether the decision in hand is relaunching a stale re-registration's
 	// process (staleRegistration), so the wake that relaunch parks reads the replacement hold
@@ -4797,7 +4798,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 // daemon's or its state against working, PluginContract is written only by a registration and a
 // re-registration and letGo does not clear it, so the stale contract the launch was raised over
 // stands through the hold, a held try's claim is launching, and the claim records no process, so
-// the replacement hold lets it through (replacementHold's first step).
+// the replacement hold lets it through (its first step, claimHold).
 func (m *Machine) heldTryWake(l launchTry, token string) *wake {
 	held := &wake{kind: l.intent.waitsUnder(), state: m.claim.State, paid: true, ran: true, again: m.launchFromTop(l)}
 	held.run = func(ctx context.Context) error {

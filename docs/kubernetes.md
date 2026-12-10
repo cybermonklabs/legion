@@ -3875,6 +3875,7 @@ Each other reading holds the refresh: a report that names running work, no repor
 A launch over a claim that records no process lets no process go, so no report holds it: the retry of a launch that failed after it let the old process go starts as it did before.
 A hold keeps the process, its child processes and its task, parks no wake, holds no credit of the refresh gate, charges nothing and writes nothing of the claim.
 The claim stays stale, which is the refresh still owed: it stays in the lane's stale set and in `claimsToRefresh` until its relaunch runs, and each sweep posts it again.
+Its next task is held too, since a stale claim is handed no task (below), so a hold for running work holds that task for as long as the work runs, with no bound of its own.
 
 The hold logs `supervise: the process speaks another plugin contract; its relaunch waits for the work its process reported` at Info, once for each change of hold or generation rather than at every sweep.
 The line names `claim`, `hold`, `generation`, `reportedAt` (the time of the report it read, zero for none), `lastTurnStart`, `kinds` (the kinds of work the report names: `async-job`, `subagent`, `claude-background-task`), `trigger` and, for a read that failed, `error`.
@@ -3886,15 +3887,21 @@ A pass at every sweep with `credited` 0, while no line says the refresh gate is 
 
 The process reports again when its work ends, and that report raises the refresh itself, as do the turn's end, the next sweep and the next boot.
 The latest of those is the sweep, once a minute, so the relaunch starts within one sweep and the pacing's own wait after the report that names no running work.
+A report sent in a turn raises the refresh at that turn's end.
+After a daemon restart over a task the claim never confirmed, the turn's end first waits out the restart's doubt about which turn ran that task, one `worker_rpc_timeout_seconds`, so the refresh comes that long after the turn's end.
+The report raises the refresh only of a claim the pass would post: a reviewer whose issue pod is below the contract floor is left to that pod's update round by both.
 While the refresh is held, the old plugin can still report: its ready, its activity reports and its re-registration are served, and every other `legion` call keeps its stale refusal (below).
 The project controller is never held: it keeps its immediate relaunch, also mid-turn (above).
 
-Three limits follow from what the rule reads:
+Four limits follow from what the rule reads:
 
 - A contract relaunch still ends a project controller's own long background job, because the controller reports no activity.
 
-- A worker that has sent no activity report in its launch, such as a Claude Code role under tmux that has run no turn, waits on its old contract until it reports, or until an operator suspends and resumes its claim (`legion claims suspend`, then `legion claims resume`), which brings a process on the current plugin.
-  The suspension stops the old process and whatever it still runs.
+- A worker whose process reports background work running waits on its old contract, with its next task, for as long as that work runs.
+  A job that never ends, such as a forgotten dev server or a hung subagent, holds both until an operator suspends and resumes its claim (`legion claims suspend`, then `legion claims resume`), which brings a process on the current plugin.
+  The suspension stops the old process and the job it runs.
+
+- A worker that has sent no activity report in its launch, such as a Claude Code role under tmux that has run no turn, waits on its old contract until it reports, or until an operator suspends and resumes its claim, which stops the old process and whatever it still runs.
 
 - A background job that a turn starts after the turn's last report of no running work, and that no report names before the turn's end, is not acknowledged work: the turn's end decides from that last report and can replace the job.
 

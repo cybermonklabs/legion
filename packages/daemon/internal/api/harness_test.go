@@ -101,32 +101,34 @@ type testSupervisor struct {
 	// Machine lookup: a test about a route whose read of the record a fact overtakes commits that
 	// fact there, between the route's read and the claim it acts on.
 	beforeCreate, beforeMachine func()
-	// posted is every event a route posted to a claim's machine (Post), in order, which this
-	// directory hands to no machine: a test reads what the route asked of the machine, and no
+	// raised is every stale-plugin refresh a route raised (RaiseStaleRefresh), in order, which
+	// this directory hands to no machine: a test reads what the route asked of the daemon, and no
 	// decision of the machine's follows from it.
-	posted []postedEvent
+	raised []raisedRefresh
 }
 
-// postedEvent is one event a route posted (testSupervisor.Post), with the claim it was for.
-type postedEvent struct {
-	token claim.Token
-	ev    supervise.Event
+// raisedRefresh is one stale-plugin refresh a route raised (testSupervisor.RaiseStaleRefresh): the
+// claim and the trigger.
+type raisedRefresh struct {
+	token   claim.Token
+	trigger string
 }
 
-// Post records ev for the claim's machine and answers that it was taken, as the daemon's
-// supervisor answers for a claim it supervises (internal/daemon's supervisor.post).
-func (s *testSupervisor) Post(token claim.Token, ev supervise.Event) bool {
+// RaiseStaleRefresh records the raise and answers that it was raised, as the daemon answers for a
+// claim its stale-plugin lane takes (internal/daemon's raiseStaleRefresh); the lane's rule is the
+// daemon's, which this directory does not read.
+func (s *testSupervisor) RaiseStaleRefresh(token claim.Token, trigger string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.posted = append(s.posted, postedEvent{token: token, ev: ev})
+	s.raised = append(s.raised, raisedRefresh{token: token, trigger: trigger})
 	return true
 }
 
-// posts is every event a route has posted so far (Post), in order.
-func (s *testSupervisor) posts() []postedEvent {
+// raises is every stale-plugin refresh a route has raised so far (RaiseStaleRefresh), in order.
+func (s *testSupervisor) raises() []raisedRefresh {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.posted)
+	return slices.Clone(s.raised)
 }
 
 // noteRead records one claims read a route made (testSupervisor.read).

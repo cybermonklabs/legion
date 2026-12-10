@@ -17,10 +17,10 @@ package api
 // claim's task back from its process. `claims/activity` answers 204 for a report written or
 // dropped as older than the one the claim's row holds; the report goes through the claim's
 // machine, which refuses another session than the claim's and a launch the claim has left with
-// `403` claim.InvalidSecret, and a report that says nothing runs raises the claim's refresh. A
-// body either route cannot decode is refused `400` naming why, from such a claim as from any
-// other, where it was refused the stale `409`. A re-registration while the refresh waits is
-// answered 200 with a secret and relaunches nothing.
+// `403` claim.InvalidSecret, and a report that says nothing runs raises the claim's refresh where
+// the daemon's stale-plugin lane would raise it. A body either route cannot decode is refused
+// `400` naming why, from such a claim as from any other, where it was refused the stale `409`. A
+// re-registration while the refresh waits is answered 200 with a secret and relaunches nothing.
 //
 // Every other route keeps its stale refusal: `claims/exit`, the secret form of
 // `claims/turn-outcome`, `claims/release-records`, `claims/owed`, the claim form of

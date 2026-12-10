@@ -109,7 +109,8 @@ var podUpdateStart = time.Date(2026, 10, 29, 9, 0, 0, 0, time.UTC)
 // phase entry the claim was last given work of (supervise.Claim.GivenEntry), which a start weighs
 // against the entry its role's phases row names (workflow.OwedEntry); agent is the role whose own
 // token the claim holds where that is not role, as a claim that took another role since it was
-// made does.
+// made does; secret is the secret its registration was issued, whose hash the claim is seeded with
+// (capabilityOf), so a call its process makes through the API authenticates, and none where empty.
 type podUpdateRole struct {
 	role        claim.Role
 	state       supervise.ClaimState
@@ -127,6 +128,7 @@ type podUpdateRole struct {
 	serving     uint64
 	given       int64
 	agent       claim.Role
+	secret      string
 }
 
 // readyWorker is the ordinary case: a registered worker of the issue's pod, on this daemon's
@@ -266,6 +268,9 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 			Generation: 1, State: role.state, PluginContract: role.contract, SuspendedBy: role.suspendedBy,
 			ServingGeneration: role.serving, GivenEntry: role.given,
 		}
+		if role.secret != "" {
+			c.CapabilityHash = capabilityOf(role.secret)
+		}
 		if role.session {
 			c.Session = "ses_" + string(role.role)
 			c.SessionFile = "/sessions/" + string(role.role) + ".jsonl"
@@ -354,11 +359,14 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// read the roles a pod lacks through it (runtime.IssuePodRoles).
 		Runtime: swept, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue}, Clock: clock, Log: quietLogger(),
 		// The store's read of a launch's activity report, as openSupervision wires it: what a
-		// relaunch records the background work it ended from (supervise's recordEnd).
-		ClaimActivity:  st.ClaimActivity,
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: api.DaemonAPIVersion(),
+		// relaunch records the background work it ended from (supervise's recordEnd), and what the
+		// replacement hold reads. Its write is the one a stale claim's report takes through the
+		// machine (supervise.RequestActivity).
+		ClaimActivity:    st.ClaimActivity,
+		PutClaimActivity: st.PutClaimActivity,
+		Limits:           supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:         supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract:   api.DaemonAPIVersion(),
 		// This daemon can relaunch a stale process onto a plugin, as the supervision's own plan
 		// says it can: a registration's relaunch and its refusal are decided by this field alone
 		// (staleRegistration), and a rig that left it false would accept every stale registration
@@ -378,6 +386,9 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		s.reviewerPods.pods = opts.reviewerPods(rt)
 		sup.deps.DeliveryWaits = s.reviewerPods.waits
 	}
+	// The stale-plugin lane's raise of one claim's refresh, which the API's activity route asks
+	// the supervisor for, is the supervision's, as openSupervision wires it.
+	sup.raiseStaleRefresh = s.raiseStaleRefresh
 	t.Cleanup(sup.stop)
 	stored, err := sup.EveryClaimOfProject(ctx)
 	if err != nil {
@@ -2086,8 +2097,10 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 		refreshGate:     supervise.NewRefreshGate(0),
 	}
 	// The second daemon binds its own reading of the round over a pod to its runtime before it
-	// restores a machine, as the first did (newPodUpdateRigWith).
+	// restores a machine, and its own raise of a stale claim's refresh, as the first did
+	// (newPodUpdateRigWith).
 	rt.RoundPodEnds = s.roundPodEndsAtLaunch
+	sup.raiseStaleRefresh = s.raiseStaleRefresh
 	stored, err := sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
