@@ -1457,17 +1457,18 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 }
 
 // listenerUnanswered is every failed role lookup the boot asks again: a listener that did not
-// answer, or whose answer could not be read to its end, or whose 404 gives no verdict
-// (notify.UnreadableRoleLookup), or that answered 429, 502, 503 or 504
+// answer, or whose answer could not be read to its end, or that answered 429, 502, 503 or 504
 // (notify.RoleLookupOutage): the listener's own 503 while its bus fails, a gateway's 502, 503 or
 // 504 in front of a listener that is gone or not yet up, and the 429 of a limiter, or of the
 // listener itself for a DPoP token presented too often (listenerwire.Outage). It asks again, too,
 // where the lookup's token transport traded again and that trade failed in any way but a refusal
 // no retry cures (tradeTransient), as the first trade does. Every other failure refuses the boot:
-// a refusal (notify.RoleLookupRefused), which the listener gives however often it is asked; every
-// other outage status, a 408, a 501, a 505, a 507, a 511 or any other 5xx but the listener's own
-// 500, an answer the listener's credential check did not pass; and a refusal of the secrets broker
-// that no retry cures, which the token transport answers inside the lookup's *url.Error.
+// a refusal (notify.RoleLookupRefused), which the listener gives however often it is asked; a 404
+// whose body gives no verdict (notify.UnreadableRoleLookup), which is a server at envoy_url that
+// is not the listener, though the controller's keeper waits one out; every other outage status, a
+// 408, a 501, a 505, a 507, a 511 or any other 5xx but the listener's own 500, an answer the
+// listener's credential check did not pass; and a refusal of the secrets broker that no retry
+// cures, which the token transport answers inside the lookup's *url.Error.
 func listenerUnanswered(err error) bool {
 	var outage *notify.RoleLookupOutage
 	if errors.As(err, &outage) {
@@ -1478,7 +1479,8 @@ func listenerUnanswered(err error) bool {
 		return false
 	}
 	var refused *notify.RoleLookupRefused
-	return !errors.As(err, &refused) && tradeTransient(err)
+	var unreadable *notify.UnreadableRoleLookup
+	return !errors.As(err, &refused) && !errors.As(err, &unreadable) && tradeTransient(err)
 }
 
 // publisher is the daemon's client of the Envoy listener at envoyURL, presenting c.
