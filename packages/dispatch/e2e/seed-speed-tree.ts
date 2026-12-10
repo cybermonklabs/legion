@@ -228,7 +228,7 @@ export async function seedSpeedTree(scale: 1 | 10): Promise<SpeedTreeManifest> {
     );
   }
   const inheritedIssues = await inheritedCount(sources);
-  requireSeed(inheritedIssues >= 1_000, "fewer than 1,000 issues inherit a rank");
+  requireSeed(inheritedIssues >= 1_500 * scale, "fewer than 1,500 issues per scale inherit a rank");
   const total = await listIssuesV2({ sort: "rank", limit: 1, offset: 0 });
   requireSeed(total.total === initial.total + 2_600 * scale, "the total addition is not exact");
   return {

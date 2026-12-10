@@ -12,6 +12,7 @@ import { listAddressGrammar } from "../web/src/features/issues-list/list-address
 import {
   issuesListQueryKey,
   issuesListRankQueryKey,
+  type ListAddress,
   listPageParameters,
 } from "../web/src/features/issues-list/list-declaration";
 import type { DeliveryRankAnswer } from "../web/src/features/issues-list/list-rank";
@@ -114,8 +115,19 @@ export function rankListIdentity(pageUrl: string): string {
   return listIdentity(url);
 }
 
+/** The list's two reads, identified with their shared query-key builders. A request that is
+ *  neither, a malformed page or rank read included, is no exemption: its watcher still keeps it. */
+export type ListRequest =
+  | { readonly kind: "page"; readonly address: ListAddress; readonly list: string }
+  | { readonly kind: "rank"; readonly issues: readonly string[]; readonly key: readonly unknown[] };
+
 /** Accept only the declaration's exact page parameters (`isPageReadOf`) or the exact rank body. */
-function listRequest(url: URL, method: string, body: string | null, pageUrl: string) {
+export function listRequest(
+  url: URL,
+  method: string,
+  body: string | null,
+  pageUrl: string
+): ListRequest | undefined {
   if (method === "GET" && url.pathname === "/api/v2/issues" && body === null) {
     const address = listAddressGrammar.read(new URL(pageUrl).searchParams);
     if (!isPageReadOf(url, address)) return undefined;

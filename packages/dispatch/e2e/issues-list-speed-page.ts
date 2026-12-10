@@ -447,11 +447,18 @@ export async function holdNextListRead(
       armed = true;
     },
     async finished() {
-      // This bounded race detects a cached view or a press that made no new view read.
-      const timeout = sleep(10_000).then(() => {
+      const timer = new AbortController();
+      // This bounded race detects a cached view or a press that made no new view read. Its timer
+      // stops once the race is decided, so no 10 s sleep outlives a read that came.
+      const timeout = sleep(10_000, undefined, { signal: timer.signal }).then(() => {
         throw new Error("the changed view sent no held Triage read");
       });
-      await Promise.race([done.promise, timeout]);
+      try {
+        await Promise.race([done.promise, timeout]);
+      } finally {
+        // Promise.race holds a rejection handler on `timeout`, so the abort's rejection is handled.
+        timer.abort();
+      }
     },
   };
 }

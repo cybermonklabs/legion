@@ -18,6 +18,7 @@ import { openFilterPanel } from "./filters";
 import {
   addressOf,
   drawnEntries,
+  type IssueWrite,
   LIST_PROJECTS,
   LIST_READER,
   type ListReads,
@@ -25,56 +26,15 @@ import {
   listRow,
   projectOf,
   readAllPages,
+  recordIssueWrites,
   rowKeys,
   seedIssuesList,
   watchListReads,
 } from "./issues-list-seed";
 import { settledValue } from "./settled";
-import { expect, type Locator, type Page, type Request, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 
 test.use({ signedIn: LIST_READER });
-
-/** One PATCH of an issue the page sent, with the server's answer once it came. */
-interface IssueWrite {
-  readonly path: string;
-  readonly body: unknown;
-  /** The answer's status, `0` for a request that failed; unset while the answer is out. */
-  status?: number;
-  /** The answer's body, as the server sent it. */
-  answer?: string;
-}
-
-/** Records every PATCH of an issue the page sends, in the order it sends them, each with the
- *  server's status and answer once the answer has come. */
-function recordIssueWrites(page: Page): IssueWrite[] {
-  const writes: IssueWrite[] = [];
-  const out = new Map<Request, IssueWrite>();
-  page.on("request", (request) => {
-    const path = new URL(request.url()).pathname;
-    if (request.method() !== "PATCH" || !path.startsWith("/api/v1/issues/")) return;
-    const write: IssueWrite = { body: request.postDataJSON(), path };
-    writes.push(write);
-    out.set(request, write);
-  });
-  const end = async (request: Request, answered: boolean) => {
-    const write = out.get(request);
-    if (write === undefined) return;
-    out.delete(request);
-    let status = 0;
-    try {
-      const response = answered ? await request.response() : null;
-      status = response?.status() ?? 0;
-      write.answer = await response?.text();
-    } catch {
-      // The document that sent it is gone, and the answer's body with it.
-    } finally {
-      write.status = status;
-    }
-  };
-  page.on("requestfinished", (request) => void end(request, true));
-  page.on("requestfailed", (request) => void end(request, false));
-  return writes;
-}
 
 /** The first PATCH of `key` the page sent at or after `writes[from]`, once the server has
  *  answered it. A move that sends nothing, or one the server refuses, fails these soft rows and

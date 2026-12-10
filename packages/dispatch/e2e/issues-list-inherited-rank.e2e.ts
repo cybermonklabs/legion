@@ -298,9 +298,11 @@ test("c-effective: own board places, complete inherited sources and chains, date
     }
     oracles.push({ step: label, pages });
     expectOffPage();
-    const freshList = await readAllPages(listQuery(shape), r);
-    expect(snapshot.flat(), `${label}: every held row keeps its own fresh server place`).toEqual(
-      freshList.items.slice(0, snapshot.flat().length).map((issue) => issue.key)
+    // Read only as many fresh pages as the snapshot holds rows: the rest are never compared.
+    const heldRows = snapshot.flat();
+    const freshList = await readAllPages(listQuery(shape), r, heldRows.length);
+    expect(heldRows, `${label}: every held row keeps its own fresh server place`).toEqual(
+      freshList.items.slice(0, heldRows.length).map((issue) => issue.key)
     );
     for (const key of named)
       expect(snapshot[0], `${label}: the required row ${key} is on the first page`).toContain(key);

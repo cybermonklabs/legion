@@ -64,17 +64,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { sessionLabel } from "@legion/contracts/actor-label";
-import type { APIRequestContext, Request } from "@playwright/test";
+import type { Request } from "@playwright/test";
 
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import type { LiveServerFrame, Project } from "../web/src/api/types";
 import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/features/credentials/pending";
-import { listAddressGrammar } from "../web/src/features/issues-list/list-address";
-import {
-  issuesListQueryKey,
-  issuesListRankQueryKey,
-  type ListAddress,
-} from "../web/src/features/issues-list/list-declaration";
+import { issuesListQueryKey } from "../web/src/features/issues-list/list-declaration";
 import type { DeliveryRankAnswer } from "../web/src/features/issues-list/list-rank";
 import {
   createComment,
@@ -82,19 +77,18 @@ import {
   deleteComment,
   getIssue,
   type IssueListV2Page,
-  listIssuesV2,
   patchIssue,
   putProjectDefaultRepository,
 } from "./api";
 import { dragRow } from "./board-drag";
 import { nextFrames } from "./frames";
-import { readRank } from "./issues-list-rank";
+import { type ListRequest, listRequest, readRank, setRankTabVisibility } from "./issues-list-rank";
 import {
   drawnEntries,
+  drawnTop,
   entriesOf,
+  freshKeys,
   type IssuesListSeed,
-  isListRead,
-  isPageReadOf,
   LIST_LABEL,
   LIST_PAGE,
   LIST_PROJECTS,
@@ -103,8 +97,6 @@ import {
   type ListReads,
   type ListShape,
   listError,
-  listIdentity,
-  listQuery,
   listRetry,
   listRow,
   listRows,
@@ -120,7 +112,7 @@ import {
   watchListReads,
 } from "./issues-list-seed";
 import { CREDENTIAL_READ, SHELL_QUERIES } from "./issues-list-shell-queries";
-import { isLiveSocketUrl } from "./live-socket-watch";
+import { isLiveSocket } from "./live-socket-watch";
 import { type Browser, expect, type Page, type TestInfo, test } from "./test";
 import { watchApiRequests } from "./traffic";
 import { asUser } from "./users";
@@ -173,13 +165,6 @@ interface HeldPage {
   readonly place: number;
   readonly keys: readonly string[];
 }
-
-/** The list's two reads, identified with their shared query-key builders. Unrecognized
- *  requests have neither kind, but still count in `countStep`. A page read's place, and so its
- *  query key, is its answer's (`queryKeyOf`). */
-type ListRequest =
-  | { readonly kind: "page"; readonly address: ListAddress; readonly list: string }
-  | { readonly kind: "rank"; readonly key: string; readonly issues: readonly string[] };
 
 /** One request a page sent, on the surface and under the label it was sent under: a step, or a
  *  later try of a step's write (`Try`). */
@@ -286,47 +271,6 @@ interface SurfaceRun {
   write(step: string, write: TimedWrite): Promise<string>;
 }
 
-/** Recognizes only the exact parameters/body the list's shared queries send: a page read's are
- *  the first page's from the start or a later page's after a position (`isPageReadOf`). Keep the
- *  raw request too: a malformed page/rank read must count, not become an exemption. */
-function listRequest(
-  url: URL,
-  method: string,
-  body: string | null,
-  pageUrl: string
-): ListRequest | undefined {
-  if (isListRead(url, method) && body === null) {
-    const address = listAddressGrammar.read(new URL(pageUrl).searchParams);
-    if (!isPageReadOf(url, address)) return undefined;
-    return { address, kind: "page", list: listIdentity(url) };
-  }
-  if (method !== "POST" || url.pathname !== "/api/v2/delivery-rank" || url.search !== "") {
-    return undefined;
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body ?? "");
-  } catch {
-    return undefined;
-  }
-  if (
-    parsed === null ||
-    typeof parsed !== "object" ||
-    Object.keys(parsed).length !== 1 ||
-    !("issues" in parsed) ||
-    !Array.isArray(parsed.issues) ||
-    parsed.issues.length === 0 ||
-    !parsed.issues.every((key) => typeof key === "string" && key !== "")
-  ) {
-    return undefined;
-  }
-  return {
-    issues: parsed.issues,
-    key: JSON.stringify(issuesListRankQueryKey(parsed.issues)),
-    kind: "rank",
-  };
-}
-
 /** Snapshot the pages from the existing response watcher, including their order. A later
  *  request keeps its label's snapshot, even after a refreshed answer replaces those keys. */
 function heldPages(reads: ListReads | undefined): HeldPage[] {
@@ -371,7 +315,7 @@ function watchSurface(page: Page, surface: Surface, ledger: Ledger, reads?: List
     // A page read's key waits for its place (`queryKeyOf`).
     const queryKey =
       read?.kind === "rank"
-        ? read.key
+        ? JSON.stringify(read.key)
         : read === undefined && method === "GET" && body === null
           ? SHELL_QUERIES.find((query) => query.sends(url))?.key
           : undefined;
@@ -406,7 +350,7 @@ function watchSurface(page: Page, surface: Surface, ledger: Ledger, reads?: List
     }
   });
   page.on("websocket", (socket) => {
-    if (!isLiveSocketUrl(new URL(socket.url()))) return;
+    if (!isLiveSocket(socket)) return;
     // Dispatch sends only the contract's server frames, each one JSON object; an event frame
     // names the issue its event is of.
     socket.on("framereceived", (frame) => {
@@ -821,35 +765,9 @@ async function attachCounts(ledger: Ledger, testInfo: TestInfo): Promise<void> {
   });
 }
 
-/** Hides or shows `page`'s tab: the `visibilityState` override and `visibilitychange` event of
- *  `agents.e2e.ts`, which TanStack's `focusManager` and the refresh scheduler read. */
-async function setVisibility(page: Page, state: "hidden" | "visible"): Promise<void> {
-  await page.evaluate((value) => {
-    Object.defineProperty(document, "visibilityState", { configurable: true, value });
-    Object.defineProperty(document, "hidden", { configurable: true, value: value === "hidden" });
-    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
-  }, state);
-}
-
 /** The keys of the rows `page` holds, in order: a held page's own rows, after its overlap row. */
 function keysOf(page: IssueListV2Page | undefined): string[] {
   return (page?.items ?? []).map((issue) => issue.key);
-}
-
-/** The keys of the first `count` rows `page` draws now, for a poll that waits on them. */
-async function drawnTop(page: Page, count: number): Promise<string[]> {
-  return rowKeys(await drawnEntries(page)).slice(0, count);
-}
-
-/** The keys of the page at `place` of `shape`, read by R through `via` by offset (page p holds the
- *  rows from offset p * `LIST_PAGE`): the server's own read of a page, made outside the list, which
- *  holds the same rows as the list's page at that place without the row it overlaps. */
-async function freshKeys(
-  via: APIRequestContext,
-  shape: ListShape,
-  place: number
-): Promise<string[]> {
-  return keysOf(await listIssuesV2({ ...listQuery(shape), offset: place * LIST_PAGE }, { via }));
 }
 
 /** The first shown issue a session claims, which the list draws among its first rows. */
@@ -1167,13 +1085,13 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
           ];
           const whileHidden = hiddenWrites(pages, seed);
           await home.enter("5 hidden");
-          await setVisibility(page, "hidden");
+          await setRankTabVisibility(page, "hidden");
           await retitle(whileHidden.retitledFirst, "Row retitled while hidden", saved);
           await retitle(whileHidden.retitledSecond, "Another row retitled while hidden", saved);
           await moveAfter(whileHidden.moved, whileHidden.target, moves);
           await home.eventsDelivered();
           await home.enter("5 shown");
-          await setVisibility(page, "visible");
+          await setRankTabVisibility(page, "visible");
           await home.eventsDelivered();
         });
 
@@ -1328,7 +1246,7 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
             [0, 1, 2].map((place) => keysOf(reads.newest(all, place)?.page)),
             seed
           );
-          await setVisibility(page, "hidden");
+          await setRankTabVisibility(page, "hidden");
           await retitle(whileHidden.retitledFirst, "Row retitled while hidden");
           await retitle(whileHidden.retitledSecond, "Another row retitled while hidden");
           await moveAfter(whileHidden.moved, whileHidden.target);
@@ -1337,7 +1255,7 @@ test("c-quiet: /issues reads the list once for each page an event changes and fo
           expectNoListRead(ledger, "5 hidden");
 
           const shownAt = Date.now();
-          await setVisibility(page, "visible");
+          await setRankTabVisibility(page, "visible");
           await expect
             .poll(
               () =>
@@ -1605,11 +1523,11 @@ test("c-quiet rank drag: while a drag is held, a failed rank read and an inherit
         });
         await list.enter(answer);
         // Both link events arrive while hidden, so their rank debt shares one read on show.
-        await setVisibility(page, "hidden");
+        await setRankTabVisibility(page, "hidden");
         await patchIssue(h, { blocked_by: [m] });
         await patchIssue(m, { blocked_by: [l] });
         await list.eventsDelivered();
-        await setVisibility(page, "visible");
+        await setRankTabVisibility(page, "visible");
         await held.promise;
         await expect(listRow(page, l)).toBeVisible();
         await expect(listRow(page, seed.b1)).toBeVisible();
@@ -1751,8 +1669,8 @@ test("c-quiet page failure: a failed page 0 ends a three-page wave until Retry, 
       [0, 1, 2].map((place) => keysOf(reads.newest(all, place)?.page)),
       "the failed wave replaced none of the three held pages"
     ).toEqual(held);
-    await setVisibility(page, "hidden");
-    await setVisibility(page, "visible");
+    await setRankTabVisibility(page, "hidden");
+    await setRankTabVisibility(page, "visible");
     await run.eventsDelivered();
     await run.enter("page Retry");
     expectNoListRead(ledger, "hidden then shown");

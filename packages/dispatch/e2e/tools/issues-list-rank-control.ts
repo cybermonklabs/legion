@@ -32,57 +32,76 @@ switch (control) {
     // It cannot observe the hidden project, done boundary or completed stack lending.
     replace(
       rank,
-      "const reads = useQueries({ queries: keys.map(issueListRankQuery) });",
+      `const reads = useQueries({
+    queries: rankedPages.map(({ page, issues }) => ({
+      ...issueListRankQuery(issues),
+      enabled: page.rankPlacement !== true,
+    })),
+  });`,
       `const held = pages.flatMap((page) => page?.items ?? []) as unknown as {
     key: string; rank: string; status: string; blocked_by?: readonly string[];
   }[];
-  const reads = useQueries({ queries: keys.map((issues) => ({
-    ...issueListRankQuery(issues),
-    queryFn: async (): Promise<DeliveryRankAnswer> => {
-      const source = (key: string, visited: readonly string[] = []): { key: string; chain: RankLink[] } => {
-        const own = held.find((row) => row.key === key)!;
-        let best = { key, chain: [] as RankLink[] };
-        if (visited.includes(key)) return best;
-        for (const lender of held.filter((row) => row.status !== "done" && row.blocked_by?.includes(key))) {
-          const parent = source(lender.key, [...visited, key]);
-          const bestRow = held.find((row) => row.key === best.key)!;
-          const parentRow = held.find((row) => row.key === parent.key)!;
-          if (parentRow.rank < bestRow.rank) best = { key: parent.key, chain: [...parent.chain, { issue: lender.key, blocked_by: own.key }] };
-        }
-        return best;
-      };
-      return { read_at: new Date().toISOString(), stack_lending: [], order: issues.map((issue) => {
-        const from = source(issue);
-        return { issue, inherits: from.key !== issue, ...(from.key === issue ? {} : { rank_source: from.key }), rank_chain: from.chain, rank_inputs: from.chain.map((link) => link.issue), done_boundary: [] };
-      }) };
-    },
-  })) });`
+  const reads = useQueries({
+    queries: rankedPages.map(({ page, issues }) => ({
+      ...issueListRankQuery(issues),
+      enabled: page.rankPlacement !== true,
+      queryFn: async (): Promise<DeliveryRankAnswer> => {
+        const source = (key: string, visited: readonly string[] = []): { key: string; chain: RankLink[] } => {
+          const own = held.find((row) => row.key === key)!;
+          let best = { key, chain: [] as RankLink[] };
+          if (visited.includes(key)) return best;
+          for (const lender of held.filter((row) => row.status !== "done" && row.blocked_by?.includes(key))) {
+            const parent = source(lender.key, [...visited, key]);
+            const bestRow = held.find((row) => row.key === best.key)!;
+            const parentRow = held.find((row) => row.key === parent.key)!;
+            if (parentRow.rank < bestRow.rank) best = { key: parent.key, chain: [...parent.chain, { issue: lender.key, blocked_by: own.key }] };
+          }
+          return best;
+        };
+        return { read_at: new Date().toISOString(), stack_lending: [], order: issues.map((issue) => {
+          const from = source(issue);
+          return { issue, inherits: from.key !== issue, ...(from.key === issue ? {} : { rank_source: from.key }), rank_chain: from.chain, rank_inputs: from.chain.map((link) => link.issue), done_boundary: [] };
+        }) };
+      },
+    })),
+  });`
     );
     break;
   case "b":
-    planned.set(
+    // RankMark draws only the own/inherited word: no source link, chain or dated stack lending.
+    // Its real body stays in the file under another name, unused, so the file keeps RankMarks
+    // and every other name the table and its columns import.
+    replace(
       mark,
-      `import { createContext, type ReactNode, useContext } from "react";
-import type { OpenedGroups } from "../../components/CappedGroup";
-import type { IssueListRankMark } from "./list-rank";
-export const RankMarksContext = createContext<{ readonly marks: ReadonlyMap<string, IssueListRankMark>; readonly opened: OpenedGroups } | undefined>(undefined);
-export function RankMark({ issueKey }: { issueKey: string }): ReactNode {
+      "export function RankMark({ issueKey }: { issueKey: string }): ReactNode {",
+      `export function RankMark({ issueKey }: { issueKey: string }): ReactNode {
   const mark = useContext(RankMarksContext)?.marks.get(issueKey);
   if (mark?.entry === undefined) return null;
   return <div>{mark.entry.inherits ? "Inherited rank" : "Own rank"}</div>;
 }
-`
+
+function unplantedRankMark({ issueKey }: { issueKey: string }): ReactNode {`
     );
     break;
   case "c":
     replace(
       `${feature}list-pages.ts`,
-      'import type { ListIssue } from "./list-order";',
-      'import type { ListIssue } from "./list-order";\nimport { useIssueListRanks } from "./list-rank";'
+      'import { compareListIssues, type ListIssue, listPosition } from "./list-order";',
+      'import { compareListIssues, type ListIssue, listPosition } from "./list-order";\nimport { useIssueListRanks } from "./list-rank";'
     );
+    // The held rows' cache also keys on the effective order, so a rank answer that arrives
+    // after its page still reorders the rows.
     replace(
       `${feature}list-pages.ts`,
-      "const joined = pages.flatMap((page) => page?.items ?? []);",
+      `const previous = useRef<{ pages: typeof pages; joined: ListIssue[] } | undefined>(undefined);
+  const cached = previous.current;
+  const joined =
+    cached !== undefined &&
+    cached.pages.length === pages.length &&
+    pages.every((page, index) => page === cached.pages[index])
+      ? cached.joined
+      : pages.flatMap((page) => page?.items ?? []);
+  if (cached?.joined !== joined) previous.current = { pages, joined };`,
       `const ranks = useIssueListRanks(pages);
   const positions = new Map<string, number>();
   for (const [pageIndex, page] of pages.entries()) {
@@ -92,14 +111,24 @@ export function RankMark({ issueKey }: { issueKey: string }): ReactNode {
       for (const [at, entry] of answer.order.entries()) positions.set(entry.issue, pageIndex * ISSUE_LIST_PAGE_SIZE + at);
     }
   }
-  const joined = pages.flatMap((page) => page?.items ?? []).sort((a, b) => (positions.get(a.key) ?? 0) - (positions.get(b.key) ?? 0));`
+  const order = [...positions].join();
+  const previous = useRef<{ pages: typeof pages; order: string; joined: ListIssue[] } | undefined>(undefined);
+  const cached = previous.current;
+  const joined =
+    cached !== undefined &&
+    cached.order === order &&
+    cached.pages.length === pages.length &&
+    pages.every((page, index) => page === cached.pages[index])
+      ? cached.joined
+      : pages.flatMap((page) => page?.items ?? []).sort((a, b) => (positions.get(a.key) ?? 0) - (positions.get(b.key) ?? 0));
+  if (cached?.joined !== joined) previous.current = { pages, order, joined };`
     );
     break;
   case "d":
     replace(
       table,
-      "<RankMarksContext.Provider value={{ marks: ranks, opened: openedRanks }}>",
-      '<RankMarksContext.Provider value={{ marks: listing.across.sort === "rank" ? ranks : new Map(), opened: openedRanks }}>'
+      "<RankMarks marks={ranks} opened={openedRanks}>",
+      '<RankMarks marks={listing.across.sort === "rank" ? ranks : new Map()} opened={openedRanks}>'
     );
     break;
   case "e":
@@ -153,8 +182,8 @@ export function RankMark({ issueKey }: { issueKey: string }): ReactNode {
     );
     replace(
       rank,
-      "queryKey: issuesListRankQueryKey(issues),",
-      "queryKey: issuesListRankQueryKey(issues),\n    enabled: !hiddenRank,"
+      "enabled: page.rankPlacement !== true,",
+      "enabled: page.rankPlacement !== true && !hiddenRank,"
     );
     replace(
       rank,

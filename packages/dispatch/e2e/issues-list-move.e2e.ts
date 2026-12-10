@@ -8,18 +8,21 @@
  *  @stack real the server takes a move across projects from the rank neighbours the list sends,
  *  refuses neighbours out of order, and each board reads the order the server keeps */
 import { staleBoardMessage } from "../web/src/features/issue/rank-moves";
-import { listIssues, listIssuesV2, patchIssue } from "./api";
+import { listIssues, patchIssue } from "./api";
 import { dragRow } from "./board-drag";
 import {
   drawnEntries,
+  drawnTop,
+  freshKeys,
   type IssuesListSeed,
+  LIST_PAGE,
   LIST_PROJECTS,
   LIST_READER,
-  listQuery,
   listRow,
   listRows,
   pickListControl,
   readList,
+  recordIssueWrites,
   rowKeys,
   scrollListToTop,
   seedIssuesList,
@@ -45,11 +48,6 @@ async function topRows(page: Page, count: number): Promise<string[]> {
   );
 }
 
-/** The keys of the first `count` rows the list draws now, for a poll that waits on them. */
-async function drawnTop(page: Page, count: number): Promise<string[]> {
-  return rowKeys(await drawnEntries(page)).slice(0, count);
-}
-
 /**
  * Holds that the move whose PATCH is the save `from` of `held` shows at once: the save reaches
  * the harness carrying `body` and is held there, the list draws `rows` first, and the save is
@@ -71,16 +69,6 @@ async function expectShownWhileHeld(
   expect(held.sent[from]?.held, "the rows were read while the PATCH was held").toBe(true);
 }
 
-/** Every PATCH of an issue the page sends, by path, in order. */
-function recordPatches(page: Page): string[] {
-  const patches: string[] = [];
-  page.on("request", (request) => {
-    const path = new URL(request.url()).pathname;
-    if (request.method() === "PATCH" && path.startsWith("/api/v1/issues/")) patches.push(path);
-  });
-  return patches;
-}
-
 /** Holds what a move of a1 into the gap leaves once its saves have ended: the list read again
  *  from the server, and the server's own first page, show b1, a1, b2; A's board keeps A's order,
  *  a1 first in its column; and B's board shows no issue of A. */
@@ -91,11 +79,7 @@ async function expectMovedIntoGap(page: Page, seed: IssuesListSeed): Promise<voi
     seed.a1,
     seed.b2,
   ]);
-  const first = await listIssuesV2(
-    { ...listQuery({}), offset: 0 },
-    { via: page.context().request }
-  );
-  expect((first.items ?? []).slice(0, 3).map((issue) => issue.key)).toEqual([
+  expect((await freshKeys(page.context().request, {}, 0)).slice(0, 3)).toEqual([
     seed.b1,
     seed.a1,
     seed.b2,
@@ -229,7 +213,7 @@ test("a1 of A moves between b1 and b2 of B by Shift+J, Shift+K and drag, shown t
 // SLOW(>=2s): the seed writes 350 issues through the API at 8 writes in flight.
 test("in the order by priority neither Shift+J nor a drag sends a PATCH", async ({ page }) => {
   await seedIssuesList();
-  const patches = recordPatches(page);
+  const writes = recordIssueWrites(page);
   await page.goto("/issues?sort=priority");
   const before = await topRows(page, 3);
   const [first, second] = before;
@@ -248,7 +232,7 @@ test("in the order by priority neither Shift+J nor a drag sends a PATCH", async 
   const witness = page.waitForRequest((request) => request.method() === "PATCH");
   await page.keyboard.press("Shift+J");
   await witness;
-  expect(patches).toEqual([`/api/v1/issues/${moved}`]);
+  expect(writes.map((write) => write.path)).toEqual([`/api/v1/issues/${moved}`]);
 });
 
 // SLOW(>=2s): the seed writes 350 issues through the API at 8 writes in flight.
@@ -256,7 +240,7 @@ test("grouped by status, Shift+J on a group's last row and a drag onto another g
   page,
 }) => {
   await seedIssuesList();
-  const patches = recordPatches(page);
+  const writes = recordIssueWrites(page);
   // Tall enough to draw the whole triage group, its last row and the next group's first.
   await page.setViewportSize({ height: 1800, width: 1440 });
   await page.goto("/issues?group=status");
@@ -292,7 +276,7 @@ test("grouped by status, Shift+J on a group's last row and a drag onto another g
   const witness = page.waitForRequest((request) => request.method() === "PATCH");
   await page.keyboard.press("Shift+J");
   await witness;
-  expect(patches).toEqual([`/api/v1/issues/${inside}`]);
+  expect(writes.map((write) => write.path)).toEqual([`/api/v1/issues/${inside}`]);
 });
 
 // SLOW(>=2s): the seed writes 350 issues, and the list is scrolled into its second page.
@@ -302,13 +286,13 @@ test("Shift+J on the last row of a page places the row first in the next page", 
   await seedIssuesList();
   const reads = watchListReads(page);
   await page.goto("/issues");
-  await readList(page, reads, 102);
+  await readList(page, reads, LIST_PAGE + 2);
   const list = reads.all[0]?.list;
   if (list === undefined) throw new Error("the list read nothing");
   const pageOne = reads.newest(list, 0)?.page?.items ?? [];
   // The second page's own rows: its answer's first row, the last row of the first, is apart.
   const pageTwo = reads.newest(list, 1)?.page?.items ?? [];
-  const last = pageOne[99]?.key;
+  const last = pageOne[LIST_PAGE - 1]?.key;
   const next = pageTwo[0]?.key;
   const after = pageTwo[1]?.key;
   if (last === undefined || next === undefined || after === undefined) {
@@ -338,9 +322,5 @@ test("Shift+J on the last row of a page places the row first in the next page", 
       message: "the list's second page read again after the move",
     })
     .toBe(last);
-  const server = await listIssuesV2(
-    { ...listQuery({}), offset: 100 },
-    { via: page.context().request }
-  );
-  expect(server.items?.[0]?.key).toBe(last);
+  expect((await freshKeys(page.context().request, {}, 1))[0]).toBe(last);
 });

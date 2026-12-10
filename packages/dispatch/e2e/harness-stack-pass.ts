@@ -8,8 +8,9 @@ export const stackPassSharedInput = "DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY";
 const spec = fileURLToPath(new URL("./issues-list-inherited-rank.e2e.ts", import.meta.url));
 
 /** A full suite can reach the bridge. A file-only run must actually select its spec.
- *  Option values are not file filters. Playwright also drops filters according to the number
- *  of tokens after its first `--`, even when an option consumed that separator as a value
+ *  Option values are not file filters. Playwright's parser makes every token after an untaken
+ *  `--` a filter too, then drops as many filters from the end as there are tokens after its
+ *  first `--`, even when an option consumed that separator as a value
  *  (`e2e/configurations.ts`, clockFileOnCommandLine). */
 export function stackPassSelected(options: {
   readonly argv: readonly string[];
@@ -32,7 +33,10 @@ export function stackPassSelected(options: {
   const filters: string[] = [];
   for (let index = command + 1; index < argv.length; index += 1) {
     const word = argv[index] ?? "";
-    if (word === "--") break;
+    if (word === "--") {
+      filters.push(...argv.slice(index + 1));
+      break;
+    }
     const values = valuesTakenAt(argv, index);
     if (values > 0) {
       index += values;

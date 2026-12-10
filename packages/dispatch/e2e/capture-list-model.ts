@@ -36,10 +36,12 @@ import {
 } from "../web/src/features/issues-list/list-test-capture";
 import * as api from "./api";
 import {
+  eachLimited,
   LIST_LABEL as label,
   LIST_READER as login,
   LIST_PROJECTS as projects,
   seedIssuesList,
+  WRITES_IN_FLIGHT,
 } from "./issues-list-seed";
 
 type CapturedEventPage = { items: DispatchEvent[] };
@@ -128,15 +130,7 @@ async function pins(): Promise<string[]> {
 }
 
 async function many<T>(values: readonly T[], write: (value: T) => Promise<unknown>): Promise<void> {
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: 8 }, async () => {
-      while (next < values.length) {
-        const value = values[next++]!;
-        await write(value);
-      }
-    })
-  );
+  await eachLimited(values, WRITES_IN_FLIGHT, write);
 }
 
 async function place(key: string, ordered: readonly ListIssue[], index: number) {

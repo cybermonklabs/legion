@@ -649,7 +649,7 @@ The 2,400 s browser-step guard leaves 266 s for the harness and teardown.
 To select only the new rows:
 
 ```bash
-bunx playwright test --config e2e/playwright.config.ts e2e/issues-list-events.e2e.ts --project=chromium --workers=1 --retries=0 --grep '^c-quiet (rank failure|rank drag|page failure):'
+bunx playwright test --config e2e/playwright.config.ts e2e/issues-list-events.e2e.ts --project=chromium --workers=1 --retries=0 --grep 'c-quiet (rank failure|rank drag|page failure):'
 ```
 
 ## The Issues list's speed check

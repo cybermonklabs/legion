@@ -53,10 +53,10 @@ describe("the inherited-rank bridge's owned stack", () => {
   });
 
   test("Playwright's post-separator filter drop also applies to an option's separator value", () => {
-    expect(selected(other, "--", spec)).toBe(true);
+    expect(selected(other, "--", spec)).toBe(false);
     expect(selected("--output", "--", other)).toBe(true);
     expect(selected(spec, other, "--", "unused")).toBe(true);
-    expect(selected(other, spec, "--", "unused")).toBe(false);
+    expect(selected(other, spec, "--", "unused")).toBe(true);
   });
 
   test("other callers, deployed or reused servers, other projects and other sign-in modes do not opt in", () => {

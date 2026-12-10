@@ -24,6 +24,7 @@ import {
   drawnEntries,
   entriesOf,
   expectedEntries,
+  freshKeys,
   type IssuesListHierarchySeed,
   LIST_LABEL,
   LIST_PAGE,
@@ -43,7 +44,7 @@ import {
   seedIssuesListHierarchy,
   watchListReads,
 } from "./issues-list-seed";
-import { isLiveSocketUrl } from "./live-socket-watch";
+import { connect, isLiveSocketUrl } from "./live-socket-watch";
 import { expect, type Page, test } from "./test";
 import { type ApiRequests, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
@@ -313,7 +314,7 @@ async function watchHierarchyEvents(page: Page): Promise<HierarchyEvents> {
     active = route;
     generation += 1;
     const current = generation;
-    const server = route.connectToServer();
+    const server = connect(route);
     route.onMessage((message) => {
       const frame = JSON.parse(String(message)) as LiveClientFrame;
       if (frame.type === "subscribe" && frame.view.kind === "events" && resumeFrom !== undefined) {
@@ -327,12 +328,6 @@ async function watchHierarchyEvents(page: Page): Promise<HierarchyEvents> {
       if (frame.type === "event") received.push({ event: frame.event, generation: current });
       route.send(message);
     });
-    server.onClose((code, reason) =>
-      route.close({
-        ...(code === undefined ? {} : { code }),
-        ...(reason === undefined ? {} : { reason }),
-      })
-    );
   });
   const waitForEvent = async (
     predicate: (event: DispatchEvent) => boolean,
@@ -425,13 +420,8 @@ async function expectHeldPages(
   places: readonly number[]
 ): Promise<void> {
   for (const place of places) {
-    const fresh = await listIssuesV2(
-      { ...listQuery(shape), offset: place * LIST_PAGE },
-      { via: page.context().request }
-    );
-    expect((reads.newest(identity, place)?.page?.items ?? []).map((row) => row.key)).toEqual(
-      (fresh.items ?? []).map((row) => row.key)
-    );
+    const fresh = await freshKeys(page.context().request, shape, place);
+    expect((reads.newest(identity, place)?.page?.items ?? []).map((row) => row.key)).toEqual(fresh);
   }
   await scrollListToTop(page);
   const drawn = rowKeys(await drawnEntries(page));

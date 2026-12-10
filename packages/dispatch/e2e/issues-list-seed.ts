@@ -106,8 +106,9 @@ export const LIST_LABEL = "lantern";
 /** The list's page bound: one read is one page of this many rows. */
 export const LIST_PAGE = 100;
 
-/** How many of the seed's writes are out at once. */
-const WRITES_IN_FLIGHT = 8;
+/** How many of the seed's writes are out at once; the list model's capture driver writes as
+ *  many at once. */
+export const WRITES_IN_FLIGHT = 8;
 
 /** The status of the shown issue `i`, by `i % 10`: one in ten stays in triage. */
 const STATUS_CYCLE: readonly IssueStatus[] = [
@@ -252,7 +253,7 @@ async function seedIssue(plan: PlannedIssue): Promise<SeededIssue> {
 }
 
 /** Runs `work` over `items` with at most `limit` running at once, answering in `items`' order. */
-async function eachLimited<T, R>(
+export async function eachLimited<T, R>(
   items: readonly T[],
   limit: number,
   work: (item: T) => Promise<R>
@@ -425,13 +426,15 @@ export function listQuery(shape: ListShape): IssueListV2Query {
 }
 
 /** Every page of `query`, read through `via` (a signed-in context's request client) by offset from
- *  0, until the pages reach the answer's `total`: the joined items, and each page as it answered.
- *  The server still answers a read by offset, so this is an oracle apart from the list's own reads,
- *  which read each later page after a position (`readListPages`); its page p holds the rows from
- *  offset p * `LIST_PAGE`, the rows the list's page at place p holds after its overlap row. */
+ *  0, until the pages reach the answer's `total` or hold `rows` rows: the joined items, and each
+ *  page as it answered. The server still answers a read by offset, so this is an oracle apart from
+ *  the list's own reads, which read each later page after a position (`readListPages`); its page p
+ *  holds the rows from offset p * `LIST_PAGE`, the rows the list's page at place p holds after its
+ *  overlap row. */
 export async function readAllPages(
   query: IssueListV2Query,
-  via: APIRequestContext
+  via: APIRequestContext,
+  rows = Number.POSITIVE_INFINITY
 ): Promise<{ items: IssueListV2Item[]; pages: IssueListV2Page[] }> {
   const pages: IssueListV2Page[] = [];
   for (let offset = 0; ; ) {
@@ -439,9 +442,21 @@ export async function readAllPages(
     pages.push(page);
     const items = page.items ?? [];
     offset += items.length;
-    if (items.length === 0 || offset >= page.total) break;
+    if (items.length === 0 || offset >= page.total || offset >= rows) break;
   }
   return { items: pages.flatMap((page) => page.items ?? []), pages };
+}
+
+/** The keys of the page at `place` of `shape`, read through `via` by offset (page p holds the rows
+ *  from offset p * `LIST_PAGE`): the server's own read of a page, made outside the list, which
+ *  holds the same rows as the list's page at that place without the row it overlaps. */
+export async function freshKeys(
+  via: APIRequestContext,
+  shape: ListShape,
+  place: number
+): Promise<string[]> {
+  const page = await listIssuesV2({ ...listQuery(shape), offset: place * LIST_PAGE }, { via });
+  return (page.items ?? []).map((issue) => issue.key);
 }
 
 /** Every page of `shape` as the list reads them (`listPageParameters`), through `via`: the first
@@ -883,6 +898,48 @@ export function watchListReads(page: Page): ListReads {
   };
 }
 
+/** One PATCH of an issue the page sent, with the server's answer once it came. */
+export interface IssueWrite {
+  readonly path: string;
+  readonly body: unknown;
+  /** The answer's status, `0` for a request that failed; unset while the answer is out. */
+  status?: number;
+  /** The answer's body, as the server sent it. */
+  answer?: string;
+}
+
+/** Records every PATCH of an issue the page sends, in the order it sends them, each with the
+ *  server's status and answer once the answer has come. */
+export function recordIssueWrites(page: Page): IssueWrite[] {
+  const writes: IssueWrite[] = [];
+  const out = new Map<Request, IssueWrite>();
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() !== "PATCH" || !path.startsWith("/api/v1/issues/")) return;
+    const write: IssueWrite = { body: request.postDataJSON(), path };
+    writes.push(write);
+    out.set(request, write);
+  });
+  const end = async (request: Request, answered: boolean) => {
+    const write = out.get(request);
+    if (write === undefined) return;
+    out.delete(request);
+    let status = 0;
+    try {
+      const response = answered ? await request.response() : null;
+      status = response?.status() ?? 0;
+      write.answer = await response?.text();
+    } catch {
+      // The document that sent it is gone, and the answer's body with it.
+    } finally {
+      write.status = status;
+    }
+  };
+  page.on("requestfinished", (request) => void end(request, true));
+  page.on("requestfailed", (request) => void end(request, false));
+  return writes;
+}
+
 /** One element the list draws now, with what says where the page put it:
  *  its place among the sampled elements in document order (`domOrder`),
  *  its list and table indexes, its box, its transform and position,
@@ -948,6 +1005,11 @@ function drawnSample(page: Page): Promise<DrawnElement[]> {
  *  `group:<value>`. An element carrying `data-issue-key` that is not a row fails it. */
 export async function drawnEntries(page: Page): Promise<string[]> {
   return (await drawnSample(page)).map(({ entry }) => entry);
+}
+
+/** The keys of the first `count` rows the list draws now, for a poll that waits on them. */
+export async function drawnTop(page: Page, count: number): Promise<string[]> {
+  return rowKeys(await drawnEntries(page)).slice(0, count);
 }
 
 /** Scrolls every scroller around the list's first drawn entry, and the window, to its top: a
