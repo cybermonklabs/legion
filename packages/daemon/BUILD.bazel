@@ -100,6 +100,7 @@ step_test(
     directory = "packages/daemon",
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -110,6 +111,7 @@ step_test(
 go_vet_darwin(
     name = "go_vet_darwin",
     data = ["//packages/envoy:tree"],
+    tags = ["quality"],
 )
 
 # The Azure CLI lock and the requirements it is compiled from, which the harness of lint's lock

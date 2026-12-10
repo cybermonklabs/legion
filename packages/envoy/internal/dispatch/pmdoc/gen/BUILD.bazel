@@ -11,6 +11,7 @@ bun_script_test(
         "//packages/envoy/internal/dispatch/pmdoc:gen_check_inputs",
         "//packages/proof-editor:srcs",
     ],
+    tags = ["quality"],
 )
 
 # Job envoy-go-build (unit envoy-go-build/envoy-go-build): `bunx tsc --noEmit -p
@@ -36,6 +37,7 @@ bun_script_test(
         "//packages/proof-editor:srcs",
     ],
     directory = "packages/envoy",
+    tags = ["quality"],
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package.

@@ -184,7 +184,10 @@
 #       and tabs, with no shell quoting or expansion.
 #       Local callers may add only these host/evidence options: --output_base <dir> and
 #       --batch before the command; --keep_going, --execution_log_compact_file <file> and
-#       --profile <file> after it. No free-form extra Bazel arguments are accepted.
+#       --profile <file> after it; and --quality, which adds --config=quality after the unit's
+#       flags: .bazelrc's test:quality, which runs only the test targets tagged quality, so it is
+#       refused beside any command but test (bazel/prepush.sh gives it on each test command). No
+#       free-form extra Bazel arguments are accepted.
 #
 #   runtime-id <workflow file>
 #       Prints LEGION_TEST_RUNTIME_ID, the test runtime identity .github/actions/bazel-test
@@ -233,15 +236,18 @@
 #                   env.<level>.<NAME>, labels); complete, admitted true with labels and nothing
 #                   unresolved; and matrix, unresolved_matrix, runs_on and setup_bazel_calls
 #                   (with export_go_env) as the units verb reads them.
-#         always_run
-#                   the checks CI runs on every change, whatever bazel-diff reaches: each job
-#                   ci-ok's classes put in always_run (its if: tests no output of changes) but
-#                   changes itself, whose answer this is, with its if: and admitted, and each
-#                   sub-job of the workflows it runs: workflow, job, admission, admitted, env and
-#                   each step with its index, id, name, uses, with, run, env, its if: as a gate,
-#                   admitted and unresolved (each of run, with.<NAME> and env.<NAME> that reads a
-#                   fact the run does not give, which is then null). Null where ci-ok's classes
-#                   cannot be read.
+#         plain_checks
+#                   the checks CI runs outside Bazel: each step that is no
+#                   .github/actions/bazel-test step and whose env: marks it CHECK_CLASS: quality,
+#                   a variable no step reads, which the workflows give each step that runs a
+#                   quality check a run outside CI can run too, and no step that only prepares
+#                   one, nor a check that reads GitHub, a secret or the event. Each job of ci.yaml
+#                   that runs such a step, admitted or not, with its ci-ok class, if: and admitted
+#                   as the jobs section reads them, and each sub-job of the workflows it runs that
+#                   holds such a step: workflow, job, admission, admitted, env and each such step
+#                   with its index, id, name, uses, with, run, env, its if: as a gate, admitted and
+#                   unresolved (each of run, with.<NAME> and env.<NAME> that reads a fact the run
+#                   does not give, which is then null).
 #       Expressions are read with ci_router_outputs' evaluator over the run's facts alone: the
 #       event fields (on the local event, event_name and run_attempt 1, no pull request number,
 #       draft or base, and as the event step's outputs those event-fields writes for a pull request
@@ -1370,36 +1376,40 @@ def pair_of(job, unit, run, step, units, answer_record, download, scratch, ask):
             "setup_bazel_calls": run["setup_bazel_calls"]}
 
 
-def always_runs(decision, classified, jobs):
-    """The always_run section of effective.json (the header says each field): each job ci-ok's
-    classes put in always_run, which CI runs on every change whatever bazel-diff reaches, but the
-    changes job, whose answer this is: its if: and admitted as <jobs>, the jobs section, read them,
-    and each sub-job of the workflows it runs, with its steps, read over the run's facts. None where
-    the classes cannot be read."""
+def is_plain_check(step):
+    """Whether a step is a check CI runs outside Bazel: no .github/actions/bazel-test step, and its
+    env: holds CHECK_CLASS: quality as written, a mark no step reads (the header's plain_checks)."""
+    env = step.get("env") if isinstance(step, dict) else None
+    return (isinstance(env, dict) and str(env.get("CHECK_CLASS", "")) == "quality"
+            and not str(step.get("uses", "")).endswith("/actions/bazel-test"))
+
+
+def plain_checks(decision, jobs):
+    """The plain_checks section of effective.json (the header says each field): each job of ci.yaml
+    that runs a step is_plain_check holds, its class, if: and admitted as <jobs>, the jobs section,
+    read them, and each sub-job of the workflows it runs that holds such a step, with those steps,
+    read over the run's facts."""
     from ci_router_outputs import Evaluator, Refused, interpolate, text_of
 
-    if classified is None:
-        return None
     workflows = job_workflows()
     found = {}
-    for job_id in classified["always_run"]:
-        if job_id == "changes":
-            continue
-        job = jobs_of_ci().get(job_id) or {}
+    for job_id, job in jobs_of_ci().items():
         runs = []
         for path in sorted(workflows[job_id]):
             subs = [(job_id, job)] if path == str(CI) else list((load(path).get("jobs") or {}).items())
+            # A call of another workflow holds no step of its own: that workflow's turn reads its
+            # sub-jobs.
+            marked = [(sub_id, sub) for sub_id, sub in subs if isinstance(sub, dict) and "uses" not in sub
+                      and any(is_plain_check(step) for step in sub.get("steps") or [])]
+            if not marked:
+                continue
             for inputs, callers in caller_inputs(path, job_id, decision):
                 context = level_context(decision, inputs, path == str(CI))
-                for sub_id, sub in subs:
-                    sub = sub or {}
-                    if "uses" in sub:
-                        # A call of another workflow, whose sub-jobs that workflow's turn reads.
-                        continue
+                for sub_id, sub in marked:
                     admission = sub_job_admission(call_gates(callers), sub_id, sub, path, context)
                     steps = []
                     for index, step in enumerate(sub.get("steps") or [], 1):
-                        if not isinstance(step, dict):
+                        if not is_plain_check(step):
                             continue
                         step_gate = gate(step, context, f"step {index} of job {sub_id} of {path}")
                         given, env, run = env_values(step.get("with"), context), env_values(step.get("env"), context), None
@@ -1417,8 +1427,9 @@ def always_runs(decision, classified, jobs):
                     runs.append({"workflow": path, "job": sub_id, "admission": admission,
                                  "admitted": admitted_of(admission), "env": sub_job_env(path, sub, context),
                                  "steps": steps})
-        found[job_id] = {"class": "always_run", "if": jobs[job_id]["if"], "admitted": jobs[job_id]["admitted"],
-                         "runs": runs}
+        if runs:
+            found[job_id] = {"class": jobs[job_id]["class"], "if": jobs[job_id]["if"],
+                             "admitted": jobs[job_id]["admitted"], "runs": runs}
     return found
 
 
@@ -1475,13 +1486,16 @@ def effective():
                      "plan": plan_record, "answer": answer_record},
         "jobs": jobs,
         "pairs": pairs,
-        "always_run": always_runs(decision, classified, jobs),
+        "plain_checks": plain_checks(decision, jobs),
     }
     SELECT_DIR.mkdir(parents=True, exist_ok=True)
     (SELECT_DIR / "effective.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+    checks = record["plain_checks"]
     print(f"bazel-select effective: {len(pairs)} bazel-test step(s) on their legs, "
           f"{sum(pair['admitted'] is True for pair in pairs)} admitted, "
-          f"{sum(pair['complete'] for pair in pairs)} complete; {SELECT_DIR / 'effective.json'}")
+          f"{sum(pair['complete'] for pair in pairs)} complete; "
+          f"{sum(len(run['steps']) for job in checks.values() for run in job['runs'])} plain check step(s); "
+          f"{SELECT_DIR / 'effective.json'}")
 
 
 # ------------------------------------------------------------------ invocation
@@ -1503,6 +1517,7 @@ def invocation(arguments):
     parser.add_argument("--keep_going", action="store_true")
     parser.add_argument("--execution_log_compact_file")
     parser.add_argument("--profile")
+    parser.add_argument("--quality", action="store_true")
     options = parser.parse_args(arguments)
     for name, text in vars(options).items():
         if isinstance(text, str) and "${{" in text:
@@ -1510,15 +1525,20 @@ def invocation(arguments):
     command = unit_command(options.command)
     if options.go_cpu_exec and not options.go_cpu_dir:
         raise Failed("--go-cpu-exec requires --go-cpu-dir")
+    if options.quality and command != "test":
+        raise Failed(f"--quality runs .bazelrc's test:quality, a configuration of test alone, and the command is {command}")
 
-    # Startup flags, the command, --config=ci and the unit's flags, then the test outputs, the CPU
-    # wrapper, the BEP file and the targets: the local options sit in the startup and command parts.
+    # Startup flags, the command, --config=ci, the unit's flags and the quality configuration, then
+    # the test outputs, the CPU wrapper, the BEP file and the targets: the local options sit in the
+    # startup and command parts.
     argv = flag_words(options.startup_flags)
     if options.output_base is not None:
         argv.append(f"--output_base={options.output_base}")
     if options.batch:
         argv.append("--batch")
     argv.extend([command, "--config=ci", *flag_words(options.flags)])
+    if options.quality:
+        argv.append("--config=quality")
     if command == "test":
         argv.append("--nozip_undeclared_test_outputs")
     if options.go_cpu_exec:

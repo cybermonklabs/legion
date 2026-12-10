@@ -23,6 +23,7 @@ go_test(
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],  # keep
     deps = [

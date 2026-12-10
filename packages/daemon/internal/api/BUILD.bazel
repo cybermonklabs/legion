@@ -432,6 +432,7 @@ go_test_part(
     # Its test runs the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
