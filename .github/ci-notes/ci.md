@@ -2658,9 +2658,9 @@ that job's last step, the ci-ok report.
 ## What the lane input reads
 
 `.github/workflows/dispatch-browser.yaml#lane`, which each of its two callers here passes as a
-literal: dispatch-browser-pr `pull-request`, which runs chromium, iphone, stub and stub-phone over
-the `@pr` rows and then, in the same legs, Chromium over the reference rows' spec files
-(.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs); and
+literal: dispatch-browser-pr `pull-request`, which runs chromium, iphone, stub, stub-phone and
+stub-layout over the `@pr` rows and then, in the same legs, Chromium over the reference rows'
+spec files (.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs); and
 dispatch-browser `full`, which runs every project, the three `-alone` ones, the two-process job
 and the visual review over every row.
 Which lane a run gets is which caller runs: dispatch-browser-pr on a
