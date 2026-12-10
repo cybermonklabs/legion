@@ -21,6 +21,11 @@ import (
 // relayTooLargeReason is the reason a too-large notice's payload names (relayTooLargePayload).
 const relayTooLargeReason = "too_large"
 
+// relayNoticeDedupePrefix begins the dedupe key of every too-large notice (tooLargeMessage),
+// which, with its source envoy, is how an edge listener's relay socket tells a frame that claims to
+// be a notice (relayNoticeClaimed).
+const relayNoticeDedupePrefix = "envoy." + relayTooLargeReason + "."
+
 // relayNoticeFieldRunes is the most runes a notice copies of any one text of the message it stands
 // for (noticeField): the 160 runes of a summary line (contracts.OneLineSummary).
 const relayNoticeFieldRunes = 160
@@ -42,9 +47,9 @@ var errRelayNoticeTooLarge = errors.New("the notice of a frame too large to publ
 // to publish (relayTooLargeNotice): which message it stands for - its event id, the topic it was
 // sent on and its stream sequence - how large it is - its stored bytes, the frame they make with
 // the relay's headers, and the server's max payload they are past - and who sent it, as far as
-// the message says. repo is the repository a GitHub event names (eventRepository), for an edge
-// listener's relay socket, which passes a frame on a GitHub subject only for a repository of the
-// session's projects and reads it from the payload.
+// the message says. repo is the repository a GitHub event names (eventRepository), which the
+// session reads the notice of a GitHub event by; an edge listener's relay socket does not take it
+// as the message's, and judges the message the stream holds (relaySocket.noticeVerdict).
 //
 // cut names each text of the message the notice does not carry as the message holds it - cut
 // short, left out, or a topic replaced by the subject the stream stored the message on - so a
@@ -80,7 +85,7 @@ type relayTooLargePayload struct {
 // the ack floor.
 func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, streamID string, refusal *bus.MessageTooLargeError) error {
 	room := refusal.MaxPayload - (refusal.Size - int64(len(frame.Data)))
-	notice, payload, err := relayTooLargeNotice(msg, streamID, refusal.Size, refusal.MaxPayload, room)
+	notice, payload, err := relayTooLargeNotice(msg, streamID, refusal.Size, refusal.MaxPayload, room, contracts.NowMillis())
 	if err != nil {
 		return errors.Join(refusal, err)
 	}
@@ -103,96 +108,163 @@ func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID str
 
 // relayTooLargeNotice is the envelope, encoded, that the relay sends a session in place of msg, a
 // message stored at stream sequence msg.StreamSeq of stream streamID whose frame of frameSize bytes
-// is past maxPayload, with the payload it carries (relayTooLargePayload). room is the most bytes
-// the notice may take: the max payload less the frame's own headers, which it goes under.
+// is past maxPayload, issued at issuedAt, with the payload it carries (relayTooLargePayload). room
+// is the most bytes the notice may take: the max payload less the frame's own headers, which it
+// goes under. It is the full notice where that fits room, and the bare one, built only then,
+// otherwise (tooLargeMessage); a bare notice still past room is errRelayNoticeTooLarge, and nothing
+// is published. An edge listener's relay socket builds it again from the message the stream holds
+// and passes a notice only as these bytes (relaySocket.canonicalNotice).
+func relayTooLargeNotice(msg bus.SessionMessage, streamID string, frameSize, maxPayload, room, issuedAt int64) ([]byte, relayTooLargePayload, error) {
+	message := newTooLargeMessage(msg, streamID, frameSize, maxPayload, issuedAt)
+	full, err := message.fullNotice()
+	if err != nil {
+		return nil, relayTooLargePayload{}, err
+	}
+	if int64(len(full.data)) <= room {
+		return full.data, full.payload, nil
+	}
+	bare, err := message.bareNotice()
+	if err != nil {
+		return nil, relayTooLargePayload{}, err
+	}
+	if int64(len(bare.data)) > room {
+		return nil, bare.payload, fmt.Errorf("%w: the bare notice takes %d bytes and its frame leaves %d", errRelayNoticeTooLarge, len(bare.data), room)
+	}
+	return bare.data, bare.payload, nil
+}
+
+// relayNoticeForm is one of the two notices of a message (tooLargeMessage), encoded, with the
+// payload it carries.
+type relayNoticeForm struct {
+	data    []byte
+	payload relayTooLargePayload
+}
+
+// tooLargeMessage is msg, a message stored at stream sequence msg.StreamSeq of stream streamID
+// whose frame of frameSize bytes is past maxPayload, read once for its two notices (fullNotice and
+// bareNotice), each issued at issuedAt and built only when asked for. It holds nothing but its
+// arguments, the clock among them, so the relay that sends a notice (relayTooLargeNotice) and an
+// edge listener's relay socket that checks one against the message the stream holds
+// (relaySocket.canonicalNotice) build the same bytes from the same message.
 //
-// It is the listener's own (source envoy), and it stands for the message where the session's
-// plugin and an edge listener's relay socket read a frame: the frame's headers are the message's
-// own (publishFrame), its topic is the message's, and so is its role mark, so the plugin shows it
-// under the topic the message was sent on and an edge socket judges it as it would the message.
-// Its event id and dedupe key are drawn from the stream and the sequence, so every notice of one
-// message is one event to the plugin's ledger, and a notice sent again after a restart at the ack
-// floor is answered done there without being shown twice.
+// A notice is the listener's own (source envoy), and it stands for the message where the session's
+// plugin reads a frame: the frame's headers are the message's own (publishFrame), its topic is the
+// message's, and so is its role mark, so the plugin shows it under the topic the message was sent
+// on. An edge socket does not judge it by these fields, which a bare notice does not keep: it judges
+// the message the stream holds, and passes the notice only as the one the relay sends of it
+// (relaySocket.noticeVerdict). Its event id and dedupe key are drawn from the stream and the
+// sequence, so every notice of one message is one event to the plugin's ledger, and a notice sent
+// again after a restart at the ack floor is answered done there without being shown twice.
 //
-// The notice fits by construction. The stored message is read only here and can hold any bytes a
-// publisher gave it, so each text the notice copies is bounded (noticeTexts.carried), and the rest
-// is fixed in size. The largest part is the topic, up to contracts.SubjectMaxBytes, each byte of
-// which JSON may escape to six (`<` is written \u003c): the envelope's topic carries it escaped
-// once and the payload's original_topic, a string inside the envelope, escaped again at seven bytes
-// a byte, so such a topic takes some 52 KB of the notice, and the texts cut to one line some 10 KB
-// more, under 64 KB in all. The notice is then measured against room, and a notice past it is
-// built again bare: every text of the message left out and the topic the stored subject. A bare
-// notice still past room is errRelayNoticeTooLarge, and nothing is published. Both notices are
-// built from the same parts, and each names in its cut every text it does not carry as the message
-// holds it (noticeTexts.cut).
-func relayTooLargeNotice(msg bus.SessionMessage, streamID string, frameSize, maxPayload, room int64) ([]byte, relayTooLargePayload, error) {
+// The full notice fits by construction. The stored message is read only here and can hold any
+// bytes a publisher gave it, so each text the notice copies is bounded (noticeTexts.carried), and
+// the rest is fixed in size. The largest part is the topic, up to contracts.SubjectMaxBytes, each
+// byte of which JSON may escape to six (`<` is written \u003c): the envelope's topic carries it
+// escaped once and the payload's original_topic, a string inside the envelope, escaped again at
+// seven bytes a byte, so such a topic takes some 52 KB of the notice, and the texts cut to one line
+// some 10 KB more, under 64 KB in all. The bare notice leaves out every text of the message and
+// names the stored subject for its topic, for a frame whose room the full one is past. Both are
+// built from the same parts (notice), and each names in its cut every text it does not carry as
+// the message holds it (noticeTexts.cut).
+type tooLargeMessage struct {
+	msg bus.SessionMessage
+	// held is each text the message holds, decoded once (heldNoticeTexts).
+	held noticeTexts
+	// seq is the message's stream sequence in decimal, and noticeID the id every notice of the
+	// message carries, drawn from the stream and that sequence.
+	seq, noticeID                   string
+	frameSize, maxPayload, issuedAt int64
+}
+
+// newTooLargeMessage reads msg once for its notices (tooLargeMessage).
+func newTooLargeMessage(msg bus.SessionMessage, streamID string, frameSize, maxPayload, issuedAt int64) tooLargeMessage {
 	// A message that does not decode, or decodes in part, still has its notice: the fields it
 	// does not name are left out, and the notice names it by the subject and sequence it was
 	// stored at.
 	var original contracts.Envelope
 	_ = json.Unmarshal(msg.Data, &original)
-	held := heldNoticeTexts(original, msg.Data)
 	seq := strconv.FormatUint(msg.StreamSeq, 10)
 	sum := sha256.Sum256([]byte(relayTooLargeReason + "\x00" + streamID + "\x00" + seq))
-	noticeID := hex.EncodeToString(sum[:16])
-	build := func(carried noticeTexts) ([]byte, relayTooLargePayload, error) {
-		payload := relayTooLargePayload{
-			Reason:         relayTooLargeReason,
-			EventID:        carried.eventID,
-			OriginalTopic:  carried.originalTopic,
-			StreamSeq:      msg.StreamSeq,
-			Size:           len(msg.Data),
-			FrameSize:      frameSize,
-			MaxPayload:     maxPayload,
-			Source:         carried.source,
-			SourceSession:  carried.sourceSession,
-			PayloadSummary: carried.payloadSummary,
-			Repo:           carried.repo,
-			Cut:            held.cut(carried),
-		}
-		encoded, err := json.Marshal(payload)
-		if err != nil {
-			return nil, payload, fmt.Errorf("encode the too-large notice: %w", err)
-		}
-		named := payload.EventID
-		if named == "" {
-			named = "the message at stream sequence " + seq
-		}
-		notice := contracts.Envelope{
-			EventID:        noticeID,
-			Source:         "envoy",
-			SourceEventID:  cmp.Or(payload.EventID, noticeID),
-			Topic:          payload.OriginalTopic,
-			DedupeKey:      "envoy." + relayTooLargeReason + "." + noticeID,
-			IssuedAt:       contracts.NowMillis(),
-			PayloadSummary: fmt.Sprintf("a message too large to deliver: %s on %s, %d bytes", named, noticeField(payload.OriginalTopic), payload.Size),
-			Payload:        string(encoded),
-			TraceID:        cmp.Or(carried.traceID, noticeID),
-			Role:           carried.role,
-		}
-		if err := notice.Validate(); err != nil {
-			return nil, payload, fmt.Errorf("validate the too-large notice: %w", err)
-		}
-		data, err := json.Marshal(notice)
-		if err != nil {
-			return nil, payload, fmt.Errorf("encode the too-large notice: %w", err)
-		}
-		return data, payload, nil
+	return tooLargeMessage{msg: msg, held: heldNoticeTexts(original, msg.Data), seq: seq, noticeID: hex.EncodeToString(sum[:16]),
+		frameSize: frameSize, maxPayload: maxPayload, issuedAt: issuedAt}
+}
+
+// fullNotice is the notice that carries each text of the message, each bounded
+// (noticeTexts.carried).
+func (m tooLargeMessage) fullNotice() (relayNoticeForm, error) {
+	return m.notice(m.held.carried(m.msg.Subject))
+}
+
+// bareNotice is the notice that carries no text of the message: the topic the stored subject,
+// which the frame's own Envoy-Subject header already carries, and the numbers kept.
+func (m tooLargeMessage) bareNotice() (relayNoticeForm, error) {
+	return m.notice(noticeTexts{originalTopic: m.msg.Subject})
+}
+
+// notice is the notice of the message that carries carried of its texts, encoded and validated.
+func (m tooLargeMessage) notice(carried noticeTexts) (relayNoticeForm, error) {
+	payload := relayTooLargePayload{
+		Reason:         relayTooLargeReason,
+		EventID:        carried.eventID,
+		OriginalTopic:  carried.originalTopic,
+		StreamSeq:      m.msg.StreamSeq,
+		Size:           len(m.msg.Data),
+		FrameSize:      m.frameSize,
+		MaxPayload:     m.maxPayload,
+		Source:         carried.source,
+		SourceSession:  carried.sourceSession,
+		PayloadSummary: carried.payloadSummary,
+		Repo:           carried.repo,
+		Cut:            m.held.cut(carried),
 	}
-	data, payload, err := build(held.carried(msg.Subject))
-	if err != nil || int64(len(data)) <= room {
-		return data, payload, err
-	}
-	// The bare notice: every text of the message left out, the topic the stored subject, which
-	// the frame's own Envoy-Subject header already carries, and the numbers kept.
-	data, payload, err = build(noticeTexts{originalTopic: msg.Subject})
+	encoded, err := json.Marshal(payload)
 	if err != nil {
-		return nil, payload, err
+		return relayNoticeForm{payload: payload}, fmt.Errorf("encode the too-large notice: %w", err)
 	}
-	if int64(len(data)) > room {
-		return nil, payload, fmt.Errorf("%w: the bare notice takes %d bytes and its frame leaves %d", errRelayNoticeTooLarge, len(data), room)
+	named := payload.EventID
+	if named == "" {
+		named = "the message at stream sequence " + m.seq
 	}
-	return data, payload, nil
+	notice := contracts.Envelope{
+		EventID:        m.noticeID,
+		Source:         "envoy",
+		SourceEventID:  cmp.Or(payload.EventID, m.noticeID),
+		Topic:          payload.OriginalTopic,
+		DedupeKey:      relayNoticeDedupePrefix + m.noticeID,
+		IssuedAt:       m.issuedAt,
+		PayloadSummary: fmt.Sprintf("a message too large to deliver: %s on %s, %d bytes", named, noticeField(payload.OriginalTopic), payload.Size),
+		Payload:        string(encoded),
+		TraceID:        cmp.Or(carried.traceID, m.noticeID),
+		Role:           carried.role,
+	}
+	if err := notice.Validate(); err != nil {
+		return relayNoticeForm{payload: payload}, fmt.Errorf("validate the too-large notice: %w", err)
+	}
+	data, err := json.Marshal(notice)
+	if err != nil {
+		return relayNoticeForm{payload: payload}, fmt.Errorf("encode the too-large notice: %w", err)
+	}
+	return relayNoticeForm{data: data, payload: payload}, nil
+}
+
+// relayNoticeClaimed reports whether data, a relay frame's, claims to be a too-large notice: its
+// exact "source" key holds envoy, read as the session's plugin reads a frame (exactFrameField), and
+// its "dedupe_key" either begins relayNoticeDedupePrefix under its exact key or is a key readers
+// disagree on (named twice, or beside a spelling of it in another case), which some reader may
+// read as a notice's. The claim decides only which judgment an edge listener's relay socket makes
+// of the frame (relaySocket.frameVerdict), never that it passes: whoever the edge's grant lets
+// publish on the relay subject can write it, and a source of envoy names no author (publishHandler
+// takes it from any caller). A claimed frame is judged by the message the stream holds, and passes
+// only as that message itself or as the relay's notice of it, so a dedupe key spelt two ways cannot
+// carry a notice the relay never built past that judgment. A frame whose source readers disagree
+// on claims nothing, and is withheld as every such frame is (edgeFrameVerdict's exact-key rule).
+func relayNoticeClaimed(data []byte) bool {
+	source, named, err := exactFrameField(data, "source")
+	if err != nil || !named || source != "envoy" {
+		return false
+	}
+	key, named, err := exactFrameField(data, "dedupe_key")
+	return err != nil || (named && strings.HasPrefix(key, relayNoticeDedupePrefix))
 }
 
 // noticeTexts is each text of a message a notice copies, under the name the notice's cut gives it:
@@ -236,10 +308,9 @@ func heldNoticeTexts(original contracts.Envelope, data []byte) noticeTexts {
 // carried is what a notice carries of a message that holds held, each text bounded: cut to one
 // line of relayNoticeFieldRunes (noticeField); a repo past GitHub's own limits left out whole
 // (noticeRepo), and so is one readers disagree on; a role mark the notice would change left out
-// whole, since a role mark cut short would name another role, which an edge socket judges the
-// notice by; and a topic that is empty or past what NATS takes as a subject
-// (contracts.SubjectMaxBytes), which no publish of the bus made, replaced by subject, the one the
-// stream stored the message on.
+// whole, since a role mark cut short would name another role to the session that reads it; and a
+// topic that is empty or past what NATS takes as a subject (contracts.SubjectMaxBytes), which no
+// publish of the bus made, replaced by subject, the one the stream stored the message on.
 func (held noticeTexts) carried(subject string) noticeTexts {
 	topic := held.originalTopic
 	if strings.TrimSpace(topic) == "" || len(topic) > contracts.SubjectMaxBytes {

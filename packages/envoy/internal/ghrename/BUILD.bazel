@@ -18,14 +18,26 @@ go_test(
     name = "ghrename_test",
     srcs = [
         "ghrename_test.go",
+        "publisher_band_test.go",
         "publisher_test.go",
     ],
     data = [
         "//packages/envoy/scripts:fixtures/github/workflow-run-default-branch-schedule.json",  # keep
     ],
     embed = [":ghrename"],
+    # publisher_band_test.go starts the package's shared in-process NATS server (testnats.Main).
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/webhook",
+        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

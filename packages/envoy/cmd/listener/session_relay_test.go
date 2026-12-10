@@ -62,12 +62,16 @@ func newRelayRigReceipt(t *testing.T, first, max, receipt time.Duration) *relayR
 }
 
 // newRelayRigOnFakeClock keeps the relay's production durations without waiting
-// for the wall clock. Only the test advances the clock.
-func newRelayRigOnFakeClock(t *testing.T) (*relayRig, *clocktest.Fake) {
+// for the wall clock. Only the test advances the clock. Each of configureRelay changes the relay
+// before it starts, as a row that shortens its nak ladder does (shortenEdgeNakLadder).
+func newRelayRigOnFakeClock(t *testing.T, configureRelay ...func(*sessionRelays)) (*relayRig, *clocktest.Fake) {
 	t.Helper()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	fake := clocktest.New(time.Unix(0, 0))
 	rig.relays.clock = fake
+	for _, configure := range configureRelay {
+		configure(rig.relays)
+	}
 	rig.relays.setOwned(true)
 	return rig, fake
 }

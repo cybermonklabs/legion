@@ -212,7 +212,15 @@ func newEdgeRigServing(t *testing.T, projects []string, configureRelay ...func(*
 // (newRelayRigUnownedWith).
 func newEdgeRigServingWith(t *testing.T, projects []string, options []bus.ConnectOption, configureRelay ...func(*sessionRelays)) *edgeRig {
 	t.Helper()
-	rig := newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, options...)
+	return newEdgeRigOn(t, newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, options...), projects, configureRelay...)
+}
+
+// newEdgeRigOn is the edge rig of a listener serving projects over rig, an unowned relay rig its
+// caller built: one whose relay a row needs started with an edge grant's receipt family, so a
+// relay socket answers its frames, or whose session-consumer connection takes options of its own
+// (relayRigOver).
+func newEdgeRigOn(t *testing.T, rig *relayRig, projects []string, configureRelay ...func(*sessionRelays)) *edgeRig {
+	t.Helper()
 	for _, configure := range configureRelay {
 		configure(rig.relays)
 	}
@@ -360,8 +368,15 @@ func (r *edgeRig) storeGithubEvent(t *testing.T, repository, kind string) contra
 // -1 for no series.
 func (r *edgeRig) withheld(t *testing.T, reason string) int64 {
 	t.Helper()
+	return withheldOn(t, r.met, reason)
+}
+
+// withheldOn is envoy_edge_github_withheld_total{reason=...} as met, an edge listener's registry,
+// renders it, -1 for no series.
+func withheldOn(t *testing.T, met *metrics.Registry, reason string) int64 {
+	t.Helper()
 	recorder := httptest.NewRecorder()
-	r.met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	return counterValue(t, recorder.Body.String(), `envoy_edge_github_withheld_total{reason="`+reason+`"}`)
 }
 

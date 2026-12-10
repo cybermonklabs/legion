@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -5355,5 +5357,119 @@ func TestFixtureBeforeRowForASessionWithNoInterestRecordDiffersOnlyInTopics(t *t
 	}
 	if got := compactNoInterestRecordJSON(t, after["topics"]); got != "[]" {
 		t.Errorf("the after row's topics = %s, want [], the value the listener writes now", got)
+	}
+}
+
+// admissionRefusalRig is the message routes over the in-process server as main wires them for
+// Dispatch, its principal principal, for the rows that hold a refusal of a request's own fields
+// ahead of the routes' size checks; it returns the rig and the server's max payload.
+func admissionRefusalRig(t *testing.T, principal string) (*sessionConsumerRig, int) {
+	t.Helper()
+	rig := newSessionConsumerRig(t)
+	withPublishRoute(t, rig.deps)
+	useDispatchPrincipal(rig.deps, principal)
+	return rig, int(rig.harness.client.Conn.MaxPayload())
+}
+
+// requireRefusedBeforeSize fails the test unless answer is the refusal of field with status, and
+// discloses no size: neither the max payload nor a relay frame, which the routes' size checks name
+// (bus.MessageTooLargeError), and nothing stored, stored being the stream's count before the call.
+func requireRefusedBeforeSize(t *testing.T, client *bus.Client, answer *httptest.ResponseRecorder, status int, field string, stored uint64) {
+	t.Helper()
+	requireFieldRefusal(t, answer, status, field)
+	if body := answer.Body.String(); strings.Contains(body, "max payload") || strings.Contains(body, "relay frame") {
+		t.Errorf("the refusal of %s names a size: %.500s", field, body)
+	}
+	if after := inventoryStoredCount(t, client, ">"); after != stored {
+		t.Errorf("the refusal of %s stored %d messages, want none", field, after-stored)
+	}
+}
+
+// A send's role mark is taken from Dispatch's own principal alone (refuseRoleMark), and a send that
+// carries one from any other caller is answered 403 naming the field before the route measures the
+// message: a 413 would tell a caller that may not mark a send how large its message is, and the
+// Legion daemon ends a message on a 413 as one no retry can send. The row's message is past the
+// room its relay frame leaves on the target's agent subject, and past the max payload too, so any
+// size check made before the mark's is answered 413 in its place.
+func TestARefusedRoleMarkIsAnswered403BeforeTheSizeCheck(t *testing.T) {
+	t.Parallel()
+	const principal = "system:serviceaccount:dispatch:role-mark-refused"
+	rig, maxPayload := admissionRefusalRig(t, principal)
+	const target = "ses_role_mark_refused"
+	message := strings.Repeat("m", maxPayload+1)
+	if room := maxPayload - bus.RelayFrameHeaderBytes(contracts.LegacyAgentSubject(target)); len(message) <= room {
+		t.Fatalf("UNKNOWN: the message of %d bytes is within the %d its relay frame leaves", len(message), room)
+	}
+	stored := inventoryStoredCount(t, rig.harness.client, ">")
+	answer := inventoryMessageCall(t, rig.mux, "send", map[string]any{"target_session": target, "role": "role-mark-refused", "message": message}, false, principal)
+	requireRefusedBeforeSize(t, rig.harness.client, answer, http.StatusForbidden, "role", stored)
+}
+
+// The message routes refuse a request's own fields before they measure its message, each with the
+// answer it gives a message of any size, so a caller whose request they refuse learns nothing of
+// its message's size from the answer. Each subtest holds one admission step of the routes to it,
+// with a message past the max payload, which any size check made before that step answers 413:
+// the source session a broker token does not prove and a source the caller may not take (current
+// source and principal), a keep_for (parseKeepFor), a field taken from Dispatch's principal alone
+// (dispatchFieldRefusal), and a Dispatch post (refuseDispatchPost).
+func TestInvalidMessageFieldsAreRefusedBeforeTheSizeCheck(t *testing.T) {
+	t.Parallel()
+	const principal = "system:serviceaccount:dispatch:fields-before-size"
+	rig, maxPayload := admissionRefusalRig(t, principal)
+	const target = "ses_fields_before_size"
+	post := map[string]any{"kind": "comment", "id": "11111111-1111-4111-8111-111111111111"}
+	type refusal struct {
+		name, path, field string
+		fields            map[string]any
+		// dispatch sends the request under Dispatch's verified principal, and bound under a
+		// broker token proving another session than the one the body names.
+		dispatch, bound bool
+		status          int
+	}
+	for _, step := range []struct {
+		name string
+		rows []refusal
+	}{
+		{"current source and principal", []refusal{
+			{"a send whose source session the token does not prove", "send", "source_session", map[string]any{"target_session": target, "source_session": "ses_someone_else"}, false, true, http.StatusForbidden},
+			{"a publish whose source session the token does not prove", "publish", "source_session", map[string]any{"topic": "notifications.team.fields-before-size", "source_session": "ses_someone_else"}, false, true, http.StatusForbidden},
+			{"a send under GitHub's source", "send", "source", map[string]any{"target_session": target, "source": "github"}, false, false, http.StatusBadRequest},
+			{"a publish under GitHub's source", "publish", "source", map[string]any{"topic": "notifications.team.fields-before-size", "source": "github"}, false, false, http.StatusBadRequest},
+		}},
+		{"parseKeepFor", []refusal{
+			{"a keep_for from a caller that is not Dispatch", "publish", "keep_for", map[string]any{"topic": "notifications.role.fields-before-size", "keep_for": "3h"}, false, false, http.StatusForbidden},
+			{"a keep_for on a send with no role mark", "send", "keep_for", map[string]any{"target_session": target, "keep_for": "3h"}, true, false, http.StatusBadRequest},
+			{"a keep_for on a topic that is no role's", "publish", "keep_for", map[string]any{"topic": "notifications.team.fields-before-size", "keep_for": "3h"}, true, false, http.StatusBadRequest},
+			{"a keep_for of no whole minute", "publish", "keep_for", map[string]any{"topic": "notifications.role.fields-before-size", "keep_for": "90s"}, true, false, http.StatusBadRequest},
+		}},
+		{"dispatchFieldRefusal", []refusal{
+			{"a send under Dispatch's source from a caller that is not Dispatch", "send", "source", map[string]any{"target_session": target, "source": "dispatch"}, false, false, http.StatusForbidden},
+			{"a role mark from a caller that is not Dispatch", "send", "role", map[string]any{"target_session": target, "role": "fields-before-size"}, false, false, http.StatusForbidden},
+			{"a Dispatch post from a caller that is not Dispatch", "publish", "dispatch_post", map[string]any{"topic": "notifications.role.fields-before-size", "source": "dispatch", "dispatch_post": post}, false, false, http.StatusForbidden},
+		}},
+		{"refuseDispatchPost", []refusal{
+			{"a Dispatch post on a topic that is no role's", "publish", "dispatch_post", map[string]any{"topic": "notifications.team.fields-before-size", "source": "dispatch", "dispatch_post": post}, true, false, http.StatusBadRequest},
+			{"a Dispatch post under another source", "publish", "dispatch_post", map[string]any{"topic": "notifications.role.fields-before-size", "dispatch_post": post}, true, false, http.StatusBadRequest},
+			{"a Dispatch post naming a source session", "publish", "dispatch_post", map[string]any{"topic": "notifications.role.fields-before-size", "source": "dispatch", "source_session": "ses_fields_sender", "dispatch_post": post}, true, false, http.StatusBadRequest},
+			{"a Dispatch post naming no post", "publish", "dispatch_post", map[string]any{"topic": "notifications.role.fields-before-size", "source": "dispatch", "dispatch_post": map[string]any{"kind": "comment", "id": "not-a-uuid"}}, true, false, http.StatusBadRequest},
+		}},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			for _, row := range step.rows {
+				t.Run(row.name, func(t *testing.T) {
+					var handler http.Handler = rig.mux
+					if row.bound {
+						handler = http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+							rig.mux.ServeHTTP(w, request.WithContext(withBrokerCaller(request.Context(), ciphertoken.Caller{Session: "ses_fields_bound"})))
+						})
+					}
+					fields := maps.Clone(row.fields)
+					fields["message"] = strings.Repeat("m", maxPayload+1)
+					stored := inventoryStoredCount(t, rig.harness.client, ">")
+					answer := inventoryMessageCall(t, handler, row.path, fields, row.dispatch, principal)
+					requireRefusedBeforeSize(t, rig.harness.client, answer, row.status, row.field, stored)
+				})
+			}
+		})
 	}
 }

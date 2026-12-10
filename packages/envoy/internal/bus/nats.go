@@ -71,6 +71,7 @@ type connectOpts struct {
 	writeDeadline               time.Duration
 	inboxPrefix                 string
 	streamMessageReads          bool
+	maxPayloadCap               int64
 	// logger is where the client and its connections write their lines (WithLogger):
 	// followsDefault, which writes where slog.Default() points at each line, when no option names
 	// one.
@@ -890,6 +891,10 @@ type Client struct {
 	// streamMessageReads is WithStreamMessageReads: every KV handle opened on the client's
 	// connection reads with a stream message get rather than a direct get (wrapKeyValue).
 	streamMessageReads bool
+	// maxPayloadCap is WithMaxPayloadCap's bound, which every size check holds a send to wherever
+	// the installed connection answers a larger max payload (payloadLimit); zero for none. It is
+	// set before the client connects and never changed.
+	maxPayloadCap int64
 	// keeperStepGuard is withKeeperStepGuard's hang guard of each keeper step, zero for the
 	// client's start's hang guard (ownStartGuard, keepPass). It is set before the keeper starts and
 	// never changed.
@@ -1172,6 +1177,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		watchWentOn:                 opts.watchWentOn,
 		afterPublishTransport:       opts.afterPublishTransport,
 		streamMessageReads:          opts.streamMessageReads,
+		maxPayloadCap:               opts.maxPayloadCap,
 		keeperStepGuard:             opts.keeperStepGuard,
 		startGuard:                  opts.startGuard,
 		bucketReadTimeout:           opts.bucketReadTimeout,

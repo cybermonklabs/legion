@@ -36,12 +36,34 @@ func (c *Client) checkSend(msg *nats.Msg) error {
 // payloadLimit uses the installed connection, not ConnectedConn: the callback-maintained
 // connected flag can lag a connection nats.go has already reconnected. An answered limit,
 // including zero, supersedes the cache. Only an unanswered read uses the last limit the installed
-// connection reported. No read or formatter holds a client lock while waiting on nats.go.
+// connection reported. No read or formatter holds a client lock while waiting on nats.go. A
+// client given WithMaxPayloadCap holds either limit, the answered one or the last reported, to
+// the cap where it is larger; a limit of zero, which knows no max payload, stays zero.
 func (c *Client) payloadLimit() int64 {
-	if limit, answered := readPayloadLimit(context.Background(), c.Connection()); answered {
-		return limit
+	limit, answered := readPayloadLimit(context.Background(), c.Connection())
+	if !answered {
+		limit = c.maxPayload.Load()
 	}
-	return c.maxPayload.Load()
+	if c.maxPayloadCap > 0 && limit > c.maxPayloadCap {
+		return c.maxPayloadCap
+	}
+	return limit
+}
+
+// PayloadLimit is the max payload every send of the client is held to (payloadLimit): the
+// installed connection's own answer, read within ConnLockWait, the last limit that connection
+// reported where the read does not answer, and 0 before the first connection.
+func (c *Client) PayloadLimit() int64 { return c.payloadLimit() }
+
+// WithMaxPayloadCap holds every size check of the client (payloadLimit) to n bytes wherever the
+// installed connection answers a larger max payload, as a connection to a server whose
+// max_payload is n would be held. It is for tests alone, which need one connection of their
+// package's shared server held to a smaller max payload than the server's, and not a server of
+// their own: cmd/listener's relay row whose relay connection cannot fit even a bare notice, and
+// internal/ghrename's row of a copy in the band. No deployment sets it, and no caller outside a
+// test may. nats.go still holds a send to the server's own max payload.
+func WithMaxPayloadCap(n int64) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.maxPayloadCap = n })
 }
 
 // readPayloadLimit bounds even a live caller's read by ConnLockWait. readWithin also lets a

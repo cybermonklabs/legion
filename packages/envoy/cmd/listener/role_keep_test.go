@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -362,26 +363,154 @@ func TestAPublishWithKeepFalseToAnUnheldRoleIsRefusedAndKeepsNothing(t *testing.
 }
 
 // A message past the max payload is refused for its size before its role is resolved: 413 naming
-// the size and the bound, with no Retry-After and nothing kept, whether the publish asks to be kept
-// or not. Before, a role with no live holder answered first, with keep: false the 404 unclaimed the
-// Legion daemon reads as notify.ErrNoHolder and ends a role message on. The daemon now ends a role
-// message on this 413 too (internal/daemon's permanentRefusal).
+// the size, its headers included, and the bound, with no Retry-After and nothing kept, whether the
+// publish asks to be kept or not. Before, a role with no live holder answered first, with keep:
+// false the 404 unclaimed the Legion daemon reads as notify.ErrNoHolder and ends a role message
+// on. The daemon now ends a role message on this 413 too (internal/daemon's permanentRefusal). The
+// keeps are each one the route takes from its caller, so no other refusal decides the row: a
+// legacy keep names its sender's session, and Dispatch's keep_for comes from Dispatch's own
+// principal with its source dispatch. Each answer is the physical refusal's - the message's own
+// size, with the headers its publish would carry, against the max payload - since a role lane is
+// no topic the stream stores, so no relay frame's room is counted.
 func TestAPublishPastTheMaxPayloadToAnUnheldRoleIs413WhateverItsKeep(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
 	const role = "kept-too-large"
+	const principal = "system:serviceaccount:dispatch:kept-too-large"
+	useDispatchPrincipal(d, principal)
+	maxPayload := int(client.Conn.MaxPayload())
 	message := strings.Repeat("a", 2<<20)
-	for _, keep := range []struct{ name, field string }{{"with keep: false", `,"keep":false`}, {"with no keep flag", ""}} {
-		recorder, _ := publishThrough(d, `{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","message":"`+message+`"`+keep.field+`}`)
-		if recorder.Code != http.StatusRequestEntityTooLarge || !strings.Contains(recorder.Body.String(), "max payload of") {
-			t.Errorf("a publish past the max payload to an unheld role %s: status %d, body %.300s; want 413 naming the max payload",
-				keep.name, recorder.Code, recorder.Body.String())
+	stored := inventoryStoredCount(t, client, ">")
+	for _, keep := range []struct {
+		name     string
+		fields   map[string]any
+		dispatch bool
+	}{
+		{"with keep: false", map[string]any{"source": "agent", "keep": false}, false},
+		{"with no keep flag", map[string]any{"source": "agent"}, false},
+		{"with a legacy keep, naming its sender's session", map[string]any{"source": "agent", "source_session": "ses_kept_too_large_sender", "keep": true}, false},
+		{"with Dispatch's keep_for", map[string]any{"source": "dispatch", "keep_for": "3h"}, true},
+	} {
+		fields := maps.Clone(keep.fields)
+		fields["topic"] = contracts.RoleTopicPrefix + role
+		size, headerBytes := inventoryEnvelopeBytes(t, "publish", fields, message)
+		fields["message"] = message
+		recorder := inventoryMessageCall(t, publishHandler(d, logging.New("test")), "publish", fields, keep.dispatch, principal)
+		want := fmt.Sprintf("a message of %d bytes, its headers included, against the server's max payload of %d bytes", size+headerBytes, maxPayload)
+		if recorder.Code != http.StatusRequestEntityTooLarge || !strings.Contains(recorder.Body.String(), want) || strings.Contains(recorder.Body.String(), "relay frame") {
+			t.Errorf("a publish past the max payload to an unheld role %s: status %d, body %.300s; want 413 saying %q",
+				keep.name, recorder.Code, recorder.Body.String(), want)
 		}
 		if retry := recorder.Header().Get("Retry-After"); retry != "" {
 			t.Errorf("a publish past the max payload to an unheld role %s carries Retry-After %q: the same message is refused however often it is sent", keep.name, retry)
 		}
 	}
 	assertNothingKept(t, client, role)
+	if after := inventoryStoredCount(t, client, ">"); after != stored {
+		t.Errorf("the refused publishes stored %d messages, want none: no kept copy on any keep's lane", after-stored)
+	}
+}
+
+// A message to a role no session holds is kept on the role's kept lane, and its next holder is
+// handed the kept copy when it claims the role (R3): whole where the copy's relay frame fits, and
+// as the relay's notice where it does not, which the holder's done settles. The route holds a
+// message for an unheld role to the max payload alone (TooLargeToPublish), since no holder's
+// subject is known whose room it could count, and the lane's walk forwards the stored copy with
+// no relay frame check, since no sender waits on it, so a copy can reach a holder in the band.
+//
+// Both rows publish under a legacy keep - a source session and no keep flag - to a role nobody
+// holds, are answered 202 kept, and then a session registers and claims the role, which hands it
+// the lane. The first row's message is small: its frame is byte for byte the forward the stream
+// stored on the holder's agent subject (requireRelayedWhole), and it measures what a forward adds
+// to the message's text, its message id header, and the relay's header on the holder's subject.
+// The second row's role and holder have names of the same lengths, so its forward takes the same:
+// its message makes a forward between the room the relay's header leaves and the room the
+// forward's own header leaves, so the forward is stored and only its frame is too large. The
+// holder receives the notice of it, naming the forward's stream sequence and size and the role's
+// topic, and once the holder answers done the consumer's ack floor passes the forward and nothing
+// of it comes again.
+func TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice(t *testing.T) {
+	t.Parallel()
+	rig, _ := newRelayRigOnFakeClock(t)
+	// The kept lane's handover on a claim runs on the delivery config main wires for the publish
+	// route and POST /v1/roles/set; the relay keeps the rig's own.
+	withPublishRoute(t, rig.deps)
+	const sender, firstLine = "ses_band_keep_sender", "a kept message\n"
+	maxPayload := int(rig.harness.client.Conn.MaxPayload())
+	keep := func(role, text string) {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{"topic": contracts.RoleTopicPrefix + role, "source": "agent", "source_session": sender, "message": text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorder := httptest.NewRecorder()
+		rig.mux.ServeHTTP(recorder, postJSON("/v1/messages/publish", string(body)))
+		var answer keptPublishAnswer
+		if recorder.Code != http.StatusAccepted || json.Unmarshal(recorder.Body.Bytes(), &answer) != nil || !answer.Kept {
+			t.Fatalf("a message of %d bytes to role %s, which nobody holds: status %d, body %.300s; want 202 kept", len(text), role, recorder.Code, recorder.Body.String())
+		}
+	}
+	claim := func(holder, role string) *sessionStandIn {
+		t.Helper()
+		standIn := startSessionStandIn(t, rig.url, holder, nil)
+		rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
+		rig.post(t, "/v1/roles/set", `{"session_id":"`+holder+`","role":"`+role+`"}`)
+		return standIn
+	}
+	answer := func(standIn *sessionStandIn, frame relayedFrame, holder string) {
+		t.Helper()
+		standIn.reply(frame, relayReplyReceived)
+		standIn.reply(frame, relayReplyDone)
+		awaitAcked(t, rig.consumers, holder, frame.seq)
+	}
+
+	const fitsRole, fitsHolder = "band-keep-fits", "ses_band_keep_fits"
+	text := firstLine + strings.Repeat("m", 512)
+	keep(fitsRole, text)
+	fits := claim(fitsHolder, fitsRole)
+	frame := fits.receive(t, 1)[0]
+	if frame.item.Topic != contracts.RoleTopicPrefix+fitsRole {
+		t.Fatalf("the holder of %s was handed %s on %s, want the kept copy on the role's topic", fitsRole, frame.item.EventID, frame.item.Topic)
+	}
+	requireRelayedWhole(t, rig.harness.client, frame, text)
+	stored, err := rig.harness.client.JS().GetMsg(bus.Stream, frame.seq)
+	if err != nil {
+		t.Fatalf("read the forward at stream sequence %d: %v", frame.seq, err)
+	}
+	overhead := len(frame.msg.Data) - len(text)
+	forwardRoom := maxPayload - bus.MessageBytes(&natsgo.Msg{Header: stored.Header})
+	frameRoom := maxPayload - (bus.MessageBytes(frame.msg) - len(frame.msg.Data))
+	answer(fits, frame, fitsHolder)
+	// The relay's header can differ from the control's by a digit of the stream sequence and the
+	// digits of a stored time, so the band row's forward stands mid-way between the two rooms.
+	if frameRoom+32 >= forwardRoom-32 {
+		t.Fatalf("UNKNOWN: the relay's frame leaves a forward %d bytes and the forward's own header %d: no band between them to stand in", frameRoom, forwardRoom)
+	}
+	forward := (frameRoom + forwardRoom) / 2
+
+	const bandRole, bandHolder = "band-keep-band", "ses_band_keep_band"
+	keep(bandRole, firstLine+strings.Repeat("m", forward-overhead-len(firstLine)))
+	band := claim(bandHolder, bandRole)
+	notice := band.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{notice}, noticeEventOf(t, rig, notice.seq))
+	stored, err = rig.harness.client.JS().GetMsg(bus.Stream, notice.seq)
+	if err != nil {
+		t.Fatalf("read the forward at stream sequence %d: %v", notice.seq, err)
+	}
+	var payload relayTooLargePayload
+	if err := json.Unmarshal([]byte(notice.item.Payload), &payload); err != nil {
+		t.Fatalf("decode the notice's payload %.300s: %v", notice.item.Payload, err)
+	}
+	if len(stored.Data) != forward || stored.Subject != contracts.LegacyAgentSubject(bandHolder) || payload.Reason != relayTooLargeReason ||
+		payload.StreamSeq != notice.seq || payload.Size != forward || payload.FrameSize <= int64(maxPayload) || payload.OriginalTopic != contracts.RoleTopicPrefix+bandRole {
+		t.Errorf("the holder was handed the notice %+v of a forward of %d bytes on %s; want the notice of the %d-byte forward on %s, at its own sequence, of role %s's topic, its frame past the max payload of %d",
+			payload, len(stored.Data), stored.Subject, forward, contracts.LegacyAgentSubject(bandHolder), bandRole, maxPayload)
+	}
+	if floor := ackFloorOf(t, rig.consumers, bandHolder); floor >= notice.seq {
+		t.Errorf("before the holder answered the notice its consumer has everything through %d acknowledged, want the forward at %d unacknowledged", floor, notice.seq)
+	}
+	answer(band, notice, bandHolder)
+	rig.noneThroughMarker(t, band, bandHolder)
 }
 
 // A clustered stream refuses a publish whose message id another publish still has in process

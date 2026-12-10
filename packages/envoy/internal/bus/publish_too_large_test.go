@@ -244,6 +244,104 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 	})
 }
 
+// A stored publish of an admitted Dispatch keep - a role message Dispatch asked the listener to
+// keep for a window of its own (keep_for), under Dispatch's own long dedupe key - carries
+// Envoy-Keep-For and Envoy-Keep-Key beside its Nats-Msg-Id, and is held to the max payload with
+// every one of those headers, each counted once: the physical bound, which the publish checks
+// before it waits on a connection or reads its context (checkSend, ownTopicTooLarge). The keep key
+// and the message id each carry the dedupe key, so under a long one they outgrow the relay's header
+// reserve, and a message that fits by its envelope and by its relay frame is refused for its
+// headers alone. Both paths a keep is stored through are asked: PublishAckWithinKeptFor, on the
+// envelope's own topic, and PublishStoredAckKeptFor, on a keep-time kept subject. On each, the
+// message that takes the max payload to the byte with those headers is stored, its envelope and
+// headers as they were sent; one byte more is refused naming its size with the headers, under a
+// context that has already ended, which the publish reads only past that check, so a count that
+// left the keep headers out answers the context's end in place of the refusal. The control is the
+// bound itself under the same ended context, refused for the context and not for its size.
+func TestStoredKeepHeadersCountTowardThePhysicalPayloadLimit(t *testing.T) {
+	t.Parallel()
+	rig := newSizeRig(t)
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	const role = "keep-headers"
+	const keepFor = 3 * time.Hour
+	long := func(topic, payload string) contracts.Envelope {
+		item := sizeEnvelope(topic, payload)
+		item.DedupeKey = "dispatch-keep-" + strings.Repeat("k", 300)
+		return item
+	}
+	ownTopic := "notifications.team.keep-headers"
+	keptSubject := KeptRoleForSubject(keepFor, role)
+	ownID := storedMsgID(long(ownTopic, ""))
+	if ownID == "" {
+		t.Fatal("UNKNOWN: the keep's envelope earns no message id on its own topic, so its publish carries no Nats-Msg-Id to count")
+	}
+	for _, path := range []struct {
+		name, subject, topic, msgID string
+		publish                     func(ctx context.Context, item contracts.Envelope, keep Keep) error
+	}{
+		{"a keep on the envelope's own topic", ownTopic, ownTopic, ownID, func(ctx context.Context, item contracts.Envelope, keep Keep) error {
+			_, err := rig.client.PublishAckWithinKeptFor(ctx, item, keep)
+			return err
+		}},
+		{"a keep on a keep-time kept subject", keptSubject, contracts.RoleTopicPrefix + role, ForwardMsgID(long("", "").DedupeKey, keptSubject), func(ctx context.Context, item contracts.Envelope, keep Keep) error {
+			_, err := rig.client.PublishStoredAckKeptFor(ctx, keptSubject, item, ForwardMsgID(item.DedupeKey, keptSubject), keep)
+			return err
+		}},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			key := long(path.topic, "").DedupeKey
+			keep := KeepFor(keepFor, key)
+			header := nats.Header{}
+			header.Set(nats.MsgIdHdr, path.msgID)
+			header.Set(KeptKeepForHeader, keepFor.String())
+			header.Set(KeptKeepKeyHeader, key)
+			headerBytes := MessageBytes(&nats.Msg{Header: header})
+			if reserved := RelayFrameHeaderBytes(path.subject); headerBytes <= reserved {
+				t.Fatalf("UNKNOWN: the keep's headers take %d bytes and the relay's %d: the row wants the keep's the tighter bound", headerBytes, reserved)
+			}
+			fixed := encodedSize(t, long(path.topic, "p")) - 1
+			atBound := long(path.topic, strings.Repeat("p", rig.maxPayload-headerBytes-fixed))
+			pastBound := long(path.topic, strings.Repeat("p", rig.maxPayload-headerBytes-fixed+1))
+			if size := encodedSize(t, atBound); size+RelayFrameHeaderBytes(path.subject) > rig.maxPayload {
+				t.Fatalf("UNKNOWN: the bound's envelope of %d bytes does not fit its relay frame under %d", size, rig.maxPayload)
+			}
+
+			if err := path.publish(ended, atBound, keep); !errors.Is(err, context.Canceled) || errors.Is(err, ErrTooLarge) {
+				t.Fatalf("control: the bound under an ended context: %v, want it refused for the context and not for its size", err)
+			}
+			err := path.publish(ended, pastBound, keep)
+			if says := sizeText(encodedSize(t, pastBound)+headerBytes, rig.maxPayload); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), says) {
+				t.Fatalf("one byte past the bound with the keep's headers: %v, want ErrTooLarge saying %q before the publish reads its ended context", err, says)
+			}
+			if err := path.publish(testnats.Context(t), atBound, keep); err != nil {
+				t.Fatalf("the bound itself: %v, want it stored", err)
+			}
+			stored, err := rig.client.JS().GetLastMsg(Stream, path.subject, nats.Context(testnats.Context(t)))
+			if err != nil {
+				t.Fatalf("read the stored keep on %s: %v", path.subject, err)
+			}
+			if string(stored.Data) != string(mustEncode(t, atBound)) || stored.Header.Get(nats.MsgIdHdr) != path.msgID ||
+				stored.Header.Get(KeptKeepForHeader) != keepFor.String() || stored.Header.Get(KeptKeepKeyHeader) != key {
+				t.Fatalf("the stream holds %d bytes under headers %v, want the %d-byte envelope sent under its message id and both keep headers", len(stored.Data), stored.Header, encodedSize(t, atBound))
+			}
+			if size := MessageBytes(&nats.Msg{Data: stored.Data, Header: stored.Header}); size != rig.maxPayload {
+				t.Fatalf("the stored keep takes %d bytes with its headers, want the max payload of %d to the byte", size, rig.maxPayload)
+			}
+		})
+	}
+}
+
+// mustEncode is item as a publish encodes it.
+func mustEncode(t *testing.T, item contracts.Envelope) []byte {
+	t.Helper()
+	encoded, err := json.Marshal(item)
+	if err != nil {
+		t.Fatalf("encode the envelope: %v", err)
+	}
+	return encoded
+}
+
 // Every send a caller's payload reaches refuses a message past the server's max payload, its
 // headers included, before it waits on a connection or reads its context. nats.go refuses such a
 // message before sending it, but only after a JetStream publish has read its context, and a core
