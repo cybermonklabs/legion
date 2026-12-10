@@ -830,6 +830,250 @@ func TestRenderingOutlineAnswersTheParsersRefusal(t *testing.T) {
 	}
 }
 
+// A whole text read from its start drops one leading byte order mark before its first line, as the
+// browser's parser does: every whole-text read of `\ufeff- [x] <!-- -->` - Parse, the parse of a
+// stored rendering, of a write and of a replacement, the parse that answers source starts, and the
+// display read - makes the checked task it makes of the text without the mark.
+func TestAWholeTextDropsOneLeadingByteOrderMark(t *testing.T) {
+	t.Parallel()
+	const task = "- [x] <!-- -->\n"
+	for _, read := range []struct {
+		name string
+		read func(markdown string) (*Node, error)
+	}{
+		{"Parse", Parse},
+		{"ParseWithBlockIDs", func(markdown string) (*Node, error) { return ParseWithBlockIDs(markdown, counterBlockIDs()) }},
+		{"ParseRendering", ParseRendering},
+		{"ParseRenderingWithBlockIDs", func(markdown string) (*Node, error) {
+			return ParseRenderingWithBlockIDs(markdown, counterBlockIDs())
+		}},
+		{"ParseForWrite", func(markdown string) (*Node, error) { return ParseForWrite(markdown, nil) }},
+		{"ParseWrittenAsReplacement", func(markdown string) (*Node, error) {
+			doc, _, err := ParseWrittenAsReplacement(markdown)
+			return doc, err
+		}},
+		{"ParseWithSourceStarts", func(markdown string) (*Node, error) {
+			doc, _, err := ParseWithSourceStarts(markdown)
+			return doc, err
+		}},
+		{"ReadForDisplay", func(markdown string) (*Node, error) { return ReadForDisplay(markdown, DisplayLatest), nil }},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			want, err := read.read(task)
+			if err != nil {
+				t.Fatalf("%s(%q): %v", read.name, task, err)
+			}
+			got, err := read.read("\ufeff" + task)
+			if err != nil {
+				t.Fatalf("%s(%q): %v", read.name, "\ufeff"+task, err)
+			}
+			if !got.Equal(want) {
+				g, _ := got.JSON()
+				w, _ := want.JSON()
+				t.Fatalf("%s(%q) reads otherwise than the text without the mark\n got: %s\nwant: %s", read.name, "\ufeff"+task, g, w)
+			}
+			if len(got.Children) != 1 || got.Children[0].Type != "bullet_list" || len(got.Children[0].Children) != 1 {
+				t.Fatalf("%s(%q) reads %d blocks, the first a %s, want one bullet list of one item", read.name, "\ufeff"+task, len(got.Children), got.Children[0].Type)
+			}
+			if checked, isTask := attrsOf[ListItemAttrs](got.Children[0].Children[0].Attrs.Core).Checked.Get(); !isTask || !checked {
+				t.Fatalf("%s(%q) reads an item with checked=%v (a task: %v), want a checked task", read.name, "\ufeff"+task, checked, isTask)
+			}
+		})
+	}
+}
+
+// A second U+FEFF after the leading one is text: a heading written behind two marks is, to every
+// whole-text read, a paragraph whose text starts with the second mark.
+func TestASecondByteOrderMarkIsText(t *testing.T) {
+	t.Parallel()
+	const twice = "\ufeff\ufeff# h\n"
+	for _, read := range []struct {
+		name string
+		read func(markdown string) (*Node, error)
+	}{
+		{"Parse", Parse},
+		{"ParseRendering", ParseRendering},
+		{"ReadForDisplay", func(markdown string) (*Node, error) { return ReadForDisplay(markdown, DisplayLatest), nil }},
+	} {
+		doc, err := read.read(twice)
+		if err != nil {
+			t.Fatalf("%s(%q): %v", read.name, twice, err)
+		}
+		if len(doc.Children) != 1 || doc.Children[0].Type != "paragraph" || TextContent(doc.Children[0]) != "\ufeff# h" {
+			t.Errorf("%s(%q) reads %d blocks, the first a %s holding %q, want one paragraph holding %q",
+				read.name, twice, len(doc.Children), doc.Children[0].Type, TextContent(doc.Children[0]), "\ufeff# h")
+		}
+	}
+}
+
+// A piece of a text read alone keeps a U+FEFF it starts with as its first character, since in the
+// text it is read into it does not stand at the start: a fragment a caller writes into a document,
+// where the document begins and after its first block, reads `\ufeff# h` as a paragraph holding
+// the mark, where the whole text reads the heading `h`; and a find's quote is read with the mark in
+// its text.
+func TestAPieceKeepsItsLeadingByteOrderMark(t *testing.T) {
+	t.Parallel()
+	const piece = "\ufeff# h\n"
+	whole, err := Parse(piece)
+	if err != nil {
+		t.Fatalf("Parse(%q): %v", piece, err)
+	}
+	if len(whole.Children) != 1 || whole.Children[0].Type != "heading" || TextContent(whole.Children[0]) != "h" {
+		t.Fatalf("Parse(%q) reads a %s holding %q, want the heading `h` a whole text reads", piece, whole.Children[0].Type, TextContent(whole.Children[0]))
+	}
+	for _, opensDocument := range []bool{true, false} {
+		doc, err := ParseFragment(piece, opensDocument, NewWriteBudget())
+		if err != nil {
+			t.Fatalf("ParseFragment(%q, %v): %v", piece, opensDocument, err)
+		}
+		if len(doc.Children) != 1 || doc.Children[0].Type != "paragraph" || TextContent(doc.Children[0]) != "\ufeff# h" {
+			t.Errorf("ParseFragment(%q, %v) reads %d blocks, the first a %s holding %q, want one paragraph holding %q",
+				piece, opensDocument, len(doc.Children), doc.Children[0].Type, TextContent(doc.Children[0]), "\ufeff# h")
+		}
+	}
+	const quote = "\ufeff*x*"
+	if rendered, marked := renderedMarkdownQuote(quote); !marked || rendered.value != "\ufeffx" {
+		t.Errorf("the quote %q reads as %q (marked: %v), want %q, the mark kept and `x` emphasized", quote, rendered.value, marked, "\ufeffx")
+	}
+}
+
+// A whole text that starts with a byte order mark is read as the same text without it, and each
+// start ParseWithSourceStarts answers is that text's start three bytes on, an offset into the text
+// as given: front matter starts at 3, the mark belonging to no block, also where U+0000 or CR LF
+// line endings follow the mark. A child that starts nowhere still answers -1, and a second mark
+// is the first character of the paragraph it opens, at 3.
+func TestParseWithSourceStartsCountsTheByteOrderMark(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, text string
+		// opens is what the text holds from each child's start on.
+		opens []string
+	}{
+		{
+			name:  "front matter and blocks",
+			text:  "---\ntitle: x\n---\n\n# Heading\n\nA paragraph\nsecond line.\n\n```go\ncode\n```\n",
+			opens: []string{"---\ntitle: x", "# Heading", "A paragraph", "```go"},
+		},
+		{
+			name:  "U+0000 after the mark",
+			text:  "---\ntitle: a\x00b\n---\n\n\x00\x00 first\n\n# h \x00\n\nlast\n",
+			opens: []string{"---\ntitle: a\x00b", "\x00\x00 first", "# h \x00", "last"},
+		},
+		{
+			name:  "CR LF after the mark",
+			text:  "short\r\nline two\r\n\r\n# heading\r\n",
+			opens: []string{"short\r\nline two", "# heading"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			plainDoc, plain, err := ParseWithSourceStarts(test.text)
+			if err != nil {
+				t.Fatalf("ParseWithSourceStarts(%q): %v", test.text, err)
+			}
+			markdown := "\ufeff" + test.text
+			doc, starts, err := ParseWithSourceStarts(markdown)
+			if err != nil {
+				t.Fatalf("ParseWithSourceStarts(%q): %v", markdown, err)
+			}
+			if !doc.Equal(plainDoc) {
+				t.Fatalf("ParseWithSourceStarts(%q) reads otherwise than the text without the mark", markdown)
+			}
+			if len(starts) != len(test.opens) || len(plain) != len(test.opens) {
+				t.Fatalf("ParseWithSourceStarts(%q) answers starts %v, and %v without the mark, want %d", markdown, starts, plain, len(test.opens))
+			}
+			if starts[0] != 3 {
+				t.Errorf("the first child of %q starts at %d, want 3, past the mark", markdown, starts[0])
+			}
+			for index, start := range starts {
+				if start != plain[index]+3 || start > len(markdown) || !strings.HasPrefix(markdown[start:], test.opens[index]) {
+					t.Errorf("child %d of %q starts at %d, want %d, three bytes past its start without the mark, where %q opens",
+						index, markdown, start, plain[index]+3, test.opens[index])
+				}
+			}
+		})
+	}
+	if _, starts, err := ParseWithSourceStarts("\ufeff \n\n\t"); err != nil || !slices.Equal(starts, []int{-1}) {
+		t.Errorf("the starts of a mark and whitespace are %v (%v), want [-1]", starts, err)
+	}
+	const twice = "\ufeff\ufeff# h"
+	doc, starts, err := ParseWithSourceStarts(twice)
+	if err != nil {
+		t.Fatalf("ParseWithSourceStarts(%q): %v", twice, err)
+	}
+	if len(doc.Children) != 1 || doc.Children[0].Type != "paragraph" || !slices.Equal(starts, []int{3}) {
+		t.Errorf("ParseWithSourceStarts(%q) reads %d blocks, the first a %s, starting at %v, want one paragraph starting at [3], where the second mark stands",
+			twice, len(doc.Children), doc.Children[0].Type, starts)
+	}
+}
+
+// RenderingOutline reads a whole text behind a byte order mark as the text without it, and each
+// offset it answers is that text's three bytes on, into the text as given: a heading's LineStart,
+// Start and ContainerEnd, the end of the list that holds it, and a typed block's Start and End, past
+// front matter too, and where U+0000 or CR LF line endings follow the mark. Within, an index, and a
+// ContainerEnd of -1 stay as they are.
+func TestRenderingOutlineCountsTheByteOrderMark(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, text string }{
+		{
+			name: "front matter, a typed block and a list",
+			text: "---\ntitle: x\n---\n\n# Top\n\n:::callout{#c kind=\"note\" title=\"\"}\n## Inside\n:::\n\n" +
+				"- Item.\n\n  ## In the list\n\n- Other.\n",
+		},
+		{
+			name: "U+0000 after the mark",
+			text: "\x00\x00 first.\n\n# A \x00\n\n:::callout{#c kind=\"note\" title=\"\"}\n\x00 in the callout.\n\n## B\n:::\n\n" +
+				"- \x00 item.\n\n  ## D\n\n- Other \x00.\n",
+		},
+		{name: "CR LF after the mark", text: "# A\r\n\r\npara\r\n\r\n## B\r\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			plain, err := RenderingOutline(test.text)
+			if err != nil {
+				t.Fatalf("RenderingOutline(%q): %v", test.text, err)
+			}
+			markdown := "\ufeff" + test.text
+			outline, err := RenderingOutline(markdown)
+			if err != nil {
+				t.Fatalf("RenderingOutline(%q): %v", markdown, err)
+			}
+			shifted := func(at int) int {
+				if at < 0 {
+					return at
+				}
+				return at + 3
+			}
+			var headings []OutlineHeading
+			for _, heading := range plain.Headings {
+				headings = append(headings, OutlineHeading{
+					LineStart: shifted(heading.LineStart), Start: shifted(heading.Start),
+					Within: heading.Within, ContainerEnd: shifted(heading.ContainerEnd),
+				})
+			}
+			var typedBlocks []OutlineTypedBlock
+			for _, block := range plain.TypedBlocks {
+				typedBlocks = append(typedBlocks, OutlineTypedBlock{Start: shifted(block.Start), End: shifted(block.End), Within: block.Within})
+			}
+			if !slices.Equal(outline.Headings, headings) || !slices.Equal(outline.TypedBlocks, typedBlocks) {
+				t.Fatalf("RenderingOutline(%q) = %+v, want %+v and %+v, the outline without the mark three bytes on",
+					markdown, outline, headings, typedBlocks)
+			}
+			if len(outline.Headings) < 2 {
+				t.Fatalf("RenderingOutline(%q) places %d headings, so the row places too few to hold", markdown, len(outline.Headings))
+			}
+			for _, heading := range outline.Headings {
+				if !strings.HasPrefix(markdown[heading.Start:], "#") || strings.TrimLeft(markdown[heading.LineStart:heading.Start], " -") != "" {
+					t.Errorf("a heading of %q has its line at %d and its `#` at %d, which hold %q", markdown, heading.LineStart, heading.Start, markdown[heading.LineStart:])
+				}
+			}
+			for _, block := range outline.TypedBlocks {
+				if cut := markdown[block.Start:block.End]; !strings.HasPrefix(cut, ":::callout") || !strings.HasSuffix(cut, ":::") {
+					t.Errorf("a typed block of %q cuts %q, want its lines from its opener to its closing fence", markdown, cut)
+				}
+			}
+		})
+	}
+}
+
 func tablePaddingBomb(width int) string {
 	return strings.Repeat("| header ", width) + "|\n" +
 		strings.Repeat("| --- ", width) + "|\n" +

@@ -38,7 +38,9 @@ type DecisionCard struct {
 // It is read-only. It reads markdown and names a place in it: it parses nothing differently,
 // refuses nothing, mints no block id, stores nothing and touches no tree, budget or document of its
 // caller's. Every existing parse, refusal and schema rule stands as it did; a body this names is
-// refused by its caller, never here.
+// refused by its caller, never here. It reads the body as Parse does: a byte order mark the body
+// starts with is dropped before its first line (withoutLeadingMark), as the reader drops it, so an
+// `ask` opened behind one mark is found, and one behind two is not.
 func FindDecisionCard(markdown string) (DecisionCard, bool) {
 	card, err := findDecisionCard(markdown)
 	if err != nil {
@@ -51,7 +53,8 @@ func FindDecisionCard(markdown string) (DecisionCard, bool) {
 
 func findDecisionCard(markdown string) (card DecisionCard, err error) {
 	defer recoverPanic(&card, &err, "finding a decision card")
-	source := []byte(nulAsReplacement(markdown))
+	text, _ := withoutLeadingMark(markdown)
+	source := []byte(nulAsReplacement(text))
 	if card := cardInSource(source); card.Position > 0 {
 		return card, nil
 	}

@@ -282,21 +282,20 @@ func TestFindDecisionCardMissesAnOpenerALoneCarriageReturnEnds(t *testing.T) {
 	}
 }
 
-// The other opener the rule does not reach: a body whose opening line stands behind a byte-order
-// mark. The browser's parser drops one U+FEFF before it reads the line and opens the `ask`;
-// goldmark reads the mark as the line's first character, so the line is a paragraph and the tree
-// holds no `ask` - and the rewrite opens no line either, since the colon run it looks for does
-// not start where the mark stands. What parts the two is the mark itself and not the opener, so
-// no spelling closes it; the rule drops the mark in its own copy of the body before it reads
-// here (itemblocks.Check).
-func TestFindDecisionCardMissesAnOpenerAByteOrderMarkStandsBefore(t *testing.T) {
+// A body whose opening line stands behind one byte-order mark is read as the browser's parser
+// reads it: that parser drops one U+FEFF before it reads the first line, and so does this read
+// (withoutLeadingMark), so the ask block opened on that line is found at its own place, with
+// attributes or without. A second mark after the first is the line's first character to both, so
+// the line is a paragraph and no card is found behind two marks.
+func TestFindDecisionCardReadsAnOpenerBehindOneByteOrderMark(t *testing.T) {
 	t.Parallel()
-	for _, markdown := range []string{
-		"\ufeff:::ask\nShip it?\n:::\n",
-		"\ufeff:::ask{urgency=\"med\"}\nShip it?\n:::\n",
-	} {
-		if card, found := FindDecisionCard(markdown); found {
-			t.Fatalf("FindDecisionCard(%q) = %+v, %v, want the measured miss", markdown, card, found)
+	for _, opener := range []string{":::ask", ":::ask{urgency=\"med\"}"} {
+		body := opener + "\nShip it?\n:::\n"
+		if card, found := FindDecisionCard("\ufeff" + body); !found || card != (DecisionCard{Position: 1, Type: "ask"}) {
+			t.Errorf("FindDecisionCard(%q) = %+v, %v, want the ask block at 1", "\ufeff"+body, card, found)
+		}
+		if card, found := FindDecisionCard("\ufeff\ufeff" + body); found {
+			t.Errorf("FindDecisionCard(%q) = %+v, %v, want no card behind two marks", "\ufeff\ufeff"+body, card, found)
 		}
 	}
 }

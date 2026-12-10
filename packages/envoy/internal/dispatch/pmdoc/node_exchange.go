@@ -646,7 +646,8 @@ func (p *exchangeReader) refusal(format string, args ...any) error {
 // definition (writeStandInDefinition) of each label of keys it calls, so a call of a label the
 // document defines reads as a reference, as it does in the document's rendering. Markdown that
 // reads as anything but one paragraph is refused, since a paragraph's text is all a body of inline
-// Markdown holds, and so is markdown that a stand-in takes any line of.
+// Markdown holds, and so is markdown that a stand-in takes any line of. body is a piece of the
+// exchange, so a U+FEFF it starts with is the paragraph's first character (keepLeadingMark).
 func readExchangeInline(body string, keys FootnoteLabelKeys, line int, budget *WriteBudget) ([]*Node, error) {
 	labels := keys.Written(body)
 	var standIns strings.Builder
@@ -655,7 +656,7 @@ func readExchangeInline(body string, keys FootnoteLabelKeys, line int, budget *W
 		standIns.WriteString("\n\n")
 	}
 	prefix := standIns.String()
-	doc, err := parseMarkdown(blockReader, prefix+body, origin{line: line - strings.Count(prefix, "\n"), server: len(prefix)}, false, "", budget, nil)
+	doc, err := parseMarkdown(blockReader, prefix+body, origin{line: line - strings.Count(prefix, "\n"), server: len(prefix)}, keepLeadingMark, false, "", budget, nil)
 	if err != nil {
 		return nil, err
 	}

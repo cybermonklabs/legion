@@ -25,9 +25,10 @@ type displayPlaces struct {
 	// fences is each fenced code block's opening line, in order: no text of the read, but where a
 	// fenced block opens it draws a code block, so that one holding no line still draws code there.
 	fences []textRange
-	// blocks is the text's top-level blocks, in order, every byte of the text in one of them:
-	// the front matter, and each block of the body from where it opens to where the next one
-	// opens (displaySpans).
+	// blocks is the text's top-level blocks, in order, every byte of the text in one of them but
+	// the byte order mark the read drops (withoutLeadingMark), which belongs to no block: the
+	// front matter, and each block of the body from where it opens to where the next one opens
+	// (displaySpans).
 	blocks []textRange
 	// marks is how many matches the tree the reader is shown marks (highlightSnippet).
 	marks int
@@ -45,14 +46,15 @@ func (places displayPlaces) drawsCode() bool {
 // with: the drawn tree is finished with the mode's steps (displayModeSteps) and its matches are
 // counted by the walk that marks them for DisplaySnippetJSON (highlightSnippet), which rewrites
 // this tree, read for nothing else. A read that leaves no tree, markdown displayRoot refuses as a
-// whole or a panic, is literal text: it draws no code and is one block, and its marks are the
-// literal text's. Each offset of the read is mapped back to the byte of markdown it stands for
-// (offsetsBack).
+// whole or a panic, is literal text: it draws no code and is one block, past the byte order mark
+// the read drops, and its marks are the literal text's. Each offset of the read is mapped back to
+// the byte of markdown it stands for (offsetsBack).
 func readDisplayPlaces(markdown string, mode DisplayMode, start, stop string) displayPlaces {
 	var read placesRead
 	_, marks := highlightSnippet(displayModeSteps(readForDisplay(markdown, mode, &read), mode), start, stop, false)
 	if read.noTree {
-		return displayPlaces{blocks: []textRange{{0, len(markdown)}}, marks: marks}
+		_, mark := withoutLeadingMark(markdown)
+		return displayPlaces{blocks: []textRange{{mark, len(markdown)}}, marks: marks}
 	}
 	back := offsetsBack(markdown)
 	return displayPlaces{
@@ -166,26 +168,29 @@ func (read *placesRead) skip(opened int) {
 	}
 }
 
-// offsetsBack is, for markdown as ReadForDisplay writes it (LineFeeds, then nulAsReplacement), the
-// byte of markdown each byte of the written text stands for, and the end of markdown after them;
-// nil where every byte stands at its own offset. The line feed a CR LF is written as stands for the
-// carriage return, so a range that holds it holds both bytes, and each of the three bytes of the
-// U+FFFD a U+0000 is written as stands for the U+0000. A lone carriage return is written as one
-// line feed, which stands at its own offset.
+// offsetsBack is, for markdown as ReadForDisplay writes it (withoutLeadingMark, LineFeeds, then
+// nulAsReplacement), the byte of markdown each byte of the written text stands for, and the end of
+// markdown after them; nil where every byte stands at its own offset, which is markdown that
+// starts with no byte order mark and holds no CR LF and no U+0000. The written text holds no mark,
+// so each of its bytes stands the mark's three bytes later in markdown. The line feed a CR LF is
+// written as stands for the carriage return, so a range that holds it holds both bytes, and each
+// of the three bytes of the U+FFFD a U+0000 is written as stands for the U+0000. A lone carriage
+// return is written as one line feed, which stands at its own offset.
 func offsetsBack(markdown string) []int {
-	if !strings.Contains(markdown, "\r\n") && strings.IndexByte(markdown, 0) < 0 {
+	text, mark := withoutLeadingMark(markdown)
+	if mark == 0 && !strings.Contains(text, "\r\n") && strings.IndexByte(text, 0) < 0 {
 		return nil
 	}
-	back := make([]int, 0, len(markdown)+2*strings.Count(markdown, "\x00")+1)
-	for at := 0; at < len(markdown); at++ {
+	back := make([]int, 0, len(text)+2*strings.Count(text, "\x00")+1)
+	for at := 0; at < len(text); at++ {
 		switch {
-		case markdown[at] == '\r' && at+1 < len(markdown) && markdown[at+1] == '\n':
-			back = append(back, at)
+		case text[at] == '\r' && at+1 < len(text) && text[at+1] == '\n':
+			back = append(back, mark+at)
 			at++
-		case markdown[at] == 0:
-			back = append(back, at, at, at)
+		case text[at] == 0:
+			back = append(back, mark+at, mark+at, mark+at)
 		default:
-			back = append(back, at)
+			back = append(back, mark+at)
 		}
 	}
 	return append(back, len(markdown))

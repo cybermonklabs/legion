@@ -1278,3 +1278,95 @@ func readsNoBold(t *testing.T, snippet string) {
 		}
 	}
 }
+
+// The display read of a text that starts with a byte order mark is the read of the text without
+// it, and each of its places is that text's place three bytes on, into the text as given: the mark
+// belongs to no block, so the first block, front matter in the first row, starts at 3, and the code,
+// the bytes left out of a code text and the fence lines stand where they stand without the mark,
+// also where U+0000 or CR LF line endings follow the mark. A search snippet cut from a code block
+// below the mark is the snippet the text without the mark gives, its fence line put in front.
+func TestDisplayPlacesCountTheByteOrderMark(t *testing.T) {
+	t.Parallel()
+	shifted := func(ranges []textRange) []textRange {
+		moved := make([]textRange, len(ranges))
+		for index, each := range ranges {
+			moved[index] = textRange{each.start + 3, each.stop + 3}
+		}
+		return moved
+	}
+	for _, test := range []struct{ name, text string }{
+		{
+			name: "front matter, code spans and a fenced block",
+			text: "---\ntitle: x\n---\n\nPara `code` end.\n\n> `a\n> b`\n\n```go\nx := 1\n```\n",
+		},
+		{name: "U+0000 after the mark", text: "\x00 para `c\x00de`\n\n```go\nx\x00\n```\n"},
+		{name: "CR LF after the mark", text: "Para `code` end.\r\n\r\n```go\r\nx := 1\r\ny := 2\r\n```\r\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			plain := readDisplayPlaces(test.text, DisplayLatest, snippetStart, snippetStop)
+			markdown := "\ufeff" + test.text
+			places := readDisplayPlaces(markdown, DisplayLatest, snippetStart, snippetStop)
+			for _, field := range []struct {
+				name       string
+				got, plain []textRange
+			}{
+				{"code", places.code, plain.code},
+				{"skipped", places.skipped, plain.skipped},
+				{"fences", places.fences, plain.fences},
+				{"blocks", places.blocks, plain.blocks},
+			} {
+				if want := shifted(field.plain); !slices.Equal(field.got, want) {
+					t.Errorf("the %s of %q are %v, want %v, the text's without the mark three bytes on", field.name, markdown, field.got, want)
+				}
+			}
+			if len(places.code) == 0 || len(places.fences) == 0 || len(places.blocks) == 0 {
+				t.Fatalf("the read of %q draws code %v and fences %v in blocks %v, so the row holds nothing to place", markdown, places.code, places.fences, places.blocks)
+			}
+			if first, last := places.blocks[0], places.blocks[len(places.blocks)-1]; first.start != 3 || last.stop != len(markdown) {
+				t.Errorf("the blocks of %q run from %d to %d, want from 3, past the mark, to %d", markdown, first.start, last.stop, len(markdown))
+			}
+			if places.marks != plain.marks {
+				t.Errorf("the tree of %q marks %d matches, want %d, as without the mark", markdown, places.marks, plain.marks)
+			}
+		})
+	}
+
+	marked := snippetStart + "zqai" + snippetStop
+	var words strings.Builder
+	for index := 1; index <= 25; index++ {
+		fmt.Fprintf(&words, " w%d", index)
+	}
+	source := "Before" + words.String() + "\r\n\r\n```\r\nfirst\r\nlast zqai" + words.String() + " rest\r\n```\r\n\r\nAfter."
+	headline := "last " + marked + words.String()
+	want := "```\r\nlast " + marked + words.String() + " rest"
+	for _, text := range []string{source, "\ufeff" + source} {
+		if got := SearchSnippet(headline, text, snippetStart, snippetStop, DisplayLatest); got != want {
+			t.Errorf("SearchSnippet(%q, %q) = %q, want %q", headline, text, got, want)
+		}
+	}
+}
+
+// offsetsBack maps nothing for a text that starts with no byte order mark and holds no CR LF and no
+// U+0000, whose every byte stands at its own offset, as it did before the mark was read; behind a
+// mark, each byte of the text the display read writes stands three bytes later in the text as given,
+// a second mark and the line endings and U+0000 after the mark among them, and the end maps to the
+// end of the text.
+func TestOffsetsBackCountTheByteOrderMark(t *testing.T) {
+	t.Parallel()
+	const plain = "Para `code` end.\n\n```go\nx := 1\n```\n"
+	if back := offsetsBack(plain); back != nil {
+		t.Errorf("offsetsBack(%q) = %v, want nil: every byte stands at its own offset", plain, back)
+	}
+	for _, test := range []struct {
+		markdown string
+		want     []int
+	}{
+		{"\ufeffab", []int{3, 4, 5}},
+		{"\ufeff\ufeff", []int{3, 4, 5, 6}},
+		{"\ufeffa\r\nb\x00", []int{3, 4, 6, 7, 7, 7, 8}},
+	} {
+		if got := offsetsBack(test.markdown); !slices.Equal(got, test.want) {
+			t.Errorf("offsetsBack(%q) = %v, want %v", test.markdown, got, test.want)
+		}
+	}
+}
