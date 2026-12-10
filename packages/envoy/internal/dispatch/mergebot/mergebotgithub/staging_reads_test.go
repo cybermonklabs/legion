@@ -130,9 +130,9 @@ func TestAttemptStartedReadsAttemptOneNotTheLatestRun(t *testing.T) {
 
 func TestExecutedTargetsAdmitsNoIncompleteFile(t *testing.T) {
 	t.Parallel()
-	for _, complete := range []string{"", `"complete":false,`} {
-		t.Run(complete, func(t *testing.T) {
-			z := stagingZip(t, "executed-targets.json", []byte(`{"version":1,`+complete+`"targets":[{"label":"//pkg:x_test","status":"PASSED","spawns":[{"key":"`+strings.Repeat("a", 64)+`","cache_hit":false}]}]}`))
+	for _, header := range []string{`"version":1,`, `"version":1,"complete":false,`, `"version":2,"complete":true,`} {
+		t.Run(header, func(t *testing.T) {
+			z := stagingZip(t, "executed-targets.json", []byte(`{`+header+`"targets":[{"label":"//pkg:x_test","status":"PASSED","spawns":[{"key":"`+strings.Repeat("a", 64)+`","cache_hit":false}]}]}`))
 			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs":
@@ -150,8 +150,8 @@ func TestExecutedTargetsAdmitsNoIncompleteFile(t *testing.T) {
 				}
 			})
 			targets, err := reads.ExecutedTargets(t.Context(), repo, 100)
-			if err == nil && len(targets) > 0 {
-				t.Fatalf("incomplete file authorizes a retry: %+v", targets)
+			if err != nil || len(targets) != 0 {
+				t.Fatalf("invalid execution evidence must return no admission and no retryable read error: %+v %v", targets, err)
 			}
 		})
 	}

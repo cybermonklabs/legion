@@ -70,3 +70,16 @@ func (s failGroupRecords) LastAuthoritativeStaging(context.Context, string) (mer
 func (s *failCauseOnce) LastAuthoritativeStaging(context.Context, string) (mergebot.Staging, bool, error) {
 	return mergebot.Staging{}, false, errors.ErrUnsupported
 }
+
+func (s *failGroupOnce) EndStalledStaging(context.Context, string, uuid.UUID, int, int64, string) (bool, error) {
+	return false, errors.ErrUnsupported
+}
+func (s *outcomeWriteFailure) EndStalledStaging(context.Context, string, uuid.UUID, int, int64, string) (bool, error) {
+	return false, errors.ErrUnsupported
+}
+func (s failGroupRecords) EndStalledStaging(context.Context, string, uuid.UUID, int, int64, string) (bool, error) {
+	return false, errors.ErrUnsupported
+}
+func (s *failCauseOnce) EndStalledStaging(context.Context, string, uuid.UUID, int, int64, string) (bool, error) {
+	return false, errors.ErrUnsupported
+}

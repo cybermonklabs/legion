@@ -35,10 +35,10 @@ func (s *Store) UntoldLeft(ctx context.Context, repo string, limit int) ([]merge
 		from (
 			select repo,staging,number,head,issue_key,reason,run,test,''::text as detail,0 as unknown_count from merge_bot_staging_left where repo=$1
 			union all
-			select s.repo,s.id,(m->>'number')::int,m->>'head',coalesce(m->'rank'->>'issue_key',''),'unknown',
+			select s.repo,s.id,(m->>'number')::int,m->>'head',coalesce(m->'rank'->>'issue_key',''),s.verdict,
 				coalesce((select p.run from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id order by p.n desc limit 1),0),
 				'',s.unknown_reason,s.hold_count
-			from merge_bot_stagings s cross join lateral jsonb_array_elements(s.members) m where s.repo=$1 and s.verdict='unknown'
+			from merge_bot_stagings s cross join lateral jsonb_array_elements(s.members) m where s.repo=$1 and s.verdict in ('unknown','stalled')
 		) l
 		where not exists(select 1 from merge_bot_tells t where t.repo=l.repo and t.number=l.number and t.head=l.head and t.staging=l.staging)
 		order by l.staging,l.number limit $2`, repo, limit)

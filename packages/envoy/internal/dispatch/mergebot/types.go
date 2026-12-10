@@ -257,6 +257,7 @@ const (
 	StagingBuildChanged    StagingVerdict = "build_changed"
 	StagingUnknown         StagingVerdict = "unknown"
 	StagingNotReady        StagingVerdict = "not_ready"
+	StagingStalled         StagingVerdict = "stalled"
 )
 
 // Reasons a member leaves a staging.
@@ -265,6 +266,8 @@ const (
 	LeftCancelledThrice = "cancelled_three_times"
 	LeftConflict        = "conflict"
 	LeftUnknown         = "unknown"
+	LeftStalled         = "stalled"
+	LeftStaleStack      = "stale_stack"
 )
 
 // Reasons for a staging push.

@@ -70,15 +70,23 @@ func (s *Store) StagingUnitHold(ctx context.Context, repo string, members []merg
 
 // EndUnknownStaging records the unit's outcome and notice context, never blame.
 func (s *Store) EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, reason string) (bool, error) {
+	return s.endUnclassifiedStaging(ctx, repo, id, n, run, mergebot.StagingUnknown, reason)
+}
+
+func (s *Store) EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, reason string) (bool, error) {
+	return s.endUnclassifiedStaging(ctx, repo, id, n, run, mergebot.StagingStalled, reason)
+}
+
+func (s *Store) endUnclassifiedStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, verdict mergebot.StagingVerdict, reason string) (bool, error) {
 	if reason == "" {
-		return false, errors.New("unknown staging needs a reason")
+		return false, errors.New("unclassified staging needs a reason")
 	}
 	return s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
 		count, err := nextStagingHoldCount(ctx, tx, repo, id)
 		if err != nil {
 			return false, err
 		}
-		tag, err := tx.Exec(ctx, `update merge_bot_stagings set verdict='unknown',unknown_reason=$3,hold_count=$4,ended_at=now() where repo=$1 and id=$2`, repo, id, reason, count)
+		tag, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,unknown_reason=$4,hold_count=$5,ended_at=now() where repo=$1 and id=$2`, repo, id, verdict, reason, count)
 		return tag.RowsAffected() == 1, err
 	})
 }
