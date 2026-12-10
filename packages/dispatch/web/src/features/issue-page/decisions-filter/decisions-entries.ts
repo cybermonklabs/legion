@@ -3,17 +3,16 @@ import { useCallback, useMemo } from "react";
 
 import { artifactBlocksQuery, issueAsksQuery } from "../../../api/queries";
 import type { IssueDetails } from "../../../api/types";
-import { compareTimestamps } from "../../../lib/timestamps";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { changeDocumentIds, decisionChanges } from "../decision-review";
 import type { DocumentBlocks, TreeNode } from "../issue-tree";
 import { treeContext } from "../target-naming";
-import { nodesInOrder } from "../tree-keys";
 import { issueCommentsQuery, treeDocumentIds } from "../useIssueTree";
+import type { OutlineSource } from "../outline/outline-source";
+import { projectDecisionsItems } from "./decisions-items";
 import {
   askIdOf,
-  type DecisionsEntry,
   type DecisionsParts,
   decisionsParts,
   placements,
@@ -39,9 +38,7 @@ import {
  * decision of its document whose words hold its quote. A read that holds no decisions, or that
  * has not answered yet, gives no decision and no error: the view draws the questions alone.
  *
- * The view draws four parts. A decision another person made is no part of its own: it stands
- * under the reader's decisions, with that person's name on its row, so the model's `others` is
- * put in `yours`, newest first, and `others` is left empty.
+ * The five parts stay separate, including other people's decisions and the unfolded agents' foot.
  *
  * The seam says too, beside the parts, whether the reads that say which questions and decisions
  * there are, the decisions read and the asks, hold their answers (`readsHeld`), which the
@@ -93,8 +90,7 @@ interface DecisionsEntries {
    *  `failure`), so each new failure is said again, and a run that ends with none, cancelled or
    *  paused while the browser is offline, says nothing again. */
   readonly failures: Readonly<Record<DecisionsRead, number>>;
-  /** Which entry stands in which part, each part in the order it is drawn. Another person's
-   *  decisions stand in `yours`, so `others` is empty. */
+  /** Which entry stands in which of the five parts, each in the order it is drawn. */
   readonly parts: DecisionsParts;
   /** Whether the decisions read and the asks each hold an answer: the reads that say which
    *  questions and decisions there are. The comments and the blocks of the decisions' documents
@@ -126,6 +122,7 @@ export function useDecisionsEntries({
   reader,
   root,
   view,
+  source,
 }: {
   issue: IssueDetails;
   /** Who is reading, which tells their own decisions from other people's. */
@@ -134,21 +131,24 @@ export function useDecisionsEntries({
   root: TreeNode;
   /** The tree as the Decisions view leaves it. */
   view: TreeNode;
+  /** Replaces all legacy Decisions reads with the canonical view answer. */
+  source?: OutlineSource;
 }): DecisionsEntries {
-  const decisionsRead = useQuery({ ...issueDecisionsQuery(issue.key, true), ...EVENT_FRESH });
+  const legacy = source === undefined;
+  const decisionsRead = useQuery({ ...issueDecisionsQuery(issue.key, legacy), ...EVENT_FRESH });
   const decisions = decisionsRead.data;
-  const asksRead = useQuery({ ...issueAsksQuery(issue.key), ...EVENT_FRESH });
+  const asksRead = useQuery({ ...issueAsksQuery(issue.key), ...EVENT_FRESH, enabled: legacy });
   const asks = asksRead.data;
   // The issue's comments, which hold the changes a person asked of a decision
   // (`decision-review.ts`), under the key the tree reads them by (`issueCommentsQuery`).
-  const comments = useQuery({ ...issueCommentsQuery(issue.key), ...EVENT_FRESH }).data;
+  const comments = useQuery({ ...issueCommentsQuery(issue.key), ...EVENT_FRESH, enabled: legacy }).data;
   // The blocks of each document the tree reads that a decision's block stands in, which name the
   // decision whose block holds each Change's anchor and so the decision it changes, under the
   // key the tree reads them by, as the header's count reads them (`IssuePropertiesRow.tsx`). A
   // document no decision stands in is not read here. `combine` keeps one value for them,
   // replaced only when a document's own read changes, as the tree's does (`useIssueTree`).
   const decided = changeDocumentIds(issue, decisions);
-  const documentIds = treeDocumentIds(issue).filter((id) => decided.has(id));
+  const documentIds = legacy ? treeDocumentIds(issue).filter((id) => decided.has(id)) : [];
   const documents = useQueries({
     combine: (answers): DocumentBlocks[] =>
       answers.flatMap((answer, index) => {
@@ -160,14 +160,14 @@ export function useDecisionsEntries({
     queries: documentIds.map((id) => ({ ...artifactBlocksQuery(id), ...EVENT_FRESH })),
   });
   // The comments and the blocks only move a decision between parts, so they are not waited for.
-  const readsHeld = decisions !== undefined && asks !== undefined;
+  const readsHeld = !legacy || (decisions !== undefined && asks !== undefined);
   // A read stands refused by the page's one rule (`standsFailed`): it holds no answer, and a
   // fetch of it failed since it last held one. Not by its status: a refetch that fails over the
   // answer the read last gave sets the error and keeps that answer, which the view draws from,
   // and a read that holds no answer reads pending again, its error cleared, the moment it runs
   // again, though it stays refused until it answers.
-  const decisionsRefused = standsFailed(decisionsRead);
-  const asksRefused = standsFailed(asksRead);
+  const decisionsRefused = legacy && standsFailed(decisionsRead);
+  const asksRefused = legacy && standsFailed(asksRead);
   const unreadable = useMemo<readonly DecisionsRead[]>(
     () => [
       ...(decisionsRefused ? (["issue-decisions"] as const) : []),
@@ -211,6 +211,7 @@ export function useDecisionsEntries({
   // tree places it (`placements`), under an ask that holds an answer, the ask the decisions read
   // names it a reading of (`tree-drafts.ts`'s `addReadingParents`).
   const restating = useMemo(() => {
+    if (source !== undefined) return new Map([...source.restated].map(([id, ask]) => [id, new Set([ask])]));
     const placed = placements(root);
     const found = new Map<string, ReadonlySet<string>>();
     for (const { node, parent } of placed.values()) {
@@ -220,12 +221,13 @@ export function useDecisionsEntries({
       found.set(node.id, new Set([held.id]));
     }
     return found;
-  }, [root]);
+  }, [root, source]);
   // From the model's inputs alone: how a read stands is no input of the model, so while only
   // that changes the parts keep their identity and nothing the body works out from them is
   // worked out again. A write-up the address names is no row of the view (R9): the model draws
   // it as the node the address names (`named`), and it is left out here.
   const parts = useMemo<DecisionsParts>(() => {
+    if (source !== undefined) return projectDecisionsItems(source, reader).parts;
     const model = decisionsParts({
       asks,
       changes,
@@ -239,47 +241,16 @@ export function useDecisionsEntries({
     return {
       ...model,
       named: model.named.filter((entry) => !restating.has(entry.node.id)),
-      others: [],
-      yours:
-        model.others.length === 0
-          ? model.yours
-          : newestFirst([...model.yours, ...model.others], root),
+      others: model.others,
+      yours: model.yours,
     };
-  }, [asks, changes, decisions, issue.key, nodeIdOf, reader, restating, root, view]);
+  }, [asks, changes, decisions, issue.key, nodeIdOf, reader, restating, root, source, view]);
   // Until the asks read and the decisions read have answered, or stand refused, the tree may not
   // yet place a reading under the answered ask it reads, so no write-up is told yet.
   const writeUps =
-    (asks === undefined && !asksRefused) || (decisions === undefined && !decisionsRefused)
+    legacy && ((asks === undefined && !asksRefused) || (decisions === undefined && !decisionsRefused))
       ? undefined
       : restating;
   return { failures, parts, readsHeld, retry, retrying, unreadable, writeUps };
 }
 
-/**
- * `entries` with the newest first, in the order G's model keeps each part
- * (`decisions-parts.ts`'s `newestFirst`), so the reader's decisions and another person's read as
- * one part: an entry the model holds no time for stands last, and two entries of one moment
- * stand in the order their nodes first stand in the page's reading order (`nodesInOrder`),
- * which is the order the outline draws them in. The same reads always draw the same list.
- */
-function newestFirst(
-  entries: readonly DecisionsEntry[],
-  root: TreeNode
-): readonly DecisionsEntry[] {
-  // Each node's place in the reading order; a node drawn under two parents is one node, so its
-  // first placement is its place.
-  const place = new Map<string, number>();
-  for (const node of nodesInOrder(root)) if (!place.has(node.id)) place.set(node.id, place.size);
-  return [...entries].sort((one, other) => {
-    const left = one.at;
-    const right = other.at;
-    if (left !== undefined && right !== undefined) {
-      const newer = compareTimestamps(right, left);
-      if (newer !== 0) return newer;
-    } else if (left !== right) {
-      return left === undefined ? 1 : -1;
-    }
-    // Every entry's node is a node of `root`, which the model read its entries from.
-    return (place.get(one.node.id) ?? place.size) - (place.get(other.node.id) ?? place.size);
-  });
-}

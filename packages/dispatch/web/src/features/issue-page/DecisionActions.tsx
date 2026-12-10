@@ -166,6 +166,8 @@ export function DecisionActions({
   isClosed,
   nodeReference,
   tabStops = false,
+  decision: supplied,
+  issueKey: suppliedIssueKey,
 }: {
   /** The document this node's `decision` block stands in - the spec, or another document of the
    *  issue - which the Keep writes against and the Change is anchored in; `undefined` for a
@@ -177,19 +179,25 @@ export function DecisionActions({
   /** Whether Keep and Change keep their place in the tab order: false in a tree whose keys press
    *  them (`useTreeKeymap.ts`), true in a view that no tree's keys reach (R9). */
   tabStops?: boolean;
+  /** A canonical view already holds the decision; supplying it starts no legacy read. */
+  decision?: DecisionEntry;
+  issueKey?: string;
 }): ReactNode {
-  const issueKey = document?.issue_key ?? "";
-  const decisions = useQuery({ ...issueDecisionsQuery(issueKey, issueKey !== ""), ...EVENT_FRESH });
-  const decision = (decisions.data?.entries ?? []).find((row) => row.ref === nodeReference);
+  const issueKey = suppliedIssueKey ?? document?.issue_key ?? "";
+  const decisions = useQuery({
+    ...issueDecisionsQuery(issueKey, supplied === undefined && issueKey !== ""), ...EVENT_FRESH,
+  });
+  const decision = supplied ?? (decisions.data?.entries ?? []).find((row) => row.ref === nodeReference);
   const blockId = decision === undefined ? undefined : decisionBlockId(decision);
-  if (decision === undefined || blockId === undefined || document === undefined || isClosed) {
+  const documentId = decision?.document?.artifact_id ?? document?.id;
+  if (decision === undefined || blockId === undefined || documentId === undefined || isClosed) {
     return null;
   }
   return (
     <DecisionControls
       blockId={blockId}
       decision={decision}
-      documentId={document.id}
+      documentId={documentId}
       issueKey={issueKey}
       tabStops={tabStops}
     />
@@ -242,10 +250,11 @@ function DecisionControls({
     method: "POST",
     // The sum of the text this node showed: a decision the agent changed since is refused
     // (`409 DECISION_CHANGED`), so a Keep never stands over words the reader did not see.
-    write: (id: string, bounds) => api.keepDecision(id, blockId, decision.text_sha256, bounds),
-    onSuccess: (kept) => {
+    write: (press: { documentId: string; blockId: string; decision: DecisionEntry }, bounds) =>
+      api.keepDecision(press.documentId, press.blockId, press.decision.text_sha256, bounds),
+    onSuccess: (kept, press) => {
       // The tree notes the node before the answer is drawn (`own-act.ts`).
-      noteOwnAct(decision.ref);
+      noteOwnAct(press.decision.ref);
       const decisionsKey = issueDecisionsQuery(issueKey, true).queryKey;
       if (kept === null) {
         void queryClient.invalidateQueries({ exact: true, queryKey: decisionsKey });
@@ -253,7 +262,7 @@ function DecisionControls({
       }
       // The Keep is of the text this node showed, which the server took (`keptDecisions`).
       queryClient.setQueryData<IssueDecisions>(decisionsKey, (view) =>
-        keptDecisions(view, kept, decision)
+        keptDecisions(view, kept, press.decision)
       );
     },
   });
@@ -316,7 +325,7 @@ function DecisionControls({
     <>
       {reads}
       <p className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-2">
-        {decision.waiting_review ? (
+        {decision.waiting_review && decision.text_sha256 ? (
           // Out of the tab order, as every control inside a row is, unless `tabStops` holds,
           // and found by its mark: the tree is one tab stop and the row's own key presses this
           // (R9, WCAG 2.1.1, `useTreeKeymap.ts`'s `tree-keep`). Held, not disabled, while its
@@ -325,7 +334,7 @@ function DecisionControls({
             className={`${DECISION_BUTTON} bg-page-decision text-page-paper`}
             {...heldPress(keep.isPending, () => {
               if (keepButton.current !== null) keepFocusOnRow(keepButton.current);
-              keep.mutate(documentId);
+              keep.mutate({ documentId, blockId, decision });
             })}
             ref={keepButton}
             tabIndex={tabStops ? undefined : -1}

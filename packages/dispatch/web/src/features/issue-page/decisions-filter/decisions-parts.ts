@@ -16,6 +16,7 @@ import { presetPath } from "../issue-address";
 import { type ParentLine, parentLineOf, type TreeAsk, type TreeNode } from "../issue-tree";
 import { type DecisionState, isReader } from "../page-words";
 import { deciderOf } from "../tree-drafts";
+import type { OutlineNode } from "../outline/outline-source";
 
 /**
  * The Decisions filter's parts, read from the tree, the decisions read, the issue's asks and its
@@ -41,7 +42,7 @@ import { deciderOf } from "../tree-drafts";
  *    R2 names the third part "his own decisions", and Dispatch has several readers: another
  *    person's answer is no decision of the reader's, and it is still an ask the filter draws (R2:
  *    "Decisions the asks and the decisions"), so it stands under a heading that says whose it is.
- * 5. **The agents' decisions that no statement rests on**, folded at the foot: an agent
+ * 5. **The agents' decisions that no statement rests on**, unfolded at the foot: an agent
  *    decision no `shaped` tie names a statement for, and a replaced one, which no statement
  *    stands on any longer (R5: "A replaced decision draws no line").
  *
@@ -129,6 +130,10 @@ interface EntryBase {
   /** The statements of this issue the entry's `shaped` ties name, each once, in the ties' own
    *  order: a decision's own, and for an answered ask those of the person's decision it is. */
   readonly shapes: readonly ShapedStatement[];
+  /** The canonical node, when the entry comes from the view's tree answer. */
+  readonly sourceNode?: OutlineNode;
+  readonly life?: string;
+  readonly visibility?: string;
 }
 
 /** That a person declined an ask, with the note they wrote where they wrote one. */
@@ -148,6 +153,8 @@ export interface AskEntry extends EntryBase {
    *  absent for every ask that was not declined. */
   readonly declined?: AskDeclined;
   readonly kind: "ask";
+  /** The shared question's record, not a separate decision paraphrasing its answer. */
+  readonly ask?: TreeAsk;
 }
 
 /** The change a person asked of a decision, as its row draws it under the decision's words. */
@@ -179,6 +186,10 @@ export interface DecisionEntry extends EntryBase {
   readonly kind: "decision";
   /** How it stands, where the model gives it a state (`NODE_STATE_WORDS.decision`). */
   readonly standing?: DecisionState;
+  /** The read's own decision packet, also used by the shared card and actions. */
+  readonly decision?: ReadEntry;
+  /** An agent's recorded readings, never a reading of a person's decision. */
+  readonly readings?: readonly TreeNode[];
 }
 
 /** A node the address names that is neither an ask nor a decision, drawn as a row of its own
@@ -272,6 +283,7 @@ export function decisionsParts({
     if (held === undefined) personal.set(ask, [row]);
     else held.push(row);
   }
+  const questions = new Map((asks ?? []).map((ask) => [ask.id, ask]));
   const closings = new Map((asks ?? []).map((ask) => [ask.id, ask.resolution]));
   const isStatement = (reference: string): boolean =>
     placed.get(nodeIdOf(reference) ?? "")?.node.type === "requirement";
@@ -299,9 +311,12 @@ export function decisionsParts({
       const shaped = (personal.get(askId) ?? []).flatMap((row) => row.shaped ?? []);
       const shapes = shapesOf({ shaped }, nodeIdOf, placed);
       const closing = closings.get(askId);
+      const question = questions.get(askId);
+      const shared = question !== undefined && "question" in question
+        ? { ask: question as TreeAsk } : {};
       // `question` is the ask's own `state === "open"` (`tree-drafts.ts`'s `addAsks`).
       if (node.question) {
-        open.push({ ...base, ...timeOf(node.at), kind: "ask", shapes });
+        open.push({ ...base, ...shared, ...timeOf(node.at), kind: "ask", shapes });
         continue;
       }
       const note = closing?.reason ?? "";
@@ -318,6 +333,7 @@ export function decisionsParts({
           : undefined;
       decidedBy(node.answer?.by ?? closing?.actor).push({
         ...base,
+        ...shared,
         ...timeOf(node.answer?.at ?? closing?.at ?? node.at),
         ...(declined === undefined ? {} : { declined }),
         kind: "ask",
@@ -363,6 +379,8 @@ export function decisionsParts({
           }),
       ...(keptBy === undefined ? {} : { keptBy }),
       kind: "decision",
+      decision: row,
+      ...(row.state === undefined ? {} : { life: row.state }),
       shapes,
       ...(standing === undefined ? {} : { standing }),
     };
@@ -371,17 +389,19 @@ export function decisionsParts({
       // A block a person decided is that person's decision, placed as an answered ask is by its
       // answerer: in the decider's part, tied to a statement or not and replaced or not, by the
       // time it was made. It waits for no review, and the foot holds the agents' decisions alone.
-      decidedBy(decider).push(entry);
-    } else if (row.replaced) {
+      const { change: _change, keptBy: _keptBy, standing: _standing, ...personal } = entry;
+      decidedBy(decider).push({
+        ...personal, ...(row.replaced ? { standing: "replaced" as const } : {}),
+      });
+    } else if (row.replaced || shapes.length === 0) {
       agents.push(entry);
     } else if (asked !== undefined) {
       // The reader asked for a change: the decision waits on its agent, and stands with the
       // decisions of whoever asked, by the time they did.
       decidedBy(asked.author).push({ ...entry, ...timeOf(asked.created_at) });
-    } else if (inReviewList(row, isStatement)) {
+    } else if (inReviewList(row, isStatement) ||
+      (row.state === "overtaken" && row.kept === null && shapes.length > 0)) {
       review.push(entry);
-    } else if (shapes.length === 0) {
-      agents.push(entry);
     } else {
       // An agent's decision a statement rests on that does not wait: a person kept it as it
       // reads now, and it is ordered by the time they did.
