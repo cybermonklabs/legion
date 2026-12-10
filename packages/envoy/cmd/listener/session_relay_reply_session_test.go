@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -217,6 +219,14 @@ func registerAsTheClientDoes(t *testing.T, port int, body string) {
 	var sent int
 	var retryAt time.Time
 	last := "no registration was answered"
+	// The registrations go out on a transport of this call's own, not on http.DefaultTransport:
+	// another parallel test's httptest.Server.Close closes the default transport's idle
+	// connections, and a registration about to reuse one of them fails
+	// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md). Its idle
+	// connections close when the helper returns.
+	transport := &http.Transport{DialContext: (&net.Dialer{}).DialContext}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
 	testwait.Until(t, "the listener to accept the registration of "+request.SessionID, func() (string, bool) {
 		if testwait.Now().Before(retryAt) {
 			return last, false
@@ -228,7 +238,7 @@ func registerAsTheClientDoes(t *testing.T, port int, body string) {
 		}
 		post.Header.Set("Authorization", "Bearer "+listenerTestToken)
 		post.Header.Set("Content-Type", "application/json")
-		response, err := http.DefaultClient.Do(post)
+		response, err := client.Do(post)
 		if err != nil {
 			if ctx.Err() != nil {
 				return fmt.Sprintf("%s (registration %d had no answer by then: %v)", last, sent, err), false
@@ -1201,7 +1211,7 @@ func TestANakReMarkWhoseWriteFailsStillOwesAFreshMark(t *testing.T) {
 		// The loop publishes frame F carrying the mark, then clears it as sent.
 		m.repositoryGapSent(ctx, sessionID, mark)
 		if failWrite {
-			client.Close() // the re-mark's KV write now fails
+			bustest.Close(t, client) // the re-mark's KV write now fails
 		}
 		m.reMarkWithheldGap(sessionID) // F is nak'd: the re-mark
 		return m.owedRepositoryGap(sessionID)
@@ -1243,7 +1253,7 @@ func TestARepositoryGapSentForgetsOnlyTheMarkTheFrameCarried(t *testing.T) {
 			return entry.RepositoryGap == mark
 		})
 		if failWrite {
-			failingClient.Close()
+			bustest.Close(t, failingClient)
 			m.sessions = failing
 		}
 		m.reMarkWithheldGap(sessionID)
