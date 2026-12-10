@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -636,54 +637,451 @@ func TestTheCensusMeasuresTheStoredSizeByFamily(t *testing.T) {
 	}
 }
 
+// startGrantedServer starts a NATS server with JetStream whose user listener may publish only to
+// the subjects grant names, as a per-client grant makes it, beside a user admin that may do
+// anything; each user's password is its name (asUser). It answers the server, whose own record of
+// the publishes it refused a row reads (testnats.Server.PermissionViolations), and its URL.
+func startGrantedServer(t *testing.T, grant natsgrant.Permissions) (*testnats.Server, string) {
+	t.Helper()
+	allowed := make([]string, len(grant.Publish))
+	for i, subject := range grant.Publish {
+		allowed[i] = strconv.Quote(subject)
+	}
+	return testnats.StartConfig(t, fmt.Sprintf(`jetstream {}
+authorization {
+  users = [
+    { user: admin, password: admin },
+    { user: listener, password: listener, permissions: { publish: { allow: [%s] }, subscribe: { allow: [">"] } } }
+  ]
+}
+`, strings.Join(allowed, ", ")), []string{"-js"}, false)
+}
+
+// censusRefusals is each publish server refused whose subject names the census durable or the
+// census bucket: the make, the info, the pull and the acknowledgements of the durable, and the
+// bucket's calls and writes. The stream's consumer list and its stored-message gets are calls the
+// listener makes for other work too, its grant probe among them, so they are not told apart here.
+func censusRefusals(server *testnats.Server) []string {
+	var refused []string
+	for _, violation := range server.PermissionViolations() {
+		if strings.Contains(violation.Subject, bus.CensusDurable) || strings.Contains(violation.Subject, bus.CensusBucket) {
+			refused = append(refused, violation.Subject)
+		}
+	}
+	return refused
+}
+
 // A listener whose NATS user holds a host's grant (natsgrant.Host), which carries none of the
 // session consumers' calls, serves no line of any census series, not a TYPE line either, once its
-// probe of that grant was refused and it holds its binding. One whose user holds the listener's
-// grant (natsgrant.Listener) serves every one of them.
+// probe of that grant was refused and it holds its binding, and it neither makes nor pulls the
+// census durable: the stream holds no census durable, and the server refused it no call of the
+// census, since it sent none. One whose user holds the listener's grant (natsgrant.Listener)
+// serves every one of the series, makes the durable, and counts and acknowledges a stored message.
 func TestAListenerWithoutTheConsumerCallsRunsNoCensus(t *testing.T) {
 	t.Parallel()
 	const machineID = "census-grant"
-	for _, row := range []struct {
-		name   string
-		grant  natsgrant.Permissions
-		serves bool
-	}{
-		{"a host's grant", natsgrant.Host(machineID), false},
-		{"control: the listener's grant", natsgrant.Listener(machineID), true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			seed, public := testnats.User(t)
-			server := testnats.StartNkeyGranted(t, public, row.grant.Publish...)
-			listener := listenertest.Start(t, listenertest.Options{NATSURL: server.URL, MachineID: machineID, Token: listenerTestToken, Env: []string{"NATS_NKEY_SEED=" + seed}})
-			t.Cleanup(func() {
-				if t.Failed() {
-					t.Logf("listener %s:\n%s", machineID, listener.Output.String())
-				}
-			})
-			listener.WaitForOutput(t, readyLine)
-			scrape := func() string {
-				status, body := callListener(t, listener.Port, http.MethodGet, "/metrics", "")
-				if status != http.StatusOK {
-					t.Fatalf("/metrics answered %d: %s", status, body)
-				}
-				return body
+	scrape := func(t *testing.T, port int) string {
+		t.Helper()
+		status, body := callListener(t, port, http.MethodGet, "/metrics", "")
+		if status != http.StatusOK {
+			t.Fatalf("/metrics answered %d: %s", status, body)
+		}
+		return body
+	}
+	t.Run("a host's grant", func(t *testing.T) {
+		t.Parallel()
+		server, uri := startGrantedServer(t, natsgrant.Host(machineID))
+		listener := listenertest.Start(t, listenertest.Options{Binary: censusListenerBinary(t), NATSURL: asUser(t, uri, "listener"), MachineID: machineID, Token: listenerTestToken})
+		t.Cleanup(func() {
+			if t.Failed() {
+				t.Logf("listener %s:\n%s", machineID, listener.Output.String())
 			}
-			if !row.serves {
-				listener.WaitForOutput(t, "the NATS user may not manage session consumers")
-				for line := range strings.Lines(scrape()) {
-					if strings.Contains(line, "envoy_stream_") {
-						t.Fatalf("a listener whose grant holds no session consumer call serves the census line %q", strings.TrimSpace(line))
-					}
-				}
-				return
-			}
-			testwait.Until(t, "the listener to serve every census series", func() ([]string, bool) {
-				body := scrape()
-				missing := slices.DeleteFunc(slices.Clone(censusSeriesNames), func(name string) bool { return strings.Contains(body, "# TYPE "+name+" ") })
-				return missing, len(missing) == 0
-			})
 		})
+		listener.WaitForOutput(t, readyLine)
+		listener.WaitForOutput(t, "the NATS user may not manage session consumers")
+		for line := range strings.Lines(scrape(t, listener.Port)) {
+			if strings.Contains(line, "envoy_stream_") {
+				t.Fatalf("a listener whose grant holds no session consumer call serves the census line %q", strings.TrimSpace(line))
+			}
+		}
+		js, err := jetstream.New(testnats.Connect(t, asUser(t, uri, "admin")), testnats.RequestTimeout(t))
+		if err != nil {
+			t.Fatalf("open JetStream as the admin: %v", err)
+		}
+		if _, err := js.Consumer(testwait.Context(t), bus.Stream, bus.CensusDurable); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+			t.Fatalf("the stream's census durable reads %v under a listener whose grant holds no session consumer call; want none", err)
+		}
+		if refused := censusRefusals(server); len(refused) != 0 {
+			t.Fatalf("a listener whose grant holds no session consumer call sent the census's calls %v", refused)
+		}
+	})
+	t.Run("control: the listener's grant", func(t *testing.T) {
+		t.Parallel()
+		_, uri := startGrantedServer(t, natsgrant.Listener(machineID))
+		listener := startCensusListener(t, asUser(t, uri, "listener"), machineID)
+		testwait.Until(t, "the listener to serve every census series", func() ([]string, bool) {
+			body := scrape(t, listener.Port)
+			missing := slices.DeleteFunc(slices.Clone(censusSeriesNames), func(name string) bool { return strings.Contains(body, "# TYPE "+name+" ") })
+			return missing, len(missing) == 0
+		})
+		wire := newCensusWire(t, asUser(t, uri, "admin"), nil)
+		wire.caughtUp(t)
+		wire.stored(t)
+		listener.awaitCounted(t, 1)
+		last := wire.caughtUp(t)
+		requireRecord(t, "after the granted listener's count", wire.frontierRecord(t), last, nil, 0)
+	})
+}
+
+// A listener process whose NATS user holds exactly the listener's grant (natsgrant.Listener) runs
+// the whole census under it: it writes the record, makes and pulls the durable, reads the
+// stream's consumer list and its stored messages, commits and acknowledges, and the server
+// refuses it none of those calls.
+func TestTheCensusRunsUnderTheListenerGrant(t *testing.T) {
+	t.Parallel()
+	const machineID = "census-under-grant"
+	server, uri := startGrantedServer(t, natsgrant.Listener(machineID))
+	listener := startCensusListener(t, asUser(t, uri, "listener"), machineID)
+	wire := newCensusWire(t, asUser(t, uri, "admin"), nil)
+	wire.caughtUp(t)
+	hold := listener.Control.Arm(t, listenertest.BarrierCensusBeforeFetch, listenertest.Selector{})
+	listener.Control.AwaitReached(t, 0, hold)
+	stored := wire.storedN(t, 3)
+	wire.deleted(t, stored[1])
+	listener.Control.Release(t, hold.ID)
+
+	listener.awaitCounted(t, 2)
+	last := wire.caughtUp(t)
+	requireRecord(t, "after the granted listener's count", wire.frontierRecord(t), last, nil, 1)
+	if reads, _ := listener.sample(t, streamCensusListReadsMetric); reads < 1 {
+		t.Fatalf("the granted listener counted %v reads of the consumer list, want one or more", reads)
+	}
+	if refused := server.PermissionViolations(); len(refused) != 0 {
+		t.Fatalf("the server refused the listener under its grant %d publishes, want none: %+v", len(refused), refused)
+	}
+	if made := listener.Output.Lines("the census durable is made"); made == "" {
+		t.Fatalf("the granted listener logged no make of the census durable:\n%s", listener.Output.String())
+	}
+}
+
+// Two listeners pull the census durable and one of them counts: each stored message is counted
+// once across both, and when the counting listener stops in order, the other counts what is
+// stored from then on and nothing the first had counted.
+func TestTheCensusCountsEachStoredMessageOnceAcrossTwoListeners(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	a := startCensusListener(t, uri, "census-once-a")
+	b := startCensusListener(t, uri, "census-once-b")
+	wire := newCensusWire(t, uri, nil)
+	wire.caughtUp(t)
+
+	first := wire.storedN(t, 5)
+	testwait.Until(t, "the two listeners to have counted the 5 stored messages between them", func() (string, bool) {
+		x, y := a.counted(t), b.counted(t)
+		return fmt.Sprintf("%d and %d", x, y), x+y == len(first)
+	})
+	wire.caughtUp(t)
+	holder, other := a, b
+	if b.counted(t) > a.counted(t) {
+		holder, other = b, a
+	}
+	stopped, before := holder.counted(t), other.counted(t)
+	if stopped+before != len(first) {
+		t.Fatalf("the listeners counted %d and %d of the %d stored messages", stopped, before, len(first))
+	}
+
+	holder.Signal(t, syscall.SIGTERM)
+	testwait.Receive(t, "the counting listener to exit", holder.Exited)
+	second := wire.storedN(t, 5)
+	other.awaitCounted(t, before+len(second))
+	last := wire.caughtUp(t)
+	requireRecord(t, "after both sets were counted", wire.frontierRecord(t), last, nil, 0)
+	if uncounted, served := other.sample(t, censusstate.UncountedSeries); !served || uncounted != 0 {
+		t.Fatalf("the surviving listener serves an uncounted total of %v (served: %t), want 0", uncounted, served)
+	}
+	if got := other.counted(t); stopped+got != len(first)+len(second) {
+		t.Fatalf("the listeners counted %d and %d team messages, want the %d stored once each", stopped, got, len(first)+len(second))
+	}
+}
+
+// When the pinned listener stops, here killed with a batch of nothing in hand, a second listener
+// takes the census over: the server pins it at the next stored message, and it counts that
+// message and none the first had counted.
+func TestASecondListenerTakesOverTheCensusWhenThePinnedOneStops(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	a := startCensusListener(t, uri, "census-takeover-a")
+	wire := newCensusWire(t, uri, nil)
+	first := wire.stored(t)
+	a.awaitCounted(t, 1)
+	wire.caughtUp(t)
+	pinned := wire.info(t).PinnedClientID
+	if pinned == "" {
+		t.Fatalf("UNKNOWN: the durable pins no client though the first listener counted the message %d", first)
+	}
+
+	b := startCensusListener(t, uri, "census-takeover-b")
+	wire.caughtUp(t)
+	if got := b.counted(t); got != 0 {
+		t.Fatalf("the second listener counted %d team messages while the first held the pin", got)
+	}
+	if info := wire.info(t); info.PinnedClientID != pinned {
+		t.Fatalf("the durable pins %q once the second listener pulls, want the first listener's %q still", info.PinnedClientID, pinned)
+	}
+	a.Signal(t, syscall.SIGKILL)
+	testwait.Receive(t, "the killed listener to exit", a.Exited)
+
+	wire.stored(t)
+	b.awaitCounted(t, 1)
+	last := wire.caughtUp(t)
+	requireRecord(t, "after the takeover", wire.frontierRecord(t), last, nil, 0)
+	if info := wire.info(t); info.PinnedClientID == "" || info.PinnedClientID == pinned {
+		t.Fatalf("the durable pins %q after the takeover, want another client than the first listener's %q", info.PinnedClientID, pinned)
+	}
+	// The second listener ran the start rule at its pin gain, and reported it.
+	started := b.Control.Await(t, 0, "the second listener's report of census-after-start", func(event listenertest.Event) bool {
+		return event.Kind == listenertest.EventPassed && event.Barrier == listenertest.BarrierCensusAfterStart
+	})
+	if started.Census == nil || started.Census.Nonce == "" || started.Census.LastSeq != last {
+		t.Fatalf("census-after-start reports %+v, want the start commit's nonce and the batch through %d", started.Census, last)
+	}
+}
+
+// The census durable has no filter subject, so the census counts a message on a subject the
+// deployed stream carries beyond this build's list, in the family other, and a record on a lane of
+// the listener's own, which no other consumer carries.
+func TestTheCensusHasNoFilterAndCountsASubjectOutsideTheCompiledList(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	listener := startCensusListener(t, uri, "census-no-filter")
+	wire := newCensusWire(t, uri, nil)
+	durable, err := wire.stream.Consumer(wire.ctx, bus.CensusDurable)
+	if err != nil {
+		t.Fatalf("read the census durable: %v", err)
+	}
+	if config := durable.CachedInfo().Config; config.FilterSubject != "" || len(config.FilterSubjects) != 0 {
+		t.Fatalf("the census durable filters on %q and %v, want no filter", config.FilterSubject, config.FilterSubjects)
+	}
+
+	const outside = "census.outside.compiled"
+	if family := bus.SubjectFamily(outside); family != metrics.Other || slices.ContainsFunc(bus.StreamCarriedSubjects(), func(subject string) bool { return bus.SubjectContains(subject, outside) }) {
+		t.Fatalf("UNKNOWN: %s is of the family %s or inside this build's stream subjects, so it is no subject beyond the compiled list", outside, family)
+	}
+	info, err := wire.stream.Info(wire.ctx)
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	widened := info.Config
+	widened.Subjects = append(slices.Clone(widened.Subjects), "census.outside.>")
+	if _, err := wire.js.UpdateStream(wire.ctx, widened); err != nil {
+		t.Fatalf("add a subject beyond the compiled list to the stream: %v", err)
+	}
+	wire.storedOn(t, outside)
+	if _, err := wire.js.Publish(wire.ctx, bus.SessionResumeSubject("ses_census_no_filter"), []byte(`{"floor":3}`)); err != nil {
+		t.Fatalf("store a record on a lane of the listener's own: %v", err)
+	}
+
+	for _, family := range []string{metrics.Other, "envoy_resume"} {
+		series := fmt.Sprintf("%s{family=%q}", streamMessagesStoredMetric, family)
+		testwait.Until(t, "the census to count one stored message of the family "+family, func() (float64, bool) {
+			counted, _ := listener.sample(t, series)
+			return counted, counted == 1
+		})
+	}
+	wire.caughtUp(t)
+}
+
+// The census hands no frame to a session and runs no delivery handler: a session receives the one
+// frame its own consumer delivers for a message on a topic it follows, and none for the messages
+// the census read meanwhile, a message on a topic it does not follow and a record on a lane of
+// the listener's own. A later message on its topic is its very next frame.
+func TestTheCensusHandsNoMessageToASession(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	listener := startCensusListener(t, uri, "census-hands-none")
+	wire := newCensusWire(t, uri, nil)
+	const sessionID, topic = "ses_census_hands_none", "notifications.team.census-hands-none"
+	standIn := listenertest.StartStandIn(t, testnats.Connect(t, uri), sessionID, listenertest.Done)
+	registerAsTheClientDoes(t, listener.Port, consumerRegistration(sessionID, "epoch-1", topic))
+	followed := func(key string) uint64 {
+		t.Helper()
+		ack, err := wire.js.Publish(wire.ctx, topic, marshalListenerEnvelope(t, listenerTestEnvelope(topic, key)))
+		if err != nil {
+			t.Fatalf("store the message %s on %s: %v", key, topic, err)
+		}
+		return ack.Sequence
+	}
+	requireFrame := func(key string) {
+		t.Helper()
+		if frame := standIn.Next(t); !strings.Contains(string(frame.Msg.Data), key) {
+			t.Fatalf("the session's frame %d is %s, want the message %s on its topic", frame.Number, frame.Msg.Data, key)
+		}
+	}
+
+	followed("census-hands-none-first")
+	requireFrame("census-hands-none-first")
+	wire.storedOn(t, "notifications.team.census-hands-none-unfollowed")
+	if _, err := wire.js.Publish(wire.ctx, bus.SessionResumeSubject("ses_census_hands_none_elsewhere"), []byte(`{"floor":3}`)); err != nil {
+		t.Fatalf("store a record on a lane of the listener's own: %v", err)
+	}
+	testwait.Until(t, "the census to count the message on the session's topic, the one beside it and the lane's record", func() (string, bool) {
+		body := listener.scrape(t)
+		team, _ := sampleOf(t, body, fmt.Sprintf("%s{family=%q}", streamMessagesStoredMetric, "team"))
+		resume, _ := sampleOf(t, body, fmt.Sprintf("%s{family=%q}", streamMessagesStoredMetric, "envoy_resume"))
+		return fmt.Sprintf("team %v, envoy_resume %v", team, resume), team == 2 && resume >= 1
+	})
+	wire.caughtUp(t)
+
+	followed("census-hands-none-later")
+	requireFrame("census-hands-none-later")
+	if frames := standIn.Frames(); frames != 2 {
+		t.Fatalf("the session received %d frames, want the 2 its own consumer delivered", frames)
+	}
+}
+
+// A message the stream removed before the census read it counts in
+// envoy_stream_messages_uncounted_total, once, and in no histogram: the listener is held before a
+// fetch while three messages are stored and the middle one deleted, and its next batch holds the
+// other two. Held at census-after-commit, the batch is recorded, with its hole, and not yet
+// acknowledged, and the listener serves that record, as its control server reports it; once
+// released, the batch settles acknowledged.
+func TestAMessageTheStreamRemovedBeforeTheCensusReadItIsCountedUncounted(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	listener := startCensusListener(t, uri, "census-uncounted")
+	wire := newCensusWire(t, uri, nil)
+	wire.caughtUp(t)
+	control := listener.Control
+	hold := control.Arm(t, listenertest.BarrierCensusBeforeFetch, listenertest.Selector{})
+	control.AwaitReached(t, 0, hold)
+	stored := wire.storedN(t, 3)
+	wire.deleted(t, stored[1])
+	recorded := control.Arm(t, listenertest.BarrierCensusAfterCommit, listenertest.Selector{})
+	seq := control.Seq(t)
+	control.Release(t, hold.ID)
+
+	reached := control.AwaitReached(t, seq, recorded)
+	read := wire.frontierRecord(t)
+	requireRecord(t, "at census-after-commit", read, stored[2], nil, 1)
+	if reached.Census == nil || reached.Census.Nonce != read.Record.Nonce || reached.Census.FirstSeq != stored[0] || reached.Census.LastSeq != stored[2] {
+		t.Fatalf("census-after-commit reports %+v, want the batch %d to %d and the commit's nonce %s", reached.Census, stored[0], stored[2], read.Record.Nonce)
+	}
+	if info := wire.info(t); info.NumAckPending != 2 {
+		t.Fatalf("at census-after-commit the durable holds %d unacknowledged, want the batch's 2", info.NumAckPending)
+	}
+	testwait.Until(t, "the control server to report the record the listener serves", func() (string, bool) {
+		served := control.CensusRecord(t)
+		return fmt.Sprintf("%+v, record %+v", served, served.Record), served.Served && served.Record != nil &&
+			served.Record.Nonce == read.Record.Nonce && served.Record.Revision == read.Revision && served.Record.Frontier == stored[2] && served.Record.Uncounted == 1
+	})
+	control.Release(t, recorded.ID)
+	settled := control.Await(t, reached.Seq, "the batch's census-batch-settled", func(event listenertest.Event) bool {
+		return event.Kind == listenertest.EventCensusBatchSettled
+	})
+	if settled.Census == nil || settled.Census.End != listenertest.CensusEndAcknowledged || settled.Census.LastSeq != stored[2] || settled.Census.Nonce != read.Record.Nonce {
+		t.Fatalf("census-batch-settled reports %+v, want the batch through %d acknowledged under the nonce %s", settled.Census, stored[2], read.Record.Nonce)
+	}
+
+	listener.awaitCounted(t, 2)
+	testwait.Until(t, "the listener to serve an uncounted total of 1", func() (string, bool) {
+		uncounted, served := listener.sample(t, censusstate.UncountedSeries)
+		return fmt.Sprintf("%v (served: %t)", uncounted, served), served && uncounted == 1
+	})
+	last := wire.caughtUp(t)
+	requireRecord(t, "after the batch with a hole", wire.frontierRecord(t), last, nil, 1)
+	if got := listener.counted(t); got != 2 {
+		t.Fatalf("the census counted %d stored team messages, want the 2 the stream still held", got)
+	}
+}
+
+// The session consumer sweep lists session consumers alone, so a pass that deletes the consumer
+// of a session that has ended leaves the census alone: its durable stands as the census made it,
+// and the listener that holds the count goes on counting under the same pin.
+func TestTheSweepLeavesTheStreamCensusAlone(t *testing.T) {
+	t.Parallel()
+	rig := newFrontierRig(t)
+	a, first := rig.holding(t, "a")
+	census := func() *jetstream.ConsumerInfo {
+		t.Helper()
+		list, err := rig.consumers.ListConsumers(rig.ctx)
+		if err != nil {
+			t.Fatalf("read the stream's consumer list: %v", err)
+		}
+		i := slices.IndexFunc(list.Consumers, func(info *jetstream.ConsumerInfo) bool { return info.Name == bus.CensusDurable })
+		if i < 0 {
+			t.Fatalf("the stream's consumer list holds no census durable")
+		}
+		return list.Consumers[i]
+	}
+	made, pinned := census(), rig.info(t).PinnedClientID
+
+	// A session consumer with no registration behind it is an ended session's: the pass deletes it.
+	const sessionID = "ses_sweep_beside_census"
+	if _, err := rig.consumers.Ensure(rig.ctx, sessionID, []string{frontierSubject}, 0); err != nil {
+		t.Fatalf("make the consumer of %s: %v", sessionID, err)
+	}
+	rig.requireConsumer(t, sessionID)
+	relays := &sessionRelays{}
+	relays.owned.Store(true)
+	sweep := &sessionConsumerSweep{delivery: rig.deps.consumers, sessions: rig.harness.sessions, deps: rig.deps, relays: relays, logger: rig.harness.config.logger}
+	sweep.pass(context.Background())
+	rig.requireNoConsumer(t, sessionID)
+
+	if left := census(); !left.Created.Equal(made.Created) || left.Config.PriorityPolicy != made.Config.PriorityPolicy || left.Config.FilterSubject != "" || len(left.Config.FilterSubjects) != 0 {
+		t.Fatalf("after the sweep's pass the census durable is %+v, want the one made at %s, as it was", left.Config, made.Created)
+	}
+	// The pass's delete stored the ended session's resume record, which the census counts as
+	// every stored message: the holder's first, that record and the one stored now.
+	later := rig.stored(t)
+	a.acknowledged(t, later)
+	if got := a.observed(t); got != int(later-first)+1 {
+		t.Fatalf("the holder counted %d messages, want each of the %d stored from sequence %d to %d once", got, later-first+1, first, later)
+	}
+	if info := rig.info(t); info.PinnedClientID != pinned {
+		t.Fatalf("the durable pins %q after the sweep's pass, want the holder's %q still", info.PinnedClientID, pinned)
+	}
+}
+
+// An idle pinned listener pulls well within the durable's PinnedTTL, so it keeps its pin past
+// several of them: each of its pull requests follows the one before within the PinnedTTL, the
+// durable pins the same client throughout, and the message stored after the idle time counts
+// under that same pin, with no second pin gain.
+func TestThePinnedCensusPullsWellWithinItsPinnedTTL(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	listener := startCensusListener(t, uri, "census-pulls")
+	wire := newCensusWire(t, uri, nil)
+	first := wire.stored(t)
+	listener.awaitCounted(t, 1)
+	wire.caughtUp(t)
+	pinned := wire.info(t).PinnedClientID
+	if pinned == "" {
+		t.Fatalf("UNKNOWN: the durable pins no client though the listener counted the message %d", first)
+	}
+
+	tap := tapPullRequests(t, uri, bus.CensusDurable)
+	began := time.Now()
+	last, longest := began, time.Duration(0)
+	for time.Since(began) < 3*frontierTTL+time.Second {
+		tap.next(t, "the idle holder's next pull request")
+		now := time.Now()
+		last, longest = now, max(longest, now.Sub(last))
+	}
+	if longest >= frontierTTL {
+		t.Fatalf("the idle holder left %s between two of its pull requests, want each within the PinnedTTL of %s", longest, frontierTTL)
+	}
+	if info := wire.info(t); info.PinnedClientID != pinned {
+		t.Fatalf("after %s idle the durable pins %q, want the holder's %q still", time.Since(began), info.PinnedClientID, pinned)
+	}
+
+	wire.stored(t)
+	listener.awaitCounted(t, 2)
+	wire.caughtUp(t)
+	if info := wire.info(t); info.PinnedClientID != pinned {
+		t.Fatalf("the durable pins %q once the later message was counted, want the holder's %q still", info.PinnedClientID, pinned)
+	}
+	if gains := strings.Count(listener.Output.Lines("the census holds the count"), "\n"); gains != 1 {
+		t.Fatalf("the listener logged %d pin gains, want 1:\n%s", gains, listener.Output.Lines("the census"))
 	}
 }
 

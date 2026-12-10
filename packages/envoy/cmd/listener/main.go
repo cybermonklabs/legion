@@ -2077,10 +2077,13 @@ func main() {
 	// envoy_census. Like the task relay it opens the bucket only once this listener gives consumer
 	// delivery, the evidence of a listener grant that carries the bucket, and then registers the
 	// bucket with this client's keeper; nothing it meets ends the start or reaches the self-health
-	// monitor (startCensusStore). The same evidence registers every census series on met, so a
-	// listener whose grant lacks the session consumers' calls serves none of them. An edge listener
-	// runs none and serves none (census nil).
-	census := startCensusStore(relays, cfg.NATSReplicas, met)
+	// monitor (startCensusStore). The same evidence registers every census series on met and
+	// starts the census's frontier engine, which pulls the census durable, counts each stored
+	// message once while the server pins this listener, and reads the stream's consumer list every
+	// cfg.StreamCensusListInterval. So a listener whose grant lacks the session consumers' calls
+	// serves no census series and makes no census call. An edge listener runs none and serves none
+	// (census nil).
+	census := startCensusStore(relays, cfg.NATSReplicas, cfg.StreamCensusListInterval, met)
 	// The parts a shutdown ends, gathered once: every end of a start that serves /v1 passes them
 	// to shutdownListener.
 	parts := listenerParts{
@@ -2505,8 +2508,10 @@ type listenerParts struct {
 	// known is the known-session store, whose watcher is retired with the caches' but which is
 	// none of them (listenerDeps.known); nil on a listener with no store, which retires nothing.
 	known *session.KnownSessions
-	// census is the census store, whose watcher is retired with the known-session store's and
-	// which is no cache either (startCensusStore); nil on an edge listener, which retires nothing.
+	// census is the census store and the census's frontier engine. The engine stops pulling at
+	// the start of the stop and is drained before the session-consumer connection; the store's
+	// watcher is retired with the known-session store's, and it is no cache either
+	// (startCensusStore). nil on an edge listener, which stops and retires nothing.
 	census *censusStore
 	// stopWakes ends the wake reports still retrying (wakeReporter), nil on a shutdown reached
 	// before the reporter was built.
@@ -2518,13 +2523,14 @@ type listenerParts struct {
 // has to cover stopBudget, and a pod of this listener grants listenerGraceMargin above it;
 // TestListenerPodGracesCoverTheStopBudget holds the rendered pods to both.
 const (
-	// stopHTTPGrace bounds the first part of the stop: seven waits run under the one context it
+	// stopHTTPGrace bounds the first part of the stop: eight waits run under the one context it
 	// opens, in this order - an edge listener's relay sockets' close frames (relaySockets.stop,
 	// every socket at once, each write bounded at relaySocketCloseGrace), the relays' stop, the
-	// HTTP server's shutdown, the consumer deletes still in flight, the session-consumer drain,
-	// the wait for a self-health rebuild still running (loops.monitorDone) and the wait for each
-	// KV bucket pass still running (loops.kvLoopsDone). The last two are the ones that most
-	// plausibly spend it on a loaded node, so whoever sizes this number reads them too.
+	// HTTP server's shutdown, the consumer deletes still in flight, the census's commit and
+	// acknowledgement of a batch it counted (censusStore.drain), the session-consumer drain, the
+	// wait for a self-health rebuild still running (loops.monitorDone) and the wait for each KV
+	// bucket pass still running (loops.kvLoopsDone). The last two are the ones that most plausibly
+	// spend it on a loaded node, so whoever sizes this number reads them too.
 	stopHTTPGrace = 10 * time.Second
 	// stopLaneDrain is what roleLane.drain is given for the role lane's own client.
 	stopLaneDrain = 3 * time.Second
@@ -2563,6 +2569,10 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 	if parts.stopWakes != nil {
 		parts.stopWakes()
 	}
+	// The census sends no fetch from here on. A fetch in flight takes no context and returns
+	// within a third of the durable's PinnedTTL and a second, so nothing below waits for it: it
+	// holds nothing the census counted, and the batch it returns is left for the next holder.
+	parts.census.stopCounting()
 
 	// Ordered shutdown:
 	// 1. Relay sockets — an edge listener closes each with 1012, on which its client opens it
@@ -2596,9 +2606,14 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 	// consumer for the sweep, and one started after the drain below would reach a closed
 	// connection.
 	parts.delivery.awaitDeletes(shutdownCtx)
+	// A batch the census counted before the stop is committed and acknowledged before the
+	// connections that carry its acknowledgements and its commit drain, so the listener that takes
+	// the count next counts none of it. It waits within what is left of the HTTP stop's budget;
+	// past it the stop goes on, and that batch counts again through the next holder.
+	parts.census.drain(shutdownCtx)
 	// The session-consumer connection carries the consumer calls registrations make, which the HTTP
-	// server has stopped serving, and the relays' acks, which its drain lets reach the server,
-	// within what is left of the HTTP stop's budget.
+	// server has stopped serving, the relays' acks and the census's, which its drain lets reach the
+	// server, within what is left of the HTTP stop's budget.
 	parts.delivery.drain(shutdownCtx)
 
 	// 3. NATS — wait (within the HTTP deadline) for a self-health rebuild the monitor may still be
