@@ -72,7 +72,32 @@ interface PlaceFrame {
 interface PlaceRecord {
   done: boolean;
   frames: PlaceFrame[];
+  /** Each long animation frame (`long-animation-frame`, over 50 ms) from the load on, with the
+   *  scripts it ran, so a task that kept a frame or a key waiting is named by its source - its
+   *  file, function and character position, which the build's source map turns into a line of
+   *  source. Empty where the browser records none of them. */
+  longFrames: LongFrame[];
   shifts: Shift[];
+}
+
+/** One long animation frame the browser reported, which the DOM types leave out. */
+interface LongFrame {
+  readonly blockingDuration: number;
+  readonly duration: number;
+  readonly renderStart: number;
+  readonly scripts: readonly {
+    readonly duration: number;
+    readonly executionStart: number;
+    readonly forcedStyleAndLayoutDuration: number;
+    readonly invoker: string;
+    readonly invokerType: string;
+    readonly sourceCharPosition: number;
+    readonly sourceFunctionName: string;
+    readonly sourceURL: string;
+    readonly startTime: number;
+  }[];
+  readonly startTime: number;
+  readonly styleAndLayoutStart: number;
 }
 
 /** One layout shift the browser reported: Layout Instability's `LayoutShift`, which the DOM
@@ -421,7 +446,7 @@ test("a row an address or a key places on screen stays at its place while the ro
     await page.addInitScript(
       ({ namedId }: { namedId: string }) => {
         if (window !== window.top) return;
-        const place: PlaceRecord = { done: false, frames: [], shifts: [] };
+        const place: PlaceRecord = { done: false, frames: [], longFrames: [], shifts: [] };
         window.__outlinePlace = place;
         const boxOf = (rect: DOMRectReadOnly) => ({
           bottom: rect.bottom,
@@ -461,6 +486,31 @@ test("a row an address or a key places on screen stays at its place while the ro
             });
           }
         }).observe({ buffered: true, type: "layout-shift" });
+        if (PerformanceObserver.supportedEntryTypes.includes("long-animation-frame")) {
+          new PerformanceObserver((list) => {
+            for (const entry of list.getEntries()) {
+              const frame = entry as PerformanceEntry & Omit<LongFrame, "startTime">;
+              place.longFrames.push({
+                blockingDuration: frame.blockingDuration,
+                duration: frame.duration,
+                renderStart: frame.renderStart,
+                scripts: frame.scripts.map((script) => ({
+                  duration: script.duration,
+                  executionStart: script.executionStart,
+                  forcedStyleAndLayoutDuration: script.forcedStyleAndLayoutDuration,
+                  invoker: script.invoker,
+                  invokerType: script.invokerType,
+                  sourceCharPosition: script.sourceCharPosition,
+                  sourceFunctionName: script.sourceFunctionName,
+                  sourceURL: script.sourceURL,
+                  startTime: script.startTime,
+                })),
+                startTime: frame.startTime,
+                styleAndLayoutStart: frame.styleAndLayoutStart,
+              });
+            }
+          }).observe({ buffered: true, type: "long-animation-frame" });
+        }
         let presses = 0;
         window.addEventListener(
           "keydown",
