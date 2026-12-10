@@ -30,6 +30,8 @@ bun_test(
         exclude = ["**/*.test.ts"],
     ) + [
         "//:reads_scripts_e2e_lib",
+        "//.github/scripts:reads_scripts_e2e_lib",
+        "//bazel:bazel-select.sh",
         "//docs/site:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",
         "//packages/contracts:srcs",

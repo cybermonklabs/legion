@@ -24,19 +24,26 @@ import (
 const MaxBaseLinks = 4096
 
 // MaxTargetRows (N_t) bounds the target rows the store holds for one (repository, commit,
-// target), across every job, unit, configuration, invocation and attempt. The producer inventory
-// at commit 8a85297312e35912e01f87cb489389df14e1b210 counted 48 jobs, 69 configured
-// test-producer groups and 441 test targets, and at most 6 (job, unit, bazel_configuration)
-// groups report one target at one commit: //packages/contracts:build is reported by contracts,
-// envoy-client, envoy-session-stall, pi-envoy, pi-legion and pi-legion-build, each in its plain
-// configuration. Eight times 6 is 48, and the next power of two is 64.
+// target), across every job, unit, configuration, invocation and attempt. The recorded producer
+// census counted 48 jobs, 69 configured test-producer groups and 441 test targets, and at most 6
+// (job, unit, bazel_configuration) groups report one target at one commit:
+// //packages/contracts:build is reported by contracts, envoy-client, envoy-session-stall,
+// pi-envoy, pi-legion and pi-legion-build, each in its plain configuration. Eight times 6 is 48,
+// and the next power of two is 64. To recount, read .github/workflows/ci.yaml,
+// ci-job-*.yaml and large-pr-lanes.yaml through `bazel/bazel-select.sh units`, including direct
+// bazel-test-direct.sh invocations as TestEveryBazelTestInvocationReportsTargets inventories.
+// Group by job, unit and sorted declared configuration set (excluding ci), expand each group's
+// test patterns with the existing captured_universe `tests(...)` query, and count distinct
+// groups per normalized target in that Bazel test universe.
 const MaxTargetRows = 64
 
 // MaxSelectionReports (N_s) bounds the selection reports the store holds for one (repository,
-// commit), across configuration profiles. At the same inventory commit the one admitted
-// selection producer, job changes of .github/workflows/ci.yaml, emits 10 profiles: plain (the
-// empty configuration), e2e, memory, multiprocess, natslive, pulumilive, race, serverchange,
-// smoke and twobuild. Eight times 10 is 80, and the next power of two is 128.
+// commit), across configuration profiles. The same recorded census counted 10 profiles emitted
+// by changes in .github/workflows/ci.yaml and relayed by selection-report: plain (the empty
+// configuration), e2e, memory, multiprocess, natslive, pulumilive, race, serverchange, smoke and
+// twobuild. Eight times 10 is 80, and the next power of two is 128. Recount the distinct sorted
+// declared configuration sets (excluding ci) from the same workflow/unit inventory using
+// bazel/bazel-select.sh's configuration_groups; each set gives one selection header.
 const MaxSelectionReports = 128
 
 type ConfigurationID struct {

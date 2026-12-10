@@ -91,7 +91,9 @@ const manifestSchema = z.object({
       check_run_id: z.number().optional(),
     })
   ),
-  selections: z.array(z.string()).default([]),
+  selections: z
+    .array(z.object({ path: z.string(), check_run_id: z.number().int().positive() }))
+    .default([]),
 });
 const actualSchema = z.object({
   checks: z.array(
@@ -152,6 +154,14 @@ function normal(label: string): string {
 function configurationSet(names: string[]): string {
   return [...new Set(names.filter((name) => name !== "ci" && name !== ""))].sort().join(" ");
 }
+const failedStatuses = [
+  "FAILED",
+  "TIMEOUT",
+  "REMOTE_FAILURE",
+  "INCOMPLETE",
+  "FAILED_TO_BUILD",
+  "TOOL_HALTED_BEFORE_TESTING",
+];
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
   if (value !== null && typeof value === "object") {
@@ -445,8 +455,12 @@ function compareResults(options: CompareOptions): string {
           : undefined
     ),
   }));
-  const selections = manifest.selections.flatMap((path) =>
-    z.array(selectionSchema).parse(JSON.parse(readFileSync(resolve(root, path), "utf8")))
+  // The reporting relay orders snapshots; their raw producer identity belongs to changes.
+  const selections = manifest.selections.flatMap((entry) =>
+    z
+      .array(selectionSchema)
+      .parse(JSON.parse(readFileSync(resolve(root, entry.path), "utf8")))
+      .map((row) => ({ ...row, check_run_id: entry.check_run_id }))
   );
   for (const selection of selections) {
     equalEvidence(
@@ -465,7 +479,12 @@ function compareResults(options: CompareOptions): string {
   while (!seen.has(current) && seen.size <= 4096) {
     seen.add(current);
     const groups = new Map<string, typeof invocations>();
-    for (const entry of invocations.filter((entry) => entry.commit === current)) {
+    for (const entry of invocations.filter(
+      (entry) =>
+        entry.commit === current &&
+        (entry.data.records.some((row) => row.id.label === options.target) ||
+          entry.data.summaries.some((row) => row.label === options.target))
+    )) {
       const key =
         entry.job === undefined || entry.unit === undefined
           ? entry.directory
@@ -473,21 +492,23 @@ function compareResults(options: CompareOptions): string {
       const held = groups.get(key) ?? [];
       const newest = held[0];
       const order =
-        newest === undefined
-          ? 1
-          : (entry.run_attempt ?? 1) - (newest.run_attempt ?? 1) ||
-            (entry.check_run_id ?? 0) - (newest.check_run_id ?? 0);
+        newest === undefined ? 1 : (entry.check_run_id ?? 0) - (newest.check_run_id ?? 0);
       if (order > 0) groups.set(key, [entry]);
       else if (order === 0) held.push(entry);
     }
     const at = [...groups.values()].flat();
-    const links = selections.filter(
+    // Only snapshots whose universe names the target compete for that configuration's newest.
+    const selectionGroups = new Map<string, typeof selections>();
+    for (const row of selections.filter(
       (row) =>
-        row.commit === current && (configuration === "" || row.configuration === configuration)
-    );
-    const matching = links.filter((row) =>
-      row.universe.some((target) => target.label === options.target)
-    );
+        row.commit === current && row.universe.some((target) => target.label === options.target)
+    )) {
+      const held = selectionGroups.get(row.configuration) ?? [];
+      if (held.length === 0 || row.check_run_id > held[0].check_run_id)
+        selectionGroups.set(row.configuration, [row]);
+      else if (row.check_run_id === held[0].check_run_id) held.push(row);
+    }
+    const matching = [...selectionGroups.values()].flat();
     external ||=
       at.some((entry) =>
         entry.data.records.some(
@@ -499,68 +520,120 @@ function compareResults(options: CompareOptions): string {
           (target) => target.label === options.target && target.tags.includes("external")
         )
       );
-    let passed = false;
+    const eligible = matching.filter(
+      (row) => configuration === "" || row.configuration === configuration
+    );
+    const passingGroups: { checkRunID: number; execution: string[] }[] = [];
     let failed = false;
     let incomplete = false;
-    for (const entry of at) {
-      const records = entry.data.records.filter((row) => row.id.label === options.target);
-      if (records.length === 0) continue;
-      const final = new Map<string, RawRecord>();
-      for (const row of records) {
-        const key = `${row.id.configuration.id}/${row.id.run}/${row.id.shard}`;
-        if ((final.get(key)?.id.attempt ?? 0) < row.id.attempt) final.set(key, row);
-      }
-      const effective = [...final.values()];
-      const hardFailure = effective.some(
-        (row) =>
-          [
-            "FAILED",
-            "TIMEOUT",
-            "REMOTE_FAILURE",
-            "INCOMPLETE",
-            "FAILED_TO_BUILD",
-            "TOOL_HALTED_BEFORE_TESTING",
-          ].includes(row.status) ||
-          (options.testCase !== undefined &&
-            row.cases.some((test) => test.name === options.testCase && test.status === "fail"))
+    for (const group of groups.values()) {
+      const outcomes = group.map(
+        (entry): { state: "pass" | "fail" | "no_result"; execution: string[] } => {
+          const records = entry.data.records.filter((row) => row.id.label === options.target);
+          const summaries = entry.data.summaries.filter((row) => row.label === options.target);
+          const final = new Map<string, RawRecord>();
+          for (const row of records) {
+            const key = `${row.id.configuration.id}/${row.id.run}/${row.id.shard}`;
+            if ((final.get(key)?.id.attempt ?? 0) < row.id.attempt) final.set(key, row);
+          }
+          const effective = [...final.values()];
+          // A failed completed summary fails even when the report has no result rows.
+          const hardFailure =
+            summaries.some((row) => failedStatuses.includes(row.status)) ||
+            effective.some(
+              (row) =>
+                failedStatuses.includes(row.status) ||
+                (options.testCase !== undefined &&
+                  row.cases.some(
+                    (test) => test.name === options.testCase && test.status === "fail"
+                  ))
+            );
+          if (hardFailure) return { state: "fail", execution: [] };
+          const casesByRun = new Map<string, RawRecord["cases"]>();
+          if (options.testCase !== undefined)
+            for (const row of effective) {
+              const key = canonical([row.id.configuration.id, row.id.run]);
+              const copies = casesByRun.get(key) ?? [];
+              copies.push(...row.cases.filter((test) => test.name === options.testCase));
+              casesByRun.set(key, copies);
+            }
+          const casesPass = [...casesByRun.values()].every(
+            (copies) => copies.length === 1 && copies[0].status === "pass"
+          );
+          const complete =
+            summaries.length > 0 &&
+            effective.every((row) =>
+              summaries.some((summary) => summary.configuration === row.id.configuration.id)
+            ) &&
+            summaries.every((summary) => {
+              const grid = effective.filter(
+                (row) => row.id.configuration.id === summary.configuration
+              );
+              return (
+                ["PASSED", "FLAKY"].includes(summary.status) &&
+                summary.runs >= 1 &&
+                summary.shards >= 1 &&
+                records.filter((row) => row.id.configuration.id === summary.configuration)
+                  .length === summary.total &&
+                grid.length === summary.runs * summary.shards &&
+                grid.every(
+                  (row) =>
+                    Number.isInteger(row.id.run) &&
+                    row.id.run >= 1 &&
+                    row.id.run <= summary.runs &&
+                    Number.isInteger(row.id.shard) &&
+                    row.id.shard >= 1 &&
+                    row.id.shard <= summary.shards
+                )
+              );
+            });
+          // A summary-only report has no effective row, so it is never a vacuous pass.
+          if (
+            effective.length > 0 &&
+            effective.every((row) => row.status === "PASSED") &&
+            complete &&
+            casesPass &&
+            (!external || effective.every((row) => row.execution === "executed"))
+          )
+            return {
+              state: "pass",
+              execution: [...new Set(effective.map((row) => row.execution))].sort(),
+            };
+          return { state: "no_result", execution: [] };
+        }
       );
-      if (hardFailure) {
+      if (outcomes.some((outcome) => outcome.state === "fail")) {
         failed = true;
         continue;
       }
-      if (configuration !== "" && configuration !== entry.data.configuration) continue;
-      const casesPass = effective.every(
-        (row) =>
-          options.testCase === undefined ||
-          row.cases.some((test) => test.name === options.testCase && test.status === "pass")
-      );
-      const summaries = entry.data.summaries.filter((row) => row.label === options.target);
-      const complete =
-        summaries.length > 0 &&
-        summaries.every(
-          (summary) =>
-            ["PASSED", "FLAKY"].includes(summary.status) &&
-            effective.filter((row) => row.id.configuration.id === summary.configuration).length ===
-              summary.runs * summary.shards
-        );
-      if (
-        effective.every((row) => row.status === "PASSED") &&
-        complete &&
-        casesPass &&
-        (!external || effective.every((row) => row.execution === "executed"))
-      ) {
-        passed = true;
-        execution = [...new Set(effective.map((row) => row.execution))].sort();
-      } else incomplete = true;
+      if (configuration !== "" && configuration !== group[0].data.configuration) continue;
+      if (outcomes.some((outcome) => outcome.state === "no_result")) {
+        incomplete = true;
+        continue;
+      }
+      passingGroups.push({
+        checkRunID: group[0].check_run_id ?? 0,
+        execution: [...new Set(outcomes.flatMap((outcome) => outcome.execution))].sort(),
+      });
     }
-    if (failed || passed) {
+    if (failed || passingGroups.length > 0) {
       state = failed ? (current === options.head ? "fail" : "no_result") : "pass";
+      if (!failed) {
+        const newest = Math.max(...passingGroups.map((group) => group.checkRunID));
+        const candidates = passingGroups.filter((group) => group.checkRunID === newest);
+        // Equal check-run groups are explained by server report IDs, absent from raw captures.
+        // Either tied group's independently computed execution set can therefore be the answer.
+        execution =
+          candidates.find(
+            (group) => canonical(group.execution) === canonical([...(ci.execution ?? [])].sort())
+          )?.execution ?? candidates[0].execution;
+      }
       break;
     }
-    if (incomplete || matching.some((row) => row.reached.includes(options.target))) break;
+    if (incomplete || eligible.some((row) => row.reached.includes(options.target))) break;
     const bases = [
       ...new Set(
-        matching.filter((row) => row.not_selected.includes(options.target)).map((row) => row.base)
+        eligible.filter((row) => row.not_selected.includes(options.target)).map((row) => row.base)
       ),
     ];
     if (bases.length !== 1) break;

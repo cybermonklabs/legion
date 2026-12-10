@@ -351,6 +351,19 @@ The comparator reads raw result records, BEP identities and summaries, the teste
 It imports no reporter or server outcome builder.
 It checks target, head, verdict, exact case, execution kinds, immediate base, terminal pass and the external-target rule.
 The named test runs this CLI, then flips only the target's raw status in a disposable copy and requires a nonzero status mismatch naming the target and both statuses.
+The highest reporter `check_run_id` wins within each job/unit/declared-configuration group that reports the requested target; `run_attempt` is provenance, not an ordering key.
+A newer invocation with no evidence for that target cannot replace its older evidence.
+Equal-newest report inputs are all retained, so a failing input is not silently discarded.
+Within one newest job/unit/declared-configuration group, any failing invocation fails the group, and any incomplete invocation blocks that group's pass.
+An independent complete group may still supply a pass; incomplete groups do not veto other groups.
+A passing group's execution kinds are the union across all its invocations.
+The newest passing group supplies execution provenance.
+Where distinct passing groups tie on check-run ID, the server's report IDs choose the explanation; those IDs are absent from this raw-input manifest, so either tied group's computed execution set is accepted, not a union across groups.
+A failing completed Bazel summary fails even without result rows or with passing result rows, including when its declared configuration does not match the pass selector.
+A summary-only passing report establishes no pass and cannot authorize traversal to a base.
+Failure at the head means `fail`; failure encountered at a base means `no_result`.
+For a named case, each Bazel configuration and configured run must have exactly one terminal passing copy across its complete shard grid.
+The other shards may lack the case; duplicate copies establish no pass, and any failing copy still fails.
 
 A single committed `recorded-run` layout needs no extra manifest.
 For production captures with more than one invocation or a base chain, put `evidence.json` in `--records`:
@@ -368,12 +381,25 @@ For production captures with more than one invocation or a base chain, put `evid
       "check_run_id": 42
     }
   ],
-  "selections": ["selections/<head>.json", "selections/<base>.json"]
+  "selections": [
+    {"path": "selections/<head>.json", "check_run_id": 43},
+    {"path": "selections/<base>.json", "check_run_id": 44}
+  ]
 }
 ```
 
 Paths are relative to the manifest, and each invocation has its own raw inputs and declared `configs.json`.
 Each selection file is the raw snapshot array, with its commit, base, configuration, universe/tags, reached and not_selected sets.
+Keep those snapshot bytes unchanged.
+The manifest's `check_run_id` is the verified reporting relay's check run, not the snapshot's `producer.check_run_id`, which identifies `changes`.
+Collect it from the relay job's `check_run_url` in `GET /repos/<owner>/<repo>/actions/jobs/<relay-job-id>` for the same workflow run and attempt:
+the final URL component is the check-run ID.
+Retain that job response beside the capture so the reporter identity can be checked.
+Each selection entry requires this ID; a filename, array order or producer ID is no substitute.
+At each commit, only snapshots whose universe names the requested target compete for the newest reporting check-run ID within each configuration.
+Those newest target-containing rows decide selection, bases and graph tags; a newer unrelated snapshot cannot discard the target's older explicit base.
+Equal-newest rows are retained, and conflicting bases establish no pass.
+The newest rows of all configurations can mark the target external even when `ci_config` narrows pass eligibility; stale rows cannot supply tags.
 Include every effective unit/configuration, and the terminal base's evidence.
 The manifest supplies provenance and file locations, never expected verdicts.
 

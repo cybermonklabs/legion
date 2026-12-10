@@ -1220,6 +1220,19 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
+# The comparator tests run the direct Bazel capture adapter, which reads configuration flags and
+# finds the Go module before converting each result's log to named-case events.
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = [
+        "bazel-target-capture.sh",
+        "bazel-test-direct.sh",
+        "//bazel:bazel_patterns.py",
+        "//packages/envoy:go.mod",
+    ],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
 # The shard job's wait script, named in its step target's data.
 exports_files(
     ["dispatch-browser-wait-for-store.sh"],
