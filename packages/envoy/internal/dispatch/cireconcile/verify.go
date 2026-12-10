@@ -92,16 +92,17 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // VerifyLease (VerifyLeases; a Reconciler with none, a test's, answers them with no lease), the
 // verify requests first, since a listener holds a settlement on each.
 //
-// A verify request: the answer reads the head from GitHub whole -- every page of its check runs,
-// its check suites and its workflow runs, and of its statuses list where the token holds Commit
-// statuses, unconditionally (readWhole) -- writes what it read by the record's own rules (record),
-// and then writes V0 as the record's VerifiedRev (cistore.Writer.MarkVerified). V0 is read before
-// the GitHub read and is never read again after it, whatever the request's key holds by then, so
-// an answer reaches only requests written before the read began. A read that fails, a listing that
-// does not end within maxPages, and a write that does not land leave VerifiedRev as it was: only a
-// complete answer counts, an empty one included. A status listing GitHub refuses costs the answer
-// the head's statuses alone, and a workflow-run listing that fails its runs' events alone. A head
-// GitHub still runs a check suite of with runs in it is written but not answered (runningSuite).
+// A verify request: the answer reads the head from GitHub whole -- every page of its check runs
+// and its check suites, of its statuses list where the token holds Commit statuses, and of its
+// workflow runs where the token holds Actions, unconditionally (readWhole) -- writes what it read
+// by the record's own rules (record), and then writes V0 as the record's VerifiedRev
+// (cistore.Writer.MarkVerified). V0 is read before the GitHub read and is never read again after
+// it, whatever the request's key holds by then, so an answer reaches only requests written before
+// the read began. A read that fails, a listing that does not end within maxPages, and a write that
+// does not land leave VerifiedRev as it was: only a complete answer counts, an empty one included.
+// A status listing GitHub refuses costs the answer the head's statuses alone, and a token without
+// Actions, or a workflow-run listing that fails, its runs' events alone. A head GitHub still runs a
+// check suite of with runs in it is written but not answered (runningSuite).
 // An answered request is deleted only where the key still holds it at V0
 // (cistore.Writer.DoneVerifying), so a newer request written meanwhile stays for the next pass.
 //
@@ -245,7 +246,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 // complete answers what failed and its error, or stopped where a rate limit or the pass's own end
 // stopped it, with goOn, as readRequested answers them (stoppedBy).
 func (r *Reconciler) readHeadWhole(ctx context.Context, owner, repo, number, sha string, c *counts) (pull pullHead, answer headAnswer, what string, err error, stopped, goOn bool) {
-	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, owner, repo)
+	token, reads, err := r.GitHub.RepositoryTokenWithReads(ctx, owner, repo)
 	if at := r.stopAt(err, githubapp.AppScope); at != nil {
 		return pullHead{}, headAnswer{}, "", nil, true, at.scope != githubapp.AppScope
 	}
@@ -256,7 +257,7 @@ func (r *Reconciler) readHeadWhole(ctx context.Context, owner, repo, number, sha
 	if at := r.limited(ctx, scopes(scope)...); at != nil {
 		return pullHead{}, headAnswer{}, "", nil, true, at.scope != githubapp.AppScope
 	}
-	pull = pullHead{token: token, scope: scope, owner: owner, repo: repo, number: number, sha: sha, statuses: statuses}
+	pull = pullHead{token: token, scope: scope, owner: owner, repo: repo, number: number, sha: sha, reads: reads}
 	// The count is the caller's own: the pass's pace and its line are no part of it, and an
 	// unpaced count leaves no gap between requests (pace).
 	answer, err = r.readWhole(ctx, pull, c)
@@ -442,8 +443,9 @@ type readAnswered struct {
 // then the head from GitHub whole (readWhole) and its state (headState), and writes them through
 // the writer as one read answer with its boundary and read time (cistore.Writer.RecordAnswer), so
 // the revision that change makes answers the read. A read that gave up its statuses list or its
-// workflow runs (headAnswer.unread) is no whole read: its answer is written with what it read, not
-// complete, naming each list it gave up (cistore.Writer.RecordPartialAnswer). A read that meets a
+// workflow runs, or did not list one because its token holds no Commit statuses or no Actions
+// (headAnswer.unread), is no whole read: its answer is written with what it read, not complete,
+// naming each list it lacks and why (cistore.Writer.RecordPartialAnswer). A read that meets a
 // failure no later read mends (permanentVerifyFailure) -- GitHub refusing the head, the App not
 // installed on its repository, a limit the read reached, or the record's bound refusing the
 // answer -- is answered by a change of the head's record as it stands, not complete, naming that

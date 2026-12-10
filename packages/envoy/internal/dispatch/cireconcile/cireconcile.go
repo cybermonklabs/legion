@@ -60,8 +60,9 @@
 // Where the token a read holds for a repository holds Commit statuses, it reads the head's statuses
 // list as well, every status of each context in any state, each mapped through
 // contracts.GithubStatusObservation and recorded. GitHub refusing a head's statuses costs that head
-// its statuses alone. A read also lists the head's workflow runs, whose events it gives each run's
-// suite; a listing that fails costs the head those events alone.
+// its statuses alone. Where the token holds Actions, a read also lists the head's workflow runs,
+// whose events it gives each run's suite; a token without Actions, which GitHub refuses the list at
+// every read, is asked for none, and that or a listing that fails costs the head those events alone.
 //
 // GitHub budgets the App, not a process, so a pass reads as GitHub asks a poller to: serially, one
 // request after another, with RequestPace between two of them; and the shared rate limits every
@@ -124,7 +125,7 @@ const (
 	UnreadGrace = 10 * time.Minute
 
 	// UnreadPerPass is the most heads one pass takes up. A head whose record a webhook marked
-	// costs one read of the CI bucket and no GitHub call. Every other head costs a read of three or
+	// costs one read of the CI bucket and no GitHub call. Every other head costs a read of two to
 	// four requests, RequestPace apart: some 150 to 200 such heads fill a pass's five minutes, and a
 	// pass with more ends on its bound and leaves the heads it did not reach for the passes after it.
 	// So the first passes of this release, which take up every open head once (migration

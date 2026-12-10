@@ -64,16 +64,17 @@ type object = map[string]any
 
 // pullHead is one pull request's head, as a read takes it: the installation token and the shared
 // scope its reads are budgeted under, the owner and name GitHub itself gives the repository, and
-// the pull request's number and head commit. statuses says the read takes the head's commit
-// statuses, which it does where the token holds Commit statuses.
+// the pull request's number and head commit. reads is what the token holds of the two reads a
+// whole read is gated on: the read takes the head's commit statuses where it holds Commit
+// statuses, and its workflow runs where it holds Actions.
 type pullHead struct {
-	token    string
-	scope    string
-	owner    string
-	repo     string
-	number   string
-	sha      string
-	statuses bool
+	token  string
+	scope  string
+	owner  string
+	repo   string
+	number string
+	sha    string
+	reads  githubapp.TokenReads
 }
 
 // key is what the verify loop remembers a head's failures under. It is the head's own identity,
@@ -115,37 +116,41 @@ func readList(ctx context.Context, r *Reconciler, c *counts, read func(ctx conte
 
 // headAnswer is what GitHub answered for one head read whole: its check runs and check suites,
 // its commit statuses where the read took them and GitHub answered them, and its workflow runs
-// where GitHub answered them, which give each run's suite its event (suiteEvents). statusesErr and
-// workflowRunsErr are the failures of the statuses and workflow-run listings the read gave up
-// (readWhole), nil for a listing it read or, for the statuses, did not ask for.
+// where the read took them and GitHub answered them, which give each run's suite its event
+// (suiteEvents). statusesUnread and workflowRunsUnread are why the answer holds no statuses list
+// and no workflow runs, "" where the read listed them: the token holding no Commit statuses or no
+// Actions, or the listing's failure.
 type headAnswer struct {
 	runs, suites, statuses, workflowRuns []object
-	statusesErr, workflowRunsErr         error
+	statusesUnread, workflowRunsUnread   string
 }
 
-// unread names each listing the read gave up and why, "" where it gave up none: a read that gave
-// one up is not whole, so the contract's read answer of it is not complete (Reconciler.ask).
+// unread names, with why, each of the statuses list and the workflow runs the answer holds none
+// of, "" where it holds both: such a read is not whole, so the contract's read answer of it is not
+// complete (Reconciler.ask).
 func (a headAnswer) unread() string {
 	var unread []string
-	if a.statusesErr != nil {
-		unread = append(unread, "the head's statuses list was not read: "+a.statusesErr.Error())
+	if a.statusesUnread != "" {
+		unread = append(unread, "the head's statuses list was not read: "+a.statusesUnread)
 	}
-	if a.workflowRunsErr != nil {
-		unread = append(unread, "the head's workflow runs were not read: "+a.workflowRunsErr.Error())
+	if a.workflowRunsUnread != "" {
+		unread = append(unread, "the head's workflow runs were not read: "+a.workflowRunsUnread)
 	}
 	return strings.Join(unread, "; ")
 }
 
 // readWhole reads head from GitHub whole -- every page of its check runs and its check suites,
 // of its commit statuses where its token holds Commit statuses (the statuses list, every status of
-// each context, githubapp.Client.CommitStatuses) and of its workflow runs -- and answers what
-// GitHub said. A failure of the check listings is the read's; a status listing GitHub refuses
-// costs the head its statuses alone, named at WARN (statusesUnread), since a commit status takes
-// no part in whether a head is ready to settle, and a workflow-run listing that fails costs its
-// runs their suites' events alone, named at WARN: an event is no part of a run's result, and a
-// token without Actions is refused it at every read. The answer keeps each such failure
-// (headAnswer.unread). A rate limit or the caller's end is answered as the failure it is, for the
-// caller to read (stopAt, ctx.Err).
+// each context, githubapp.Client.CommitStatuses) and of its workflow runs where its token holds
+// Actions (githubapp.Client.CommitWorkflowRuns) -- and answers what GitHub said. GitHub refuses
+// either list to a token without its permission at every read, so the read asks for neither
+// there, and a head read without Actions has no event on its runs. A failure of the check listings
+// is the read's; a status listing GitHub refuses costs the head its statuses alone, named at WARN
+// (Reconciler.statusesUnread), since a commit status takes no part in whether a head is ready to
+// settle, and a workflow-run listing that fails costs its runs their suites' events alone, named
+// at WARN, since an event is no part of a run's result. The answer keeps why it holds no statuses
+// list or no workflow runs (headAnswer.unread). A rate limit or the caller's end is answered as the
+// failure it is, for the caller to read (stopAt, ctx.Err).
 func (r *Reconciler) readWhole(ctx context.Context, head pullHead, c *counts) (headAnswer, error) {
 	var answer headAnswer
 	var err error
@@ -161,7 +166,7 @@ func (r *Reconciler) readWhole(ctx context.Context, head pullHead, c *counts) (h
 	if err != nil {
 		return headAnswer{}, err
 	}
-	if head.statuses {
+	if head.reads.Statuses {
 		answer.statuses, err = readList(ctx, r, c, func(ctx context.Context, page int) (githubapp.ObjectPage, error) {
 			return r.GitHub.CommitStatuses(ctx, head.token, head.owner, head.repo, head.sha, page, "")
 		})
@@ -170,8 +175,14 @@ func (r *Reconciler) readWhole(ctx context.Context, head pullHead, c *counts) (h
 				return headAnswer{}, err
 			}
 			r.statusesUnread(ctx, head, err)
-			answer.statuses, answer.statusesErr = nil, err
+			answer.statuses, answer.statusesUnread = nil, err.Error()
 		}
+	} else {
+		answer.statusesUnread = "the App holds no Commit statuses read on " + head.repository()
+	}
+	if !head.reads.Actions {
+		answer.workflowRunsUnread = "the App holds no Actions read on " + head.repository()
+		return answer, nil
 	}
 	answer.workflowRuns, err = readList(ctx, r, c, func(ctx context.Context, page int) (githubapp.ObjectPage, error) {
 		return r.GitHub.CommitWorkflowRuns(ctx, head.token, head.owner, head.repo, head.sha, page, "")
@@ -182,7 +193,7 @@ func (r *Reconciler) readWhole(ctx context.Context, head pullHead, c *counts) (h
 		}
 		r.Logger.Warn("ci reconcile read no workflow run of a head",
 			"repository", head.repository(), "pr", head.number, "sha", head.sha, "error", err)
-		answer.workflowRuns, answer.workflowRunsErr = nil, err
+		answer.workflowRuns, answer.workflowRunsUnread = nil, err.Error()
 	}
 	return answer, nil
 }

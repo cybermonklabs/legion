@@ -59,9 +59,11 @@ type fakeGitHub struct {
 	// answers it beside the installation's id. A mint that asks for a permission beyond it is
 	// refused, and a token holds what its mint asked for, or the whole grant where the mint names
 	// no permission, as GitHub mints one. minted is what each token the stand-in has minted holds:
-	// a read of commit statuses with a token that holds no Commit statuses is refused, as GitHub
-	// refuses it. refusedStatuses is the commits whose statuses are refused whatever the token
-	// holds, which is a grant of Commit statuses taken away while a token minted with it lives.
+	// a read of commit statuses with a token that holds no Commit statuses, and a read of workflow
+	// runs with a token that holds no Actions, is refused, as GitHub refuses it, and fails the test
+	// besides, since a read asks for no list its token cannot read. refusedStatuses is the commits
+	// whose statuses are refused whatever the token holds, which is a grant of Commit statuses taken
+	// away while a token minted with it lives.
 	granted         map[string]string
 	minted          map[string]map[string]string
 	refusedStatuses map[string]struct{}
@@ -150,7 +152,8 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		workflowRuns: map[string][]object{},
 		pulls:        map[string][]object{},
 		// The installation's grant, with metadata, which GitHub grants every installation: no
-		// Commit statuses, so a pass reads no status unless a test grants it (setGrant).
+		// Commit statuses and no Actions, so a pass reads no status and no workflow run unless a
+		// test grants them (setGrant).
 		granted:         map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"},
 		minted:          map[string]map[string]string{},
 		refusedStatuses: map[string]struct{}{},
@@ -293,7 +296,12 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		f.answer(w, r, map[string]any{"total_count": len(suites), "check_suites": page})
 	})
 	f.mux.HandleFunc(statusesRoute, func(w http.ResponseWriter, r *http.Request) {
-		if !f.statusesReadable(r, r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("sha")) {
+		repository := r.PathValue("owner") + "/" + r.PathValue("repo")
+		held := f.tokenHolds(r, "statuses")
+		if !held {
+			f.t.Errorf("GitHub was asked for the statuses of %s with a token that holds no Commit statuses: %s", repository, r.URL.RequestURI())
+		}
+		if !held || f.statusesRefused(repository, r.PathValue("sha")) {
 			// GitHub's answer to a read of statuses the token may not make.
 			http.Error(w, `{"message":"Resource not accessible by integration"}`, http.StatusForbidden)
 			return
@@ -305,8 +313,15 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		f.answer(w, r, pageOf(r, statuses))
 	})
 	f.mux.HandleFunc(workflowRunsRoute, func(w http.ResponseWriter, r *http.Request) {
+		repository := r.PathValue("owner") + "/" + r.PathValue("repo")
+		if !f.tokenHolds(r, "actions") {
+			f.t.Errorf("GitHub was asked for the workflow runs of %s with a token that holds no Actions: %s", repository, r.URL.RequestURI())
+			// GitHub's answer to a read of workflow runs the token may not make.
+			http.Error(w, `{"message":"Resource not accessible by integration"}`, http.StatusForbidden)
+			return
+		}
 		f.mu.Lock()
-		runs := f.workflowRuns[r.PathValue("owner")+"/"+r.PathValue("repo")+"@"+r.URL.Query().Get("head_sha")]
+		runs := f.workflowRuns[repository+"@"+r.URL.Query().Get("head_sha")]
 		f.mu.Unlock()
 		f.answer(w, r, map[string]any{"total_count": len(runs), "workflow_runs": pageOf(r, runs)})
 	})
@@ -319,17 +334,22 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 	return f
 }
 
-// statusesReadable reports whether the request's token may read one commit's statuses: the token
-// holds Commit statuses at read or write, and the stand-in was not told to refuse that commit's
-// statuses (refuseStatuses), which is a grant taken away while the token lives.
-func (f *fakeGitHub) statusesReadable(r *http.Request, repository, sha string) bool {
+// statusesRefused reports whether the stand-in was told to refuse one commit's statuses whatever
+// the token holds (refuseStatuses), which is a grant taken away while the token lives.
+func (f *fakeGitHub) statusesRefused(repository, sha string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, refused := f.refusedStatuses[repository+"@"+sha]
+	return refused
+}
+
+// tokenHolds reports whether the request's token holds permission at read or write, as the
+// stand-in minted it (minted).
+func (f *fakeGitHub) tokenHolds(r *http.Request, permission string) bool {
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if _, refused := f.refusedStatuses[repository+"@"+sha]; refused {
-		return false
-	}
-	held := f.minted[token]["statuses"]
+	held := f.minted[token][permission]
 	return held == "read" || held == "write"
 }
 

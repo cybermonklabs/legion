@@ -105,10 +105,15 @@ func (h *harness) serveCaptured(sha string) {
 	h.github.setPulls(capturedRepository, sha, capturedObjects(h.t, sha, "pulls", "")...)
 }
 
-// grantStatuses grants the App's installation Commit statuses, so a read takes each head's
-// statuses list.
-func (h *harness) grantStatuses() {
-	h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"})
+// grant grants the App's installation checks, contents, metadata and pull requests, and each of
+// permissions besides, at read: "statuses" has a read take each head's statuses list, and
+// "actions" each head's workflow runs, which a read takes only where its token holds them.
+func (h *harness) grant(permissions ...string) {
+	granted := map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"}
+	for _, permission := range permissions {
+		granted[permission] = "read"
+	}
+	h.github.setGrant(granted)
 }
 
 // evidenceBucket is the evidence bucket as D16 reviews it, for a test: history one, on one copy
@@ -417,7 +422,7 @@ func requireCapturedRuns(t *testing.T, sha string, record cievidence.Record) {
 func TestDispatchAnswersAContractReadOfAMergedHead(t *testing.T) {
 	t.Parallel()
 	h := newEvidenceHarness(t, evidenceBucket())
-	h.grantStatuses()
+	h.grant("statuses", "actions")
 	h.serveCaptured(mergedHead)
 	h.seedHead(capturedRepository, mergedNumber, mergedHead, "merged", longAgo)
 	head := capturedHead(mergedHead)
@@ -458,6 +463,7 @@ func TestDispatchAnswersAContractReadOfAMergedHead(t *testing.T) {
 func TestDispatchAnswersAContractReadOfAnOldUnknownHead(t *testing.T) {
 	t.Parallel()
 	h := newEvidenceHarness(t, evidenceBucket())
+	h.grant("statuses", "actions")
 	h.clockAt(oldHeadReadAt)
 	h.serveCaptured(mergedHead)
 	head := capturedHead(mergedHead)
@@ -494,6 +500,7 @@ func TestDispatchAnswersAContractReadOfAnOldUnknownHead(t *testing.T) {
 func TestAReadRequestIsAnsweredByARevisionMarkedComplete(t *testing.T) {
 	t.Parallel()
 	h := newEvidenceHarness(t, evidenceBucket())
+	h.grant("statuses", "actions")
 	h.serveCaptured(mergedHead)
 	sent := h.startRevisions()
 	head := capturedHead(mergedHead)
@@ -522,7 +529,7 @@ func TestAReadRequestIsAnsweredByARevisionMarkedComplete(t *testing.T) {
 func TestEachAnsweredReadLogsItsHeadAndState(t *testing.T) {
 	t.Parallel()
 	h := newEvidenceHarness(t, evidenceBucket())
-	h.grantStatuses()
+	h.grant("statuses", "actions")
 	open := fmt.Sprintf("%040x", 7101)
 	h.github.setRepository(capturedRepository, capturedRepository, capturedRepositoryID)
 	h.github.setCheckRuns(capturedRepository, open, fullRun(capturedRepository, open, 71, "build", "in_progress", "", "2026-11-05T02:00:00Z"))
@@ -559,6 +566,7 @@ func TestEachAnsweredReadLogsItsHeadAndState(t *testing.T) {
 func TestAReadOfAHeadWithNoRunIsAnsweredComplete(t *testing.T) {
 	t.Parallel()
 	h := newEvidenceHarness(t, evidenceBucket())
+	h.grant("statuses", "actions")
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	head := cievidence.Head{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA}
 	h.askRead(head)
@@ -587,7 +595,7 @@ func TestAReadOfAHeadWithNoRunIsAnsweredComplete(t *testing.T) {
 func TestAReadOfAHeadTheAppCannotReadIsAnsweredNotComplete(t *testing.T) {
 	t.Parallel()
 	h := newEvidenceHarness(t, evidenceBucket())
-	h.grantStatuses()
+	h.grant("statuses", "actions")
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	const partial = gitHubOwner + "/Partial"
 	h.github.setRepository(partial, partial, repositoryID+1)
@@ -664,6 +672,112 @@ func TestAReadOfAHeadTheAppCannotReadIsAnsweredNotComplete(t *testing.T) {
 	}
 }
 
+// The causes a read answer names for a list its token cannot read, of the harness's repository.
+const (
+	noStatusesCause = "the head's statuses list was not read: the App holds no Commit statuses read on " + gitHubRepository
+	noActionsCause  = "the head's workflow runs were not read: the App holds no Actions read on " + gitHubRepository
+)
+
+// grantedRead is one row of a read answer of a head under the App's grant (answerUnder): the
+// permissions granted besides the base reads, how many requests the answer sends GitHub for the
+// head's statuses list and for its workflow runs, how many statuses its record then holds and the
+// event of its run's suite, and the cause of an answer not complete, "" for a complete one.
+type grantedRead struct {
+	name                string
+	grant               []string
+	statusAsks, runAsks int
+	statuses            int
+	event, cause        string
+}
+
+// answerUnder asks the contract's read of a head that holds one completed check run, one commit
+// status and one workflow run naming the run's suite, under row's grant, and runs the verify pass.
+// It fails unless the answer sent row's requests for the two lists -- the stand-in fails the test
+// besides where one is asked of a token that cannot read it (fakeGitHub.tokenHolds) -- its line and
+// its record are complete or name exactly row's cause, the record holds row's statuses and run 1
+// with row's event, and the request is deleted.
+func answerUnder(t *testing.T, row grantedRead) {
+	t.Helper()
+	h := newEvidenceHarness(t, evidenceBucket())
+	h.grant(row.grant...)
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	h.github.setCheckRuns(gitHubRepository, headSHA, fullRun(gitHubRepository, headSHA, 1, "build", "completed", "success", "2026-11-05T02:00:00Z"))
+	h.github.setStatuses(gitHubRepository, headSHA, object{"id": 801, "context": "ci", "state": "success", "created_at": "2026-11-05T02:01:00Z",
+		"creator": object{"login": "ci-bot", "id": 9}})
+	h.github.setWorkflowRuns(gitHubRepository, headSHA, object{"id": 501, "head_sha": headSHA, "check_suite_id": 901, "event": "pull_request"})
+	head := cievidence.Head{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA}
+	h.askRead(head)
+
+	h.verifyPass()
+
+	asked := h.github.byRoute()
+	if asked[statusesRoute] != row.statusAsks || asked[workflowRunsRoute] != row.runAsks {
+		t.Fatalf("the answer asked GitHub for the head's statuses %d times and its workflow runs %d times, want %d and %d",
+			asked[statusesRoute], asked[workflowRunsRoute], row.statusAsks, row.runAsks)
+	}
+	complete := row.cause == ""
+	line := h.answeredLine(head)
+	if cause, _ := line["cause"].(string); line["complete"] != complete || cause != row.cause {
+		t.Fatalf("the answer's line is %v, want complete %v with the cause %q", line, complete, row.cause)
+	}
+	source := h.mustEvidenceOf(head)
+	if source.Complete != complete || source.Unreadable != row.cause || !source.AnswersRead || recordSeq(t, line) != source.Seq {
+		t.Fatalf("the evidence record is complete %v with the cause %q, answering %v at %d; want complete %v with the cause %q, answering the read at the line's %v",
+			source.Complete, source.Unreadable, source.AnswersRead, source.Seq, complete, row.cause, line["record_seq"])
+	}
+	if runs := source.Record.CheckRuns; len(runs) != 1 || runs[0].ID != 1 || runs[0].WorkflowEvent != row.event {
+		t.Fatalf("the record holds the runs %+v, want run 1 with its suite's event %q", runs, row.event)
+	}
+	if len(source.Record.Statuses) != row.statuses {
+		t.Fatalf("the record holds the statuses %+v, want %d", source.Record.Statuses, row.statuses)
+	}
+	if h.asked(head) {
+		t.Fatal("the answered read request is still in the CI bucket")
+	}
+}
+
+// A read answer lists a head's workflow runs only where the App's token holds Actions: under a
+// token without Actions the answer sends GitHub no request for the runs -- GitHub refuses one at
+// every read -- and holds the run it read with no event of its suite, not complete, its line's
+// cause and its record naming the App's missing Actions read on the repository. The control is the
+// same head under a token with Commit statuses and Actions read: the answer reads each list once,
+// gives the run its suite's event and is complete. Each request is deleted (answerUnder).
+func TestAReadAnswerUnderATokenWithoutActionsAsksNoWorkflowRunAndIsNotComplete(t *testing.T) {
+	t.Parallel()
+	for _, row := range []grantedRead{
+		{name: "a token without Actions", grant: []string{"statuses"}, statusAsks: 1, statuses: 1, cause: noActionsCause},
+		{name: "a token with Commit statuses and Actions, the control", grant: []string{"statuses", "actions"},
+			statusAsks: 1, runAsks: 1, statuses: 1, event: "pull_request"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			answerUnder(t, row)
+		})
+	}
+}
+
+// A read answer lists a head's commit statuses only where the App's token holds Commit statuses,
+// and a read without them is no whole read: under a token without Commit statuses the answer sends
+// GitHub no request for the statuses list -- GitHub refuses one at every read -- and holds no
+// status, not complete, its line's cause and its record naming the App's missing Commit statuses
+// read on the repository; under a token with neither Commit statuses nor Actions the cause names
+// both lists. The control is the same head under a token with both: the answer reads each list
+// once, holds the head's status and is complete. Each request is deleted (answerUnder).
+func TestAReadAnswerUnderATokenWithoutCommitStatusesAsksNoStatusAndIsNotComplete(t *testing.T) {
+	t.Parallel()
+	for _, row := range []grantedRead{
+		{name: "a token without Commit statuses", grant: []string{"actions"}, runAsks: 1, event: "pull_request", cause: noStatusesCause},
+		{name: "a token with neither Commit statuses nor Actions", cause: noStatusesCause + "; " + noActionsCause},
+		{name: "a token with Commit statuses and Actions, the control", grant: []string{"statuses", "actions"},
+			statusAsks: 1, runAsks: 1, statuses: 1, event: "pull_request"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			answerUnder(t, row)
+		})
+	}
+}
+
 // coveringLines is each acknowledged-revision line whose revision answers line, the read answer's:
 // a revision of the same repository and head whose inclusive range, from lowest_seq to seq, holds
 // the sequence the answer's write committed (cievidence.Revision.Covers, spec 20, R4).
@@ -693,6 +807,7 @@ func coveringLines(t *testing.T, line map[string]any, acknowledged []map[string]
 func TestAReadAnswerMatchesTheRevisionWhoseRangeContainsItsCommit(t *testing.T) {
 	t.Parallel()
 	h := newEvidenceHarness(t, evidenceBucket())
+	h.grant("statuses", "actions")
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	h.github.setCheckRuns(gitHubRepository, headSHA, fullRun(gitHubRepository, headSHA, 1, "build", "completed", "success", "2026-11-05T02:00:00Z"))
 	head := cievidence.Head{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA}
@@ -739,6 +854,7 @@ func TestAReadReconstructsCurrentStateNotExpiredHistory(t *testing.T) {
 	bucket := evidenceBucket()
 	bucket.TTL = 2 * time.Second
 	h := newEvidenceHarness(t, bucket)
+	h.grant("statuses", "actions")
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	head := cievidence.Head{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA}
 	h.post("check_run", webhookBody("check_run", fullRun(gitHubRepository, headSHA, 1, "build", "queued", "", "2026-11-05T02:00:00Z")), "d1")

@@ -335,7 +335,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		r.Logger.Warn("ci reconcile did not read a head", "repository", head.repo, "pr", head.number, "sha", head.sha,
 			"retry_in", retry.String(), "error", err)
 	}
-	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, owner, name)
+	token, reads, err := r.GitHub.RepositoryTokenWithReads(ctx, owner, name)
 	if at := r.stopAt(err, githubapp.AppScope); at != nil {
 		return at
 	}
@@ -349,7 +349,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	if at := r.limited(ctx, scopes(scope)...); at != nil {
 		return at
 	}
-	pull := pullHead{token: token, scope: scope, owner: owner, repo: name, number: number, sha: head.sha, statuses: statuses}
+	pull := pullHead{token: token, scope: scope, owner: owner, repo: name, number: number, sha: head.sha, reads: reads}
 	answer, err := r.readWhole(ctx, pull, c)
 	if err != nil {
 		if at := r.stopAt(err, scope); at != nil {

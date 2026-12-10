@@ -132,13 +132,15 @@ func (r *readRecorder) take() []recordedRead {
 
 // Beside a listener that marks records (besideAListenerThatMarksRecords), an open head an event
 // moved, which no webhook reached, is read once its grace has run out and settles: the pass finds
-// no record in the CI bucket, reads GitHub's own listings of the head, and records the completed
-// runs and the completed Actions suite, but not another App's suite. No webhook writes that record,
-// so the head is left unread for a read after a wait, and the pass after it, inside the wait, holds
-// it and reads nothing. The control is a pass that forgets the wait, which reads the head again at once.
+// no record in the CI bucket, reads GitHub's own listings of the head -- its workflow runs among
+// them, as the App holds Actions -- and records the completed runs and the completed Actions suite,
+// but not another App's suite. No webhook writes that record, so the head is left unread for a read
+// after a wait, and the pass after it, inside the wait, holds it and reads nothing. The control is a
+// pass that forgets the wait, which reads the head again at once.
 func TestAPassReadsAnUnreadHeadNoWebhookReachedAndItSettles(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
+	h.grant("actions")
 	h.besideAListenerThatMarksRecords()
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA,
@@ -166,7 +168,7 @@ func TestAPassReadsAnUnreadHeadNoWebhookReachedAndItSettles(t *testing.T) {
 	}
 	line := h.passLine()
 	if number(t, line, "heads_unread") != 1 || number(t, line, "heads") != 1 || number(t, line, "records") != 1 || number(t, line, "requests") != 3 {
-		t.Fatalf("the pass line is %v, want one unread head taken up, read in three requests (check runs, check suites, workflow runs) and its record changed", line)
+		t.Fatalf("the pass line is %v, want one unread head taken up, read in three requests (check runs, check suites, and workflow runs, as the App holds Actions) and its record changed", line)
 	}
 
 	sent := h.github.count()
@@ -780,7 +782,8 @@ func TestAHeadWhoseReadPassesTheRecordBoundIsStampedAndNotReadAgain(t *testing.T
 
 // The verify loop's reads of the listener's read requests count under the CI reconcile's caller
 // kind, as the pass's own reads do, so the rate reading's ci_reconcile count is what the CI
-// reconcile costs. The control is the same read untagged, whose calls count as other.
+// reconcile costs. The App holds no Actions, so the read asks for no workflow run. The control is
+// the same read untagged, whose calls count as other.
 func TestReadRequestCallsCountUnderTheCIReconcileCallerKind(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -799,8 +802,8 @@ func TestReadRequestCallsCountUnderTheCIReconcileCallerKind(t *testing.T) {
 		t.Fatalf("the read request was not answered: %+v", listed)
 	}
 	core, _ := counter.Own(strconv.FormatInt(h.github.installationID(), 10))
-	if core[string(githubreads.CIReconcile)] != 3 || core[githubrate.Other] != 0 {
-		t.Fatalf("the read request's calls counted %v, want its three reads (check runs, check suites, workflow runs) under %s and none under %s",
+	if core[string(githubreads.CIReconcile)] != 2 || core[githubrate.Other] != 0 {
+		t.Fatalf("the read request's calls counted %v, want its two reads (check runs and check suites; the App holds no Actions, so no workflow run) under %s and none under %s",
 			core, githubreads.CIReconcile, githubrate.Other)
 	}
 }
