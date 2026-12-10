@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // uploadBase is the token an upload replacing a document names: the one the document carries
@@ -773,7 +774,7 @@ func TestConcurrentUploadsOfOneBaseLandTheFirstAndRefuseTheSecond(t *testing.T) 
 	f := newUploadRaceFixture(t)
 	base := uploadBase(t, f.handler, f.document.ID)
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
+	testcleanup.Add(t, cancel)
 
 	f.persistence.holdNextAppend()
 	firsts := make(chan *httptest.ResponseRecorder, 1)

@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -110,7 +111,7 @@ func withDocumentService(t testing.TB, input DepsInput) DepsInput {
 	}
 	origins := text.ServerOrigins(input.ServerURL, input.ServedOrigins, input.FormerOrigins)
 	documents := docs.New(docs.Deps{Store: input.Store, Events: input.Events, Identity: input.Identity, Origins: origins})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
@@ -312,6 +313,8 @@ type testServerOptions struct {
 	// production's duplicateGateTimeout. A case that reads the gate's verdict passes
 	// nearCopyVerdictBound, so whether the machine met duplicateGateTimeout is not what it measures.
 	duplicateBound time.Duration
+	// issueMapWalkLimit replaces the issue map's 10,000-descendant bound on this server.
+	issueMapWalkLimit int
 	// inboxStatementBound is the mark-all's and the dismissal's statement_timeout
 	// (server.inboxStatementBound); zero keeps production's inboxReadStatementTimeout. A case that
 	// holds a dismissal behind a lock of its own passes pastTheRun (seedHeldInboxRead).
@@ -467,7 +470,11 @@ func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *stor
 // delivery hub and open sockets a socket test reads.
 func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
-	return buildTestServer(t, options, t.Cleanup)
+	return buildTestServer(t, options, cleanupsOf(t))
+}
+
+func cleanupsOf(t testing.TB) func(func()) {
+	return func(f func()) { testcleanup.Add(t, f) }
 }
 
 // newStoppableTestServer is newRegisteredTestServer for a server that has to stop before its test
@@ -502,7 +509,7 @@ func newStoppableTestServer(t testing.TB, options testServerOptions) (handler ht
 
 // buildTestServer builds the server newRegisteredTestServer and newStoppableTestServer answer,
 // handing each step that has to run once the server is done to atEnd, in the order they register:
-// t.Cleanup for newRegisteredTestServer, which runs them last first.
+// testcleanup.Add on t for newRegisteredTestServer, whose cleanups run last first.
 func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
 	if options.documentClock != nil && options.settle != 0 {
@@ -637,6 +644,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
+	if options.issueMapWalkLimit > 0 {
+		served.issueMapWalkLimit = options.issueMapWalkLimit
+	}
 	served.inboxStatementBound = options.inboxStatementBound
 	served.cutStatementBound = options.cutStatementBound
 	served.claimWalkStatement = options.claimWalkStatement
@@ -1138,7 +1148,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		Persistence: failingLoadStore{VersionedStore: docs.NewPgVersioned(database)},
 		Events:      broker,
 	})
-	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store:    database,
 		Identity: headerIdentity(database),
@@ -1149,7 +1159,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
 
 	if response := dispatchRequest(t, mux, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -2485,7 +2495,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: broker, Identity: cookieIdentity, Settle: time.Hour,
 	})
-	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs: documentService, Events: broker, StreamHeartbeat: heartbeat,
@@ -2496,7 +2506,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 	handler := http.NewServeMux()
 	// Every server mounts GET /ws/live, the event feed's socket, which a revoked cookie is refused
 	// too.
-	t.Cleanup(Register(handler, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(handler, t.Context(), deps).Wait)
 	generation, err := sessions.EnsureSession(context.Background(), "alice@d.example")
 	if err != nil {
 		t.Fatalf("establish alice's session: %v", err)
@@ -2556,7 +2566,7 @@ func TestRevokedCookieIsRejectedAcrossDispatchSurfaces(t *testing.T) {
 		t.Fatalf("revoked cookie issue read: status=%d body=%s", response.Code, response.Body.String())
 	}
 	httpServer := httptest.NewServer(handler)
-	t.Cleanup(httpServer.Close)
+	testcleanup.Add(t, httpServer.Close)
 	for _, path := range []string{"/ws/doc/" + issue.PrimaryArtifactID, "/ws/live"} {
 		wsURL := "ws" + strings.TrimPrefix(httpServer.URL, "http") + path
 		connection, response, err := dialLive(t, gws.DefaultDialer, wsURL, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}})
@@ -2587,7 +2597,7 @@ func TestTheDocumentSocketTakesACookieAndNotTheSharedAgentToken(t *testing.T) {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, created)
 	httpServer := httptest.NewServer(handler)
-	t.Cleanup(httpServer.Close)
+	testcleanup.Add(t, httpServer.Close)
 	wsURL := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/ws/doc/" + issue.PrimaryArtifactID
 
 	// The same token answers GET /api/v1/whoami as the shared agent, so the socket's refusal is
@@ -2882,7 +2892,7 @@ var quietServers = struct {
 // registerQuietServer records served, and documents, the document service it serves, as running
 // on database until t ends (registerQuietServerUntil).
 func registerQuietServer(t testing.TB, database *store.Store, served *server, documents *docs.Service) {
-	registerQuietServerUntil(t.Cleanup, database, served, documents)
+	registerQuietServerUntil(cleanupsOf(t), database, served, documents)
 }
 
 // registerQuietServerUntil records served, and documents, the document service it serves, as

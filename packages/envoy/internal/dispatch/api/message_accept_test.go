@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -187,7 +188,7 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 	live := true
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, metrics: registry, logger: logger})
 	const body = "The private body of the test Send"
 	var sum float64
@@ -295,7 +296,7 @@ func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
 	live := true
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, logger: logger})
 	web := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set(contracts.DispatchTimingHeader, "1")
@@ -547,7 +548,7 @@ func TestAcceptRefusesASendDispatchCouldNotDeliver(t *testing.T) {
 	live := false
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, noAgentPublisher: true})
 	created := postAgentMessage(t, handler, "s1", map[string]any{
 		"body": "Restart the deploy.", "delivery": "steer",
@@ -616,7 +617,7 @@ func TestAcceptRefusesAMessageThatIsNotAPersonsDirectMessageToTheSession(t *test
 				live := true
 				sent := []map[string]any{}
 				listener := sessionListener(t, &live, &sent)
-				t.Cleanup(listener.Close)
+				testcleanup.Add(t, listener.Close)
 				handler, database := newTargetedMessageHandler(t, listener.URL)
 				issue := createInteractionIssue(t, handler, "TEST", "Not a direct message", "before")
 				return handler, database, createIssueMessage(t, handler, issue.Key, map[string]any{
@@ -902,7 +903,7 @@ func TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt(t *testing.T) {
 		live := true
 		sent := []map[string]any{}
 		listener := sessionListener(t, &live, &sent)
-		t.Cleanup(listener.Close)
+		testcleanup.Add(t, listener.Close)
 		handler, database := newTargetedMessageHandler(t, listener.URL)
 		issue := createInteractionIssue(t, handler, "TEST", "Inherited delivery", "before")
 		question := createIssueMessage(t, handler, issue.Key, map[string]any{

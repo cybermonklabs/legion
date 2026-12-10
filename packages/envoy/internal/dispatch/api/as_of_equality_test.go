@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -328,7 +329,7 @@ func reserveForItsAuthor(t *testing.T, database *store.Store, kind, id string) {
 	t.Helper()
 	ctx := t.Context()
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		node, found, err := graphstore.ReadNode(ctx, tx, kind, id)
+		node, found, err := graphstore.ReadAnyNode(ctx, tx, kind, id)
 		if err != nil {
 			return err
 		}
@@ -601,7 +602,7 @@ func newAsOfListener(t *testing.T) string {
 			_, _ = w.Write([]byte(`{"error":"not found"}`))
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener.URL
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type assigneeIssue struct {
@@ -358,8 +359,7 @@ func TestAssigningAnIssueNobodyHeldNamesTheProjectDefault(t *testing.T) {
 	}
 }
 
-// A summary carries the issue's assignee: the person who filed it, and null for an issue nobody
-// holds, which only a PATCH clearing its assignee leaves (a create always lands on a person).
+// A summary carries the assignee, including null for an issue nobody holds.
 func TestListIssuesSummariesCarryAssignee(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -424,7 +424,7 @@ func TestListUsersReturnsSignedInPeopleToThePersonScope(t *testing.T) {
 func TestListUsersAnswersAnEmptyListWhenNobodyHasSignedIn(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), Deps{
+	testcleanup.Add(t, Register(mux, t.Context(), Deps{
 		Store:    storetest.Open(t),
 		Identity: identity.HeaderIdentity{People: unrecordedPeople{}},
 	}).Wait)
