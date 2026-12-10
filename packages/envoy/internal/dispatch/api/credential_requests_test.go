@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -67,7 +68,7 @@ func newCredentialTestHandlerReading(t *testing.T, brokerURL, tokenFile string) 
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: 20 * time.Millisecond,
 	})
-	t.Cleanup(func() { _ = documentService.Shutdown(t.Context()) })
+	testcleanup.Add(t, func() { _ = documentService.Shutdown(t.Context()) })
 	seedPeople(t, database, "alice", "bob")
 	depsInput := DepsInput{
 		Store:       database,
@@ -86,7 +87,7 @@ func newCredentialTestHandlerReading(t *testing.T, brokerURL, tokenFile string) 
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
 	return mux
 }
 
@@ -151,7 +152,7 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 		brokerCalls.Add(1)
 		WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}))
-	t.Cleanup(broker.Close)
+	testcleanup.Add(t, broker.Close)
 	configured := newCredentialTestHandler(t, broker.URL)
 	unconfigured := newCredentialTestHandler(t, "")
 	configuredToken := mintPersonalToken(t, configured, "alice", actingTokenName, nil).Token
@@ -323,7 +324,7 @@ func newFakeBrokerRig(t *testing.T) *fakeBrokerRig {
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(responseBody))
 	}))
-	t.Cleanup(rig.server.Close)
+	testcleanup.Add(t, rig.server.Close)
 	return rig
 }
 
@@ -544,7 +545,7 @@ func TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking(t *testing.T) {
 				}
 				WriteJSON(w, http.StatusOK, answer)
 			}))
-			t.Cleanup(broker.Close)
+			testcleanup.Add(t, broker.Close)
 			handler := newCredentialTestHandler(t, broker.URL)
 			for _, row := range machineCredentialRelays(id, "ABCD-2345", "deny") {
 				body := row.body
@@ -830,7 +831,7 @@ func TestOnePersonReachesNoneOfAnothersSignIns(t *testing.T) {
 		delete(signIns, id)
 		_, _ = w.Write([]byte(`{"state":"revoked","tokens_ended":1}`))
 	}))
-	t.Cleanup(broker.Close)
+	testcleanup.Add(t, broker.Close)
 	handler := newCredentialTestHandler(t, broker.URL)
 
 	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/signins", nil, "alice")
