@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -168,7 +170,7 @@ func closeWithVerifyingListingHeld(t *testing.T, retry, personRoundTrip bool) (*
 	// This cleanup precedes the restarted daemon's stop, even on an assertion failure.
 	t.Cleanup(r.releaseClose)
 	testwait.Receive(t, "the unrelated event's preparation to hold delivery outside the fact transaction", deliveryBlocked)
-	held := []string{heldListingLine, "issue=" + r.child + " ", "status=testing", fmt.Sprintf("dispatch=%d", r.seq)}
+	held := []string{"issue=" + r.child, "status=testing", fmt.Sprintf("dispatch=%d", r.seq)}
 	testwait.Eventually(t, "admission to retain the original prepared listing behind the consumer", func() bool {
 		logged := daemonLogged(t)
 		// A gate that skips the history read must still reach the outcome assertion. Once the
@@ -176,7 +178,7 @@ func closeWithVerifyingListingHeld(t *testing.T, retry, personRoundTrip bool) (*
 		if retry && historyReads.Load() > 0 && matchingLogLine(logged, retryCommittedLine) == "" {
 			return false
 		}
-		return matchingLogLine(logged, held...) != ""
+		return logLineWithFields(logged, heldListingLine, held...) != ""
 	})
 	r.holdReads.Store(false)
 	testwait.Receive(t, "the real checks close to commit while the original listing remains held", r.closeBlocked)
@@ -284,9 +286,8 @@ func closeBeforeTheFirstRetry(t *testing.T, personRoundTrip bool) (*parentWaitsC
 	r.restart(func() { r.listVerifyingChild(personRoundTrip, server.URL) })
 	// This cleanup precedes the restarted daemon's stop, even on an assertion failure.
 	t.Cleanup(r.releaseClose)
-	leftOut := []string{serverErrorLine, "issue=" + r.child + " "}
 	testwait.Eventually(t, "the boot to leave the child out of admission on its history read's HTTP 503", func() bool {
-		return matchingLogLine(daemonLogged(t), leftOut...) != ""
+		return logLineWithFields(daemonLogged(t), serverErrorLine, "issue="+r.child) != ""
 	})
 	r.holdReads.Store(false)
 	testwait.Receive(t, "the real checks close to commit before the first retry pass", r.closeBlocked)
@@ -321,4 +322,19 @@ func daemonLogged(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return string(logged)
+}
+
+// logLineWithFields is the first line of text that contains message and has each of fields as
+// one of its whitespace-separated fields, or "" where no line does.
+func logLineWithFields(text, message string, fields ...string) string {
+	for line := range strings.SplitSeq(text, "\n") {
+		if !strings.Contains(line, message) {
+			continue
+		}
+		words := strings.Fields(line)
+		if !slices.ContainsFunc(fields, func(field string) bool { return !slices.Contains(words, field) }) {
+			return line
+		}
+	}
+	return ""
 }
