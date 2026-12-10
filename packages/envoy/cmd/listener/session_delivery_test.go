@@ -81,7 +81,7 @@ func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarnes
 		t.Fatalf("connect the test's view of the session consumers: %v", err)
 	}
 	t.Cleanup(observer.Close)
-	delivery.relay = &recordingRelay{}
+	delivery.relay = quietRelay{}
 	// Registered after t.Cleanup(delivery.close) above, so it runs before that close.
 	awaitConsumerDeletesAtEnd(t, delivery)
 	deps := &listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &harness.config}
@@ -977,21 +977,12 @@ func TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat(t *testing.T
 	standIn.none(t, time.Second)
 }
 
-// recordingRelay records what the session-consumer manager tells the relay.
-type recordingRelay struct {
-	mu    sync.Mutex
-	calls []string
-}
+// quietRelay is a sessionRelay that relays nothing, for a test's sessionDelivery that runs no
+// relay: subscribeHandler tells the relay of each registration answered consumer with no nil
+// check, so the field holds this rather than nil.
+type quietRelay struct{}
 
-func (r *recordingRelay) registered(sessionID string, epochChanged bool, _ uint64) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	call := sessionID + " same epoch"
-	if epochChanged {
-		call = sessionID + " new epoch"
-	}
-	r.calls = append(r.calls, call)
-}
+func (quietRelay) registered(string, bool, uint64) {}
 
 // lockUsers is how many callers hold or wait for sessionID's consumer lock.
 func lockUsers(locks *sessionLocks, sessionID string) int {

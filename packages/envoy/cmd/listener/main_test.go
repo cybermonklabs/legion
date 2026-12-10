@@ -173,12 +173,9 @@ func TestDependencyHealthStatus(t *testing.T) {
 
 func TestFullMux_StartingState(t *testing.T) {
 	t.Parallel()
-	// Simulate the full mux with no deps published (starting state).
-	var state atomic.Pointer[listenerDeps]
-
+	// /v1/ routed to a closed starting gate, as the listener's /v1 routes are until it opens the
+	// gate (starting state).
 	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", healthzHandler(&state, nil, nil))
-
 	mux.Handle("/v1/", newStartingGate("v1", logging.NewWithWriter("test", io.Discard)))
 
 	// The two list reads get the refilling answer the routes give while their copies cannot be
@@ -348,7 +345,7 @@ func setupSessionConsumers(t *testing.T, client *bus.Client) *sessionDelivery {
 	}
 	t.Cleanup(delivery.close)
 	awaitConsumerDeletesAtEnd(t, delivery)
-	delivery.relay = &recordingRelay{}
+	delivery.relay = quietRelay{}
 	return delivery
 }
 

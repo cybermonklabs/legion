@@ -766,12 +766,13 @@ jobs:
       - name: Postgres service version
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
-      # Every image the tests here start: testnats.Image and testnats.HubImage, which the
-      # natslive step below runs the two-image matrix on, testnats.VMHubImage, which only
-      # natsgrant's rows of the VM hub's $JS.API. reaches start, testnats.LegacyImage, the copy of
-      # nats:2.10 which only the tests of that server itself (that step's two older-server rows of
-      # internal/bus) and of the listener's refusal of it start, and tests3.Image, pulled first for
-      # the reason the action gives.
+      # The images this step pulls: testnats.HubImage, the clustered hub's, which the natslive
+      # tests of each of the five packages start; testnats.VMHubImage, which only natsgrant's rows
+      # of the VM hub's $JS.API. reaches start, beside testnats.HubImage; testnats.LegacyImage, the
+      # copy of nats:2.10 which only the tests of that server itself (the natslive step's two
+      # older-server rows of internal/bus) and of the listener's refusal of it start;
+      # testnats.Image, which no test here starts, since internal/testnats's natslive tests run on
+      # testnats.HubImage alone; and tests3.Image, pulled first for the reason the action gives.
       - name: Pull test container images
         uses: ./.github/actions/pull-test-images
         with:

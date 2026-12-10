@@ -55,21 +55,18 @@ func TestMain(m *testing.M) {
 }
 
 // fatalRecorder is t with Fatal recorded and the goroutine ended, as t.Fatal does, and with its
-// test's deadline, which the shared wait and testDeadline read. failedAt is the moment Fatal or
-// Fatalf was called, on the goroutine that failed, so a row compares the failure itself with a
-// give-up and not the moment its own goroutine saw the failing one end.
+// test's deadline, which the shared wait and testDeadline read.
 type fatalRecorder struct {
 	testing.TB
-	message  string
-	failedAt time.Time
+	message string
 }
 
 func (f *fatalRecorder) Fatal(args ...any) {
-	f.failedAt, f.message = time.Now(), fmt.Sprint(args...)
+	f.message = fmt.Sprint(args...)
 	runtime.Goexit()
 }
 func (f *fatalRecorder) Fatalf(format string, args ...any) {
-	f.failedAt, f.message = time.Now(), fmt.Sprintf(format, args...)
+	f.message = fmt.Sprintf(format, args...)
 	runtime.Goexit()
 }
 

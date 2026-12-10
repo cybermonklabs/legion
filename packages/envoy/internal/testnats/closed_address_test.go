@@ -19,89 +19,73 @@ import (
 // listens holds a copy of the listener until its exec closes it. So a close that leaves such a child
 // holding the copy leaves the address listening, and a dial made just after the close is answered:
 // it connects, or is reset when the child's exec drops the listener. TestAClosedGateKeepsItsPort
-// fails that way when a sibling test starts a child between its close and its dial. The closer
-// has a control row with no child started, where every dial is refused.
+// fails that way when a sibling test starts a child between its close and its dial. The control
+// subtest starts no child, and every dial in it is refused.
 func TestAClosedAddressRefusesEveryDialWhileTheProcessStartsChildren(t *testing.T) {
 	t.Parallel()
-	for _, closer := range []struct {
-		name   string
-		rounds int
-		// start readies the closer in one subtest and returns its round: close one listening
-		// address and return it, with the func that makes it listen again where the closer can be
-		// undone, or a fresh address in each round where it cannot.
-		start func(t *testing.T) func() (address string, reopen func())
-	}{
-		{"a gate closed", 300, func(t *testing.T) func() (string, func()) {
+	const rounds = 300
+	for _, children := range []bool{false, true} {
+		name := "a gate closed, no child starts (the control)"
+		if children {
+			name = "a gate closed, children start beside it"
+		}
+		t.Run(name, func(t *testing.T) {
 			server, _ := Start(t)
 			gate := StartGate(t, server)
-			return func() (string, func()) {
-				gate.Close()
-				return gate.address, gate.Open
-			}
-		}},
-	} {
-		for _, children := range []bool{false, true} {
-			name := closer.name + ", no child starts (the control)"
+			stop := make(chan struct{})
+			var starting sync.WaitGroup
+			var started atomic.Int64
 			if children {
-				name = closer.name + ", children start beside it"
-			}
-			t.Run(name, func(t *testing.T) {
-				closeOne := closer.start(t)
-				stop := make(chan struct{})
-				var starting sync.WaitGroup
-				var started atomic.Int64
-				if children {
-					for range 4 {
-						starting.Add(1)
-						go func() {
-							defer starting.Done()
-							for {
-								select {
-								case <-stop:
-									return
-								default:
-								}
-								if exec.Command("true").Run() == nil {
-									started.Add(1)
-								}
+				for range 4 {
+					starting.Add(1)
+					go func() {
+						defer starting.Done()
+						for {
+							select {
+							case <-stop:
+								return
+							default:
 							}
-						}()
-					}
-				}
-				defer func() {
-					close(stop)
-					starting.Wait()
-				}()
-				answered := 0
-				for round := range closer.rounds {
-					address, reopen := closeOne()
-					// The dial waits for the kernel's answer, to the end of the test's waits
-					// (Context): a refusal, a connection or a reset. A loopback address answers
-					// at once, but a dial bounded by a second of its own can end on a loaded
-					// machine with "i/o timeout" before the process reads that answer, in the
-					// control row as in the row with children.
-					conn, err := (&net.Dialer{}).DialContext(Context(t), "tcp", address)
-					switch {
-					case err == nil, errors.Is(err, syscall.ECONNRESET):
-						if err == nil {
-							_ = conn.Close()
+							if exec.Command("true").Run() == nil {
+								started.Add(1)
+							}
 						}
-						answered++
-						// The child that held the listener drops it at its exec; let it go before
-						// the address listens again.
-						time.Sleep(100 * time.Millisecond)
-					case !errors.Is(err, syscall.ECONNREFUSED):
-						t.Fatalf("round %d: a dial of the closed address %s: %v, want connection refused", round, address, err)
+					}()
+				}
+			}
+			defer func() {
+				close(stop)
+				starting.Wait()
+			}()
+			answered := 0
+			for round := range rounds {
+				gate.Close()
+				// The dial waits for the kernel's answer, to the end of the test's waits
+				// (Context): a refusal, a connection or a reset. A loopback address answers
+				// at once, but a dial bounded by a second of its own can end on a loaded
+				// machine with "i/o timeout" before the process reads that answer, in the
+				// control row as in the row with children.
+				conn, err := (&net.Dialer{}).DialContext(Context(t), "tcp", gate.address)
+				switch {
+				case err == nil, errors.Is(err, syscall.ECONNRESET):
+					if err == nil {
+						_ = conn.Close()
 					}
-					reopen()
+					answered++
+					// The child that held the listener drops it at its exec; let it go before
+					// the address listens again.
+					time.Sleep(100 * time.Millisecond)
+				case !errors.Is(err, syscall.ECONNREFUSED):
+					t.Fatalf("round %d: a dial of the closed address %s: %v, want connection refused", round, gate.address, err)
 				}
-				if children && started.Load() == 0 {
-					t.Errorf("no child process started beside the closes, so this row checked nothing")
-				}
-				if answered > 0 {
-					t.Errorf("%d of %d dials of a closed address were answered (connected or reset), want every one refused", answered, closer.rounds)
-				}
-			})
-		}
+				gate.Open()
+			}
+			if children && started.Load() == 0 {
+				t.Errorf("no child process started beside the closes, so this row checked nothing")
+			}
+			if answered > 0 {
+				t.Errorf("%d of %d dials of a closed address were answered (connected or reset), want every one refused", answered, rounds)
+			}
+		})
 	}
 }

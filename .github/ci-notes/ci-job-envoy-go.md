@@ -105,7 +105,7 @@ Beside the Bazel step, the job holds about 2 minutes for setup, the second Postg
 ## What the natslive step runs
 
 internal/testnats runs its server in the test process, so its untagged tests, which a unit leg of envoy-go-legs runs, start no container.
-“Test the container-backed NATS matrix (natslive)” runs `internal/testnats`'s tagged tests, including the two-image matrix that proves a rendered authorization on nats:2.15.1 (testnats.Image) and on testnats.HubImage (nats-server 2.15.3, the clustered hub's), which an in-process server cannot reproduce.
+“Test the container-backed NATS matrix (natslive)” runs `internal/testnats`'s tagged tests: one runs the callout fixture on testnats.HubImage (nats-server 2.15.3, the clustered hub's) and checks that it sends a client with no credential to the auth service and admits a listed static user without a request, and two, which start no container, check the URL that names a container's published port.
 internal/bus has tests of its own there.
 One is the consumer cap: the module links nats-server v2.15.1, the VM hub's, in process, which
 caps a stream that sets no cap at a default of its own and takes a change of MaxConsumers
