@@ -528,7 +528,7 @@ reset_deployment() {
   stop_daemon
   sandboxes=$(kind_k -n "$namespace" get sandboxes -l "legion.dev/project=$project_key" -o jsonpath='{.items[*].metadata.name}')
   claims=$(kind_k -n "$namespace" get pvc -o json | jq -r --arg names " $sandboxes " \
-    '.items[] | select(any(.metadata.ownerReferences[]?; .kind == "Sandbox" and ($names | contains(" " + .name + " ")))) | .metadata.name' | tr '\n' ' ')
+    '.items[] | select(any(.metadata.ownerReferences[]?; .kind == "Sandbox" and (.name as $owner | $names | contains(" " + $owner + " ")))) | .metadata.name' | tr '\n' ' ')
   kind_k -n "$namespace" delete sandboxes -l "legion.dev/project=$project_key" --wait=true --timeout=5m >/dev/null
   for waited in $(seq 0 60); do
     [ -z "$(kind_k -n "$namespace" get pods -l "legion.dev/project=$project_key" -o name)" ] && break
