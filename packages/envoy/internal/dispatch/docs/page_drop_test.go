@@ -7,7 +7,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -33,8 +32,9 @@ func TestAKeystrokeSentBeforeThePageDropsItsSocketIsStoredThoughTheRoomWritesToI
 	artifactID := createDocument(t, database, "before")
 	logs, logger := testLogger(slog.LevelWarn)
 	service := newTestServiceOnTo(t, database, logger)
-	// No settlement runs while the read loop is held, so nothing but the peers writes to the room.
-	service.settle = time.Hour
+	// No settlement runs while the read loop is held (stagedAhead), so nothing but the peers writes
+	// to the room.
+	service.settle = stagedAhead
 	server := newTestServer(t, service)
 
 	// Armed, the room's observer of the next content change it credits holds the read loop that
