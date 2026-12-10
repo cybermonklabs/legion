@@ -62,9 +62,9 @@ export interface WriteRoute {
  * Each write route a `dispatch` command sends, with the commands that send it, which the refusal
  * of a gated session names, and the first of which `dispatch proxy`'s 405 for that write names
  * (dispatch-proxy.ts, `methodRefusal`). A route that writes nothing (`markdown/round-trip`,
- * `markdown/file-round-trip`, `related`, `results/dry-run`) names the command that sends it,
- * since the gate refuses it all the same. A write method of `DispatchClient` that no command calls
- * has no row, and neither has `sendRoute`, which sends the route its caller names:
+ * `markdown/file-round-trip`, `related`, `delivery-rank`, `results/dry-run`) names the command that
+ * sends it, since the gate refuses it all the same. A write method of `DispatchClient` that no
+ * command calls has no row, and neither has `sendRoute`, which sends the route its caller names:
  * `dispatch-api-routes.test.ts` names each in its `NO_COMMAND`, and holds the table to every write
  * `DispatchClient` sends.
  */
@@ -156,6 +156,7 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
     commands: ["project-update"],
   },
   { method: "POST", pattern: "/api/v1/projects/{key}/related", commands: ["related"] },
+  { method: "POST", pattern: "/api/v1/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
   {
     method: "POST",
     pattern: "/api/v1/projects/{key}/architecture-sources/sync",
