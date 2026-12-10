@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -25,9 +24,9 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
        envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
   apply makes missing stores and, in fixed consumer-name mode, their declared consumers, and
     updates toward the declared settings without deleting anything or lowering a limit.
-  check reads the declared stores and consumers without changing anything; each difference is
-    printed on its own line. A missing fresh-mode consumer is reported as owed to Dispatch,
-    not as a difference.
+  check reads the declared stores and consumers without changing anything and compares every
+    key of each configuration; each difference is printed on its own line, named by its JSON
+    key. A missing fresh-mode consumer is reported as owed to Dispatch, not as a difference.
   --servers is the hub's NATS URLs, comma-separated.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. Exactly one credential file is required.
@@ -117,18 +116,8 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 		return 1
 	}
 	defer conn.Close()
-	js, err := conn.JetStream()
-	if err != nil {
-		printErrors(stderr, program, err)
-		return 1
-	}
 	if word == "apply" {
-		updater, err := jetstream.New(conn)
-		if err != nil {
-			printErrors(stderr, program, err)
-			return 1
-		}
-		changes, err := reconcile.Apply(work, js, updater, topology.Declared(), names)
+		changes, err := reconcile.Apply(work, conn, topology.Declared(), names)
 		for _, change := range changes {
 			fmt.Fprintln(stdout, change.String())
 		}
@@ -138,7 +127,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 		}
 		return 0
 	}
-	differences, owed, err := reconcile.Check(work, js, topology.Declared(), names)
+	differences, owed, err := reconcile.Check(work, conn, topology.Declared(), names)
 	for _, difference := range differences {
 		fmt.Fprintln(stdout, difference.String())
 	}

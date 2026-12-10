@@ -4234,13 +4234,20 @@ seeded user a copy of `natsgrant.Topology()` as its permissions.
 Exactly one credential flag is required.
 Both commands use the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`).
 
-`apply` prints one line per item it creates and per field it changes.
+`check` reads the configuration of each declared stream and of the durable as nats-server returns it, and compares every key of it.
+A key the table declares differs from its declared value.
+Any other key differs where the hub holds a value other than the one nats-server gives a create that omits it.
+The only keys it skips are the metadata keys that start `_nats.`, which the server sets itself.
+`check` sends no create, update or delete and prints one line per difference, naming the key by its JSON name (`max_bytes`, `allow_msg_ttl`, `metadata.<key>`).
+A source, mirror, republish or subject transform is a difference, and so is a key that `check` has no rule for.
+
+`apply` prints one line per item it creates and per key it changes.
+It moves each differing key to its declared value, or to the server's default where the table declares none, and keeps every other key as the hub holds it.
 It changes nothing when the hub matches the table and never deletes a store or consumer.
-It refuses to lower a byte limit, message limit, bucket history, age or replica count.
+It refuses to lower a byte limit, message limit, bucket history, age, replica count or a consumer's limit of unacknowledged deliveries.
 An unlimited byte, message or age limit counts as greater than a finite one.
-It also refuses a retention change or a change the server cannot make in place.
-`check` sends no create, update or delete and prints one line per difference.
-A source, mirror, republish or subject transform is a difference.
+It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them) and a key that `check` has no rule for.
+It prints each refusal on its own line and exits 1.
 
 Both commands read `ENVOY_CONSUMER_NAMES` once.
 Unset or `fixed` selects fixed names: `apply` creates the declared durable when absent.

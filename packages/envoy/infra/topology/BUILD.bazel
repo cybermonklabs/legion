@@ -13,7 +13,6 @@ go_library(
         "//packages/envoy/natsgrant",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
@@ -37,7 +36,6 @@ go_test(
             "//packages/envoy/testcheckout",
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
-            "@com_github_nats_io_nats_go//jetstream",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:android": [
@@ -51,7 +49,6 @@ go_test(
             "//packages/envoy/testcheckout",
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
-            "@com_github_nats_io_nats_go//jetstream",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:darwin": [
@@ -65,7 +62,6 @@ go_test(
             "//packages/envoy/testcheckout",
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
-            "@com_github_nats_io_nats_go//jetstream",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:dragonfly": [
@@ -79,7 +75,6 @@ go_test(
             "//packages/envoy/testcheckout",
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
-            "@com_github_nats_io_nats_go//jetstream",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:freebsd": [
@@ -93,7 +88,6 @@ go_test(
             "//packages/envoy/testcheckout",
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
-            "@com_github_nats_io_nats_go//jetstream",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:illumos": [
@@ -107,7 +101,6 @@ go_test(
             "//packages/envoy/testcheckout",
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
-            "@com_github_nats_io_nats_go//jetstream",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:ios": [
@@ -121,7 +114,6 @@ go_test(
             "//packages/envoy/testcheckout",
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
-            "@com_github_nats_io_nats_go//jetstream",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:linux": [
@@ -135,7 +127,6 @@ go_test(
             "//packages/envoy/testcheckout",
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
-            "@com_github_nats_io_nats_go//jetstream",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:netbsd": [
@@ -149,7 +140,6 @@ go_test(
             "//packages/envoy/testcheckout",
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
-            "@com_github_nats_io_nats_go//jetstream",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:openbsd": [
@@ -163,7 +153,6 @@ go_test(
             "//packages/envoy/testcheckout",
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
-            "@com_github_nats_io_nats_go//jetstream",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:solaris": [
@@ -177,7 +166,6 @@ go_test(
             "//packages/envoy/testcheckout",
             "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
-            "@com_github_nats_io_nats_go//jetstream",
             "@com_github_stretchr_testify//require",
         ],
         "//conditions:default": [],

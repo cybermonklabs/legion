@@ -5,7 +5,6 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -27,10 +26,6 @@ func TestApplyMakesTheListenerStateBucketAsItsListenerOpensIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	updater, err := jetstream.New(conn, testnats.RequestTimeout(t))
-	if err != nil {
-		t.Fatalf("open update-only JetStream: %v", err)
-	}
 	stream := "KV_" + bus.ListenerStateBucket
 	var row []topology.Store
 	for _, store := range topology.Declared() {
@@ -41,7 +36,7 @@ func TestApplyMakesTheListenerStateBucketAsItsListenerOpensIt(t *testing.T) {
 	if len(row) != 1 {
 		t.Fatalf("topology.Declared() holds %d rows named %s, want 1", len(row), stream)
 	}
-	if _, err := reconcile.Apply(ctx, js, updater, row, reconcile.FixedNames); err != nil {
+	if _, err := reconcile.Apply(ctx, conn, row, reconcile.FixedNames); err != nil {
 		t.Fatalf("apply the topology's row of %s: %v", stream, err)
 	}
 	cluster.AwaitStream(t, stream, "$KV."+bus.ListenerStateBucket+".topology-settled")
