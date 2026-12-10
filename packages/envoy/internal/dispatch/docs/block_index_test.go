@@ -302,9 +302,9 @@ func TestBlockIndexSkipsADocumentWhoseLiveTextIsAheadOfItsVersion(t *testing.T) 
 
 // Equal bytes in two grammars can be two trees. A pending settlement leaves that document
 // liveAhead; without one the index reads the stored version by its stamp. Matching block
-// ranges keep their live ids and stored-byte sums. A creating reader respells base-grammar
-// dollars, so those ranges cannot be reused and the stored text is indexed with no blocks.
-// A $-free control is still indexed while its settlement is pending.
+// ranges keep their live ids and stored-byte sums. The version is cut in its stamp's grammar on
+// every build, so a creating reader, which would write base-grammar dollars escaped, keeps the
+// ranges and ids too. A $-free control is still indexed while its settlement is pending.
 func TestBlockIndexReadsAnOwedVersionsGrammarWhenItsLiveBytesMatch(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 	ctx := context.Background()
@@ -419,18 +419,11 @@ func TestBlockIndexReadsAnOwedVersionsGrammarWhenItsLiveBytesMatch(t *testing.T)
 					if err != nil || !indexed || liveAhead {
 						t.Fatalf("no settlement pending: indexed=%t liveAhead=%t (%v), want the stored version indexed", indexed, liveAhead, err)
 					}
-					wantBlocks := 2
-					if reader.creating && !pmdoc.StampReadsMath(row.stamp) {
-						// Reading text dollars on a creating build renders them escaped.
-						// Those ranges do not index the stored bytes, so no live id is reused.
-						wantBlocks = 0
-					} else {
-						requireOwedBlockText(t, database, document, blocks[0].ID, "$x$", 1, row.stamp)
-						requireOwedBlockText(t, database, document, blocks[1].ID, "Control.", 1, row.stamp)
-					}
+					requireOwedBlockText(t, database, document, blocks[0].ID, "$x$", 1, row.stamp)
+					requireOwedBlockText(t, database, document, blocks[1].ID, "Control.", 1, row.stamp)
 					var count int
-					if err := database.Pool.QueryRow(ctx, `select count(*) from document_blocks where artifact_id = $1`, document).Scan(&count); err != nil || count != wantBlocks {
-						t.Fatalf("the stored version has %d indexed blocks (%v), want %d", count, err, wantBlocks)
+					if err := database.Pool.QueryRow(ctx, `select count(*) from document_blocks where artifact_id = $1`, document).Scan(&count); err != nil || count != 2 {
+						t.Fatalf("the stored version has %d indexed blocks (%v), want 2", count, err)
 					}
 					if version := blockIndexAt(t, database, document); version == nil || *version != 1 {
 						t.Fatalf("the stored version is indexed at %v, want version 1", version)

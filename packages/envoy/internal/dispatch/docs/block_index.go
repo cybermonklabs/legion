@@ -1090,8 +1090,11 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 // at the first version that holds it.
 //
 // With no settlement pending, a grammar mismatch on dollar-bearing live text uses the stored
-// version's own bytes and stamp-read tree (storedVersionBlocks). All other readable documents
-// use the live render: equal bytes while a settlement is pending, or any bytes otherwise.
+// version's own bytes and stamp-read tree (storedVersionBlocks), its blocks cut from those bytes
+// in the grammar its stamp reads, on every build; they take the live blocks' ids where the live
+// text is those bytes, or that tree rendered in the live render's grammar, and its blocks line up
+// with theirs. All other readable documents use the live render: equal bytes while a settlement
+// is pending, or any bytes otherwise.
 // Dollar-free text keeps that path even across grammars (pmdoc.ReadsAlikeInEitherGrammar). The
 // live render's tree, where the index needs one, is read back in the grammar that same render
 // used (versionTree with the read's liveMath), never in the version's stamp or this build's.
@@ -1208,7 +1211,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	var tree *pmdoc.Node
 	switch {
 	case otherGrammar:
-		blocks, tree = s.storedVersionBlocks(document.id, stored, stamp, markdown, blocks)
+		blocks, tree = s.storedVersionBlocks(document.id, stored, stamp, markdown, liveMath, blocks)
 		markdown = stored
 	case len(blocks) > 0:
 		// The live blocks come from the read that gave liveMath, so it is their render's grammar.
@@ -1251,38 +1254,61 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	return true, false, nil
 }
 
-// storedVersionBlocks reads stored by its version's stamp, not the live tree's grammar.
-// Live block ids are reused only when both renderings equal stored and their ordered block
-// types and ranges agree. A typed block must also keep the id its opening line names.
-// Otherwise the version is indexed as stored text with no blocks, as an unreadable document
-// is: a new parse's untyped ids name no live block, and a re-render in another grammar could
-// record sums that the version's stamp reads as another tree.
-func (s *Service) storedVersionBlocks(artifactID, stored string, stamp *int, live string, liveBlocks []model.ArtifactBlock) ([]model.ArtifactBlock, *pmdoc.Node) {
+// storedVersionBlocks is the blocks of the stored version, cut from stored, and the tree they were
+// cut from, for a version whose live text, written in the live render's grammar liveMath, holds a
+// `$` in another grammar than the version's stamp reads. The version is read by its stamp
+// (pmdoc.ParseStoredRendering) and rendered in the grammar that stamp reads, which must give the
+// stored bytes: its blocks are cut from its own bytes in its stamp's grammar, on every build.
+// Block i of the live text is block i of the version when the live text is the version's bytes,
+// whose ranges the live blocks then index, or the version's tree spelled in the live grammar,
+// whose render gives the live text and the ranges the live blocks must hold. Either way the live
+// blocks must line up with that rendering's blocks in type, range and typed id, and each block of
+// the version takes the id of the live block at its place, since the untyped ids of a fresh parse
+// name no live block, and a typed block keeps the id its opening line names on both sides.
+// Otherwise the version is indexed as stored text with no blocks, as an unreadable document is.
+func (s *Service) storedVersionBlocks(artifactID, stored string, stamp *int, live string, liveMath bool, liveBlocks []model.ArtifactBlock) ([]model.ArtifactBlock, *pmdoc.Node) {
 	const unread = "dispatch: block index cannot read back a document version; its latest version is indexed with no blocks"
 	tree, err := pmdoc.ParseStoredRendering(stored, stamp)
 	if err != nil {
 		s.log().Warn(unread, "artifact", artifactID, "error", err)
 		return nil, nil
 	}
-	if live != stored {
-		return nil, nil
-	}
-	rendering, offsets, err := documentMarkdownWithOffsets(tree)
+	rendering, offsets, err := documentMarkdownInGrammar(tree, pmdoc.StampReadsMath(stamp))
 	if err != nil {
 		s.log().Warn(unread, "artifact", artifactID, "error", err)
 		return nil, nil
 	}
-	if rendering != stored || len(offsets) != len(liveBlocks) {
+	if rendering != stored {
 		return nil, nil
 	}
-	for index, offset := range offsets {
-		block := liveBlocks[index]
-		if offset.Type != block.Type || offset.From != block.From || offset.To != block.To ||
-			pmdoc.IsTypedBlock(offset.Type) && offset.ID != block.ID {
+	liveOffsets := offsets
+	if live != stored {
+		var liveRendering string
+		liveRendering, liveOffsets, err = documentMarkdownInGrammar(tree, liveMath)
+		if err != nil {
+			s.log().Warn(unread, "artifact", artifactID, "error", err)
+			return nil, nil
+		}
+		if liveRendering != live {
 			return nil, nil
 		}
 	}
-	return liveBlocks, tree
+	if len(liveOffsets) != len(liveBlocks) || len(offsets) != len(liveBlocks) {
+		return nil, nil
+	}
+	for index, block := range liveBlocks {
+		typed := pmdoc.IsTypedBlock(block.Type)
+		liveOffset, offset := liveOffsets[index], offsets[index]
+		if liveOffset.Type != block.Type || liveOffset.From != block.From || liveOffset.To != block.To ||
+			typed && liveOffset.ID != block.ID || offset.Type != block.Type || typed && offset.ID != block.ID {
+			return nil, nil
+		}
+	}
+	blocks := offsetBlocks(offsets)
+	for index := range blocks {
+		blocks[index].ID = liveBlocks[index].ID
+	}
+	return blocks, tree
 }
 
 // versionEventID is the id of the event that recorded version: its artifact.version, or for

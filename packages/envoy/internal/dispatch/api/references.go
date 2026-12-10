@@ -866,7 +866,7 @@ func (s *server) blockWithText(ctx context.Context, who model.Actor, address str
 // version its block index owes, math whether that text is written in the math grammar, and held
 // false where that version does not hold the block: the block's text in the version's stored
 // markdown (artifact_versions.markdown), read by the version's renderer stamp and cut as the block
-// index cuts a version's stored markdown, in the grammar of the rendering it is cut from
+// index cuts a version's stored markdown, in the grammar its renderer stamp reads
 // (refs.VersionTexts). The server parses each version once for its process and holds the versions
 // it read last, so the first read of each owed version pays the parse and a later one reads
 // nothing.

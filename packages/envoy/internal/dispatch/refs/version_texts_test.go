@@ -97,37 +97,47 @@ func TestAThirtyThirdVersionEvictsTheOneReadLeastRecently(t *testing.T) {
 	}
 }
 
-// A version's block texts are cut from its stored markdown read by its renderer stamp, as the
-// block index cuts them, in the grammar of that cut's rendering: a math-grammar stamp reads `$x$`
-// as a formula and `\$y\$` as text dollars, so the cut writes the text escaped again and is held
-// in the math grammar; a base-grammar stamp, and none, read every dollar as text, and the cut
-// holds them bare in the base grammar. Read by this build's input grammar, which creates no math,
-// the math-stamped version would lose the formula and the escapes, so its text would match no row
-// the block index cut of it. A math-grammar stamp over text that holds no formula renders, on this
-// build, in the base grammar, and its cut is held in that grammar: held as math, its bare `$y$`
-// would draw as a formula.
+// A version's block texts are cut from its stored markdown read by its renderer stamp and rendered
+// in the grammar that stamp reads, as the block index cuts them, on a build that creates math and
+// on one that does not alike: a math-grammar stamp reads `$x$` as a formula and `\$y\$` as text
+// dollars, so the cut writes the text escaped again and is held in the math grammar; a
+// base-grammar stamp, and none, read every dollar as text, and the cut holds them bare in the base
+// grammar, even where this build would write them escaped. Read by this build's input grammar, the
+// math-stamped version would lose the formula and the escapes on a build that does not create
+// math, and a base-stamped one would read its dollars as a formula on one that does, so neither's
+// text would match the row the block index cut of it. A math-grammar stamp over text that holds no
+// formula is cut in the math grammar too, as its own bytes: held as base, its bare `$y$` would be
+// a text the version never held.
 func TestVersionTextsOfReadsAVersionByItsStamp(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it makes the process create math (pmdoc.CreateStagedForTest), which every
+	// parse and render in the process reads.
 	math, base := pmdoc.MathRendererVersion, pmdoc.RendererVersion
-	for _, row := range []struct {
-		name     string
-		markdown string
-		stamp    *int
-		text     string
-		math     bool
-	}{
-		{"a math-grammar stamp", "$x$ and \\$y\\$\n", &math, "$x$ and \\$y\\$", true},
-		{"a base-grammar stamp", "$x$ and \\$y\\$\n", &base, "$x$ and $y$", false},
-		{"no stamp", "$x$ and \\$y\\$\n", nil, "$x$ and $y$", false},
-		{"a math-grammar stamp over text with no formula", "\\$y\\$ only\n", &math, "$y$ only", false},
-	} {
-		held := versionTextsOf(row.markdown, row.stamp)
-		if len(held.texts) != 1 {
-			t.Fatalf("%s: the version holds %d block texts, want the paragraph's alone: %v", row.name, len(held.texts), held.texts)
-		}
-		for _, text := range held.texts {
-			if text != row.text || held.math != row.math {
-				t.Errorf("%s: the paragraph's text is %q, math %t; want %q, math %t", row.name, text, held.math, row.text, row.math)
+	for _, creating := range []bool{false, true} {
+		for _, row := range []struct {
+			name     string
+			markdown string
+			stamp    *int
+			text     string
+			math     bool
+		}{
+			{"a math-grammar stamp", "$x$ and \\$y\\$\n", &math, "$x$ and \\$y\\$", true},
+			{"a base-grammar stamp", "$x$ and \\$y\\$\n", &base, "$x$ and $y$", false},
+			{"no stamp", "$x$ and \\$y\\$\n", nil, "$x$ and $y$", false},
+			{"a math-grammar stamp over text with no formula", "\\$y\\$ only\n", &math, "\\$y\\$ only", true},
+		} {
+			restore := func() {}
+			if creating {
+				restore = pmdoc.CreateStagedForTest()
+			}
+			held := versionTextsOf(row.markdown, row.stamp)
+			restore()
+			if len(held.texts) != 1 {
+				t.Fatalf("%s, creating math %t: the version holds %d block texts, want the paragraph's alone: %v", row.name, creating, len(held.texts), held.texts)
+			}
+			for _, text := range held.texts {
+				if text != row.text || held.math != row.math {
+					t.Errorf("%s, creating math %t: the paragraph's text is %q, math %t; want %q, math %t", row.name, creating, text, held.math, row.text, row.math)
+				}
 			}
 		}
 	}

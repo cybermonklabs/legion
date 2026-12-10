@@ -204,22 +204,39 @@ func (d ValidDocument) RenderWithBlockOffsets() (string, []BlockOffset, error) {
 }
 
 func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, error) {
-	r, err := renderDocument(doc, maxSpanCells, validate, false)
+	r, err := renderDocument(doc, maxSpanCells, validate, false, writesMath)
 	if err != nil {
 		return "", nil, err
 	}
 	return r.b.String(), r.blockOffsets, nil
 }
 
-func render(doc *Node, spanCells int) (*renderer, error) {
-	return renderDocument(doc, spanCells, true, false)
+// RenderWithBlockOffsetsIn is RenderWithBlockOffsets written in the grammar math names rather than
+// in the one this build chooses (writesMath): in the math grammar where math says so or doc holds
+// math (holdsMath), since the base grammar has no spelling for a formula, and in the base grammar
+// otherwise, whatever this build creates. wroteMath is the grammar it wrote. It is for a tree read
+// from a stored rendering by its stamp (ParseStoredRendering): rendered in the grammar that stamp
+// reads (StampReadsMath), it is that version's own rendering on every build, the one its writer
+// stored, where this build's grammar could write the same tree otherwise (a base-grammar version's
+// bare `$x$` escaped on a build that creates math).
+func RenderWithBlockOffsetsIn(doc *Node, math bool) (markdown string, offsets []BlockOffset, wroteMath bool, err error) {
+	r, err := renderDocument(doc, maxSpanCells, true, false, func(holds bool) bool { return holds || math })
+	if err != nil {
+		return "", nil, false, err
+	}
+	return r.b.String(), r.blockOffsets, r.math, nil
 }
 
-// renderDocument is render, validating doc first only when validate says so and recording the
-// renderer's layout as well when recordLayout says so: ValidDocument's rendering passes false for
-// the tree it validated once already. A nil or non-doc tree is refused either way, every refusal
-// of the renderer's own runs either way, and a panic is an ErrPanic either way.
-func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
+func render(doc *Node, spanCells int) (*renderer, error) {
+	return renderDocument(doc, spanCells, true, false, writesMath)
+}
+
+// renderDocument is render, validating doc first only when validate says so, recording the
+// renderer's layout as well when recordLayout says so, and writing in the grammar writes picks from
+// whether doc holds math (writesMath for this build's rendering): ValidDocument's rendering passes
+// false for the tree it validated once already. A nil or non-doc tree is refused either way, every
+// refusal of the renderer's own runs either way, and a panic is an ErrPanic either way.
+func renderDocument(doc *Node, spanCells int, validate, recordLayout bool, writes func(holds bool) bool) (r *renderer, err error) {
 	// The renderer reads back what it writes (blockKinds, parseInlineWithDefinitions).
 	defer recoverPanic(&r, &err, "rendering a document")
 	if doc == nil || doc.Type != "doc" {
@@ -242,22 +259,22 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	doc = written
 	if holdsOnlyAnEmptyParagraph(doc) {
 		// Such a document writes nothing, in either grammar; its renderer still states the grammar
-		// the rule chooses (writesMath), as a version's stamp of it does.
-		r = &renderer{spanBudget: spanCells, math: writesMath(false)}
+		// the rule chooses (writes), as a version's stamp of it does.
+		r = &renderer{spanBudget: spanCells, math: writes(false)}
 		if recordLayout {
 			r.layout = onlyAnEmptyParagraphLayout(r.math)
 		}
 		return r, nil
 	}
 	labels := definedFootnoteLabels(doc)
-	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout)
+	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout, writes)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	// An empty code block in a typed block in a spread list item is written with a line between its
 	// fences, as the writer before sjawhar/legion#1464 wrote it, except in a document holding a
 	// shape this parser reads only as the browser editor does, where that line is refused
 	// (emptyCodeWrittenBare): there the document is written again with the fences alone.
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes(), r.math) {
-		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout)
+		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout, writes)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -268,8 +285,8 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
-	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, math: writesMath(holdsMath(doc))}
+func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, writes func(holds bool) bool) *renderer {
+	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells, math: writes(holdsMath(doc))}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}

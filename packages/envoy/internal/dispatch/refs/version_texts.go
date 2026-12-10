@@ -38,10 +38,8 @@ type versionEntry struct {
 
 // heldVersion is what a VersionTexts holds of one version (versionTextsOf): the text of each
 // block of its stored markdown by block id, and math, whether those texts are written in the math
-// grammar: the grammar of the rendering they are cut from (versionBlockOffsets), which is the
-// grammar of the version's renderer stamp wherever this build's render of the version's tree
-// writes that grammar, and the base grammar where the tree holds no formula and this build creates
-// none.
+// grammar: the grammar the version's renderer stamp reads, which they are cut in on every build
+// (versionBlockOffsets).
 type heldVersion struct {
 	texts map[string]string
 	math  bool
@@ -145,12 +143,12 @@ func (c *VersionTexts) put(key versionKey, held heldVersion) {
 	}
 }
 
-// versionTextsOf is the text of each block of a version's stored markdown by its block id, as the
-// renderer cuts it for the block index (versionBlockOffsets, which reads the markdown by its
-// renderer stamp stamp, nil for none), the first block of each id, and the grammar of the
-// rendering those texts are cut from (heldVersion): the texts a pass indexing that version from
-// its stored markdown records. Each text is a slice of the one rendering. A version that does not
-// read back holds no block.
+// versionTextsOf is the text of each block of a version's stored markdown by its block id, the
+// first block of each id, as the block index cuts it (versionBlockOffsets): the markdown read by
+// its renderer stamp stamp, nil for none, and rendered in the grammar that stamp reads, on every
+// build, which it holds beside them (heldVersion): the texts a pass indexing that version from its
+// stored markdown records. Each text is a slice of the one rendering. A version that does not read
+// back holds no block.
 func versionTextsOf(markdown string, stamp *int) heldVersion {
 	rendered, offsets, math, read := versionBlockOffsets(markdown, stamp)
 	if !read {

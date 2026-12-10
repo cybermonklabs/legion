@@ -184,8 +184,8 @@ func indexedBefore(ctx context.Context, q store.Queryer, artifactID string, vers
 // before wrote during the roll, each of which the block-index reconciliation indexes at the latest
 // owed version alone (docs' indexOwedDocument) - and then the text stands since the earliest of
 // the owed versions from which every version up to this one holds a block of that same text, as
-// the renderer cuts the version's stored markdown (versionBlockTexts), where both the version's
-// stamp and its re-render read it in this version's grammar (math), unless the text holds no `$`
+// the block index cuts the version's stored markdown, in the grammar its renderer stamp reads
+// (versionBlockTexts), where that grammar is this version's (math), unless the text holds no `$`
 // (pmdoc.ReadsAlikeInEitherGrammar). So a version that rewrote a block and a later one that left
 // it alone, indexed in one pass, date the change to the first, and the text-change time a reader
 // takes from the row (c-spec-tie) is that version's. The owed versions are read newest first and
@@ -222,11 +222,10 @@ func textSince(ctx context.Context, q store.Queryer, artifactID string, version 
 			return nil, nil, fmt.Errorf("read a version of %s no pass indexed: %w", artifactID, err)
 		}
 		held, renderMath := versionBlockTexts(markdown, stamp)
-		readMath := pmdoc.StampReadsMath(stamp)
 		standing := pending[:0]
 		for _, index := range pending {
 			body := *bodies[index]
-			if _, holds := held[body]; holds && !pmdoc.ReadsApart(body, readMath, math) && !pmdoc.ReadsApart(body, renderMath, math) {
+			if _, holds := held[body]; holds && !pmdoc.ReadsApart(body, renderMath, math) {
 				since[index], at[index] = number, created
 				standing = append(standing, index)
 			}
@@ -240,9 +239,9 @@ func textSince(ctx context.Context, q store.Queryer, artifactID string, version 
 	return since, at, nil
 }
 
-// versionBlockTexts is the text of every block of a version's stored markdown, as the renderer
-// cuts it for the block index (versionBlockOffsets), and that render's grammar. A version that
-// does not read back holds no block textSince can match.
+// versionBlockTexts is the text of every block of a version's stored markdown, as the block index
+// cuts it (versionBlockOffsets): in the grammar the version's renderer stamp reads, which it
+// answers beside them. A version that does not read back holds no block textSince can match.
 func versionBlockTexts(markdown string, stamp *int) (map[string]struct{}, bool) {
 	rendered, offsets, renderMath, read := versionBlockOffsets(markdown, stamp)
 	if !read {
@@ -255,21 +254,24 @@ func versionBlockTexts(markdown string, stamp *int) (map[string]struct{}, bool) 
 	return texts, renderMath
 }
 
-// versionBlockOffsets is a version's stored markdown as the renderer cuts it for the block index:
-// the markdown read back by its renderer version stamp (pmdoc.ParseStoredRendering, nil for none)
-// and rendered with its block offsets, which index that rendering, and whether that render is
-// written in the math grammar (pmdoc.Layout.WritesMath); read is false for a version that does not
-// read back.
+// versionBlockOffsets is a version's stored markdown as the block index cuts it: the markdown read
+// back by its renderer version stamp (pmdoc.ParseStoredRendering, nil for none) and rendered with
+// its block offsets, which index that rendering, in the grammar that stamp reads
+// (pmdoc.RenderWithBlockOffsetsIn of pmdoc.StampReadsMath), and math, the grammar that render
+// wrote; read is false for a version that does not read back. Rendered in the stamp's grammar, the
+// tree gives the rendering the version's writer stored, on every build: this build's own grammar
+// would write a base-grammar version's bare `$x$` escaped where it creates math, and cut a text
+// the block index never recorded of that version.
 func versionBlockOffsets(markdown string, stamp *int) (rendered string, offsets []pmdoc.BlockOffset, math, read bool) {
 	tree, err := pmdoc.ParseStoredRendering(markdown, stamp)
 	if err != nil {
 		return "", nil, false, false
 	}
-	rendered, offsets, layout, err := pmdoc.RenderWithLayout(tree)
+	rendered, offsets, math, err = pmdoc.RenderWithBlockOffsetsIn(tree, pmdoc.StampReadsMath(stamp))
 	if err != nil {
 		return "", nil, false, false
 	}
-	return rendered, offsets, layout.WritesMath(), true
+	return rendered, offsets, math, true
 }
 
 // IndexedVersion is what a version's own row and its document's row say of its block index: the
@@ -676,13 +678,13 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 // (pmdoc.StampReadsMath), as planBlockTexts reads both, the block answers the row's changed
 // version, that change's time and that version's authors, and belongs to its document at that
 // version; a block the index holds no row of, or one whose text the owed version moved, in its
-// bytes or in the grammar they are read in, keeps the owed version OwedBlockNode gave it. The
-// grammar node.TextMath names is the one its text is drawn in, which this build's render of the
-// owed version writes, and it decides no version here. The reconciliation also keeps the changed
-// version of a block whose text only another renderer version's spelling moved (KeepRespelled),
-// by reading both texts' trees (pmdoc.FragmentReadsAs) and the earlier version's whole markdown;
-// this read makes neither, so such a block answers the owed version while the index is owed.
-// Authors that do not decode (storedActors) fail.
+// bytes or in the grammar they are read in, keeps the owed version OwedBlockNode gave it.
+// node.Text is cut in the grammar the owed version's stamp reads (node.TextMath), which is the
+// grammar it is drawn in. The reconciliation also keeps the changed version of a block whose text
+// only another renderer version's spelling moved (KeepRespelled), by reading both texts' trees
+// (pmdoc.FragmentReadsAs) and the earlier version's whole markdown; this read makes neither, so
+// such a block answers the owed version while the index is owed. Authors that do not decode
+// (storedActors) fail.
 func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.GraphNode) error {
 	var sum string
 	var changed int

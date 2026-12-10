@@ -152,9 +152,10 @@ func TestADeferredPassDatesADollarTextOnlyThroughVersionsOfItsGrammar(t *testing
 	}
 }
 
-// A build that creates math renders a version stamped in the base grammar again in the math
-// grammar, and still reads it by its stamp: one pass on such a build dates `Costs $5.`, stamped in
-// the base grammar at version 2 and in the math grammar at version 3, to version 3 (textSince).
+// A build that creates math cuts a version stamped in the base grammar in that grammar, its own,
+// not in the math grammar it writes, so a dollar-bearing text of it reads apart from the same bytes
+// of a math-grammar version: one pass on such a build dates `Costs $5.`, stamped in the base
+// grammar at version 2 and in the math grammar at version 3, to version 3 (textSince).
 func TestADeferredPassOnABuildCreatingMathReadsAVersionByItsStamp(t *testing.T) {
 	// Not parallel: it makes the process create math (pmdoc.CreateStagedForTest), which every
 	// parse and render in the process reads.
@@ -213,9 +214,10 @@ func TestMathBlockIndexDatesADeferredFormulaByEachVersionsGrammar(t *testing.T) 
 	}
 }
 
-// A newer math writer escapes literal dollars even in a document holding no formula. This
-// build re-renders that tree in the base grammar, where the same dollars are bare. They must
-// not date a later formula back to the literal-dollar version; dollar-free text still dates back.
+// A newer math writer escapes literal dollars even in a document holding no formula. The block
+// index cuts that version in the math grammar its stamp reads, so its paragraph is `\$x\$`, never
+// the formula `$x$` a later version holds: the literal dollars must not date that formula back to
+// their version, and dollar-free text still dates back.
 func TestDeferredFormulaDatingChecksTheRerendersGrammar(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

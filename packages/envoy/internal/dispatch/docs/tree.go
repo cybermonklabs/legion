@@ -465,6 +465,16 @@ func documentMarkdownWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset,
 	return markdown, offsets, documentSchemaError(err)
 }
 
+// documentMarkdownInGrammar is documentMarkdownWithOffsets written in the grammar math names
+// (pmdoc.RenderWithBlockOffsetsIn) rather than this build's: the math grammar where math says so or
+// the tree holds math, the base grammar otherwise. A tree read from a stored rendering by its stamp
+// renders, in the grammar that stamp reads, to that version's own bytes on every build.
+func documentMarkdownInGrammar(tree *pmdoc.Node, math bool) (string, []pmdoc.BlockOffset, error) {
+	markdown, offsets, _, err := pmdoc.RenderWithBlockOffsetsIn(tree, math)
+	countDocumentRender(markdown)
+	return markdown, offsets, documentSchemaError(err)
+}
+
 // documentRenderingWithLayout is documentMarkdownWithOffsets that records the rendering's
 // pmdoc.Layout as well, from the same render, for a rendering the room's replica may keep and
 // splice a changed block into later (renderedReplica.updateChangesMarkdown), and for a read that
