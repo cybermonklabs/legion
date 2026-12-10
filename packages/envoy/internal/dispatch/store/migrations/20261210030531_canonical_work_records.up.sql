@@ -73,7 +73,7 @@ create table canonical_works (
     origin_block text not null default '',
     origin_generation bigint not null default 0,
     definition_document text not null default '',
-    definition_version int not null default 0,
+    definition_version bigint not null default 0,
     created_at timestamptz not null default now(),
     unique (kind, origin_project, origin_issue, origin_block, origin_generation)
 );
@@ -86,7 +86,7 @@ create table canonical_work_bindings (
     view_issue text not null,
     containing_workflow_id uuid references canonical_works(work_id),
     definition_document text not null default '',
-    definition_version int not null default 0,
+    definition_version bigint not null default 0,
     source_writer text not null default '',
     manager_session text not null default '',
     manager_claim text not null default '',
@@ -144,7 +144,7 @@ create table canonical_work_merge_inclusions (
     work_id uuid not null references canonical_works(work_id),
     repository text not null,
     source_heads jsonb not null,
-    pull_request_number int not null,
+    pull_request_number bigint not null,
     merge_commit text not null,
     recorded_at timestamptz not null default now()
 );
@@ -163,7 +163,7 @@ create table canonical_work_operations (
     required jsonb not null default '[]'::jsonb,
     acknowledgements jsonb not null default '[]'::jsonb,
     status text not null check (status in ('pending', 'committed', 'refused')),
-    http_status int not null,
+    http_status bigint not null,
     error_code text not null default '',
     receipt jsonb not null,
     created_at timestamptz not null default now(),
