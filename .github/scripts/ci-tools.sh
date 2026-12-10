@@ -101,11 +101,11 @@
 # nothing in this file prints them.
 #
 # THIS FILE IS SOURCED, NEVER EXECUTED. It defines functions, declares the empty cache those
-# functions keep a read manifest row in, reads nothing and fetches nothing at load, and it is
-# not executable (0644). It carries no `set -euo pipefail`, because that would change the shell of
-# the caller that sourced it; each function is written to be safe on its own, under a caller that
-# has errexit, nounset and pipefail on, as a GitHub `run:` step does, and under one that has none
-# of them.
+# functions keep a read manifest row in and the empty ci_tools_served_by, reads nothing and
+# fetches nothing at load, and it is not executable (0644). It carries no `set -euo pipefail`,
+# because that would change the shell of the caller that sourced it; each function is written to
+# be safe on its own, under a caller that has errexit, nounset and pipefail on, as a GitHub `run:`
+# step does, and under one that has none of them.
 #
 #   source "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
 #   ci_tools_fetch crane "$RUNNER_TEMP/go-containerregistry_Linux_x86_64.tar.gz"
@@ -185,7 +185,8 @@
 #                                         second source after a local write error of this run,
 #                                         which no other address cures. Where the row names a
 #                                         `primary_member`, what reaches <dest> is that member
-#                                         of the primary's archive.
+#                                         of the primary's archive. It leaves the word of the
+#                                         source that served the bytes in ci_tools_served_by.
 #   ci_tools_fetch_primary <row> <dest>   the primary alone, and the archive rather than the
 #                                         member: the bytes that URL serves, held to the row's
 #                                         `primary_digest` where it names one and to its own
@@ -297,6 +298,16 @@ ci_tools__manifest() {
 # can be stale, and that objection stands.
 declare -gA ci_tools__row_cache=()
 ci_tools__row_fields=''
+
+# The word of the source whose verified bytes the last successful fetch of this shell placed at
+# its destination — `github-release`, `ghcr-mirror`, `npm`, `pypi`, `pulumi-releases` or
+# `helm-releases` — and empty after a fetch that failed. ci_tools__place sets it where the bytes
+# reach the destination, and each of the three fetches empties it before it reads anything, so it
+# never names the source of an earlier fetch. A caller that wants the word reads this variable
+# after the fetch, as .github/actions/install-helm does for its `helm-install` record; the line
+# every fetch prints is unchanged, and a caller that does not read the variable sees nothing new.
+# It is a variable and not a line on stdout for the reason ci_tools__row gives below.
+ci_tools_served_by=''
 
 # ci_tools__row <row>: every field of that row as `<field><TAB><value>` lines in
 # ci_tools__row_fields, with the manifest's own `registry` among them, since a ghcr row's second
@@ -737,7 +748,8 @@ ci_tools__seamed_url() {
 
 # ci_tools__place <row> <file> <dest> <source> [<digest> [<what that digest is of>]]: the one end
 # of a successful fetch. It verifies the digest before the bytes reach <dest>, so a mismatch
-# leaves nothing there, and it removes <file> on every path that does not move it.
+# leaves nothing there, and it removes <file> on every path that does not move it. Where the
+# bytes reach <dest> it names <source> in ci_tools_served_by.
 # With no digest it is the row's own, which is the digest every fetch of a row's bytes places
 # them under. ci_tools_fetch_primary names the primary's own digest instead, because the archive
 # it places is not the file that row's `digest` is of.
@@ -756,6 +768,7 @@ ci_tools__place() {
     ci_tools__error "$row: $source served the pinned bytes, and this run could not put them at $dest — refusing"
     return 1
   fi
+  ci_tools_served_by=$source
   return 0
 }
 
@@ -1377,6 +1390,7 @@ ci_tools__primary_open() {
 # failures that stop this fetch where the bytes did arrive — a digest mismatch, and damage the
 # archive itself raised — stop it for the opposite reason: those bytes answer for themselves.
 ci_tools_fetch() {
+  ci_tools_served_by=''
   if [ "$#" -ne 2 ]; then
     ci_tools__error "ci_tools_fetch takes a row and a destination, and this call gave $#"
     return 1
@@ -1431,6 +1445,7 @@ ci_tools_fetch() {
 # is of a member needs the archive the primary actually serves, which is not the file
 # ci_tools_fetch leaves at a destination.
 ci_tools_fetch_primary() {
+  ci_tools_served_by=''
   if [ "$#" -ne 2 ]; then
     ci_tools__error "ci_tools_fetch_primary takes a row and a destination, and this call gave $#"
     return 1
@@ -1467,6 +1482,7 @@ ci_tools_fetch_primary() {
 # third party fetches. .github/actions/setup-bun and .github/actions/install-jj call it when their
 # own install did not land the file.
 ci_tools_fetch_fallback() {
+  ci_tools_served_by=''
   if [ "$#" -ne 2 ]; then
     ci_tools__error "ci_tools_fetch_fallback takes a row and a destination, and this call gave $#"
     return 1

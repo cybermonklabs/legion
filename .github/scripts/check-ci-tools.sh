@@ -77,12 +77,18 @@
 #      `HELM=helm.sh/helm/v<major>/cmd/helm@v<version>` line of
 #      packages/envoy/loadtest/cluster/render-nats.sh, without its leading `v`, and it is the
 #      version of the last `const helmTool = "helm.sh/helm/v<major>/cmd/helm@v<version>"` line of
-#      packages/envoy/infra/gcp/clusteredhub_helm_test.go, without its leading `v` too. The load
-#      test's NATS render and the infra/gcp live tests' renders each run an installed helm only
-#      where that helm answers its own pin's version, and .github/actions/install-helm installs
-#      these rows, so a row at another version installs a helm a render passes over for the one it
-#      builds with `go run` or `go install`. Both files are read only where a helm row exists, and
-#      then a file that is missing, is not readable as text, or holds no such line is refused too.
+#      packages/envoy/infra/gcp/clusteredhub_helm_test.go, without its leading `v` too. Each of
+#      those two renders runs an installed helm only where that helm answers its own pin's
+#      version, and builds one with `go run` or `go install` otherwise.
+#      .github/actions/install-helm installs the helm row on an x86_64 runner, where the
+#      envoy-go-checks job runs render-nats.sh, and the helm-aarch64 row on an arm64 runner,
+#      where the envoy-infra-go job runs the infra/gcp live tests. Neither render reads the other
+#      architecture's row, but the two rows are one release of helm for two machines (the
+#      -aarch64 clause below), so each row is held to each pin directly: four comparisons, each
+#      refusal naming its own row, its version, the pin's file and value, and which to move.
+#      Both files are read only where a helm row exists, and then a file that is missing, is not
+#      readable as text, or holds no such line is refused too, naming each helm row the tree
+#      holds.
 #      The `bazel` row's `version` is the content of .bazelversion, which is read where a bazel
 #      row exists or the file does. .github/actions/setup-bazel refuses a mismatch before it
 #      installs the row's binary in bazelisk's cache. After setup, BAZELISK_VERIFY_SHA256 holds
@@ -911,11 +917,15 @@ if MODEL_TOOLS.is_dir() or any(
             problems.append(f"{CI_TOOLS}:{line}: {message}")
 
 # render-nats.sh is read only where a helm row exists: a tree that holds no helm row holds no
-# version that file decides, so nothing here depends on it.
+# version that file decides, so nothing here depends on it. Its refusals name each helm row the
+# tree holds, since each of them answers to its HELM= line.
 helm_module = helm_version = ""
 held_rows = [name for name in HELM_ROWS if name in rows_by_name]
-held = " and ".join(held_rows) + (" rows" if len(held_rows) != 1 else " row")
-if "helm" in rows_by_name:
+# The noun is chosen from the number of row names before they are joined, so no reading of the
+# joined text decides it.
+held_noun = "row" if len(held_rows) == 1 else "rows"
+held = f"{' and '.join(held_rows)} {held_noun}"
+if held_rows:
     render_nats_text = read_text(RENDER_NATS)
     if render_nats_text is None:
         problems.append(
@@ -933,9 +943,9 @@ if "helm" in rows_by_name:
             )
 
 # clusteredhub_helm_test.go is read where render-nats.sh is, and for the same reason. Its
-# refusals name each helm row the tree holds, since every one of them answers to its constant.
+# refusals name each helm row the tree holds, since each of them answers to its constant.
 helm_tool = helm_tool_version = ""
-if "helm" in rows_by_name:
+if held_rows:
     gcp_helm_text = read_text(GCP_HELM)
     if gcp_helm_text is None:
         problems.append(
@@ -1042,20 +1052,26 @@ for row in readable:
             f"install the plugin this row names at the version that constant holds: move this "
             f"row to the constant's version, or the constant to the row's."
         )
+    # Each helm row against each of helm's two pins, four comparisons in all, and each refusal
+    # names its own row. The explanation states what the two rows share and claims no job installs
+    # the other architecture's row.
     if name in HELM_ROWS and helm_version and version != helm_version:
         problems.append(
             f"{CI_TOOLS}:{key_line(row, 'version')}: the {name} row's version is {version} and "
-            f"{RENDER_NATS} pins HELM={helm_module}, whose version is {helm_version}. The render "
-            f"runs an installed helm only where it answers v{helm_version}. Both architecture "
-            f"rows must agree with that shared pin, regardless of which row a job installs: "
-            f"move this row to the HELM= line's version, or that line to the row's."
+            f"{RENDER_NATS} pins HELM={helm_module}, whose version is {helm_version}. That render "
+            f"runs an installed helm only where it answers v{helm_version} and builds its own "
+            f"with go run otherwise, and the helm and helm-aarch64 rows are one release of helm "
+            f"for x86_64 and arm64, so each carries that line's version whichever of them a job "
+            f"installs: move this row to the HELM= line's version, or that line to the row's."
         )
     if name in HELM_ROWS and helm_tool_version and version != helm_tool_version:
         problems.append(
             f"{CI_TOOLS}:{key_line(row, 'version')}: the {name} row's version is {version} and "
             f'{GCP_HELM} pins const helmTool = "{helm_tool}", whose version is '
-            f"{helm_tool_version}. The infra/gcp live tests' renders require that version. Both "
-            f"architecture rows must agree with the shared pin, regardless of which row a job "
+            f"{helm_tool_version}. The infra/gcp live tests' renders run an installed helm only "
+            f"where it answers v{helm_tool_version} and build their own with go install "
+            f"otherwise, and the helm and helm-aarch64 rows are one release of helm for x86_64 "
+            f"and arm64, so each carries that constant's version whichever of them a job "
             f"installs: move this row to the constant's version, or the constant to the row's."
         )
     if name == "bazel" and bazel_pin and version != bazel_pin:

@@ -24,7 +24,9 @@
 # both the `packages/envoy/loadtest/cluster/render-nats.sh#HELM=` line and
 # `packages/envoy/infra/gcp/clusteredhub_helm_test.go#const helmTool` for the two helm rows,
 # since each of those two renders runs an installed helm only where that helm answers the
-# version its own pin names, so the two pins and the two rows hold one version,
+# version its own pin names: the helm row is the x86_64 build the first render runs and the
+# helm-aarch64 row the arm64 build the second runs, and the two rows are one release, so the two
+# pins and the two rows hold one version,
 # .bun-version for the three bun rows,
 # and .bazelversion and `packages/daemon/docker/worker.Dockerfile#ARG BAZEL_VERSION` for the two
 # bazel rows, which .github/actions/setup-bazel hands to bazelisk.
@@ -597,19 +599,18 @@ tools:
     second_url: https://github.com/pulumi/pulumi/releases/download/v3.268.0/pulumi-v3.268.0-linux-x64.tar.gz
     second_member: ""
 
-  # helm, which .github/actions/install-helm installs for two readers. Each runs an installed
-  # helm only where it answers the version its own pin names, and builds helm itself otherwise:
-  # packages/envoy/loadtest/cluster/render-nats.sh, which the envoy-go-checks job's cluster suite
-  # renders the load test's NATS manifests with, reads its `HELM=` line and builds with `go run`,
-  # and the infra/gcp live tests of the envoy-infra-go job read
-  # `packages/envoy/infra/gcp/clusteredhub_helm_test.go#const helmTool` and build with
-  # `go install`. So this row's version is the version of both pins.
+  # helm for an x86_64 runner, which .github/actions/install-helm installs for the envoy-go-checks
+  # job, whose cluster suite renders the load test's NATS manifests with
+  # packages/envoy/loadtest/cluster/render-nats.sh, and for the `tool-fallback` job, which proves
+  # this row's two sources; both run on ubuntu-24.04. That render runs an installed helm only where
+  # it answers the version the script's `HELM=` line names, and builds helm with `go run`
+  # otherwise, so this row's version is that line's. The helm-aarch64 row below is the same
+  # release built for arm64, the one an arm64 job installs, and it carries this row's version,
+  # so both rows also answer to `packages/envoy/infra/gcp/clusteredhub_helm_test.go#const helmTool`,
+  # the pin of the renders that arm64 row serves: the two pins and the two rows hold one version.
   # get.helm.sh is the one publisher of these bytes, so the second source is a copy, filled from
   # the primary itself; the digest is the one get.helm.sh publishes in the .sha256sum file beside
-  # this tarball, and the tarball holds the binary at linux-amd64/helm. The envoy-go-checks job
-  # and the `tool-fallback` job, which proves this row's two sources, run on ubuntu-24.04 and
-  # install this row. The envoy-infra-go job runs on ubuntu-24.04-arm and installs the
-  # helm-aarch64 row below.
+  # this tarball, and the tarball holds the binary at linux-amd64/helm.
   - name: helm
     version: 3.20.2
     digest: 258e830a9e613c8a7a302d6059b4bb3b9758f2f3e1bb8ea0d707ce10a9a72fea
@@ -627,10 +628,13 @@ tools:
   # helm for an arm64 runner: the release of the row above, built for aarch64, which
   # .github/actions/install-helm installs on ubuntu-24.04-arm for the envoy-infra-go job's
   # infra/gcp live tests and for the tool-fallback-arm job, which proves this row's two sources.
-  # Its version is the helm row's, so it answers to the same two pins. The digest is the one
-  # get.helm.sh publishes in the .sha256sum file beside this tarball, read on 2026-12-08, and the
-  # tarball holds the binary at linux-arm64/helm. Its second source is a copy filled from the
-  # primary, for the reason the helm row gives.
+  # Those tests' chart renders run an installed helm only where it answers the version of
+  # `packages/envoy/infra/gcp/clusteredhub_helm_test.go#const helmTool`, and build helm with
+  # `go install` otherwise, so this row's version is that constant's. It is the helm row's
+  # version too, so this row also answers to the HELM= line of the load test's render script,
+  # which no arm64 job runs. The digest is the one get.helm.sh publishes in the .sha256sum file
+  # beside this tarball, and the tarball holds the binary at linux-arm64/helm. Its second source
+  # is a copy filled from the primary, for the reason the helm row gives.
   - name: helm-aarch64
     version: 3.20.2
     digest: 5ea2d6bc2cda3f8edf985e028809f5a9278f404fb8ab24044de9b7cb9b79a691

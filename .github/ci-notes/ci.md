@@ -2202,18 +2202,26 @@ Each install's own 504 is read after a probe of its own (the called file's comme
 The helm-aarch64 primary is get.helm.sh, not a GitHub release asset.
 The rig faults that host too, so the helm probe and refusal reading name get.helm.sh rather than github.com.
 envoy-infra-go installs helm-aarch64 for its infra/gcp live tests on the same runner architecture.
-This job drives both sources of that row.
+This job drives both sources of that row; the helm row, the x86_64 build envoy-go-checks installs
+for render-nats.sh, is proved by tool-fallback on an x86_64 runner.
 Those faulted installs read the copies the ci-images job fills, so this job needs that job for order and
 carries `!cancelled()`, as tool-fallback does and for the reason
 #the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
 gives.
 `setup-bazel`'s arm64 rows are proved the same way by a second job of the called file,
 `tool-fallback-arm-bazel`, which reports ci-ok under this job's name. They have a job of their own
-because this job's `timeout-minutes` ceiling is 48 of the 49 minutes it may have, and their fetches
-would add 12.4 minutes; the called file's comment on that job adds up its 17.
-A job's ceiling only goes down, with one exception: this job's 49 minutes hold the healthy and
-faulted helm-aarch64 installs above, whose fetches the called file's comment on this job adds up,
-because a lower limit would cancel a run that passes during the outage this job exists to survive.
+because this job's budget is 48 of the 49 minutes its `timeout-minutes` gives it, and their
+fetches would add 12.4 minutes; the called file's comment on that job adds up its 17.
+The called file's comment on this job adds up the 48 from the slowest run that still passes: one
+124-second ladder for each of the fourteen fetches that can be slow and still be served (the
+healthy and faulted installs of six rows, and the second fetch each install-jj makes), 28.9
+minutes rounded up to 29; the six probes before the faulted installs, two requests of at most
+15 s each, 3; the readings, the stand-in and the removals, 1; and the Bun halves, 15.
+The limit is the next minute up, 49.
+A job's ceiling only goes down, with one exception: this job's 49.
+Two of its fourteen ladders and one of its six probes belong to the healthy and faulted
+helm-aarch64 installs, and a lower limit would cancel a run that passes during the outage this job
+exists to survive.
 
 ## Why the tool-fallback-arm job needs no other scope
 
@@ -3101,11 +3109,15 @@ where its answer to `version --template '{{.Version}}'` is exactly the version o
 pin in packages/envoy/infra/gcp/clusteredhub_helm_test.go, and otherwise installs that version
 with go install into a directory of its own and checks the executable's Go build metadata. The
 job's install-helm step, the step before the live tests, puts the helm-aarch64 row's helm on
-PATH, and .github/scripts/check-ci-tools.sh holds that row to helmTool's version, so each render
-runs that helm rather than building one. The action logs one `helm-install` line naming the
-executable it installed and what that executable answers, and each render logs one
-`helm-render` line naming the executable it ran, the version it read and whether it built helm
-from source. The per-target compile runs in the lint job's notices step.
+PATH on this arm64 runner, and .github/scripts/check-ci-tools.sh holds that row, like the helm
+row the x86_64 jobs install, to helmTool's version, so each render runs that helm rather than
+building one. The action logs one `helm-install` line: the absolute path and SHA-256 of the
+executable it installed, the row, the source that served the verified tarball and what that
+executable answers. Each render logs one `helm-render` line: the executable it ran and the
+SHA-256 of that file read when it renders, the version it read and its evidence, and whether it
+built helm from source. A render that ran the installed helm is bound to that install only where
+its path and SHA-256 equal the `helm-install` line's; an equal version string alone binds
+nothing. The per-target compile runs in the lint job's notices step.
 
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch
 

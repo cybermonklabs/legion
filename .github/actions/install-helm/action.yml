@@ -1,26 +1,30 @@
 name: Install helm
 description: >-
-  Installs helm and puts it on PATH for the job's later steps. Two readers run it:
-  packages/envoy/loadtest/cluster/render-nats.sh, which renders the load test's NATS manifests in
-  the envoy-go-checks job, and the infra/gcp live tests of the envoy-infra-go job, which render
-  the clustered hub's chart.
+  Installs helm and puts it on PATH for the job's later steps. On an x86_64 runner it installs
+  the `helm` row of .github/ci-tools.yaml, the build at linux-amd64/helm in its tarball, which
+  packages/envoy/loadtest/cluster/render-nats.sh runs in the envoy-go-checks job. On an arm64
+  runner it installs the `helm-aarch64` row, the build at linux-arm64/helm, which the infra/gcp
+  live tests of the envoy-infra-go job run. The manifest holds a helm row for those two machines
+  and none for any other, so this action refuses any other machine by name.
 
-  The `helm` row of .github/ci-tools.yaml, or its `helm-aarch64` row on an arm64 runner, names
-  the version, the one sha256 of the whole release tarball that both sources are checked against,
-  and the second source this install reads when get.helm.sh does not serve the bytes: the copy of
-  that tarball in ghcr.io/cybermonklabs/legion/ci.
+  Each row names the version, the one sha256 of the whole release tarball that both sources are
+  checked against, and the second source this install reads when get.helm.sh does not serve the
+  bytes: the copy of that tarball in ghcr.io/cybermonklabs/legion/ci.
   .github/scripts/check-ci-tools.sh holds both rows' version to the HELM= line of render-nats.sh
   and to the const helmTool of packages/envoy/infra/gcp/clusteredhub_helm_test.go. Each reader
-  runs an installed helm only where it answers its pin's version, so it runs this helm rather
-  than building one with `go run` or `go install`. The manifest holds a helm row for x86_64 and
-  one for arm64 and none for any other machine, so this action refuses any other machine by name.
+  runs an installed helm only where it answers its own pin's version, so it runs this helm rather
+  than building one with `go run` or `go install`.
 
   After the install it prints one line that starts with `helm-install ` and ends in a JSON
-  object: `executable`, the absolute path of the helm it installed; `cli_stdout`, the whole
-  standard output of that helm's `version --template '{{.Version}}'`, as it printed it;
-  `row`, the row it installed; and `row_version`, that row's version. The helm's own answer and
-  the row's version are two fields, so a reader of the job log compares what ran with what the
-  manifest pins rather than reading one as the other.
+  object: `executable`, the absolute path of the helm it installed; `executable_sha256`, the
+  sha256 of that file as it lies on disk after extraction; `row`, the row it installed, and
+  `row_version`, that row's version; `source`, the word of the source whose bytes passed the
+  row's digest (`helm-releases` for get.helm.sh, `ghcr-mirror` for the copy), as
+  .github/scripts/ci-tools.sh reports it; and `cli_stdout`, the whole standard output of that
+  helm's `version --template '{{.Version}}'`, as it printed it. The helm's own answer and the
+  row's version are two fields, so a reader compares what ran with what the manifest pins rather
+  than reading one as the other, and a render's receipt is bound to this install by its path and
+  digest, not by a version string.
 runs:
   using: composite
   steps:
@@ -41,28 +45,38 @@ runs:
         esac
         tarball="$RUNNER_TEMP/$(basename "$(ci_tools_field "$row" primary)")"
         ci_tools_fetch "$row" "$tarball"
+        # The source whose bytes passed the row's digest, which ci_tools_fetch names in this
+        # variable as it places them.
+        served_by=$ci_tools_served_by
         mkdir -p "$RUNNER_TEMP/helm"
         # The tarball holds the binary at $member, beside its licence and README.
         tar -xzf "$tarball" -C "$RUNNER_TEMP/helm" --strip-components=1 "$member"
         echo "$RUNNER_TEMP/helm" >> "$GITHUB_PATH"
-        # The helm-install record. Python runs the helm itself, so the standard output it records
-        # is every byte the helm printed, a trailing newline included, which a command
-        # substitution would strip. A helm that cannot answer fails this step.
-        python3 - "$RUNNER_TEMP/helm/helm" "$row" "$(ci_tools_field "$row" version)" <<'PY'
+        # The helm-install record. Python hashes the file the job's later steps find on PATH and
+        # runs it itself, so the standard output it records is every byte the helm printed, a
+        # trailing newline included, which a command substitution would strip. A helm that cannot
+        # answer fails this step.
+        python3 - "$RUNNER_TEMP/helm/helm" "$row" "$(ci_tools_field "$row" version)" "$served_by" <<'PY'
+        import hashlib
         import json
         import os
         import subprocess
         import sys
 
-        executable, row, row_version = sys.argv[1:]
+        executable, row, row_version, source = sys.argv[1:]
+        executable = os.path.abspath(executable)
+        with open(executable, "rb") as handle:
+            executable_sha256 = hashlib.sha256(handle.read()).hexdigest()
         answer = subprocess.run(
             [executable, "version", "--template", "{{.Version}}"],
             stdout=subprocess.PIPE, check=True,
         ).stdout.decode()
         print("helm-install " + json.dumps({
-            "executable": os.path.abspath(executable),
-            "cli_stdout": answer,
+            "executable": executable,
+            "executable_sha256": executable_sha256,
             "row": row,
             "row_version": row_version,
+            "source": source,
+            "cli_stdout": answer,
         }))
         PY

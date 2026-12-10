@@ -434,7 +434,15 @@ the arm64 tarball in the package, and the step after it holds that helm to the r
 and reads the proxy's 504s for get.helm.sh since the probe. Both installs carry
 `timeout-minutes: 11`, as every install step of the two jobs does, and neither takes anything
 away before it, for the reason above. Each install of either row prints the action's
-`helm-install` record, which names the executable it wrote.
+`helm-install` record: the absolute path and SHA-256 of the executable it wrote, the row, the
+source whose bytes passed the row's digest (`helm-releases` where get.helm.sh served them,
+`ghcr-mirror` where the copy did) and that executable's raw answer to
+`version --template '{{.Version}}'`. The helm row is the x86_64 build this job and the
+envoy-go-checks job install, and the helm-aarch64 row the arm64 build the arm64 half and the
+envoy-infra-go job install; no job installs the other architecture's row. Two of the arm64
+half's fourteen ladders and one of its six probes belong to its two helm installs, and its limit
+of 49 minutes, which its workflow's comment adds up, is the one exception to the rule that a
+job's ceiling only goes down (.github/ci-notes/ci.md#the-arm64-half-of-the-tool-fallback-proof).
 
 ## The twenty corrupted payloads, and case 1 of them
 

@@ -72,14 +72,19 @@ jobs:
     # A lower limit can end a run that would pass during that outage. A job its own limit cuts
     # off reports `cancelled`, which ci-ok fails on exactly the day the copies are doing their
     # work.
+    # This 49 is the one exception to the rule that a job's ceiling only goes down
+    # (.github/ci-notes/ci.md#the-arm64-half-of-the-tool-fallback-proof): two of the fourteen
+    # ladders and one of the six probes above belong to the healthy and faulted helm-aarch64
+    # installs, which this job runs through the outage it exists to survive, and a limit below
+    # the sum would cancel a run that passes during that outage.
     # Each install step declares `timeout-minutes: 11`, for the reason
     # .github/ci-notes/ci-job-tool-fallback.md#the-jobs-budget-and-the-bound-every-install-step-carries
     # gives. None of them carries
     # `continue-on-error`, so a held install here is loud by itself: the bound fails the job at
-    # about 11.5 minutes, the steps after it are skipped, and the job uploads its log.
-    # The limit is 49 minutes so every permitted slow fetch can finish.
-    # The timed installs of tool-fallback need their own clock to distinguish a timeout
-    # from a refusal.
+    # about 11.5 minutes, the steps after it are skipped, and the job uploads its log. So no
+    # install here is timed against a clock of its own, as the tool-fallback job's installs whose
+    # control accepts a failure are: there a step its bound ends reads as the refusal the case
+    # expects, and only the wall time tells the two apart.
     timeout-minutes: 49
     env:
       JOB_TIMEOUT_MINUTES: 49 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -324,9 +329,11 @@ jobs:
   # setup-bazel's three arm64 rows (bazelisk-aarch64, bazel-aarch64, bazel-diff-aarch64),
   # proved as the job above proves its other rows: once from their release assets and once more
   # under the fault, from their ghcr copies. A job of its own because the job above's budget is
-  # 48 of its 49 minutes, and these six fetches would add 12.4 minutes to it. No change raises a
-  # job's ceiling but for that 49, the one exception, whose arithmetic the job above's comment
-  # gives: its healthy and faulted helm-aarch64 installs are part of the outage it must survive.
+  # 48 of its 49 minutes (fourteen 124 s ladders, 28.9 minutes rounded up to 29, six probes 3,
+  # the readings and removals 1 and the Bun halves 15, with its limit the next minute up), and
+  # these six fetches would add 12.4 minutes to it. That 49 is the one exception to the rule that
+  # a job's ceiling only goes down, for the reason the job above's comment gives, and this job's
+  # 17 takes no part of it.
   # ci.yaml's call decides whether this file runs, so this job runs where that one does.
   # The budget, added up as the job above adds up its own, from the slowest run that still
   # passes: the checkout and the runner's download of the actions (1); one whole ladder per fetch

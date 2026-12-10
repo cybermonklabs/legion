@@ -769,6 +769,30 @@ check "the ARM row's render-nats mismatch gives its correction" \
   "$(contains "$out" "the helm-aarch64 row's version is .*HELM=.*move this row to the HELM= line's version, or that line to the row's.$")"
 check "the ARM row's Go-pin mismatch gives its correction" \
   "$(contains "$out" "the helm-aarch64 row's version is .*const helmTool = .*move this row to the constant's version, or the constant to the row's.$")"
+check "and refuses the helm row against neither pin, which it agrees with" \
+  "$(is "$(contains "$out" "the helm row's version is 3.3.3 and packages/")" false)"
+
+echo "case: rule 2 — the helm row at another version than both helm pins, beside a helm-aarch64 row at them"
+# The -aarch64 clause refuses the helm-aarch64 row too, since it no longer carries its base row's
+# version; what this case reads is that each pin refusal names the row that disagrees with that
+# pin, and the row that agrees with both is named by none.
+root=$(fixture pin-helm-row-version)
+helm_row "$root" 3.4.0
+helm_row "$root" 3.3.3 arm64
+render_nats "$root"
+helm_tool "$root"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the helm row's value against the HELM= line's, and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the helm row's version is 3.4.0 and packages/envoy/loadtest/cluster/render-nats.sh pins HELM=helm.sh/helm/v3/cmd/helm@v3.3.3, whose version is 3.3.3.")"
+check "and against the constant's, and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the helm row's version is 3.4.0 and packages/envoy/infra/gcp/clusteredhub_helm_test.go pins const helmTool = \"helm.sh/helm/v3/cmd/helm@v3.3.3\", whose version is 3.3.3.")"
+check "the helm row's render-nats mismatch gives its correction" \
+  "$(contains "$out" "the helm row's version is .*HELM=.*move this row to the HELM= line's version, or that line to the row's.$")"
+check "the helm row's Go-pin mismatch gives its correction" \
+  "$(contains "$out" "the helm row's version is .*const helmTool = .*move this row to the constant's version, or the constant to the row's.$")"
+check "and refuses the helm-aarch64 row against neither pin, which it agrees with" \
+  "$(is "$(contains "$out" "the helm-aarch64 row's version is 3.3.3 and packages/")" false)"
 
 echo "case: rule 2 — a helm row and no clusteredhub_helm_test.go"
 root=$(fixture pin-helm-no-tool-file)
