@@ -41,30 +41,24 @@
 -- both, so the runner, which applies pending migrations in ascending order, runs it after both
 -- on every store. No migration between the waiting-type migration and this one writes a type node.
 --
--- It is written after the store's backfill, as 20261123080000 is, and in the same shape: the
--- migration census admits a write of graph_nodes or graph_tuples above its table limit only as a
--- bounded write, so this migration writes each tuple as a literal row, with no `on conflict`, and
--- each type or attribute node it changes by an update of its primary key to a literal, and it reads
--- no row to write one. Its release requires a release holding every existing migration through
--- 20261206140100_refs_forms_store_relay_trigger applied first, including the lower-numbered
--- 20261130181700_artifact_reviews_carries_version. This includes
--- 20261202010918_pull_request_link_reads, whose `create sequence` takes the census's size
--- exemptions from every later pending migration, and 20261203165024 and 20261203165025, whose
--- triggers touch graph_nodes and graph_tuples with more than bounded writes. It also includes
--- every earlier migration that creates or replaces a view, function, procedure or trigger, or
--- enables or disables a trigger or rule: questionEarlier refuses such pending code changes even
--- on another table, since it reads no code body. After 20261203165025 those are 20261203165026,
--- 20261203165027, 20261203183106, 20261203200310, 20261204124951, 20261205103100,
--- 20261205103101, 20261206010000, 20261206010001, 20261206010100, 20261206010101 and
--- 20261206140100. While any required migration is pending the census can refuse this migration
--- where graph_nodes or graph_tuples is above its limit. The step ends at 20261206140100, the last
--- earlier code-changing migration by number, not at 20261203165025.
+-- It is written after the store's backfill, as 20261123080000 is, and in the same shape: this
+-- migration writes each tuple as a literal row, with no `on conflict`, updates each type or
+-- attribute node by its primary key to literal attributes, and reads no row to write one.
 -- The rows are stated here rather than read from the file, since a migration states what the
 -- database held at one version and must not change when the file does;
 -- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds what it leaves to the file.
--- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file
--- after a backfill, with the census at a one-byte limit, in the deploy step after 20261206140100
--- (appliedBeforeLaterMigrations in cmd/dispatch/supertag_nodes_test.go), and
+--
+-- The runner applies this transactional migration under its `lock_timeout` (five seconds, and
+-- the first lock's two seconds) and tries it again after a lock timeout while the run's
+-- three-minute retry budget holds the next pause. Its transaction-local `statement_timeout`
+-- is five minutes: Postgres cancels a statement that exceeds this bound, and the runner does
+-- not try the migration again.
+-- CI lints each forward migration a pull request adds under packages/envoy, outside testdata,
+-- with Squawk. A finding fails the pull request (cmd/dispatch/README.md, "Migration guardrails").
+--
+-- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema applies this file
+-- over a backfilled store with the rest of the pending migrations and checks the resulting
+-- schema, node values and tuples.
 -- TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema applies it after
 -- 20261201075933, 20261201081635 and 20261201193844 over a backfilled store of the release before
 -- 20261201075933.
@@ -133,12 +127,12 @@ values ('attribute', 'plan_task/size', 'state', 'value', 'live', now(), '{"kind"
        ('attribute', 'plan_task/size', 'since', 'value', '16', now(), '{"kind": "system", "id": "block-schema-check-branches"}'::jsonb, 0, null, true),
        ('attribute', 'plan_task/size', 'store_name', 'value', 'size', now(), '{"kind": "system", "id": "block-schema-check-branches"}'::jsonb, 0, null, true);
 
--- The version. A bounded write sets a column to a literal, so each node is set to its whole
--- attributes: what 20261201193844 left on it, with the version at 16 in place of 15, on `ask` the
+-- The version. Each update sets the node's whole attributes to a literal: what 20261201193844
+-- left on it, with the version at 16 in place of 15, on `ask` the
 -- `waits_on_person` flag 20261203111020 added, and on `plan_role` its `creatable_since` at 17 in
 -- place of 16. `decision` and `reading` keep the `creatable_since` 15 that 20261201193844 left
 -- on them. Nothing but a migration writes a type node, so that is what each holds, and this
--- rewrites nothing but those values (the census says why). No two carry the same value, so each
+-- rewrites nothing but those values. No two carry the same value, so each
 -- is a statement of its own. A supertag that declares no block type carries no version and is
 -- left alone.
 update graph_nodes
@@ -173,10 +167,10 @@ update graph_nodes
 set attributes = '{"block_type": true, "content": "block+", "render": "host", "version": 16, "position": 7, "since": 13, "creatable_since": 17}'::jsonb
 where kind = 'supertag' and id = 'plan_role';
 
--- The staged attribute. The attribute node `check/ci_repo` is set to its whole attributes, as a
--- bounded write sets a column to a literal: what 20261201193844 left on it, its `creatable_since`
+-- The staged attribute. The attribute node `check/ci_repo` is set to its whole attributes as a
+-- literal: what 20261201193844 left on it, its `creatable_since`
 -- at 17 in place of 16. Nothing but a migration writes an attribute node, so that is what it holds,
--- and this rewrites nothing but `creatable_since` (the census says why); the node keeps the
+-- and this rewrites nothing but `creatable_since`; the node keeps the
 -- `made_at` and `made_by` 20261201081635 gave it.
 update graph_nodes
 set attributes = '{"kind": "string", "since": 14, "creatable_since": 17, "name": "ci_repo", "store_name": "ci_repo", "position": 8}'::jsonb
