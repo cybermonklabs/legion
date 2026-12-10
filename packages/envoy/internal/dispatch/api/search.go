@@ -337,8 +337,8 @@ func searchWrittenFilter(written string, window searchWindow) string {
 //
 // It reads document_search (migration 20261101182447), one row per document holding its latest
 // version's vector under a GIN index, rather than a lateral over artifact_versions: that table's
-// search column has no index and can have none (0010 left it out, and its 5.2 GiB is above what
-// the pre-deploy census lets a migration touch), so an arm reading it tests every document's
+// search column has no index and can have none (0010 left it out, and its 5.2 GiB makes an index
+// build a long lock), so an arm reading it tests every document's
 // latest version in turn. The rows are the same ones - 20261101182454's trigger holds
 // document_search at each document's latest version with markdown - and the join to artifacts
 // decides the arm's project, kind and issue.
