@@ -11,10 +11,11 @@ body: |-
   is asked of intake with a read request in envoy_ci_state, at most 50 a pass and once an hour,
   and a head no results read can select is deleted 7 days after its newest revision. Dispatch's
   NATS grant binds, pulls and acknowledges that durable and puts read requests, and creates,
-  changes and deletes no consumer on ENVOY_CI_REVISIONS. Two test-only settings, refused without
+  changes and deletes no consumer on ENVOY_CI_REVISIONS. Three test-only settings, refused without
   DISPATCH_TEST_HOOKS=1, let an end-to-end test name the durable the reader binds
-  (DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE) and shorten its wait after a failed bind
-  (DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER).
+  (DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE), shorten its wait after a failed bind
+  (DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER) and shorten the CI head backfill's period
+  (DISPATCH_TEST_CI_HEAD_BACKFILL_INTERVAL).
 time: 2026-12-10T00:14:55Z
 custom:
   Issue: ci-evidence-comparison

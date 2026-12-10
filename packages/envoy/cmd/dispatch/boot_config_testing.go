@@ -46,6 +46,7 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		{"DISPATCH_TEST_RATE_READING_BEFORE_RESET", &boot.RateReadingBeforeReset},
 		{"DISPATCH_TEST_OIDC_DISCOVERY_RETRY", &boot.OIDCDiscoveryRetry},
 		{"DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER", &boot.CIRevisionsRebindAfter},
+		{"DISPATCH_TEST_CI_HEAD_BACKFILL_INTERVAL", &boot.CIHeadBackfillInterval},
 	} {
 		if err := testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
 			return bootConfig{}, err

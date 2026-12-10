@@ -432,6 +432,20 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
+	"DISPATCH_TEST_CI_HEAD_BACKFILL_INTERVAL": func(t *testing.T) {
+		const name = "DISPATCH_TEST_CI_HEAD_BACKFILL_INTERVAL"
+		if boot := resolveWith(t, nil); boot.CIHeadBackfillInterval != 0 {
+			t.Errorf("%s unset: CIHeadBackfillInterval = %v, want 0 (the backfill's five minutes)", name, boot.CIHeadBackfillInterval)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1s"}); boot.CIHeadBackfillInterval != time.Second {
+			t.Errorf("%s=1s: CIHeadBackfillInterval = %v, want 1s", name, boot.CIHeadBackfillInterval)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+		refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
 	"DISPATCH_TEST_REDELIVERY_INTERVAL": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.RedeliveryInterval != 0 {
 			t.Errorf("DISPATCH_TEST_REDELIVERY_INTERVAL unset: RedeliveryInterval = %v, want 0 (redeliver.Interval's two minutes)", boot.RedeliveryInterval)

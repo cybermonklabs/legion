@@ -148,10 +148,12 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// which its caller logs and the backfill asks again at its next pass, while the server
 		// serves on. joinRegistry runs the backfill once this process is registered, on the
 		// registry prune's goroutine and lease connection; once ctx ends it asks no more, so the
-		// reader's stop may close the connection.
+		// reader's stop may close the connection. A test process sets its own period
+		// (DISPATCH_TEST_CI_HEAD_BACKFILL_INTERVAL).
 		ciHeadReads := delivery.NewCIHeadReads(revisionsConn)
 		appCtx.AskCIHeadsThrough(ciHeadReads)
-		state.ciHeadBackfill = delivery.NewCIHeadBackfill(database.Pool, attributor, ciHeadReads.AskForBackfill, nil, nil)
+		state.ciHeadBackfill = delivery.NewCIHeadBackfill(database.Pool, attributor, ciHeadReads.AskForBackfill, nil, nil).
+			Every(boot.CIHeadBackfillInterval)
 		stopRevisions := sync.OnceFunc(func() {
 			<-revisionsDone
 			closeNATSOnExit("ci-revisions", revisionsConn.Close)
