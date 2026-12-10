@@ -267,6 +267,7 @@ go_test(
         "registry_test.go",
         "repo_rename_pass_test.go",
         "restore_approvals_test.go",
+        "results_reads_e2e_test.go",
         "reviewer_test.go",
         "schema_healthz_test.go",
         "served_addresses_e2e_test.go",
