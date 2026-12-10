@@ -9,8 +9,9 @@
 // dependencies installed (`bun install`); Go must be on PATH.
 //
 // What it compares. The fixtures are the head's testdata/fixtures.json, or the file --fixtures
-// names, in the same shape (only each entry's name and pm_json are read). Each top-level block of
-// each entry's pm_json is put in a document of its own, and each of those documents, and each
+// names, in the same shape (only each entry's name and pm_json are read), and after them the
+// entries of `unparsedFixtures` below, trees that no Markdown reads back as. Each top-level block
+// of each entry's pm_json is put in a document of its own, and each of those documents, and each
 // entry's whole document, is written by three writers, once with the base checkout's code and once
 // with the head's:
 //   go        pmdoc.Render, through render_blocks_test.go's TestRenderBlocks, which runs with
@@ -21,35 +22,35 @@
 //             what a person's browser stores.
 // Each checkout's Proof editor is imported by absolute path, so it resolves its own dependencies.
 //
-// How it classifies, without --exact. The head may change how one shape is written, and add a
-// blank line before a sublist of two kinds, and make no other edit. The shape is a list item whose
-// first child is an empty paragraph and whose second is a bullet or ordered list (the shape Tab
-// makes when it moves an item into an empty sub-item). A block whose writing differs between base
-// and head is, for each writer:
-//   empty-paragraph-sublist  when the block holds that shape anywhere inside it and nothing else
-//                            in it changed: a copy of the block with each such item's empty
-//                            first paragraph given the word `neutral` (neutralized) is written
-//                            alike at base and head, or but for the blank lines of the next two
-//                            classes;
-//   ordered-blank            when the head adds a blank line between an item's words and an
-//                            ordered sublist that starts at a number other than 1, which
-//                            interrupts no paragraph: the ordered branch of the join rule
-//                            (`nonInterruptingSublistJoin`, src/empty-list-paragraph.ts);
-//   empty-sub-item-blank     when the head adds a blank line between an item's words and a
-//                            sub-item written as a bare marker that holds nothing else, which
-//                            interrupts no paragraph either: the join rule's empty-sub-item
-//                            branch;
-//   other                    for anything else, which is what the comparison is there to catch.
-// An added blank line counts only before a line deeper than the nearest list marker line above it,
-// so a list merely made loose is other (addedBlankKind). A block with blank lines of both kinds
-// counts under the first.
+// How it classifies, without --exact. The head may change how one shape is written, in one of two
+// ways, and make no other edit. The shape is a list item's paragraph that holds words, followed by
+// a sublist whose first item is not a task and holds an empty paragraph and then a block other
+// than a paragraph or a list: a code block, a footnote definition, a quote, a heading, a rule, a
+// table or a typed block. In a tight sublist the head writes that first item's marker alone on its
+// line, after a blank line (`nonInterruptingSublistJoin`, src/empty-list-paragraph.ts); in a
+// spread one it writes the block's first line on the marker's line
+// (`withSpreadSubItemsOnMarkerLine`). A block whose writing differs between base and head is, for
+// each writer:
+//   sublist-opening-with-a-block  when the block holds that shape anywhere inside it, the head's
+//                                 writing is the base's with those two edits and nothing else
+//                                 (editsOnlyTheShape): a blank line added between a line of an
+//                                 item's words and the bare marker of a sub-item whose block
+//                                 follows on deeper lines (isAddedBlank), or such a bare marker,
+//                                 the blank line after it and the block's first line written as
+//                                 one line, its bullet maybe another (movesBlockOntoMarker); and
+//                                 a copy of the block with each such sub-item's empty paragraph
+//                                 given the word `neutral` (neutralized) is written alike at base
+//                                 and head, so that nothing else in the block changed;
+//   other                         for anything else, which is what the comparison is there to
+//                                 catch.
 // A block written alone does not show a writer's choice that rests on the block before it (the
 // marker of a list after a list, the lines between two blocks), so each entry's whole document is
 // compared too, by the same rules, through a neutralized copy of the whole document when it holds
 // the shape: a whole writing that fails them is listed as block "whole", class other.
 //
-// It prints one line per differing block, then a count per writer and class, and exits 1 when
-// any block is other, naming each.
+// It prints one line per differing block, then a count per writer and class. When any block is
+// other, it then lists each such block and exits 1. Otherwise its last lines list each entry and
+// block whose writing changed in the shape's class, and it exits 0.
 //
 // With --exact it permits no class, for a change that must leave every writer's bytes as they
 // were. Each writing, of a block alone or of a whole document, fails when its UTF-8 bytes differ
@@ -97,21 +98,14 @@ const exact = values.exact ?? false;
 
 type Rendering = { markdown: string } | { error: string };
 type Writer = "go" | "headless" | "live";
-type BlankClass = "ordered-blank" | "empty-sub-item-blank";
-type Class = "empty-paragraph-sublist" | BlankClass | "other";
+type Class = "sublist-opening-with-a-block" | "other";
 const writers: Writer[] = ["go", "headless", "live"];
-const classes: Class[] = [
-  "empty-paragraph-sublist",
-  "ordered-blank",
-  "empty-sub-item-blank",
-  "other",
-];
-/** The shape whose writing the head may change, and the blank lines it may add, as the run's
- *  closing lines name them. */
+const classes: Class[] = ["sublist-opening-with-a-block", "other"];
+/** The shape whose writing the head may change, and how, as the run's closing lines name them. */
 const shape =
-  "an item whose first child is an empty paragraph and whose second is a bullet or ordered list";
-const addedBlankLines =
-  "a blank line between an item's words and an ordered sublist starting past 1, or a sub-item written as a bare marker that holds nothing else";
+  "an item's words followed by a sublist whose first item, not a task, holds an empty paragraph and then a block other than a paragraph or a list";
+const shapeEdits =
+  "a blank line between those words and that sub-item's bare marker, or, where the sub-item is spread, its block's first line moved onto its marker's line";
 
 const pmdocPath = (checkout: string, ...path: string[]) =>
   join(checkout, "packages", "envoy", "internal", "dispatch", "pmdoc", ...path);
@@ -196,12 +190,13 @@ async function renderWithGo(checkout: string, documents: DocumentJSON[]): Promis
 }
 
 /**
- * The two Proof editor writers of one checkout. Its modules are imported by a path known only at
- * run time, so the imports cannot be static; the types are the head's.
+ * The two Proof editor writers of one checkout, and its headless engine's reader, which builds
+ * `unparsedFixtures`. Its modules are imported by a path known only at run time, so the imports
+ * cannot be static; the types are the head's.
  *
- * Both take a fixture's JSON as the headless engine's parse built it, through `documentFromJSON`:
- * `Schema.nodeFromJSON` refuses an attribute that parse writes (an image's null title,
- * src/document-json.ts).
+ * Both writers take a fixture's JSON as the headless engine's parse built it, through
+ * `documentFromJSON`: `Schema.nodeFromJSON` refuses an attribute that parse writes (an image's
+ * null title, src/document-json.ts).
  */
 async function proofWriters(checkout: string, window: Window) {
   const proofEditor = join(checkout, "packages", "proof-editor");
@@ -224,6 +219,7 @@ async function proofWriters(checkout: string, window: Window) {
   );
   const engine = await createHeadlessProof({ blockSchema });
   return {
+    read: (markdown: string) => engine.parseMarkdown(markdown).toJSON() as DocumentJSON,
     headless: (documents: DocumentJSON[]) =>
       renderEach(documents, (doc) =>
         engine.serializeMarkdown(documentFromJSON(engine.schema, doc))
@@ -261,35 +257,59 @@ async function proofWriters(checkout: string, window: Window) {
   };
 }
 
-/** Whether `node` is an item of the shape: a list item whose first child is an empty paragraph and
- *  whose second is a bullet or ordered list. A task is one too: the head writes such a task as a
- *  plain item. */
-function isEmptyParagraphSublistItem(node: DocumentJSON): boolean {
-  const [first, second] = node.content ?? [];
+const isList = (node: DocumentJSON | undefined) =>
+  node?.type === "bullet_list" || node?.type === "ordered_list";
+
+/** Whether `item`, a sublist's first item, is written as a bare marker with its block on the lines
+ *  after it: it is not a task, and it holds an empty paragraph and then a block other than a
+ *  paragraph or a list. */
+function opensWithABlock(item: DocumentJSON | undefined): boolean {
+  const [first, second] = item?.content ?? [];
   return (
-    node.type === "list_item" &&
+    item?.type === "list_item" &&
+    typeof item.attrs?.checked !== "boolean" &&
     first?.type === "paragraph" &&
     !first.content?.length &&
-    (second?.type === "bullet_list" || second?.type === "ordered_list")
+    second !== undefined &&
+    second.type !== "paragraph" &&
+    !isList(second)
   );
 }
 
-function holdsEmptyParagraphSublist(node: DocumentJSON): boolean {
-  return isEmptyParagraphSublistItem(node) || (node.content ?? []).some(holdsEmptyParagraphSublist);
+/** The index of each child of list item `node` that is the shape's sublist: a list right after a
+ *  paragraph holding words, whose first item opens with a block. */
+function shapeSublists(node: DocumentJSON): number[] {
+  if (node.type !== "list_item") return [];
+  const content = node.content ?? [];
+  return content.flatMap((child, index) => {
+    const previous = content[index - 1];
+    const afterWords = previous?.type === "paragraph" && Boolean(previous.content?.length);
+    return afterWords && isList(child) && opensWithABlock(child.content?.[0]) ? [index] : [];
+  });
+}
+
+function holdsShape(node: DocumentJSON): boolean {
+  return shapeSublists(node).length > 0 || (node.content ?? []).some(holdsShape);
 }
 
 /**
- * `node` with the shape taken out: each item of that shape has the word `neutral` in its first
- * paragraph. The head may change how those items are written and nothing else, so the rest of the
- * block, written in this copy, must not change: a block whose copy changes is other, though it
- * holds the shape. With words, such an item takes the blank line the join rule puts between words
- * and a sublist that interrupts no paragraph, which the classes of an added blank line allow.
+ * `node` with the shape taken out: the first item of each of the shape's sublists has the word
+ * `neutral` in its empty paragraph, so it opens with words and takes no blank line before it. The
+ * head may change how the shape is written and nothing else, so the rest of the block, written in
+ * this copy, must not change: a block whose copy changes is other, though it holds the shape.
  */
 function neutralized(node: DocumentJSON): DocumentJSON {
   if (node.content === undefined) return node;
   const content = node.content.map(neutralized);
-  if (isEmptyParagraphSublistItem(node))
-    content[0] = { ...content[0], content: [{ type: "text", text: "neutral" }] };
+  for (const index of shapeSublists(node)) {
+    const [item, ...items] = content[index].content ?? [];
+    const [empty, ...blocks] = item.content ?? [];
+    const words = { ...empty, content: [{ type: "text", text: "neutral" }] };
+    content[index] = {
+      ...content[index],
+      content: [{ ...item, content: [words, ...blocks] }, ...items],
+    };
+  }
   return { ...node, content };
 }
 
@@ -299,32 +319,28 @@ const containers = String.raw`(?:[>\s]|\[\^[^\]]+\]:)*`;
 const marker = String.raw`(?:[*+-]|\d{1,9}[.)])`;
 const bareMarkerLine = new RegExp(`^${containers}${marker}$`);
 const listMarkerLine = new RegExp(`^${containers}${marker}(?: |$)`);
-const orderedMarkerLine = new RegExp(String.raw`^${containers}(\d{1,9})[.)](?: |$)`);
 const leadingContainers = new RegExp(`^${containers}`);
 const blankLine = /^[>\s]*$/;
 
 /** How far in a line's own content starts: the width of the containers and indent before it. */
 const depth = (line: string) => leadingContainers.exec(line)?.[0].length ?? 0;
 
-/**
- * Whether the bare-marker sub-item on `lines[at]` holds nothing after its empty paragraph: the
- * next line that is not blank stands no deeper than its marker, or there is none.
- */
-function holdsNothingElse(lines: string[], at: number): boolean {
-  const next = lines.slice(at + 1).find((line) => !blankLine.test(line));
-  return next === undefined || depth(next) <= depth(lines[at]);
+/** Whether `line` stands deeper than the nearest list marker line above `lines[at]`, so it opens
+ *  a sublist of that line's item; false where no list marker line stands above. */
+function deeperThanItemAbove(lines: string[], at: number, line: string): boolean {
+  let item = at - 1;
+  while (item >= 0 && !listMarkerLine.test(lines[item])) item--;
+  return item >= 0 && depth(line) > depth(lines[item]);
 }
 
 /**
- * The class of the blank line `lines[at]`, when the head's join rule adds it
+ * Whether the blank line `lines[at]` is one the head's join rule adds before the shape's sub-item
  * (`nonInterruptingSublistJoin`, src/empty-list-paragraph.ts): it follows a line of an item's
- * words, and the line after it is deeper than the nearest list marker line above it, so it opens
- * that item's sublist. A sublist that interrupts no paragraph would read back as more of the
- * words without it: one that starts at a number other than 1 (ordered-blank), or one whose first
- * line is a bare marker that holds nothing else (empty-sub-item-blank). Undefined for any other
- * line.
+ * words; the line after it is a bare marker, deeper than the nearest list marker line above it, so
+ * it opens that item's sublist; and the line immediately after that marker is not blank and
+ * stands deeper than the marker, so the sub-item holds a block after its empty paragraph.
  */
-function addedBlankKind(lines: string[], at: number): BlankClass | undefined {
+function isAddedBlank(lines: string[], at: number): boolean {
   const before = lines[at - 1];
   const after = lines[at + 1];
   if (
@@ -332,38 +348,73 @@ function addedBlankKind(lines: string[], at: number): BlankClass | undefined {
     before === undefined ||
     blankLine.test(before) ||
     bareMarkerLine.test(before) ||
-    after === undefined
+    after === undefined ||
+    !bareMarkerLine.test(after)
   )
-    return undefined;
-  let item = at - 1;
-  while (item >= 0 && !listMarkerLine.test(lines[item])) item--;
-  if (item < 0 || depth(after) <= depth(lines[item])) return undefined;
-  const start = orderedMarkerLine.exec(after)?.[1];
-  if (start !== undefined && Number(start) !== 1) return "ordered-blank";
-  if (bareMarkerLine.test(after) && holdsNothingElse(lines, at + 1)) return "empty-sub-item-blank";
-  return undefined;
+    return false;
+  if (!deeperThanItemAbove(lines, at, after)) return false;
+  const block = lines[at + 2];
+  return block !== undefined && !blankLine.test(block) && depth(block) > depth(after);
 }
 
 /**
- * The class of the blank lines head's writing adds to base's - the class of the first, each of
- * them one that addedBlankKind allows - or undefined when it is not base's with such lines added.
+ * Whether base's lines `lines[at]` to `lines[at + 2]` are a spread sub-item that the head writes as
+ * the one line `head` (`withSpreadSubItemsOnMarkerLine`, src/empty-list-paragraph.ts): a bare
+ * marker under a line of an item's words (a blank line between them where the item is spread),
+ * deeper than the nearest list marker line above it; the blank line remark writes after its empty
+ * paragraph; and its block's first line, deeper than the marker. `head` is the marker, a space and
+ * that line's own content, where a bullet may be another bullet: remark writes a list whose item
+ * opens with a rule with its other bullet.
  */
-function addedBlanks(base: Rendering, head: Rendering): BlankClass | undefined {
-  if (!("markdown" in base && "markdown" in head)) return undefined;
+function movesBlockOntoMarker(lines: string[], at: number, head: string): boolean {
+  let above = at - 1;
+  while (above >= 0 && blankLine.test(lines[above])) above--;
+  const before = lines[above];
+  const [bare, blank, block] = lines.slice(at, at + 3);
+  if (
+    before === undefined ||
+    bareMarkerLine.test(before) ||
+    bare === undefined ||
+    !bareMarkerLine.test(bare) ||
+    blank === undefined ||
+    !blankLine.test(blank) ||
+    block === undefined ||
+    depth(block) <= depth(bare) ||
+    !blankLine.test(block.slice(0, bare.length + 1))
+  )
+    return false;
+  if (!deeperThanItemAbove(lines, at, bare)) return false;
+  const want = `${bare} ${block.slice(bare.length + 1)}`;
+  const bullet = bare.length - 1;
+  return (
+    head.length === want.length &&
+    head.slice(0, bullet) === want.slice(0, bullet) &&
+    head.slice(bullet + 1) === want.slice(bullet + 1) &&
+    (head[bullet] === want[bullet] || (/[*+-]/.test(head[bullet]) && /[*+-]/.test(want[bullet])))
+  );
+}
+
+/** Whether head's writing is base's with one or more of the shape's edits, each one isAddedBlank
+ *  or movesBlockOntoMarker allows, and no other change. */
+function editsOnlyTheShape(base: Rendering, head: Rendering): boolean {
+  if (!("markdown" in base && "markdown" in head)) return false;
   const want = base.markdown.split("\n");
   const got = head.markdown.split("\n");
-  let first: BlankClass | undefined;
   let next = 0;
+  let edits = 0;
   for (let index = 0; index < got.length; index++) {
     if (got[index] === want[next]) {
       next++;
-      continue;
+    } else if (isAddedBlank(got, index) && got[index + 1] === want[next]) {
+      edits++;
+    } else if (movesBlockOntoMarker(want, next, got[index])) {
+      next += 3;
+      edits++;
+    } else {
+      return false;
     }
-    const kind = addedBlankKind(got, index);
-    if (kind === undefined || got[index + 1] !== want[next]) return undefined;
-    first ??= kind;
   }
-  return next === want.length ? first : undefined;
+  return next === want.length && edits > 0;
 }
 
 const show = (rendering: Rendering) =>
@@ -380,11 +431,8 @@ function classify(
   head: Rendering,
   neutral: { base: Rendering; head: Rendering } | undefined
 ): Class {
-  if (neutral === undefined) return addedBlanks(base, head) ?? "other";
-  const alike =
-    show(neutral.base) === show(neutral.head) ||
-    addedBlanks(neutral.base, neutral.head) !== undefined;
-  return alike ? "empty-paragraph-sublist" : "other";
+  const neutralAlike = neutral !== undefined && show(neutral.base) === show(neutral.head);
+  return neutralAlike && editsOnlyTheShape(base, head) ? "sublist-opening-with-a-block" : "other";
 }
 
 const utf8 = new TextEncoder();
@@ -411,11 +459,60 @@ function exactDifference(base: Rendering, head: Rendering): string | undefined {
   return "error" in base ? "base throws, head writes" : "base writes, head throws";
 }
 
+// One happy-dom window serves every editor of both checkouts; it is the global one, as
+// tests/dom-window.ts installs it, because the editor draws from `globalThis.document`.
+const window = new Window();
+Object.assign(globalThis, { document: window.document, window });
+const proof = {
+  base: await proofWriters(checkouts.base, window),
+  head: await proofWriters(checkouts.head, window),
+};
+
 const fixturesPath = values.fixtures
   ? resolve(values.fixtures)
   : pmdocPath(checkouts.head, "testdata", "fixtures.json");
 type Fixture = { name: string; pm_json: DocumentJSON };
 const fixtures: Fixture[] = JSON.parse(readFileSync(fixturesPath, "utf8"));
+
+// The editor's Enter and Tab make tight lists.
+const tight = (node: DocumentJSON): DocumentJSON => ({
+  ...node,
+  ...(node.attrs !== undefined && "spread" in node.attrs
+    ? { attrs: { ...node.attrs, spread: false } }
+    : {}),
+  ...(node.content === undefined ? {} : { content: node.content.map(tight) }),
+});
+
+/** `node` with each text `X` taken out of its paragraph. */
+function emptied(node: DocumentJSON): DocumentJSON {
+  if (node.content === undefined) return node;
+  const { content: _, ...rest } = node;
+  const content = node.content.filter((child) => child.text !== "X").map(emptied);
+  return content.length > 0 ? { ...rest, content } : rest;
+}
+
+// Entries no Markdown reads back as, compared after the fixtures. The head's engine reads each one
+// and makes its lists tight, and each text `X` is then taken out, so the task it opens is emptied,
+// as when a person deletes a task's words: no Markdown reads an empty task back as a task. Each
+// emptied task holds a code block, a quote or a footnote definition after its empty paragraph,
+// first as a task list's second item and then as the first item of a sublist under words. None is
+// the shape (a task is not), so no writer may change how any of them is written.
+const unparsedFixtures: { name: string; markdown: string }[] = [
+  {
+    name: "emptied-task-items-before-a-block",
+    markdown: [
+      "- [ ] A\n- [ ] X\n  ```\n  x\n  ```\n",
+      "- [ ] B\n- [ ] X\n  > q\n",
+      "- [ ] C[^n]\n- [ ] X\n  [^n]: note\n",
+      "- P\n  - [ ] X\n    ```\n    x\n    ```\n",
+      "- P\n  - [ ] X\n    > q\n",
+      "- P[^m]\n  - [ ] X\n    [^m]: note\n",
+    ].join("\nNext.\n\n"),
+  },
+];
+for (const { name, markdown } of unparsedFixtures)
+  fixtures.push({ name, pm_json: emptied(tight(proof.head.read(markdown))) });
+
 // Every document written, in one list each writer takes whole: per entry its whole document, then
 // each of its blocks alone, and after them all, without --exact, the neutralized copy of each
 // whole document and each block holding the shape (`neutral`, its index in that list). Every block
@@ -436,19 +533,9 @@ const documents = units.map((unit) => unit.doc);
 // Only the classes read a neutralized copy, so --exact writes none.
 if (!exact) {
   for (const unit of units) {
-    if (holdsEmptyParagraphSublist(unit.doc))
-      unit.neutral = documents.push(neutralized(unit.doc)) - 1;
+    if (holdsShape(unit.doc)) unit.neutral = documents.push(neutralized(unit.doc)) - 1;
   }
 }
-
-// One happy-dom window serves every editor of both checkouts; it is the global one, as
-// tests/dom-window.ts installs it, because the editor draws from `globalThis.document`.
-const window = new Window();
-Object.assign(globalThis, { document: window.document, window });
-const proof = {
-  base: await proofWriters(checkouts.base, window),
-  head: await proofWriters(checkouts.head, window),
-};
 
 const renderings = {} as Record<Writer, { base: Rendering[]; head: Rendering[] }>;
 for (const writer of writers) {
@@ -517,6 +604,8 @@ const counts = Object.fromEntries(
   writers.map((writer) => [writer, Object.fromEntries(classes.map((name) => [name, 0]))])
 ) as Record<Writer, Record<Class, number>>;
 const failures: string[] = [];
+// Each block the shape's class edits, with the writers that edit it, in the order listed.
+const edits = new Map<string, Writer[]>();
 for (const writer of writers) {
   const { base, head } = renderings[writer];
   for (const [index, unit] of blocksFirst) {
@@ -542,6 +631,10 @@ for (const writer of writers) {
       `${unit.entry} block ${unit.block} ${writer} ${kind} base ${show(base[index])} head ${show(head[index])}${neutralChange}`
     );
     if (kind === "other") failures.push(`${unit.entry} block ${unit.block} (${writer})`);
+    else {
+      const key = `${unit.entry} block ${unit.block}`;
+      edits.set(key, [...(edits.get(key) ?? []), writer]);
+    }
   }
 }
 
@@ -555,11 +648,10 @@ for (const writer of writers) {
   console.log(`  ${writer}: ${line}; refused at both: ${refusedByBoth[writer]}`);
 }
 if (failures.length > 0) {
-  console.log(
-    `\nFAIL: ${failures.length} changed other than in a block holding ${shape} or by ${addedBlankLines}:`
-  );
+  console.log(`\nFAIL: ${failures.length} changed other than by ${shapeEdits}, in ${shape}:`);
   for (const failure of failures) console.log(`  ${failure}`);
   process.exit(1);
 }
-console.log(`\nOK: every change is in a block holding ${shape} or is ${addedBlankLines}`);
+console.log(`\nOK: every change is ${shapeEdits}, in ${shape}. The blocks it edits:`);
+for (const [block, editors] of edits) console.log(`  ${block} (${editors.join(", ")})`);
 process.exit(0);
