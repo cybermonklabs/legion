@@ -3929,7 +3929,7 @@ test("the Stop's error reply owed on a Send whose first reply Dispatch refused i
   ])
   expect(session.state.receiptAttempts()).toEqual([key])
   const stop = paneChannel(session, [], []).markWaitingPersonMessages()
-  expect(await stop.ids?.()).toEqual([MESSAGE])
+  expect(await stop.ids?.()).toEqual([{ id: MESSAGE, attempt: 1 }])
   expect(await stop.finish([])).toEqual([{ id: MESSAGE, attempt: 1 }])
   expect(session.state.withdrawal(key)).toBe("")
 
