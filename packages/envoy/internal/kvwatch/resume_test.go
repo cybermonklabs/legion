@@ -9,7 +9,6 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
-	"maps"
 	"math"
 	"path"
 	"path/filepath"
@@ -57,8 +56,9 @@ func revisionValue(revision uint64) string { return fmt.Sprintf("%03d", revision
 
 // streamStateRoute is one way the watcher reads its bucket's stream state, and so one observer that
 // can be the first to find the stream back at a lower sequence under the same creation time.
-// reader is the production function that reads it (bus.KeyValue.ReadStreamState); caller is the
-// function whose call of reader is this route, where reader serves more than one (confirmStream).
+// reader is the production function that reads it (bus.KeyValue.ReadStreamState), one that a
+// declaration other than a key scan reaches (streamStateReads); caller is the function whose call
+// of reader is this route, where reader serves more than one (confirmStream).
 // run is the route's behavioral row.
 type streamStateRoute struct {
 	row, reader, caller string
@@ -67,7 +67,9 @@ type streamStateRoute struct {
 
 // streamStateRoutes is every route by which the watcher reads its bucket's stream state, in the
 // order of the rollback route inventory. TestEveryStreamStateReadUsesTheRollbackTransition fails
-// for a production read of the stream state, or a caller of confirmStream, that no route names.
+// for a production read of the stream state that a declaration other than a key scan reaches, or a
+// caller of confirmStream, that no route names. A read that only the key scans reach is their own
+// read of the stream for their key listing, which feeds no copy, and has no route.
 var streamStateRoutes = []streamStateRoute{
 	{row: "setup-reconnect", reader: "Watcher.watch", run: rollbackSeenBySetup},
 	{row: "check", reader: "Watcher.Check", run: rollbackSeenByCheck},
@@ -85,15 +87,16 @@ var streamStateRoutes = []streamStateRoute{
 // revision of a key it held at a newer one, a later write of that key applies, and a result through
 // a handle taken before the rollback is dropped, whatever its revision.
 //
-// The source inventory fails for a production read of the stream state, or a caller of
-// confirmStream, that no route names. Each route's row makes its reader the first observer of the
-// rollback and holds every other: the stream probes and re-reads are the test's own waits
-// (pending), and only the probe row fires a probe before the observation; the record gate waits on
-// the test's clock (WithNow), which only the record-gate row moves; the watcher's consumer is held
-// lost through the cut (testnats.HoldConsumerLost), so no record reaches the watcher but the one the
-// record-gate row injects; only the completion row has a read under way at the cut; and Check,
-// WaitCaughtUp and Rewatch each run in their own row alone. A row asserts the transition as soon as
-// its observer has answered, and the restored copy only after the repair it scheduled.
+// The source inventory fails for a production read of the stream state that a declaration other
+// than a key scan reaches (streamStateReads), or a caller of confirmStream, that no route names.
+// Each route's row makes its reader the first observer of the rollback and holds every other: the
+// stream probes and re-reads are the test's own waits (pending), and only the probe row fires a
+// probe before the observation; the record gate waits on the test's clock (WithNow), which only
+// the record-gate row moves; the watcher's consumer is held lost through the cut
+// (testnats.HoldConsumerLost), so no record reaches the watcher but the one the record-gate row
+// injects; only the completion row has a read under way at the cut; and Check, WaitCaughtUp and
+// Rewatch each run in their own row alone. A row asserts the transition as soon as its observer
+// has answered, and the restored copy only after the repair it scheduled.
 func TestEveryStreamStateReadUsesTheRollbackTransition(t *testing.T) {
 	readers, confirmers := streamStateReads(t)
 	var listedReaders, listedConfirmers []string
@@ -108,11 +111,11 @@ func TestEveryStreamStateReadUsesTheRollbackTransition(t *testing.T) {
 	slices.Sort(listedReaders)
 	slices.Sort(listedConfirmers)
 	if !slices.Equal(readers, listedReaders) {
-		t.Errorf("the production functions of internal/kvwatch that read the stream state (bus.KeyValue.ReadStreamState) are %v, and the routes name %v: "+
+		t.Errorf("the production functions of internal/kvwatch that read the stream state (bus.KeyValue.ReadStreamState) and that a declaration other than a key scan reaches are %v, and the routes name %v: "+
 			"give each reader a route whose row makes it the first observer of a rollback, and take out a route whose reader is gone", readers, listedReaders)
 	}
 	if !slices.Equal(confirmers, listedConfirmers) {
-		t.Errorf("the production callers of Watcher.confirmStream are %v, and the routes name %v: "+
+		t.Errorf("the production callers of Watcher.confirmStream that a declaration other than a key scan reaches are %v, and the routes name %v: "+
 			"give each caller a route whose row makes it the first observer of a rollback, and take out a route whose caller is gone", confirmers, listedConfirmers)
 	}
 	for _, route := range streamStateRoutes {
@@ -121,14 +124,24 @@ func TestEveryStreamStateReadUsesTheRollbackTransition(t *testing.T) {
 }
 
 // streamStateReads is every production function of this package that reads the bucket's stream
-// state (a selection of bus.KeyValue.ReadStreamState), and every one that calls Watcher.confirmStream,
-// each named Type.method, or by its name for a function, and sorted. It type-checks the package's
-// own source with every import an empty stub but bus, whose stub declares KeyValue with the package
-// path, the name and the methods reflect reads from the real type (busKeyValueStub). So each
-// selector is resolved against its receiver's declared type, whatever the expression that holds it:
-// the watcher's kv field, a parameter, a local copy of either, or Watcher.KV's result. A selector
-// named ReadStreamState or confirmStream that the checker resolved to any other method, or could not
-// resolve at all, fails the test: a read of the stream state through another path is never missed.
+// state (a selection of bus.KeyValue.ReadStreamState), and every one that calls
+// Watcher.confirmStream, each named Type.method, or by its name for a function, and sorted, but for
+// one that only the key scans reach. A key scan is a declaration with a KeyScan among its results,
+// chosen by that type and not by name (ScanExistingKeys and its kin, drainScan and
+// scanFirstDelivery among them); what only they reach is their own read of the stream for their key
+// listing, which feeds no copy. Every other declaration of the package is a root, and a site is
+// kept when a root reaches it, itself included, through the functions and methods of this package
+// that the declarations it reaches refer to (types.Info.Uses): a call, or a function used as a
+// value. So a read that a function value New or an option stores reaches is kept, and so is a
+// site in a declaration that is not a function.
+//
+// It type-checks the package's own source with every import an empty stub but bus, whose stub
+// declares KeyValue with the package path, the name and the methods reflect reads from the real
+// type (busKeyValueStub). So each selector is resolved against its receiver's declared type,
+// whatever the expression that holds it: the watcher's kv field, a parameter, a local copy of
+// either, or Watcher.KV's result. A selector named ReadStreamState or confirmStream that the
+// checker resolved to any other method, or could not resolve at all, fails the test wherever it
+// is, reached or not: a read of the stream state through another path is never missed.
 func streamStateReads(t *testing.T) (readers, confirmers []string) {
 	t.Helper()
 	names, err := filepath.Glob("*.go")
@@ -151,42 +164,91 @@ func streamStateReads(t *testing.T) (readers, confirmers []string) {
 		t.Fatal("found no production Go file of internal/kvwatch in the test's directory")
 	}
 	busPackage, readStreamState := busKeyValueStub(t)
-	info := &types.Info{Selections: map[*ast.SelectorExpr]*types.Selection{}}
+	info := &types.Info{
+		Defs:       map[*ast.Ident]types.Object{},
+		Uses:       map[*ast.Ident]types.Object{},
+		Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
 	config := types.Config{Importer: stubImports{busPackage.Path(): busPackage}, Error: func(error) {}}
 	checked, _ := config.Check("github.com/sjawhar/envoy/internal/kvwatch", positions, files, info)
 	watcher := checked.Scope().Lookup("Watcher")
 	if watcher == nil {
 		t.Fatal("internal/kvwatch declares no Watcher")
 	}
+	keyScan := checked.Scope().Lookup("KeyScan")
+	if keyScan == nil {
+		t.Fatal("internal/kvwatch declares no KeyScan")
+	}
 	confirmStream, _, _ := types.LookupFieldOrMethod(types.NewPointer(watcher.Type()), true, checked, "confirmStream")
 	if confirmStream == nil {
 		t.Fatal("kvwatch.Watcher has no method confirmStream")
 	}
 	targets := map[string]types.Object{"ReadStreamState": readStreamState, "confirmStream": confirmStream}
-	sites := map[string]map[string]bool{"ReadStreamState": {}, "confirmStream": {}}
+	// Each site's declared function, nil for a declaration that is not a function.
+	sites := map[string]map[string]*types.Func{"ReadStreamState": {}, "confirmStream": {}}
+	// refers holds the functions and methods of this package each function's declaration refers
+	// to, and pending the reached functions whose references are not yet followed: at first every
+	// root, and what a declaration that is not a function, itself a root, refers to.
+	refers := map[*types.Func][]*types.Func{}
+	var pending []*types.Func
 	for _, file := range files {
 		for _, decl := range file.Decls {
 			site := declarationName(decl)
+			var declared *types.Func
+			if function, ok := decl.(*ast.FuncDecl); ok {
+				declared, _ = info.Defs[function.Name].(*types.Func)
+				if declared != nil && !returns(declared, keyScan) {
+					pending = append(pending, declared)
+				}
+			}
 			ast.Inspect(decl, func(node ast.Node) bool {
-				selector, ok := node.(*ast.SelectorExpr)
-				if !ok {
-					return true
+				switch node := node.(type) {
+				case *ast.Ident:
+					used, ok := info.Uses[node].(*types.Func)
+					if !ok || used.Pkg() != checked {
+						return true
+					}
+					if declared == nil {
+						pending = append(pending, used.Origin())
+					} else {
+						refers[declared] = append(refers[declared], used.Origin())
+					}
+				case *ast.SelectorExpr:
+					target, ok := targets[node.Sel.Name]
+					if !ok {
+						return true
+					}
+					if selection := info.Selections[node]; selection == nil || selection.Obj() != target {
+						t.Errorf("%s: %s in %s resolves to no selection of %s: name the receiver here so its read of the stream state has a route",
+							positions.Position(node.Pos()), types.ExprString(node), site, target)
+						return true
+					}
+					sites[node.Sel.Name][site] = declared
 				}
-				target, ok := targets[selector.Sel.Name]
-				if !ok {
-					return true
-				}
-				if selection := info.Selections[selector]; selection == nil || selection.Obj() != target {
-					t.Errorf("%s: %s in %s resolves to no selection of %s: name the receiver here so its read of the stream state has a route",
-						positions.Position(selector.Pos()), types.ExprString(selector), site, target)
-					return true
-				}
-				sites[selector.Sel.Name][site] = true
 				return true
 			})
 		}
 	}
-	return slices.Sorted(maps.Keys(sites["ReadStreamState"])), slices.Sorted(maps.Keys(sites["confirmStream"]))
+	reached := map[*types.Func]bool{}
+	for len(pending) > 0 {
+		function := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if !reached[function] {
+			reached[function] = true
+			pending = append(pending, refers[function]...)
+		}
+	}
+	kept := func(found map[string]*types.Func) []string {
+		var names []string
+		for site, declared := range found {
+			if declared == nil || reached[declared] {
+				names = append(names, site)
+			}
+		}
+		slices.Sort(names)
+		return names
+	}
+	return kept(sites["ReadStreamState"]), kept(sites["confirmStream"])
 }
 
 // declarationName names decl as streamStateReads reports a site: Type.method for a method, its name
@@ -210,6 +272,21 @@ func declarationName(decl ast.Decl) string {
 		receiver = generic.X
 	}
 	return types.ExprString(receiver) + "." + function.Name.Name
+}
+
+// returns reports whether one of function's results is typeName's type or a pointer to it.
+func returns(function *types.Func, typeName types.Object) bool {
+	results := function.Signature().Results()
+	for i := range results.Len() {
+		result := results.At(i).Type()
+		if pointer, ok := result.(*types.Pointer); ok {
+			result = pointer.Elem()
+		}
+		if named, ok := result.(*types.Named); ok && named.Obj() == typeName {
+			return true
+		}
+	}
+	return false
 }
 
 // busKeyValueStub is a stub of package bus that declares KeyValue alone, with the package path, the
