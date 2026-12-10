@@ -349,9 +349,11 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
   return gets.filter((get) => paths.has(get)).sort();
 }
 
-/** The 50 summaries and the 17 ordinary reads the page and shell send whatever the message
- *  cites. The agents and credential lists arrive through views, not HTTP. */
-const FIRST_LOAD_GETS = 67;
+/** The 50 summaries and the 18 ordinary reads the page and shell send whatever the message
+ *  cites, among them the Conversation's first page of comment threads (`?order=activity`) beside
+ *  the review margin's list of the comments. The agents and credential lists arrive through
+ *  views, not HTTP. */
+const FIRST_LOAD_GETS = 68;
 
 // The status mark adds no read at load: each cited issue's mark comes with its summary.
 // SLOW(>=2s): seeding 51 issues, then a page drawing 50 references that each read their target,

@@ -27,7 +27,9 @@ import {
   useAgentRows,
   useAgentSeen,
   useAgentStateRows,
+  useAgentTitles,
 } from "./agent-registry";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { roleHolders } from "./role-holders";
 
 const NOW = Date.parse("2026-12-06T12:00:00Z");
@@ -243,6 +245,117 @@ test("a reader unmounts: its id stays in the view until a route change", async (
     expect(reading("b").states).toEqual(["running"]);
     expect(view.views.agents.subscribes()).toHaveLength(subscribes.length);
     expect(view.views.sockets.latest().unsubscribes()).toEqual([]);
+  } finally {
+    view.end();
+  }
+});
+
+// A card far off the screen holds its references' reads (`ReferenceReadsHeld`): its registry
+// reader names nothing in the page's set, counts as no states reader and follows no answer, and
+// reads at each render what the client holds - a session another reader's view answered, and an
+// unread one as `unknown`, never absent. Once the hold ends it names its sessions as a mount does.
+test("a reader under a hold names nothing and follows no answer, reads what the client holds as it renders, and names its sessions once the hold ends", async () => {
+  const view = page([session("s-1"), session("s-2")]);
+  const tree = (held: boolean, near: boolean) => (
+    <>
+      {near ? <Reader name="near" ids={["s-1"]} /> : null}
+      <ReferenceReadsHeld.Provider value={held}>
+        <Reader name="far" ids={["s-1", "s-2"]} />
+      </ReferenceReadsHeld.Provider>
+    </>
+  );
+  try {
+    // Alone on the page, the held reader holds no view.
+    await view.show(tree(true, false));
+    expect(reading("far").states).toEqual(["unknown", "unknown"]);
+    expect(view.views.agents.subscribes()).toEqual([]);
+
+    // Another reader's view answers for s-1 alone, and the held reader is not drawn again by it.
+    await view.show(tree(true, true));
+    await waitFor(() => expect(reading("near").states).toEqual(["running"]));
+    expect(view.views.agents.subscribes().map((frame) => frame.view)).toEqual([
+      { kind: "agents", query: "id=s-1" },
+    ]);
+    expect(reading("far").states).toEqual(["unknown", "unknown"]);
+
+    // Drawn again, it reads that answer, and s-2, which no answer names, stays unknown.
+    await view.show(tree(true, true));
+    expect(reading("far")).toMatchObject({
+      absent: [false, false],
+      states: ["running", "unknown"],
+      titles: ["Title of s-1", null],
+    });
+
+    await view.show(tree(false, true));
+    await waitFor(() => expect(reading("far").states).toEqual(["running", "running"]));
+    expect(view.views.agents.subscribes().at(-1)?.view).toEqual({
+      kind: "agents",
+      query: "id=s-1&id=s-2",
+    });
+  } finally {
+    view.end();
+  }
+});
+
+function TitleReader({ ids, name }: { ids: readonly string[]; name: string }): ReactNode {
+  const titles = useAgentTitles();
+  for (const id of ids) titles.name(id);
+  return (
+    <p data-testid={name}>{JSON.stringify(ids.map((id) => titles.registry.title(id) ?? null))}</p>
+  );
+}
+
+// A card far off the screen beside a reader of every session reads that view's answer once the
+// view has answered since it was held, as a mount does - its states and titles, through
+// `useAgentRegistry` and `useAgentTitles` - but only as the card is drawn: no frame of the view
+// draws it again, and its next draw reads the latest answer.
+test("a reader under a hold reads the answered view of every session as it is drawn, and no frame of that view draws it again", async () => {
+  const view = page([session("s-1"), session("s-2")]);
+  const tree = () => (
+    <>
+      <FullReader />
+      <ReferenceReadsHeld.Provider value={true}>
+        <Reader name="far" ids={["s-1", "s-2"]} />
+        <TitleReader name="far-titles" ids={["s-1", "s-2"]} />
+      </ReferenceReadsHeld.Provider>
+    </>
+  );
+  try {
+    await view.show(tree());
+    await waitFor(() => expect(reading("full")).toMatchObject({ current: true }));
+    // The view's first answer draws neither held reader.
+    expect(reading("far").states).toEqual(["unknown", "unknown"]);
+    expect(reading("far-titles")).toEqual([null, null]);
+
+    // Drawn again, both read that answer, and the page holds no scoped view for them.
+    await view.show(tree());
+    expect(reading("far")).toMatchObject({
+      absent: [false, false],
+      states: ["running", "running"],
+      titles: ["Title of s-1", "Title of s-2"],
+    });
+    expect(reading("far-titles")).toEqual(["Title of s-1", "Title of s-2"]);
+    expect(view.views.agents.subscribes().map((frame) => frame.view)).toEqual([
+      { kind: "agents", all: true, seen: true },
+    ]);
+
+    // s-1 is renamed and s-2 ends: the view's frame draws its own reader alone.
+    await view.views.agents.send([session("s-1", { title: "Renamed" })]);
+    await waitFor(() => expect(reading("full").agents).toHaveLength(1));
+    expect(reading("far")).toMatchObject({
+      states: ["running", "running"],
+      titles: ["Title of s-1", "Title of s-2"],
+    });
+    expect(reading("far-titles")).toEqual(["Title of s-1", "Title of s-2"]);
+
+    // Drawn again, both read the frame's answer.
+    await view.show(tree());
+    expect(reading("far")).toMatchObject({
+      absent: [false, true],
+      states: ["running", "not-running"],
+      titles: ["Renamed", null],
+    });
+    expect(reading("far-titles")).toEqual(["Renamed", null]);
   } finally {
     view.end();
   }
@@ -627,16 +740,24 @@ test("a second hold of the view of every session names nothing from the rows its
     await waitFor(() => expect(reading().states).toEqual(["running", "running"]));
 
     view.views.agents.hold();
-    await view.show(
+    // A reader under a hold is drawn beside them, and drawn again while the new hold has no
+    // answer: it too reads what the chunks' views last said, never the first hold's rows.
+    const again = () => (
       <>
         <Reader ids={["s-1", "s-2"]} />
         <FullReader seen={false} />
+        <ReferenceReadsHeld.Provider value={true}>
+          <Reader name="far" ids={["s-1", "s-2"]} />
+        </ReferenceReadsHeld.Provider>
       </>
     );
+    await view.show(again());
     await waitFor(() =>
       expect(view.views.agents.subscribes().filter((frame) => "all" in frame.view)).toHaveLength(2)
     );
+    await view.show(again());
     expect(reading().states).toEqual(["running", "running"]);
+    expect(reading("far").states).toEqual(["running", "running"]);
     expect(reading("full")).toMatchObject({ current: false, isPending: true });
 
     await view.views.agents.release();
@@ -646,6 +767,9 @@ test("a second hold of the view of every session names nothing from the rows its
     // Names read the view of every session now: s-2 ends, and only that view says so.
     await view.views.agents.send([session("s-1")]);
     await waitFor(() => expect(reading().states).toEqual(["running", "not-running"]));
+    // Drawn again, the held reader reads the new hold's answer.
+    await view.show(again());
+    expect(reading("far").states).toEqual(["running", "not-running"]);
   } finally {
     view.end();
   }

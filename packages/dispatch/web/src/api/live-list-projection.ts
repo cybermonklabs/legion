@@ -181,17 +181,32 @@ function answeredOf(client: QueryClient): AnsweredReads {
   return reads;
 }
 
+/** The subscribe of a `useSyncExternalStore` reader that follows no change of its store: it reads
+ *  the store's snapshot as it renders, and no change of the store draws it again - a reader of no
+ *  read, or one that holds its reads (`features/refs/reference-reads-held.ts`). */
+export const followNothing = (): (() => void) => () => undefined;
+
 /** Whether the read `queryKey` holds an answer of its view as it is held now: its last settled
  *  answer - a frame's landing, a failure of the view, or after a refusal the route's - came since
  *  the view was last subscribed, and the view is still held. The rows a view let go leaves in its
  *  read are no answer of the next hold, which reads false until its own first answer settles. A
  *  refusal answers its hold once its route read lands, in a read that fails, so not as current.
- *  False with no key. */
-export function useLiveAnswered(queryKey: QueryKey | undefined): boolean {
+ *  False with no key, which follows nothing. `subscribed` false reads the answer as the caller
+ *  renders and follows no change of it, as a TanStack observer with `subscribed: false` reads its
+ *  query: a reader that holds its reads takes the answer that stands when it is drawn, and no
+ *  later answer draws it again. */
+export function useLiveAnswered(
+  queryKey: QueryKey | undefined,
+  { subscribed = true }: { readonly subscribed?: boolean } = {}
+): boolean {
   const reads = answeredOf(useQueryClient());
   const readHash = queryKey === undefined ? undefined : hashKey(queryKey);
   const answered = () => readHash !== undefined && reads.has(readHash);
-  return useSyncExternalStore(reads.subscribe, answered, answered);
+  return useSyncExternalStore(
+    subscribed && readHash !== undefined ? reads.subscribe : followNothing,
+    answered,
+    answered
+  );
 }
 
 /** The options of the query that holds `list`'s view: its first load subscribes the view over the

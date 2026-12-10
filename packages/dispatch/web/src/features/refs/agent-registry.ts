@@ -28,6 +28,7 @@ import { useLocation } from "react-router-dom";
 
 import { AGENT_LIST_REFILLING, ApiError, api, isAgentListRefilling } from "../../api/client";
 import {
+  followNothing,
   type LiveList,
   listViewQuery,
   projectedReadQuery,
@@ -36,6 +37,7 @@ import {
 import type { Agent, AgentStateRow } from "../../api/types";
 import { ORDERS } from "../delivery/lib/applyDelta";
 import { partyOfAddress, sessionOfAddress } from "./party-mention";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { roleHolders } from "./role-holders";
 
 /**
@@ -401,6 +403,11 @@ class Subscribed {
     for (const listener of this.#listeners) listener();
   }
 }
+
+/** No values and no chunks: what a reader that holds its reads names in the page's set, and the
+ *  chunks it reads. */
+const NO_VALUES: readonly string[] = [];
+const NO_CHUNKS: readonly (readonly string[])[] = [];
 
 /** Whether any full-list reader holds a view, which names read once it has answered
  *  (`useHeldFullList`), a newly seeded draft's among them before its naming debounce settles. */
@@ -941,16 +948,27 @@ interface HeldFullList {
  *  it once it has answered since it was held (`useLiveAnswered`): until then the rows its last hold
  *  left in its read are no answer of this one, and names read what the chunks' views last said. It
  *  reads the read's state from the cache, told only of that read's own changes, and observes no
- *  query, so a reader that names a session keeps no read alive. */
-function useHeldFullList(client: QueryClient, page: RegistryPage): HeldFullList | undefined {
-  const seen = useSyncExternalStore(page.fullSeen.subscribe, page.fullSeen.any, page.fullSeen.any);
+ *  query, so a reader that names a session keeps no read alive. A reader that holds its reads
+ *  (`held`, `ReferenceReadsHeld`) chooses the same way and follows none of it: as it renders, it
+ *  reads which view the page holds, whether that view has answered since it was held, and its
+ *  read's state, so a view's answer reaches it at its next render and no change draws it again. */
+function useHeldFullList(
+  client: QueryClient,
+  page: RegistryPage,
+  held: boolean
+): HeldFullList | undefined {
+  const seen = useSyncExternalStore(
+    held ? followNothing : page.fullSeen.subscribe,
+    page.fullSeen.any,
+    page.fullSeen.any
+  );
   const states = useSyncExternalStore(
-    page.fullStates.subscribe,
+    held ? followNothing : page.fullStates.subscribe,
     page.fullStates.any,
     page.fullStates.any
   );
   const queryKey = (seen ? seenAgentsList : states ? stateRowsList : undefined)?.readQuery.queryKey;
-  const answered = useLiveAnswered(queryKey);
+  const answered = useLiveAnswered(queryKey, { subscribed: !held });
   const queryHash = answered && queryKey !== undefined ? hashKey(queryKey) : undefined;
   // A query another component builds as it renders is told to every listener of the cache:
   // only this read's own changes reach this one.
@@ -967,7 +985,7 @@ function useHeldFullList(client: QueryClient, page: RegistryPage): HeldFullList 
   );
   const read = () =>
     queryHash === undefined ? undefined : client.getQueryCache().get(queryHash)?.state;
-  const state = useSyncExternalStore(subscribe, read, read);
+  const state = useSyncExternalStore(held ? followNothing : subscribe, read, read);
   return useMemo(
     () => (queryKey === undefined ? undefined : { answered: state, queryKey }),
     [queryKey, state]
@@ -978,10 +996,17 @@ function useHeldFullList(client: QueryClient, page: RegistryPage): HeldFullList 
  *  which the read subscribes where the shell does not hold it yet. What they answer is read from
  *  the client's `StatesLedger`, not from these observers, so they draw nothing themselves; a read
  *  that failed is not answered again as a reader mounts, since after a refusal its answer is the
- *  route's. */
-function useStatesReads(page: RegistryPage, values: readonly string[], enabled: boolean): void {
-  const chunksOf = () => page.chunksOf(values);
-  const chunks = useSyncExternalStore(page.subscribe, chunksOf, chunksOf);
+ *  route's. A reader that holds its reads (`held`) reads no chunk and follows none of the page's
+ *  changes: its one answer is no chunks, so a change of the page's chunks between its render and
+ *  its commit draws it no second time. */
+function useStatesReads(
+  page: RegistryPage,
+  values: readonly string[],
+  enabled: boolean,
+  held: boolean
+): void {
+  const chunksOf = () => (held ? NO_CHUNKS : page.chunksOf(values));
+  const chunks = useSyncExternalStore(held ? followNothing : page.subscribe, chunksOf, chunksOf);
   useQueries({
     queries: chunks.map((chunk) => ({
       ...projectedReadQuery(page.listOf(chunk)),
@@ -1120,6 +1145,17 @@ export interface Naming {
  * states stay `unknown` until an answer naming them lands. A held full-list view answers names
  * once it has answered (`useHeldFullList`), a draft's among them before its names settle into its
  * scoped set.
+ *
+ * Under a hold (`ReferenceReadsHeld`: a card far off the screen in a long list) the reader names
+ * nothing in the page's set, counts as no states reader, holds no view and observes no read, and
+ * follows neither the page, the views' answers nor the chunks' memory: it reads, as it renders,
+ * what the client already holds for its values from the source a mount would read - a held
+ * full-list view's answer once that view has answered since it was held, else the chunks' memory.
+ * A session another reader named reads as that answer has it, and one no answer names stays
+ * `unknown`, never absent. Once the hold ends it names, counts and follows as a mount does. Every
+ * byline's `AgentName` and every `useAgentText` of a card reads the registry (`useAgentTitles`
+ * holds the same way), so on the largest issue's Conversation each answer would draw every name of
+ * a thousand far-off cards again, in one task.
  */
 export function useAgentRegistry(
   names: RegistryNames,
@@ -1130,10 +1166,17 @@ export function useAgentRegistry(
   const { ledger, page } = registryOf(client);
   const values = useNamedValues(names);
   const draft = useContext(DraftNaming);
-  useRegistryNaming(page, values, enabled, naming.keep ?? !draft);
-  const full = useHeldFullList(client, page);
-  useStatesReads(page, values, enabled && full === undefined);
-  const states = useSyncExternalStore(ledger.subscribe, ledger.snapshot, ledger.snapshot);
+  const held = useContext(ReferenceReadsHeld);
+  // A held reader puts nothing in the page's set and reads none of its chunks: what it draws comes
+  // from a held full-list view's answer, or from the chunks' memory of `values`, as they stand.
+  useRegistryNaming(page, held ? NO_VALUES : values, enabled, naming.keep ?? !draft);
+  const full = useHeldFullList(client, page, held);
+  useStatesReads(page, values, enabled && full === undefined, held);
+  const states = useSyncExternalStore(
+    held ? followNothing : ledger.subscribe,
+    ledger.snapshot,
+    ledger.snapshot
+  );
   return useMemo(
     () =>
       full?.answered === undefined
@@ -1197,6 +1240,19 @@ export function useAgentStates(
     }),
     [registry]
   );
+}
+
+/** The rows of the sessions and roles `names` draws as the chunks' memory of `client` holds them
+ *  now, where the latest answer naming each of them succeeded and withheld no session: what
+ *  `useAgentStates` calls `current`, read from the chunks alone. Else undefined. For a host that
+ *  starts from what the client holds before its reader of `names` has drawn (`useTabValuesStore`);
+ *  the reader's own answer follows. */
+export function cachedAgentStates(
+  client: QueryClient,
+  names: RegistryNames
+): readonly AgentRow[] | undefined {
+  const registry = statesRegistry(registryOf(client).ledger.snapshot(), namesValues(names));
+  return registry.known && registry.complete ? (registry.rows ?? EMPTY_AGENTS) : undefined;
 }
 
 /** What a held list's reader takes from its read while the read's last answer is no answer of the
@@ -1312,7 +1368,10 @@ class TextNames {
  * reads nothing itself and is no states reader: the chunk that holds the name is held with the
  * page's other names, so a session named only in text is read only while a states reader is
  * mounted on the page (a name's `AgentName`, a claim chip, a reference), for which the shell holds
- * the chunks' views.
+ * the chunks' views. Under a hold (`ReferenceReadsHeld`) it puts no name in the page's set and
+ * follows no store, reading the same source as it renders - a held full-list view's answer once
+ * that view has answered since it was held, else the chunks' memory - until the hold ends: then
+ * it names what its text resolved meanwhile, and follows, as `useAgentRegistry` does.
  */
 export function useAgentTitles(): {
   readonly name: (sessionId: string) => void;
@@ -1324,13 +1383,18 @@ export function useAgentTitles(): {
   named.current ??= new TextNames();
   const names = named.current;
   const keep = !useContext(DraftNaming);
+  const held = useContext(ReferenceReadsHeld);
   useEffect(() => {
-    names.hold(page, keep);
+    if (!held) names.hold(page, keep);
   });
-  useEffect(() => () => names.release(), [names, page]);
-  const full = useHeldFullList(client, page);
+  useEffect(() => (held ? undefined : () => names.release()), [held, names, page]);
+  const full = useHeldFullList(client, page, held);
   const listed = (full?.answered?.data as AgentsRead<AgentRow> | undefined)?.rows;
-  const states = useSyncExternalStore(ledger.subscribe, ledger.snapshot, ledger.snapshot);
+  const states = useSyncExternalStore(
+    held ? followNothing : ledger.subscribe,
+    ledger.snapshot,
+    ledger.snapshot
+  );
   const registry = useMemo(
     () =>
       listed === undefined
@@ -1363,7 +1427,7 @@ export function AgentRegistryViews(): null {
     page.restart();
   }, [page, pathname]);
   const { chunks, states } = useSyncExternalStore(page.subscribe, page.viewState, page.viewState);
-  const full = useHeldFullList(client, page);
+  const full = useHeldFullList(client, page, false);
   const scoped = states && full === undefined;
   // Only an observer holds a view, a disabled one too, so a page with no states reader observes
   // none, and a page where a reader holds a view of every session holds no chunk's view: the
