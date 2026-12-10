@@ -380,7 +380,7 @@ export const SEEDED_LEGION: LegionStateSeed = {
   ],
 };
 
-const REQUIREMENTS = {
+export const REQUIREMENTS = {
   r1: "Dashboard lists what waits on the person, newest first.",
   r2: "Each item is answered where it is drawn.",
   r3: "The list draws five items at a time.",

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -336,7 +337,7 @@ func (s *server) typedBlockMarkdown(ctx context.Context, artifactID, blockType s
 			}
 			return markdown, texts, nil
 		}
-		slog.Warn("dispatch: read a document's blocks for its typed blocks' trees", "artifact", artifactID, "type", blockType, "error", err)
+		slog.Warn("dispatch: read a document's blocks for its typed blocks' trees", "artifact", artifactID, "type", blockType, "error", docs.LoggedError(err))
 	}
 	markdown, err := s.deps.Docs.Text(ctx, artifactID)
 	return markdown, nil, err
@@ -468,7 +469,7 @@ func (s *server) approvalCoverage(ctx context.Context, q queryer, who model.Acto
 	}
 	coverage, err := s.issueCoverage(ctx, q, who, *artifact.IssueKey, nil)
 	if err != nil {
-		slog.Warn("dispatch: read the coverage an approval request reports", "artifact", artifact.ID, "error", err)
+		slog.Warn("dispatch: read the coverage an approval request reports", "artifact", artifact.ID, "error", docs.LoggedError(err))
 		return []string{}, true, nil
 	}
 	return missingCheckGaps(coverage), false, nil
