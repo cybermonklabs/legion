@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The daemon reads a plan task's `attests` and stores it with the task
+  (`plan_tasks.attests`, migration 20261209233918_plan_task_attests), carries it with the plan
+  to a later generation, and compares it as it compares `needs`, so a later version that
+  changes the `attests` of a running task is refused. The testing and review steps of a task
+  with no implementation step attest only the tasks its `attests` names; a task that names none
+  attests every implementation task that its needs resolve to, as before. Its joins and its
+  reads of the needed heads still take every task it needs. A word of `attests` that names no
+  task of the plan is refused. The migration back-fills nothing, and its way back drops the
+  column (docs/rollbacks/20261209233918_plan_task_attests.md).
+time: 2026-12-10T00:23:53Z
+custom:
+    Issue: plan-task-attests

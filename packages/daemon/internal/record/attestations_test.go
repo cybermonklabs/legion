@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
@@ -262,4 +263,122 @@ func TestPlanTaskReadsRunRequiresItsStoredIdentityPlaceAndEntry(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A task with no implementation step whose block names attests attests the inputs that selection
+// stands for, and nothing else: e needs a and b and attests b alone; g needs a and h, a tester of b
+// and c, and attests h, which stands for the inputs its own needs resolve to, b and c. A task that
+// names none, f, attests every input its needs resolve to, as before attests existed. An implementing
+// task's reviewer still attests its own task, whatever its block names. Selection narrows only what
+// the step attests: e's join, and the inputs its completion reads, still hold a and b, the heads
+// of every task it needs. The control is AttestedInputs with the selection taken out: e then
+// attests a and b, and g a, b and c.
+func TestAnAttestationOnlyTaskAttestsWhatItsAttestsSelectsAndJoinsEveryNeed(t *testing.T) {
+	t.Parallel()
+	implements := []PlanStep{{Position: 1, Role: "implementer", Type: "implementation"}}
+	tests := []PlanStep{{Position: 1, Role: "tester", Type: "testing"}}
+	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
+		{Task: "a", State: TaskPassed, PassedHead: "a1"}, {Task: "b", State: TaskPassed, PassedHead: "b1"},
+		{Task: "c", State: TaskPassed, PassedHead: "c1"},
+		{Task: "d", Needs: []string{"a"}, Attests: []string{"a"}},
+		{Task: "e", Needs: []string{"a", "b"}, Attests: []string{"b"}},
+		{Task: "f", Needs: []string{"a", "b"}},
+		{Task: "g", Needs: []string{"a", "h"}, Attests: []string{"h"}},
+		{Task: "h", Needs: []string{"b", "c"}},
+	}, Steps: map[string][]PlanStep{
+		"a": implements, "b": implements, "c": implements,
+		"d": {{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "reviewer", Type: "review"}},
+		"e": tests, "f": tests, "g": tests, "h": tests,
+	}}
+	for _, tc := range []struct {
+		task     string
+		position int
+		want     []string
+	}{
+		{"e", 1, []string{"b"}},
+		{"g", 1, []string{"b", "c"}},
+		{"f", 1, []string{"a", "b"}},
+		{"d", 2, []string{"d"}},
+	} {
+		if got := p.AttestedInputs(tc.task, tc.position); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s's step %d attests %v, want %v", tc.task, tc.position, got, tc.want)
+		}
+	}
+	if got := p.ImplementationInputs("e"); !reflect.DeepEqual(got, []string{"a", "b"}) {
+		t.Errorf("e's implementation inputs = %v, want a and b, every task it needs", got)
+	}
+	joined, ready := p.JoinInputs("e")
+	if want := map[string]string{"a": "a1", "b": "b1"}; !ready || !reflect.DeepEqual(joined, want) {
+		t.Errorf("e's join = %v, %t; want %v, the head of each task it needs", joined, ready, want)
+	}
+	completion, ready := p.CompletionInputs("e", 1)
+	if want := map[string]string{"a": "a1", "b": "b1"}; !ready || !reflect.DeepEqual(completion, want) {
+		t.Errorf("the inputs e's completion reads = %v, %t; want %v", completion, ready, want)
+	}
+}
+
+// A task's attests is stored with its block (PutPlan) and read back by each read of the plan
+// (Plan, PlansOf). A carry to a later generation copies it, whether the carry keeps the run or
+// starts the plan again (CarryPlan), and a later version's write of the task replaces it. On each
+// read, t, which needs a and b and attests b, attests b alone, and u, which names no attests,
+// attests a and b. The control is a store that drops the column's value on any of these paths: t
+// then attests a and b too.
+func TestATasksAttestsPersistThroughEachReadAndBothCarries(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx, records := context.Background(), NewStore()
+	issue := issueFixture(planIssue)
+	gen := issue.Generation
+	version := func(n int) PlanVersion {
+		return PlanVersion{Issue: planIssue, Generation: gen, Version: n, ArtifactID: planAuthor, Source: PlanSourceOwner,
+			GivenBy: planOwner, GivenAt: planGivenAt.Add(time.Duration(n) * time.Minute)}
+	}
+	tasksOf := func(n int, attests []string) []PlanTask {
+		task := func(id string, needs, attests []string) PlanTask {
+			return PlanTask{Issue: planIssue, Generation: gen, Task: id, PlanVersion: n, BlockText: "Task " + id + ".",
+				Needs: needs, Attests: attests, State: TaskWaiting}
+		}
+		return []PlanTask{task("a", nil, nil), task("b", nil, nil), task("t", []string{"a", "b"}, attests), task("u", []string{"a", "b"}, nil)}
+	}
+	var steps []PlanStep
+	for _, step := range []struct{ task, role, typ string }{{"a", "implementer", "implementation"}, {"b", "implementer", "implementation"},
+		{"t", "tester", "testing"}, {"u", "tester", "testing"}} {
+		steps = append(steps, PlanStep{Issue: planIssue, Generation: gen, Task: step.task, Position: 1, Role: step.role, Type: plan.Type(step.typ)})
+	}
+	requireAttests := func(t *testing.T, p *StoredPlan, where string, want []string) {
+		t.Helper()
+		if p == nil {
+			t.Fatalf("%s holds no plan", where)
+		}
+		attester, _ := p.TaskOf("t")
+		other, _ := p.TaskOf("u")
+		if !reflect.DeepEqual(attester.Attests, want) || other.Attests != nil {
+			t.Fatalf("%s: t attests %q and u %q, want %q and none", where, attester.Attests, other.Attests, want)
+		}
+		if got := p.AttestedInputs("t", 1); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: t's tester attests %v, want %v", where, got, want)
+		}
+		if got := p.AttestedInputs("u", 1); !reflect.DeepEqual(got, []string{"a", "b"}) {
+			t.Errorf("%s: u's tester attests %v, want a and b, every task it needs", where, got)
+		}
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		putPlan(t, tx, version(1), tasksOf(1, []string{"b"}), steps)
+		must(t, records.MarkRunStarted(ctx, tx, planIssue, gen, planIssue, planGivenAt))
+		must(t, records.CarryPlan(ctx, tx, planIssue, gen, gen+1, true))
+		must(t, records.CarryRunRetro(ctx, tx, planIssue, gen, gen+1, planIssue))
+		must(t, records.CarryPlan(ctx, tx, planIssue, gen, gen+2, false))
+		must(t, records.MarkRunStarted(ctx, tx, planIssue, gen+2, planIssue, planGivenAt))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		requireAttests(t, readPlan(t, tx, planIssue, gen), "the plan as written", []string{"b"})
+		plans, err := records.PlansOf(ctx, tx, []string{planIssue})
+		must(t, err)
+		requireAttests(t, plans[planIssue], "the plan PlansOf reads", []string{"b"})
+		requireAttests(t, readPlan(t, tx, planIssue, gen+1), "the plan carried with its run", []string{"b"})
+		requireAttests(t, readPlan(t, tx, planIssue, gen+2), "the plan carried to start again", []string{"b"})
+		putPlan(t, tx, version(2), tasksOf(2, []string{"a"}), steps)
+		requireAttests(t, readPlan(t, tx, planIssue, gen), "the plan after a later version", []string{"a"})
+	})
 }

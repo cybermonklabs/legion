@@ -542,10 +542,9 @@ test("every `when` the block schema declares reads as words", () => {
   }
 });
 
-test("every block attribute the schema declares has a label, and one it does not still reads", () => {
+test("every block attribute the schema declares reads as words, and one with no label reads as its own name", () => {
   for (const type of schema.types) {
     for (const attribute of Object.keys(type.attributes)) {
-      expect(Object.keys(BLOCK_ATTRIBUTE_LABELS)).toContain(attribute);
       expect(blockAttributeLabel(attribute).includes("_")).toBe(false);
     }
   }

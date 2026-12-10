@@ -318,6 +318,52 @@ func TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t 
 	}
 }
 
+const (
+	// attestsTypeMigration adds plan_task's attests and moves every block type to version 16, and
+	// the creatable_since of plan_role and of check's ci_repo to 17.
+	attestsTypeMigration = 20261209231808
+	// releaseBeforeAttests is the newest migration before attestsTypeMigration: the store of the
+	// release before, which holds 20261207023303_graph_nodes_hidden and every migration that the
+	// census's proof beside graph_tuples' question triggers needs applied first (see
+	// appliedBeforeLaterMigrations).
+	releaseBeforeAttests = 20261207134734
+)
+
+// TestTheAttestsTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs
+// 20261209231808_graph_supertags_plan_task_attests over a backfilled store that the runner migrated
+// through releaseBeforeAttests, the store of the release before, where it is the one pending type
+// migration: the census at the one-byte limit (censusLimit) must judge it alone among the type
+// migrations numbered through it and admit it for bounded writes of graph_nodes and of graph_tuples,
+// beside graph_tuples' question triggers. The runner then applies it and every later migration, and
+// the store must build the file's schema, version 16 with plan_task's attests, and keep what the
+// backfill wrote. Without the migration, schemaDrift names plan_task/attests and the version.
+func TestTheAttestsTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
+	t.Parallel()
+	database := openAtTheBackfill(t)
+	ctx := context.Background()
+	pool := database.Pool
+
+	writeRowsBeforeTheStore(t, ctx, pool)
+	runTheBackfill(t, ctx, database)
+	backfilled := backfilledRows(t, ctx, pool)
+	if err := database.MigrateThrough(ctx, releaseBeforeAttests); err != nil {
+		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforeAttests, err)
+	}
+	migrations, err := pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
+	if err != nil {
+		t.Fatalf("load the store's migrations: %v", err)
+	}
+	judged := requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, migrations, attestsTypeMigration)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply %d and the migrations after it over the release before: %v", attestsTypeMigration, err)
+	}
+
+	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
+	if judged != 1 {
+		t.Fatalf("the census judged %d type migrations numbered through %d; want that migration alone", judged, attestsTypeMigration)
+	}
+}
+
 // backfillComments is how many comments writeRowsBeforeTheStore writes, each a node and its tuples
 // once the backfill states them.
 const backfillComments = 20
@@ -540,10 +586,29 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // pending migration after it, and a deployment applies it before any later migration that needs
 // them: the release that holds the type migration 20261203111020_graph_supertags_ask_waits_on_person
 // follows the first release that holds it (the change entry typed-document-attributes of
-// packages/envoy says so). A deployment meets each migration numbered above one of these over a
-// store where it is applied already, and the census judges it there
+// packages/envoy says so).
+// 20261207023303_graph_nodes_hidden, the newest migration of the prefix that
+// legion-envoy-v35.142.0 first holds whole, ends a step for another rule: graph_tuples carries the
+// question map's three triggers (20261203165025_question_revisions_graph_tuples_triggers), which
+// are off the census's reviewed list, so a type migration's insert into graph_tuples is admitted
+// only where the census proves that none of them runs for it (pgmigrate's questionTriggersUnfired).
+// That proof refuses the type migration while an earlier pending migration creates or replaces a
+// function, a trigger or a view, or names graph_nodes, which the type migration writes, in a
+// statement that is not an insert or an update it reads whole (pgmigrate's questionEarlier).
+// 20261203165018 to 20261203165027 create the question map's functions and triggers, and the
+// migrations after them create functions and triggers up to
+// 20261206140100_refs_forms_store_relay_trigger, first in legion-envoy-v35.138.0; 20261207023303,
+// first in legion-envoy-v35.142.0, is a concurrent index no later schema depends on, but its
+// `create index` names graph_nodes. So the release that holds the type migration
+// 20261209231808_graph_supertags_plan_task_attests follows legion-envoy-v35.142.0, as that
+// migration's header says. No type migration before 20261209231808 sorts after any of them, so the
+// step this adds judges each earlier type migration over the same pending migrations ahead of it
+// as before, and the step after it holds 20261209231808 with only 20261207080200, 20261207080201
+// and 20261207134734 pending ahead of it, which name neither table and make no function, trigger
+// or view. A deployment meets each migration numbered above one of these over a store where it is
+// applied already, and the census judges it there
 // (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
-var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918}
+var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918, 20261207023303}
 
 // deploySteps is the newest version of each step in which a deployment meets the migrations
 // pending over the store, in order, the newest of this tree's migrations last. A step ends at each

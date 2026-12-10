@@ -833,3 +833,42 @@ func TestALaterVersionChangesTheTextOfARunningTaskThatSaysMoreThanItsSteps(t *te
 		t.Fatalf("task a after version 2 = %+v, want it running with version 2's text and its merges", kept)
 	}
 }
+
+// A version's attests reaches the rows of the plan it is given to (givenRows), as its needs do:
+// task t, which needs a and b, stores the attests its block names, b, and a later version that
+// attests a in its place while t waits stores a. A version that names no attests stores none, so
+// t then attests every task it needs. The control is givenRows without attests: t then stores none
+// after each version.
+func TestAVersionsAttestsReachTheStoredPlan(t *testing.T) {
+	t.Parallel()
+	const child = "LEGION-500"
+	pool := migratedPool(t)
+	engine := returnEngine()
+	apply := applyFacts(t, pool, engine)
+	steps := func(words string) []plan.Step {
+		parsed, err := plan.ParseSteps(words)
+		if err != nil {
+			t.Fatalf("the steps %q: %v", words, err)
+		}
+		return parsed
+	}
+	version := func(n int, attests ...string) intake.PlanGiven {
+		return ownersPlan(t, child, 0, n,
+			plan.Task{ID: "a", Steps: steps("implementer reviewer"), Text: "Build a."},
+			plan.Task{ID: "b", Steps: steps("implementer reviewer"), Text: "Build b."},
+			plan.Task{ID: "t", Needs: []string{"a", "b"}, Attests: attests, Steps: steps("tester"), Text: "Test what a and b built."})
+	}
+	for _, tc := range []struct {
+		version int
+		attests []string
+	}{{1, []string{"b"}}, {2, []string{"a"}}, {3, nil}} {
+		mustTake(t, fmt.Sprintf("version %d", tc.version), apply(planID(child, 0, tc.version), version(tc.version, tc.attests...)))
+		stored := planStandingOf(t, pool, engine, child, 0).plan
+		task, ok := stored.TaskOf("t")
+		if !ok || task.PlanVersion != tc.version || task.State != record.TaskWaiting || !reflect.DeepEqual(task.Attests, tc.attests) ||
+			!reflect.DeepEqual(task.Needs, []string{"a", "b"}) {
+			t.Fatalf("task t after version %d = %+v (held %t), want it waiting at that version, needing a and b and attesting %v",
+				tc.version, task, ok, tc.attests)
+		}
+	}
+}

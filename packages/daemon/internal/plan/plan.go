@@ -132,6 +132,17 @@ type Task struct {
 	// its own plan, and an issue waits for another issue by a link between the two issues.
 	// Validate refuses each one.
 	OutsideIssue []string
+	// Attests are the tasks the testing and review steps of this task attest where its block names
+	// them in `attests`, each by its id, in the order the block writes them, each once: FromBlocks
+	// reads each `attests` word as it reads a `needs` word (resolved), and keeps each word that
+	// names no task of the plan, a reference into another issue among them, in UnresolvedAttests.
+	// None where the block names none: then the steps attest what the task's needs resolve to
+	// (record.StoredPlan.AttestedInputs).
+	Attests []string
+	// UnresolvedAttests are the `attests` words that name no task of the plan, in the block's order,
+	// each once, then those that are references into another issue, as FromBlocks leaves them;
+	// Validate refuses each one.
+	UnresolvedAttests []string
 	// PartOf is the task this task is a part of, "" for a task at the top (Places): what Legion
 	// carries out. Owner is `owner` as the block writes it, "" when unset.
 	PartOf, Owner string

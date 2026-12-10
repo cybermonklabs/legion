@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // A typed block that an earlier build wrote before one of its attributes existed does not hold
@@ -269,7 +271,7 @@ func manifestAsOf(t *testing.T, version int) []byte {
 // (ErrUnknownElement), which the document service answers 409 DOC_NEWER_CONTENT for rather than
 // repairing or rebuilding the document. The name says "this version" from when version 3 was the
 // manifest's; the Verification document's check names the row, so it keeps its name, and the
-// elements versions 4, 5, 6, 7, 8, 11, 13 and 14 add each have a row of their own
+// elements versions 4, 5, 6, 7, 8, 11, 13, 14 and 15 add each have a row of their own
 // (TestTheAttributeVersionFourAddsIsUnknownToABuildAtVersionThree,
 // TestTheAttributeVersionFiveAddsIsUnknownToABuildAtVersionFour,
 // TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne,
@@ -277,7 +279,8 @@ func manifestAsOf(t *testing.T, version int) []byte {
 // TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne,
 // TestTheAttributeMergesIsUnknownToABuildOneVersionBack,
 // TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion,
-// TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack).
+// TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack,
+// TestThePlanTaskBlockTakesAttestsAtItsNewSchemaVersion).
 func TestTheTypedBlocksThisVersionAddsAreUnknownToABuildAtTheVersionBefore(t *testing.T) {
 	const adds = 3
 	added := []string{"requirement", "plan_task", "check"}
@@ -453,22 +456,22 @@ func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 
 // The plan_role block, which manifest version 13 adds (a role a plan defines: the block's id is the
 // role's name, its type and model attributes are the role's type and model, and its body, in
-// Markdown, is the role's prompt), is read from version 13, N, and created from version 16, a later
-// one: neither the raise to 14 nor the raise to 15 came from a change that writes plan_role, and a
-// raise of the version to V by a change that is not an element's writer sets that element's
+// Markdown, is the role's prompt), is read from version 13, N, and created from version 17, a later
+// one: none of the raises to 14, 15 and 16 came from a change that writes plan_role, and a raise of
+// the version to V by a change that is not an element's writer sets that element's
 // creatable_since to V+1 where it stands at V or below
 // (TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo). A build at each version from N
-// to 15 reads a stored plan_role, with the headings, lists and code a prompt holds, and writes one
+// to 16 reads a stored plan_role, with the headings, lists and code a prompt holds, and writes one
 // only into a document that already holds it, so no write of one of them puts one into a document
-// that holds none; a build at 16 writes one into a document that holds none; and a build at N-1,
+// that holds none; a build at 17 writes one into a document that holds none; and a build at N-1,
 // the release before, declares no plan_role, so it creates none and reads a stored document holding
 // one as an element it does not know (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT;
 // requireReadFromAndWrittenFrom), while it still reads a plan task carrying parent. Each build is
 // the embedded manifest as of its version (manifestAsOf), so each assertion holds whether this
-// build is 15 or later.
+// build is 16 or later.
 func TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest at five versions.
-	const n, creates = 13, 16
+	// Not parallel: it installs the process-wide manifest at six versions.
+	const n, creates = 13, 17
 	const markdown = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
 	element := Element{Kind: TypedBlockElement, Name: "plan_role"}
 	stored := requireReadFromAndWrittenFrom(t, element, n, creates, markdown, "More.\n")
@@ -699,15 +702,16 @@ func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
 	}
 }
 
-// This build, at version 15, creates the decision and reading blocks, every attribute of decision
+// This build, at version 16, creates the decision and reading blocks, every attribute of decision
 // and an ask's shaped, each read from version 12 and created from version 15, the release of the
 // typed-node pass that writes their nodes. It reads the plan_role block, read from version 13, and
-// check's ci_repo, read from version 14, and creates neither: each is created only from version 16.
+// check's ci_repo, read from version 14, and creates neither: each is created only from version 17.
 // A raise of the version by a change that is not an element's writer sets that element's
-// creatable_since to the new version plus one, so the raise to 15, which writes neither, moved both
-// from 15 to 16. This build reads a document that holds one of them and edits beside it; it writes
-// an element of the decision group into a document that holds none, and refuses a write that puts
-// plan_role or ci_repo into one, saying it cannot write it yet (api's
+// creatable_since to the new version plus one, so the raise to 15 moved both from 15 to 16 and the
+// raise to 16, which writes neither, moved both from 16 to 17. This build reads a document that
+// holds one of them and edits beside it; it writes an element of the decision group into a document
+// that holds none, and refuses a write that puts plan_role or ci_repo into one, saying it cannot
+// write it yet (api's
 // TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass runs the write routes under the manifest
 // of the build at 12, which reads the decision group and creates none of it). This case reads the
 // shipped manifest as it is, so it fails when blocks.json moves one of their numbers.
@@ -721,8 +725,8 @@ func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T
 		{Kind: TypedBlockElement, Name: "decision"}:               decisionGroup,
 		{Kind: TypedBlockElement, Name: "reading"}:                decisionGroup,
 		{Kind: AttributeElement, Block: "ask", Name: "shaped"}:    decisionGroup,
-		{Kind: TypedBlockElement, Name: "plan_role"}:              {Since: 13, CreatableSince: 16},
-		{Kind: AttributeElement, Block: "check", Name: "ci_repo"}: {Since: 14, CreatableSince: 16},
+		{Kind: TypedBlockElement, Name: "plan_role"}:              {Since: 13, CreatableSince: 17},
+		{Kind: AttributeElement, Block: "check", Name: "ci_repo"}: {Since: 14, CreatableSince: 17},
 	}
 	for _, name := range []string{"uncertainty", "uncertainty_reason", "shaped", "from_ask", "replaced", "decided_by", "kept_by", "kept_text_sum"} {
 		want[Element{Kind: AttributeElement, Block: "decision", Name: name}] = decisionGroup
@@ -775,14 +779,14 @@ const (
 	checkWithCIRepo    = ":::check{#k ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"
 )
 
-// Version 14 reads check.ci_repo without creating it, and only version 16 creates it (this build,
-// at 15, does not: TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo): it reads a
+// Version 14 reads check.ci_repo without creating it, and only version 17 creates it (this build,
+// at 16, does not: TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo): it reads a
 // stored check that names a repository and edits a document that holds one, and refuses a write
 // that puts ci_repo into a document that holds none, saying it cannot write it yet. Version 13
 // reads and writes a check, but it cannot read or write one that holds ci_repo.
 func TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest at two versions.
-	const reads, creates = 14, 16
+	const reads, creates = 14, 17
 	attribute := Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}
 	if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: reads, CreatableSince: creates}) {
 		t.Fatalf("attribute ci_repo of check = %+v, %t; want since %d and creatable_since %d", versions, declared, reads, creates)
@@ -839,6 +843,187 @@ func TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack(t *testing.T) {
 	}
 	if err := stored.Validate(); !errors.Is(err, ErrUnknownElement) {
 		t.Errorf("version %d validating the stored check carrying ci_repo = %v, want ErrUnknownElement", before, err)
+	}
+}
+
+// attestsReadFrom and attestsCreatedFrom are the manifest versions from which a build reads and
+// creates plan_task's attests: the build of version 15, the release before, reads it once it
+// installs the store that version 16 migrated, and version 16 writes it.
+const attestsReadFrom, attestsCreatedFrom = 15, 16
+
+// attestsTask is the reference to the plan task id of the plan document ACME-1/plan-md.
+func attestsTask(id string) string {
+	return "dispatch://ACME-1/artifact/plan-md#b-" + id
+}
+
+// releaseBeforeAttests compiles blocks.json as the build of the release before plan_task's attests
+// shipped it: version 15, a plan_task block with no attests, and plan_role and check's ci_repo
+// created from version 16, the floors that release staged them at. It is this build's own file
+// with those changes taken back, so the build it stands for is that release's and no other.
+func releaseBeforeAttests(t *testing.T) *compiledManifest {
+	t.Helper()
+	var value BlockSchema
+	if err := json.Unmarshal(embedded.json, &value); err != nil {
+		t.Fatalf("decode the embedded manifest: %v", err)
+	}
+	value.Version = attestsReadFrom
+	for index := range value.Types {
+		switch typ := &value.Types[index]; typ.Name {
+		case "plan_task":
+			typ.Attributes = slices.DeleteFunc(slices.Clone(typ.Attributes), func(attribute BlockAttribute) bool { return attribute.Name == "attests" })
+		case "plan_role":
+			typ.CreatableSince = attestsCreatedFrom
+		}
+	}
+	changeManifestAttribute(t, &value, "check", "ci_repo", func(attr *BlockAttributeSchema) { attr.CreatableSince = attestsCreatedFrom })
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("encode the manifest of the release before: %v", err)
+	}
+	compiled, err := compileManifest(encoded)
+	if err != nil {
+		t.Fatalf("compile the manifest of the release before: %v", err)
+	}
+	return compiled
+}
+
+// The plan_task block's attests attribute names the tasks of its own document whose implementation
+// its steps attest, a part of the tasks it needs. It is read from manifest version 15 and created
+// from version 16, this build's. This build writes a plan task carrying it into a document that
+// holds none, keeping each task it names in the order it names them, and lists a pointer for each
+// (BlockPointers, the pointers the block index stores), whose only target is a plan task and whose
+// scope is the task's own document, as needs's are: a pointer at a plan task of another document,
+// or at a requirement, is refused (CheckBlockPointers). The build of version 15, the release
+// before, declared no attests in its own manifest, so until it installs the store this build
+// migrated it reads a stored plan task carrying one as an element it does not know
+// (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT). Once it installs that store's manifest
+// (Install, at its own version), it reads the block and writes beside it, refuses to put attests
+// into a document that holds none, and still creates neither plan_role nor check's ci_repo, which
+// the store stages for version 17.
+func TestThePlanTaskBlockTakesAttestsAtItsNewSchemaVersion(t *testing.T) {
+	// Not parallel: it installs the process-wide manifest and the build's own (runsAlone).
+	runsAlone(t)
+	attests := Element{Kind: AttributeElement, Block: "plan_task", Name: "attests"}
+	named := []string{attestsTask("c"), attestsTask("a")}
+	written := ":::plan_task{#t needs=\"" + attestsTask("a") + " " + attestsTask("b") + " " + attestsTask("c") +
+		"\" attests=\"" + strings.Join(named, " ") + "\" steps=\"tester\"}\nTest c and a.\n:::\n"
+	const more = ":::plan_task{#u steps=\"implementer\"}\nMore.\n:::\n"
+	plain, err := Parse(":::plan_task{#t steps=\"tester\"}\nTest.\n:::\n")
+	if err != nil {
+		t.Fatalf("read a plan task with no attests: %v", err)
+	}
+
+	tree, err := ParseForWrite(written, nil)
+	if err != nil {
+		t.Fatalf("this build writing a plan task carrying attests into no document = %v, want it taken", err)
+	}
+	if _, err := ParseForWrite(written, plain); err != nil {
+		t.Errorf("this build adding attests to a document that holds none = %v, want it taken", err)
+	}
+	if got, _ := tree.Children[0].Attrs.Block["attests"].([]string); !slices.Equal(got, named) {
+		t.Errorf("the written plan task holds attests %#v, want %v in the order it names them", tree.Children[0].Attrs.Block["attests"], named)
+	}
+	var pointed []string
+	for _, pointer := range BlockPointers(tree) {
+		if pointer.Attribute != "attests" {
+			continue
+		}
+		if pointer.Block != "t" || pointer.BlockType != "plan_task" || !slices.Equal(pointer.Targets, []string{"plan_task"}) || pointer.Scope != BlockAttributeScopeDocument {
+			t.Errorf("attests pointer %+v, want one of plan task t whose one target is plan_task, scoped to its own document", pointer)
+		}
+		pointed = append(pointed, pointer.Ref)
+	}
+	if !slices.Equal(pointed, named) {
+		t.Errorf("the plan task's attests pointers = %v, want one for each task it names, %v", pointed, named)
+	}
+	// The blocks the write can name: plan tasks a, b and c and the requirement r1 of the writing
+	// document, and the plan task t9 of another document of the same issue.
+	blocks := map[string]BlockTarget{}
+	for _, id := range []string{"a", "b", "c"} {
+		blocks["ACME-1/plan-md#"+id] = BlockTarget{Types: []string{"plan_task"}, Document: "ACME-1/plan-md", Issue: "ACME-1"}
+	}
+	blocks["ACME-1/plan-md#r1"] = BlockTarget{Types: []string{"requirement"}, Document: "ACME-1/plan-md", Issue: "ACME-1"}
+	blocks["ACME-1/spec#t9"] = BlockTarget{Types: []string{"plan_task"}, Document: "ACME-1/spec", Issue: "ACME-1"}
+	resolve := func(targets []text.Ref) (BlockWriting, map[string]BlockTarget, error) {
+		found := make(map[string]BlockTarget)
+		for _, target := range targets {
+			if held, ok := blocks[text.TargetID(target)]; ok {
+				found[text.TargetID(target)] = held
+			}
+		}
+		return BlockWriting{Document: "ACME-1/plan-md", Issue: "ACME-1"}, found, nil
+	}
+	if err := CheckBlockPointers(tree, nil, resolve); err != nil {
+		t.Errorf("attests pointers at plan tasks of the writing document = %v, want them taken", err)
+	}
+	for _, refused := range []struct{ ref, names string }{
+		{"dispatch://ACME-1/spec#b-t9", "its own document"},
+		{attestsTask("r1"), "it points only at plan_task"},
+	} {
+		other, err := ParseForWrite(":::plan_task{#t attests=\""+refused.ref+"\" steps=\"tester\"}\nTest.\n:::\n", nil)
+		if err != nil {
+			t.Fatalf("write a plan task attesting %s: %v", refused.ref, err)
+		}
+		if err := CheckBlockPointers(other, nil, resolve); !errors.Is(err, ErrBlockPointer) || !strings.Contains(err.Error(), `"attests"`) || !strings.Contains(err.Error(), refused.names) {
+			t.Errorf("an attests pointer at %s = %v, want ErrBlockPointer naming attests and saying %q", refused.ref, err, refused.names)
+		}
+	}
+
+	previous := releaseBeforeAttests(t)
+	original, installed := embedded, active.Load()
+	t.Cleanup(func() {
+		embedded = original
+		installed.install()
+	})
+	embedded = previous
+	previous.install()
+	if _, declared := attests.Versions(); declared {
+		t.Fatalf("the build of version %d declares %s before it installs the migrated store", attestsReadFrom, attests)
+	}
+	if _, err := Parse(written); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), "attests") {
+		t.Errorf("the build of version %d reading a stored plan task carrying attests before it installs the migrated store = %v, want ErrUnknownElement naming attests", attestsReadFrom, err)
+	}
+
+	var store BlockSchema
+	if err := json.Unmarshal(original.json, &store); err != nil {
+		t.Fatalf("decode this build's manifest, the store's types once it migrated: %v", err)
+	}
+	if err := installStoreManifest(t, store); err != nil {
+		t.Fatalf("the build of version %d installing the store this build migrated: %v", attestsReadFrom, err)
+	}
+	if got := SchemaVersion(); got != attestsReadFrom {
+		t.Fatalf("the build of version %d installed the migrated store at version %d, want its own", attestsReadFrom, got)
+	}
+	if versions, declared := attests.Versions(); !declared || versions != (BlockElementVersions{Since: attestsReadFrom, CreatableSince: attestsCreatedFrom}) {
+		t.Fatalf("after the install the build of version %d reads %s as %+v, %t; want since %d and creatable_since %d", attestsReadFrom, attests, versions, declared, attestsReadFrom, attestsCreatedFrom)
+	}
+	stored, err := Parse(written)
+	if err != nil {
+		t.Fatalf("the build of version %d reading a stored plan task carrying attests: %v", attestsReadFrom, err)
+	}
+	if got, _ := stored.Children[0].Attrs.Block["attests"].([]string); !slices.Equal(got, named) {
+		t.Errorf("the build of version %d reads attests %#v, want %v", attestsReadFrom, stored.Children[0].Attrs.Block["attests"], named)
+	}
+	if _, err := ParseForWrite(written+"\n"+more, stored); err != nil {
+		t.Errorf("the build of version %d writing beside attests in a document that holds it = %v, want it taken", attestsReadFrom, err)
+	}
+	for _, write := range []struct {
+		element  Element
+		versions BlockElementVersions
+		markdown string
+		held     *Node
+	}{
+		{attests, BlockElementVersions{Since: attestsReadFrom, CreatableSince: attestsCreatedFrom}, written, plain},
+		{Element{Kind: TypedBlockElement, Name: "plan_role"}, BlockElementVersions{Since: 13, CreatableSince: 17}, ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\nProbe the change.\n:::\n", nil},
+		{Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}, BlockElementVersions{Since: 14, CreatableSince: 17}, checkWithCIRepo, nil},
+	} {
+		if versions, declared := write.element.Versions(); !declared || versions != write.versions {
+			t.Errorf("after the install the build of version %d reads %s as %+v, %t; want %+v", attestsReadFrom, write.element, versions, declared, write.versions)
+		}
+		refusal := "this Dispatch build reads " + write.element.String() + " but cannot write it yet"
+		if _, err := ParseForWrite(write.markdown, write.held); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
+			t.Errorf("the build of version %d putting %s into a document that holds none = %v, want ErrSchema saying %q", attestsReadFrom, write.element, err, refusal)
+		}
 	}
 }
 

@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  A plan task block can name `attests`: the tasks of its own document whose implementation its
+  testing and review steps attest. The block schema moves to version 16, which creates
+  `attests`; a build of version 15 reads a plan that holds it once it installs the migrated
+  store, and creates none. `plan_role` and `check`'s `ci_repo` stay staged, created only from
+  version 17. Migration 20261209231808_graph_supertags_plan_task_attests writes the new
+  attribute node and the version moves. Its release must follow legion-envoy-v35.142.0: the
+  migration census admits its writes of `graph_nodes` and `graph_tuples` only over a store
+  where every earlier migration that creates a function or trigger, or names `graph_nodes`, is
+  applied (20261206140100_refs_forms_store_relay_trigger, first in v35.138.0, and
+  20261207023303_graph_nodes_hidden, first in v35.142.0).
+time: 2026-12-10T00:23:53Z
+custom:
+    Issue: plan-task-attests

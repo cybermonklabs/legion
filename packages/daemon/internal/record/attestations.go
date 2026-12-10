@@ -25,6 +25,21 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 	if p == nil {
 		return nil
 	}
+	held, _ := p.TaskOf(task)
+	inputs := p.implementationsReached(held.Needs)
+	var result []string
+	for _, row := range p.Tasks {
+		if inputs[row.Task] {
+			result = append(result, row.Task)
+		}
+	}
+	return result
+}
+
+// implementationsReached is the set of implementing tasks that roots resolve to, in one walk with
+// one set of the tasks it visited: a root that implements is itself, and one that does not is what
+// its own needs resolve to, through each task that does not implement.
+func (p *StoredPlan) implementationsReached(roots []string) map[string]bool {
 	seen := map[string]bool{}
 	inputs := map[string]bool{}
 	var visit func(string)
@@ -43,22 +58,20 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 			}
 		}
 	}
-	if row, ok := p.TaskOf(task); ok {
-		for _, need := range row.Needs {
-			visit(need)
-		}
+	for _, root := range roots {
+		visit(root)
 	}
-	var result []string
-	for _, row := range p.Tasks {
-		if inputs[row.Task] {
-			result = append(result, row.Task)
-		}
-	}
-	return result
+	return inputs
 }
 
 // AttestedInputs is the work this step reads: its own implementation, or the resolved needs
-// of a task with no implementation. The immutable run flag is the only mode selector.
+// of a task with no implementation. The immutable run flag is the only mode selector. A task with
+// no implementation whose block names `attests` (PlanTask.Attests) attests those of its resolved
+// needs that the tasks it names stand for: a named task that implements stands for itself, and
+// one that does not for the implementation inputs its own needs resolve to. The answer keeps the
+// plan's order of its resolved needs. A block that names none attests every resolved need. Only
+// what the step attests narrows: its joins, its read of each needed head and the co-read of other
+// attesters read the whole of ImplementationInputs.
 func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
@@ -70,7 +83,13 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p.Implements(task) {
 		return []string{task}
 	}
-	return p.ImplementationInputs(task)
+	inputs := p.ImplementationInputs(task)
+	row, _ := p.TaskOf(task)
+	if len(row.Attests) == 0 {
+		return inputs
+	}
+	selected := p.implementationsReached(row.Attests)
+	return slices.DeleteFunc(inputs, func(id string) bool { return !selected[id] })
 }
 
 // JoinInputs snapshots both the direct needs and the implementation inputs carried through

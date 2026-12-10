@@ -1,0 +1,15 @@
+-- This migration inserts the attribute node plan_task/attests and its tuples, sets the attributes
+-- of the eight block type supertag nodes (callout, ask, requirement, plan_task, check, decision,
+-- reading and plan_role) to what 20261201193844_graph_supertags_version_15 left on them, and on ask
+-- what 20261203111020_graph_supertags_ask_waits_on_person left, with the version at 16 in place of
+-- 15 and, on plan_role, creatable_since at 17 in place of 16, sets the attributes of the attribute
+-- node check/ci_repo to what 20261201193844 left there with creatable_since at 17 in place of 16,
+-- and appends the tuples that state each of those values. Those rows are type nodes, and nothing
+-- but a migration writes a type node: no route and no command writes one (cmd/dispatch's
+-- requireNoRouteOrCommandWritesAType), and no migration between 20261201193844 and this one writes
+-- a supertag or attribute node but 20261203111020's write of ask, which sorts below this one. So
+-- the nine nodes hold what those migrations left, and the updates rewrite only the values they
+-- move. No node plan_task/attests exists for the insert to meet, and the insert of tuples appends
+-- under no unique key, so it meets no existing row. It reads no row of another table. The number
+-- of existing rows this migration would refuse or rewrite is therefore 0.
+select 0;

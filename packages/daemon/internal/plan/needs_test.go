@@ -211,3 +211,83 @@ func TestTwoTasksThatNoTaskNeedsAreNotCarriedOutYet(t *testing.T) {
 		t.Fatalf("Supported(the plan of tasks a to e) = %+v, want none: e alone is a task that no task needs", got)
 	}
 }
+
+// testerOf is a `plan_task` block id with the one step tester, which needs the tasks of needs and,
+// where attests holds any word, names those words in `attests`.
+func testerOf(id string, needs []string, attests ...string) Block {
+	attributes := map[string]string{"steps": "tester", "needs": strings.Join(needs, " ")}
+	if len(attests) > 0 {
+		attributes["attests"] = strings.Join(attests, " ")
+	}
+	return Block{ID: id, Type: TaskBlockType, Attributes: attributes, Text: "What task " + id + " tests."}
+}
+
+// The reader of a plan gives each task the tasks its `attests` names, read as its `needs` are read
+// (resolved): each word's block id read against the plan's document, a pin of the same block
+// naming that block, each task once, in the order the block writes them. Task t needs a, b and c
+// and attests b and a, so its steps attest b and a and not every task it needs; task u names no
+// attests, so it holds none, and its steps attest what its needs resolve to (R24 of the root). A
+// word that names no task of the plan, and a reference into another issue, are kept, in
+// UnresolvedAttests, never dropped, and Validate refuses each one, naming the task and the word.
+// The control is a reader that drops attests: t then holds no attests, and attests the tasks of the
+// default rule, all three it needs.
+func TestTheReaderOfAPlanGivesEachTaskTheTasksThatItAttests(t *testing.T) {
+	other := "dispatch://ACME-2/artifact/plan-md#b-a"
+	read := planOf(t, 1, taskNeeding("a"), taskNeeding("b"), taskNeeding("c"),
+		testerOf("t", []string{needWord("a"), needWord("b"), needWord("c")}, needWord("b")+"@v2", needWord("a"), "b"),
+		testerOf("u", []string{needWord("a"), needWord("b")}),
+		testerOf("w", []string{needWord("a")}, other, "x"))
+	tasks := map[string]Task{}
+	for _, task := range read.Tasks {
+		tasks[task.ID] = task
+	}
+	if got := tasks["t"]; !reflect.DeepEqual(got.Attests, []string{"b", "a"}) || got.UnresolvedAttests != nil ||
+		!reflect.DeepEqual(got.Needs, []string{"a", "b", "c"}) {
+		t.Fatalf("t needs %q and attests %q, leaving %q; want it to need [a b c] and attest [b a], each once in the block's order",
+			got.Needs, got.Attests, got.UnresolvedAttests)
+	}
+	if got := tasks["u"]; got.Attests != nil || got.UnresolvedAttests != nil {
+		t.Fatalf("u, whose block names no attests, attests %q and leaves %q; want none, so its steps attest what its needs resolve to",
+			got.Attests, got.UnresolvedAttests)
+	}
+	if got := tasks["w"]; got.Attests != nil || !reflect.DeepEqual(got.UnresolvedAttests, []string{"x", other}) {
+		t.Fatalf("w attests %q and leaves %q; want no task and [x %s] kept", got.Attests, got.UnresolvedAttests, other)
+	}
+	want := []Refusal{
+		{Task: "w", Reason: "task w attests x, which names no task of this plan."},
+		{Task: "w", Reason: "task w attests " + other + ", which names no task of this plan."},
+	}
+	if got := Validate(read, Deployment{Roles: BuiltinRoles()}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Validate = %+v, want %+v", got, want)
+	}
+}
+
+// A task's `attests` is part of what the task carries out, as its `needs` is: a later version
+// whose block attests other tasks changes the task (ChangedTasks), and a running task refuses it
+// (RunningChange), as it refuses attests added or removed. A version that changes the text alone,
+// and keeps attests, is taken by the running task.
+func TestAChangeOfAttestsChangesTheTask(t *testing.T) {
+	needs := []string{needWord("a"), needWord("b")}
+	versionOf := func(version int, tester Block) Plan {
+		return planOf(t, version, taskNeeding("a"), taskNeeding("b"), tester)
+	}
+	held := versionOf(1, testerOf("t", needs, needWord("a")))
+	retexted := testerOf("t", needs, needWord("a"))
+	retexted.Text = "What task t tests, said again."
+	if refusal := RunningChange(held, versionOf(2, retexted), "t"); refusal != nil {
+		t.Fatalf("a version that changes only t's text = %+v, want it taken", refusal)
+	}
+	for name, tester := range map[string]Block{
+		"another task attested": testerOf("t", needs, needWord("b")),
+		"attests removed":       testerOf("t", needs),
+		"a task added":          testerOf("t", needs, needWord("a"), needWord("b")),
+	} {
+		next := versionOf(2, tester)
+		if got := ChangedTasks(held, next); !reflect.DeepEqual(got, []string{"t"}) {
+			t.Errorf("%s: ChangedTasks = %q, want [t]", name, got)
+		}
+		if refusal := RunningChange(held, next, "t"); refusal == nil || refusal.Task != "t" {
+			t.Errorf("%s: RunningChange of the running t = %+v, want it refused, naming t", name, refusal)
+		}
+	}
+}

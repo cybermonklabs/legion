@@ -114,6 +114,7 @@ const (
 	elementNeed
 	unresolvedNeed
 	outsideIssueNeed
+	unresolvedAttest
 	undefinedRole
 	longKey
 	needsItself
@@ -140,6 +141,7 @@ var causeWords = [causes]string{
 	elementNeed:            "needs that name an element",
 	unresolvedNeed:         "needs that name no task of this plan",
 	outsideIssueNeed:       "needs that name another issue",
+	unresolvedAttest:       "attests that name no task of this plan",
 	undefinedRole:          "roles that neither the deployment nor the plan defines",
 	longKey:                "keys longer than an agent's name",
 	needsItself:            "sets of tasks that need each other",
@@ -208,7 +210,8 @@ func (r *reasons) refusals() []Refusal {
 // does not carry out an element; for each task, each `needs` word that names an element
 // (Task.ElementNeeds), then each `needs` word that names no task of the plan (Task.Unresolved),
 // then each `needs` word that is a reference into another issue (Task.OutsideIssue), naming that
-// issue, each in the block's order, as FromBlocks fills them, then, in step order, each step whose
+// issue, then each `attests` word that names no task of the plan (Task.UnresolvedAttests), each in
+// the block's order, as FromBlocks fills them, then, in step order, each step whose
 // key is longer than MostKeyBytes and each step that names a role neither d nor the plan's own role
 // blocks define, refused once for each role at the first step that names it; then one cycle of each
 // set of tasks that need each other (cycles), named by its first task in id order with the chain
@@ -268,6 +271,11 @@ func Validate(p Plan, d Deployment) []Refusal {
 			found.add(outsideIssueNeed, task.ID, func() string {
 				return fmt.Sprintf("task %s needs %s, which names another issue, %s: "+
 					"a task can need only a task of this plan, and an issue waits for another issue by a blocked_by link between the two.", task.ID, quoted(word), quoted(issueOf(word)))
+			})
+		}
+		for _, word := range task.UnresolvedAttests {
+			found.add(unresolvedAttest, task.ID, func() string {
+				return fmt.Sprintf("task %s attests %s, which names no task of this plan.", task.ID, quoted(word))
 			})
 		}
 		refused := map[string]bool{}
