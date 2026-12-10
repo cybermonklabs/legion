@@ -365,7 +365,7 @@ func (b *blockedHandover) drain(ctx context.Context, _ listenerDeliveryHandlerCo
 func (b *blockedHandover) release() { b.once.Do(func() { close(b.open) }) }
 
 // handoverFinishesOnDone forces completion and cancellation to be ready at a wait's select.
-// Once also makes repeated reads of Done obey context.Context's stable-channel contract.
+// Once runs finish on the first read of Done only: a second inflight.Done would panic.
 type handoverFinishesOnDone struct {
 	context.Context
 	finish func()
