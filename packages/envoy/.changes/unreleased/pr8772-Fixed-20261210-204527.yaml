@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  More of Dispatch's error messages leave out the address, login or session of the person or
+  session a request acts for. The people and session stores' errors no longer name the address or
+  login; the errors of an ask follow's statement and of an unfollow no longer name the follower's
+  session; a thread's read mark no longer names the reader's login when the thread's row names no
+  owner; and a document's pending author named twice at one update is refused by its kind,
+  without its ID. The `403 ACTOR_SESSION_MISMATCH` refusals for a body actor or a session parameter
+  naming another session now point at `GET /api/v1/whoami` rather than naming the acting session.
+  A reply's `503 ENVOY_UNAVAILABLE` no longer names the replying session, and a project create
+  whose credential's own person has not signed in is refused `400 ASSIGNEE_NOT_ALLOWED` without
+  naming that person. Every code and status stays as it was.
+time: 2026-12-10T20:45:27Z
+custom:
+    Issue: pr8772
