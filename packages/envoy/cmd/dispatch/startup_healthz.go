@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -41,7 +42,7 @@ func dispatchHandler(handler http.Handler, registry *metrics.Registry, database 
 	mux.HandleFunc("GET /livez", livez)
 	mux.Handle("GET /metrics", registry.Handler())
 	mux.Handle("/", handler)
-	return refuseContentSniffing(mux)
+	return refuseContentSniffing(routes.ServiceDescLink(mux))
 }
 
 // refuseContentSniffing writes `X-Content-Type-Options: nosniff` on every answer, before the
