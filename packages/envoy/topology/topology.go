@@ -305,9 +305,11 @@ type Number struct {
 	Value string
 	// Source is where the number comes from: an owner's spec, the code, or a fixture of readings.
 	Source string
-	// Query is the PromQL query that returned Value, for a number read from Managed Prometheus.
+	// Query is the query that returned Value, for a number read from a store of readings: the
+	// PromQL query for Managed Prometheus, or the SQL query for Dispatch's database.
 	Query string
-	// EvaluatedAt is the time Query was evaluated at, its time= parameter.
+	// EvaluatedAt is the time Query was evaluated at: its time= parameter, or the database's now()
+	// in the read.
 	EvaluatedAt time.Time
 	// Owed names, while Value is empty, the issue that owes it and the read that gives it.
 	Owed string

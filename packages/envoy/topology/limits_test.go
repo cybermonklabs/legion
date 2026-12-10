@@ -282,8 +282,8 @@ func newStoreFaults(stores []topology.Store, held map[string]bool, version strin
 // its keys' rate and retention or the code's cap on them, each with its source. A number not known
 // yet fails, naming who owes it, and so does a row that states no input. The controls drop the
 // source of the revisions row's rate, as storage-v-bytes' negative control does, the basis of that
-// rate, and the source of the cap on the listener state bucket's delivery leases, and the check
-// names each.
+// rate, and the source of the cap on the listener state bucket's hold barrier, the code's cap that
+// row states while its keys' count is owed, and the check names each.
 func TestEveryNewStoreRowNamesTheSourceOfEachNumber(t *testing.T) {
 	t.Parallel()
 	readings, _ := measured(t)
@@ -301,7 +301,7 @@ func TestEveryNewStoreRowNamesTheSourceOfEachNumber(t *testing.T) {
 	}{
 		{"its rate's source dropped", topology.CIRevisionsStream, func(sizing *topology.Sizing) { sizing.Terms[0].Rate.Source = "" }, topology.CIRevisionsStream + ": the rate of revisions names no source"},
 		{"its rate's basis dropped", topology.CIRevisionsStream, func(sizing *topology.Sizing) { sizing.Terms[0].Rate.Basis = "" }, topology.CIRevisionsStream + ": the rate of revisions names no basis, today or ten times"},
-		{"its leases' cap's source dropped", listener, func(sizing *topology.Sizing) { sizing.Terms[0].Count.Source = "" }, listener + ": the count of delivery leases names no source"},
+		{"its hold barrier's cap's source dropped", listener, func(sizing *topology.Sizing) { sizing.Terms[len(sizing.Terms)-1].Count.Source = "" }, listener + ": the count of the hold barrier names no source"},
 	} {
 		changed := topology.Declared()
 		control.change(changed[rowIndex(t, changed, control.row)].Sizing)
