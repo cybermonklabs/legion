@@ -102,6 +102,17 @@ const FILTERS: readonly { readonly label: string; readonly value: ConversationFi
   { label: "Closed", value: "closed" },
 ];
 
+/** The room under the Conversation's turns at 760 px and below, where today's issue page draws
+ *  its sidebar and its own foot after the Conversation (`IssuePage.tsx`'s `phoneLayout`): the
+ *  page keeps it under that foot, its last box, while the Conversation shows. Below `sm` it is
+ *  what lets that last box scroll clear of the docked composer, which is fixed 4rem above the
+ *  screen's bottom edge, out of the flow (`composerFormClass`), and as a page element of the
+ *  foot takes no end room (`hooks/useFootInset.ts`); from `sm`, where the composer sticks to the
+ *  top, it is the 4rem the section keeps for itself from 761 to 1279 px. Kept in the section, it
+ *  would stand above the sidebar and the page's foot, and the foot would end under the
+ *  composer. */
+export const CONVERSATION_END_ROOM = "pb-56 sm:pb-16";
+
 /**
  * The issue's Conversation. Its groups, in this order (the layout rule of
  * `packages/dispatch/web/src/AGENTS.md`):
@@ -687,7 +698,11 @@ export function ConversationTab({
       ) : (
         <ViewportAnchor
           as="section"
-          className="flex min-h-[60dvh] flex-col gap-3 pb-56 sm:pb-16 xl:pb-0"
+          // The room under the turns: from 761 to 1279 px the section's own 4rem; at 760 px and
+          // below today's issue page keeps it under its own foot (`CONVERSATION_END_ROOM`); from
+          // `xl`, none. `min-[761px]:` is the page's `(max-width: 760px)` (`HEADER_SCROLLS_QUERY`)
+          // turned over: Tailwind writes an arbitrary `min-[N]:` as `(width >= N)`.
+          className="flex min-h-[60dvh] flex-col gap-3 min-[761px]:max-xl:pb-16"
           enabled={() => !follow.pinnedToTop()}
           item="data-turn"
           label="Conversation"
