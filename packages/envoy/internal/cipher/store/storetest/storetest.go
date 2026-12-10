@@ -182,8 +182,9 @@ func loginKey(login string) string {
 // It times its work as testdbcost spans of no test's: a template another process made is a create
 // span marked reused, from before its connection until it found the template, its wait for the
 // lock included; the drop of an invalid template of the template's name and that of each
-// unfinished build are drop spans, the build a create span of its own (makeBuild), and the rename
-// that ends the build a rename span naming both names.
+// unfinished build are drop spans, the build a create span of its own, from just before its create
+// until it is closed to connections, and the rename that ends the build a rename span naming both
+// names.
 func makeTemplate(raw string) (string, error) {
 	digest, err := store.MigrationsDigest()
 	if err != nil {
@@ -292,56 +293,57 @@ func makeTemplate(raw string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := makeBuild(ctx, conn, server, build); err != nil {
-		return "", err
-	}
-	rename := testdbcost.Start(nil, "rename", "cipher.storetest.rename", testdbcost.String("old_db", build), testdbcost.String("new_db", name))
-	statement := "alter database " + build + " rename to " + name
-	_, err = conn.Exec(ctx, statement)
-	rename.End(err)
-	if err != nil {
-		return "", fmt.Errorf("finish the template (%s): %w; %s", statement, err, finishFailure(ctx, conn, build, err))
-	}
-	return name, nil
-}
-
-// makeBuild makes the database build on conn's server, migrates it (migrateTemplate) and closes it
-// to connections: makeTemplate's build of the template, whose rename then gives it the template's
-// name. It is timed as a create span, from the create until the build is closed.
-func makeBuild(ctx context.Context, conn *pgx.Conn, server *url.URL, build string) (err error) {
 	const strategy = testdbcost.StrategyFileCopy
 	create := testdbcost.Start(nil, "create", "cipher.storetest.template", testdbcost.String("database", "template"),
 		testdbcost.String("from", "empty"), testdbcost.DB(build), testdbcost.Strategy(strategy))
-	defer func() { create.End(err) }()
+	// failed is the error of the step of the build that failed, which the create span ends with
+	// once the error makeTemplate returns is made, finishFailure's reads included. The loop below
+	// ends the span at the rename, after which this End does nothing.
+	var failed error
+	defer func() { create.End(failed) }()
 	if err := create.Statement(func() error {
 		_, err := conn.Exec(ctx, "create database "+build+" strategy "+strategy)
 		return err
 	}); err != nil {
-		return fmt.Errorf("create the template build: %w", err)
+		failed = err
+		return "", fmt.Errorf("create the template build: %w", err)
 	}
 	// The migrations run as production's do, with JIT off. Each copy of the template takes the
 	// setting itself (testdb.DatabaseOn), since a copy does not keep its template's settings.
 	if _, err := conn.Exec(ctx, testdb.WithoutJIT(build)); err != nil {
-		return fmt.Errorf("turn JIT off in the template build: %w", err)
+		failed = err
+		return "", fmt.Errorf("turn JIT off in the template build: %w", err)
 	}
 	if err := migrateTemplate(ctx, server, build); err != nil {
-		return err
+		failed = err
+		return "", err
 	}
+	var rename *testdbcost.Span
 	// The terminate ends only client sessions, since the login that builds can be one that is not a
 	// superuser, and Postgres refuses such a login the end of an autovacuum worker, which has no role,
 	// unless it holds pg_signal_autovacuum_worker ("permission denied to terminate process"): a worker
-	// can visit the build its migrations have just filled. The rename that follows (makeTemplate)
-	// ends those workers itself: it sends each autovacuum worker in the database SIGTERM and waits up
-	// to 5 s for it to end (RenameDatabase, through CountOtherDBBackends).
+	// can visit the build its migrations have just filled. The rename below ends those workers itself:
+	// it sends each autovacuum worker in the database SIGTERM and waits up to 5 s for it to end
+	// (RenameDatabase, through CountOtherDBBackends).
 	for _, statement := range []string{
 		"select pg_terminate_backend(pid) from pg_stat_activity where datname = '" + build + "' and pid <> pg_backend_pid() and backend_type = 'client backend'",
 		"alter database " + build + " with allow_connections false",
+		"alter database " + build + " rename to " + name,
 	} {
+		// At the rename the build is closed to connections: its create span ends there, and the
+		// rename is a span of its own.
+		if create != nil && statement == "alter database "+build+" rename to "+name {
+			create.End(nil)
+			rename = testdbcost.Start(nil, "rename", "cipher.storetest.rename", testdbcost.String("old_db", build), testdbcost.String("new_db", name))
+		}
 		if _, err := conn.Exec(ctx, statement); err != nil {
-			return fmt.Errorf("finish the template (%s): %w; %s", statement, err, finishFailure(ctx, conn, build, err))
+			failed = err
+			rename.End(err)
+			return "", fmt.Errorf("finish the template (%s): %w; %s", statement, err, finishFailure(ctx, conn, build, err))
 		}
 	}
-	return nil
+	rename.End(nil)
+	return name, nil
 }
 
 // finishFailure is what makeTemplate adds to the error of a statement that finishes the build and

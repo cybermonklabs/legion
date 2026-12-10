@@ -676,8 +676,9 @@ func (d *scratchDispatch) start() {
 	// Dispatch serves on the port's own socket (DISPATCH_LISTEN_FD), which the first start makes
 	// (ownPort) and every later start reuses, so a restart serves on the same port, and a start
 	// that finds no socket is the first.
-	first := d.socket == nil
-	if first {
+	first := false
+	if d.socket == nil {
+		first = true
 		d.socket, d.port = ownPort(t)
 		d.base = fmt.Sprintf("http://127.0.0.1:%d", d.port)
 	}

@@ -1403,32 +1403,35 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	t.Helper()
 	published := false
 	defer func() { l.publish(rung, published) }()
-	from, copied, source := 0, "", "empty"
+	const strategy = testdbcost.StrategyFileCopy
+	from := 0
+	statement := "create database " + rung.name + " strategy " + strategy
+	// source is what the build copies, the create span's from attribute.
+	source := "empty"
 	if base != nil {
 		testwait.Receive(t, fmt.Sprintf("the build of the template migrated through version %d, which the build through version %d starts from", base.version, rung.version), base.built)
 		if base.failed {
 			t.Fatalf("build the template migrated through version %d: the build through version %d, which it starts from, failed", rung.version, base.version)
 		}
-		from, copied, source = base.version, " template "+base.name, "template"
+		from = base.version
+		statement = "create database " + rung.name + " template " + base.name + " strategy " + strategy
+		source = "template"
 	}
-	const strategy = testdbcost.StrategyFileCopy
 	create := testdbcost.Start(t, "create", "store.templateLadder", testdbcost.String("database", "template"),
 		testdbcost.String("from", source), testdbcost.DB(rung.name), testdbcost.Strategy(strategy))
-	// A migration or its callback can end the test before it returns to this helper.
+	// A migration or its callback can end the test before it returns to this helper, and so can
+	// the failure of a statement that runs with no span (adminExec).
 	defer func() {
 		if !published {
 			create.End(errors.New("the test ended before the template build completed"))
 		}
 	}()
-	adminExec(t, admin, "create database "+rung.name+copied+" strategy "+strategy, create)
+	adminExec(t, admin, statement, create)
 	l.mu.Lock()
 	l.made = append(l.made, rung.name)
 	l.mu.Unlock()
-	statement := testdb.WithoutJIT(rung.name)
-	if err := execOnAdmin(admin, statement, nil); err != nil {
-		create.End(err)
-		t.Fatalf("%s: %v", statement, err)
-	}
+	// The create is the create span's one statement, so this and the close below run with no span.
+	adminExec(t, admin, testdb.WithoutJIT(rung.name), nil)
 	ctx := context.Background()
 	database, err := Open(ctx, databaseOn(admin, rung.name))
 	if err != nil {
@@ -1448,11 +1451,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	// Postgres refuses to copy a database a session is connected to, so the template is left
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.
 	database.Pool.Close()
-	statement = "alter database " + rung.name + " with allow_connections false"
-	if err := execOnAdmin(admin, statement, nil); err != nil {
-		create.End(err)
-		t.Fatalf("%s: %v", statement, err)
-	}
+	adminExec(t, admin, "alter database "+rung.name+" with allow_connections false", nil)
 	create.End(nil)
 	published = true
 }

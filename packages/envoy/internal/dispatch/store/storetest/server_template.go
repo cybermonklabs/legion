@@ -256,8 +256,8 @@ func (c *templateConn) reconnectWhereLost(end time.Time, bounded bool) error {
 // wait for the build lock included. Each drop is a drop span: of an invalid database of the
 // template's name (storetest.invalidTemplate), of each unfinished build
 // (storetest.dropUnfinishedBuilds) and of each template its sweep drops (storetest.sweep). The
-// build is a create span of storetest.serverTemplate (makeBuild), with migrate's spans inside it,
-// and the rename that ends it a rename span of storetest.serverTemplate naming both names.
+// build is a create span of storetest.serverTemplate (buildUnderLock), with migrate's spans inside
+// it, and the rename that ends it a rename span of storetest.serverTemplate naming both names.
 func serverTemplate(c *templateConn, s scheme, digest string, migrate func(databaseURL string) error, end time.Time, bounded bool) (name string, made bool, swept []string, err error) {
 	reused := testdbcost.Start(nil, "create", "storetest.serverTemplate", testdbcost.String("database", "template"),
 		testdbcost.Bool("reused", true))
@@ -310,10 +310,15 @@ func (c *templateConn) exists(name string) (bool, error) {
 
 // buildUnderLock is serverTemplate's part under the build lock: it waits for the build lock, looks
 // for the template again, and where it is still missing drops an invalid database of its name and
-// its login's unfinished builds (dropUnfinishedBuilds), builds it (makeBuild), renames the build to
-// the template's name, and answers whether it did. A step that fails returns its error and leaves
-// its build on the server, for the next maker to drop. It releases the build lock before it
-// returns.
+// its login's unfinished builds (dropUnfinishedBuilds), builds it, and answers whether it did. A
+// step that fails returns its error and leaves its build on the server, for the next maker to drop.
+// It releases the build lock before it returns.
+//
+// The build is a file copy of template1 with JIT off, which migrate brings to the schema through a
+// connection string bounded by end (testdb.WithConnectEnd); then it ends any session still on the
+// build (endSessionsOn), closes it to connections and renames it to the template's name. The build
+// is timed as a create span of no test's, from just before the create until the build is closed to
+// connections, with migrate's spans inside it, and the rename as a rename span of its own.
 func (c *templateConn) buildUnderLock(s scheme, name, login string, migrate func(databaseURL string) error, end time.Time, bounded bool) (made bool, err error) {
 	if err := c.waitForBuildLock(s, end, bounded); err != nil {
 		return false, err
@@ -332,14 +337,14 @@ func (c *templateConn) buildUnderLock(s scheme, name, login string, migrate func
 	// may still keep the hold on its name, but Postgres clones no invalid database, so none of them
 	// can still clone it.
 	invalid := testdbcost.Start(nil, "drop", "storetest.invalidTemplate", testdbcost.String("database", "template"), testdbcost.DB(name))
-	err = invalid.Statement(func() error {
+	if err := invalid.Statement(func() error {
 		_, err := c.conn.Exec(ctx, "drop database if exists "+pgx.Identifier{name}.Sanitize()+" with (force)")
 		return err
-	})
-	invalid.End(err)
-	if err != nil {
+	}); err != nil {
+		invalid.End(err)
 		return false, fmt.Errorf("drop the invalid template %s: %w", name, err)
 	}
+	invalid.End(nil)
 	if err := c.dropUnfinishedBuilds(s, login); err != nil {
 		return false, err
 	}
@@ -348,56 +353,51 @@ func (c *templateConn) buildUnderLock(s scheme, name, login string, migrate func
 		return false, err
 	}
 	build := s.buildPrefix(login) + suffix
-	if err := c.makeBuild(build, migrate, end, bounded); err != nil {
-		return false, err
-	}
-	statement := "alter database " + build + " rename to " + name
-	rename := testdbcost.Start(nil, "rename", "storetest.serverTemplate", testdbcost.String("old_db", build), testdbcost.String("new_db", name))
-	_, err = c.conn.Exec(ctx, statement)
-	rename.End(err)
-	if err != nil {
-		return false, fmt.Errorf("finish the template (%s): %w", statement, err)
-	}
-	return true, nil
-}
-
-// makeBuild makes build on c's server, a file copy of template1 with JIT off, has migrate bring it
-// to the schema through a connection string bounded by end (testdb.WithConnectEnd), ends any
-// session still on it (endSessionsOn) and closes it to connections: buildUnderLock's build of the
-// template, whose rename then gives it the template's name. It is timed as a create span of no
-// test's, from the create until the build is closed, with migrate's spans inside it.
-func (c *templateConn) makeBuild(build string, migrate func(databaseURL string) error, end time.Time, bounded bool) (err error) {
 	create := testdbcost.Start(nil, "create", "storetest.serverTemplate", testdbcost.String("database", "template"),
 		testdbcost.String("from", "empty"), testdbcost.DB(build), testdbcost.Strategy(cloneStrategy))
+	// A step of the build that fails ends the create span with the error buildUnderLock returns.
+	// The loop below ends the span at the rename, after which this End does nothing.
 	defer func() { create.End(err) }()
-	ctx := context.Background()
 	// A file copy of template1, for the reason each clone is one (the package comment).
 	if err := create.Statement(func() error {
 		_, err := c.conn.Exec(ctx, cloneStatement(build, emptyTemplate))
 		return err
 	}); err != nil {
-		return fmt.Errorf("create the template's build %s: %w", build, err)
+		return false, fmt.Errorf("create the template's build %s: %w", build, err)
 	}
 	if _, err := c.conn.Exec(ctx, testdb.WithoutJIT(build)); err != nil {
-		return fmt.Errorf("turn JIT off on the template's build %s: %w", build, err)
+		return false, fmt.Errorf("turn JIT off on the template's build %s: %w", build, err)
 	}
 	connect, err := testdb.WithConnectEnd(databaseURL(c.server, build), end, bounded)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := migrate(connect); err != nil {
-		return fmt.Errorf("migrate the template's build %s: %w", build, err)
+		return false, fmt.Errorf("migrate the template's build %s: %w", build, err)
 	}
 	if err := c.endSessionsOn(build); err != nil {
-		return err
+		return false, err
 	}
+	var rename *testdbcost.Span
 	// Postgres refuses to clone a database another session is connected to, and to rename one,
 	// so the template refuses every connection from here on.
-	statement := "alter database " + build + " with allow_connections false"
-	if _, err := c.conn.Exec(ctx, statement); err != nil {
-		return fmt.Errorf("finish the template (%s): %w", statement, err)
+	for _, statement := range []string{
+		"alter database " + build + " with allow_connections false",
+		"alter database " + build + " rename to " + name,
+	} {
+		// At the rename the build is closed to connections: its create span ends there, and the
+		// rename is a span of its own.
+		if create != nil && statement == "alter database "+build+" rename to "+name {
+			create.End(nil)
+			rename = testdbcost.Start(nil, "rename", "storetest.serverTemplate", testdbcost.String("old_db", build), testdbcost.String("new_db", name))
+		}
+		if _, err := c.conn.Exec(ctx, statement); err != nil {
+			rename.End(err)
+			return false, fmt.Errorf("finish the template (%s): %w", statement, err)
+		}
 	}
-	return nil
+	rename.End(nil)
+	return true, nil
 }
 
 // buildLock is the statement that takes s's build lock, as an error names the build lock.

@@ -132,26 +132,30 @@ func Open(t testing.TB) *store.Store {
 
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
 // embedded set (store.Migrations), and then runs each of templateSteps on it, in order: a build of
-// Open's template (migrateOver). It closes its pool before it returns, so the build is left with
-// no connection. Both are timed as one migrate span of the build's, in which each migration the
-// runner applies is a store run of its own.
+// Open's template (migrateWith). It closes its pool before it returns, so the build is left with
+// no connection. All of it, the open and the close of its store included, is timed as one migrate
+// span of the build's, in which each migration the runner applies is a store run of its own.
 func migrateWithThisTree(databaseURL string) error {
-	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) (err error) {
-		span := testdbcost.Start(nil, "migrate", "storetest.migrateWithThisTree")
-		if span != nil {
-			span.Set(testdbcost.DB(database.Pool.Config().ConnConfig.Database))
+	span := testdbcost.Start(nil, "migrate", "storetest.migrateWithThisTree")
+	if span != nil {
+		// The build is the database the URL's path names, as pgx reads it. A URL that does not
+		// parse, which migrateWith then refuses, leaves the span without it.
+		if parsed, parseErr := url.Parse(databaseURL); parseErr == nil {
+			span.Set(testdbcost.DB(strings.TrimPrefix(parsed.Path, "/")))
 		}
-		defer func() { span.End(err) }()
-		return migrateOver(ctx, database, store.Migrations())
-	})
+	}
+	err := migrateWith(databaseURL, store.Migrations())
+	span.End(err)
+	return err
 }
 
 // migrateWith migrates the database databaseURL names with this tree's runner over set, a
 // directory laid out as the embedded one (store.Store.MigrateSet), and then runs each of
-// templateSteps on it, in order (migrateOver): a build of OpenAtSendRequestKeyColumn's template
-// and of the question revision templates, over the sets of their database histories. Each is an
-// OpenFrom template, so its prepare span times this, and each migration the runner applies is a
-// store run of its own. It closes its pool before it returns, so the database is left with no
+// templateSteps on it, in order (migrateOver): a build of Open's template, over the embedded set
+// (migrateWithThisTree, whose migrate span times this), and of OpenAtSendRequestKeyColumn's
+// template and the question revision templates, over the sets of their database histories, each
+// an OpenFrom template whose prepare span times this. Each migration the runner applies is a store
+// run of its own. It closes its pool before it returns, so the database is left with no
 // connection.
 func migrateWith(databaseURL string, set fs.FS) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
@@ -160,8 +164,8 @@ func migrateWith(databaseURL string, set fs.FS) error {
 }
 
 // migrateOver migrates database with this tree's runner over set (store.Store.MigrateSet), and
-// then runs each of templateSteps on it, in order: the build of migrateWithThisTree, over the
-// embedded set, and of migrateWith, over the set it is given.
+// then runs each of templateSteps on it, in order: the build of migrateWith, over the set it is
+// given, which is the embedded set for migrateWithThisTree.
 func migrateOver(ctx context.Context, database *store.Store, set fs.FS) error {
 	if err := database.MigrateSet(ctx, set); err != nil {
 		return err
@@ -176,8 +180,8 @@ func migrateOver(ctx context.Context, database *store.Store, set fs.FS) error {
 
 // throughStore runs write on a store opened on the database databaseURL names, and closes the
 // store's pool before it returns, so write leaves the database with no connection of the store's:
-// a template's migrate (migrateWithThisTree, migrateWith), and a Filled's Fill, which runs on a
-// second store opened beside this one (fillThroughStore).
+// a template's migrate (migrateWith), and a Filled's Fill, which runs on a second store opened
+// beside this one (fillThroughStore).
 func throughStore(databaseURL string, write func(ctx context.Context, database *store.Store) error) error {
 	ctx := context.Background()
 	database, err := store.Open(ctx, databaseURL)
