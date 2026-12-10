@@ -19,8 +19,10 @@ var _ = declareRoute(routeDecl{
 	// names, which must be the one project its results token names; a GitHub Actions token names
 	// no project, and the handler holds its run's repository to the project's default.
 	WriteClass: scopeProject,
-	// The one route a results token, or a CI job's own GitHub Actions token, may call
-	// (refuseLimitedToken): it writes the result of the run the credential names.
+	// The one results-list route (refuseLimitedToken): it writes the result of the run the
+	// credential names, a broker's results token or a CI job's own GitHub Actions token. A results
+	// token can also call caller-introspection routes; Dispatch reads an Actions token only on
+	// /api/v1 (credentialOf), where no route states CallerIntrospection.
 	ResultsScope: true,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: model.SpecCheckResult{}, Request: specCheckResultInput{},
