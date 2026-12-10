@@ -22,6 +22,8 @@ import (
 type cleanupTool struct {
 	proc, dir string
 	ready     chan struct{}
+	// ran receives the error the command's Run returned, which the row's reason goes on with.
+	ran chan error
 }
 
 func (cleanupTool) Name() string       { return "shellcheck" }
@@ -35,7 +37,9 @@ func (tool cleanupTool) Run(ctx context.Context, _ run.Env, _ run.Side, _ run.Pl
 	cmd.Dir = tool.dir
 	cmd.Stdout = &readiness{ready: tool.ready}
 	process.FailSessionScanForTest(cmd, tool.proc)
-	return run.Result{}, cmd.Run()
+	err := cmd.Run()
+	tool.ran <- err
+	return run.Result{}, err
 }
 
 type readiness struct {
@@ -65,7 +69,7 @@ func TestReportKeepsCancellationCauseAndLogsIncompleteSessionCleanup(t *testing.
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 	dir := t.TempDir()
-	tool := cleanupTool{proc: proc, dir: dir, ready: make(chan struct{})}
+	tool := cleanupTool{proc: proc, dir: dir, ready: make(chan struct{}), ran: make(chan error, 1)}
 	env := run.Env{
 		HeadRoot: dir, Temp: t.TempDir(), Deadline: time.Minute,
 		Classes: func(_ string, paths []string) (map[string]string, error) {
@@ -99,8 +103,14 @@ func TestReportKeepsCancellationCauseAndLogsIncompleteSessionCleanup(t *testing.
 	cancel(cause)
 	select {
 	case row := <-done:
-		if row.Status != run.StatusFailed || row.Reason != "head: "+cause.Error() {
-			t.Fatalf("row = %+v, want FAILED with the original report cause", row)
+		// The row keeps the report's own cause first and goes on with the error Run returned:
+		// the context's error joined with the incomplete session cleanup, which says more.
+		ran := <-tool.ran
+		if !errors.Is(ran, context.Canceled) || !strings.Contains(ran.Error(), "session cleanup incomplete") {
+			t.Fatalf("Run returned %v, want the context's error joined with the incomplete cleanup", ran)
+		}
+		if row.Status != run.StatusFailed || row.Reason != "head: "+cause.Error()+": "+ran.Error() {
+			t.Fatalf("row = %+v, want FAILED with the original report cause and Run's error", row)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("report did not return after bounded incomplete cleanup")

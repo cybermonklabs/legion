@@ -59,7 +59,7 @@ func newReport(stdout io.Writer) *cobra.Command {
 		Use:   "report",
 		Short: "Report each linter's new, fixed and unchanged findings between a base and a head",
 		Long: "report runs each linter the change selects on the base and on the head, with the head's tool versions and the base's " +
-			"configuration, and writes report.json, summary.md and conclusion. It exits 1 when a tool could not read its input, ran " +
+			"configuration, and writes report.json, summary.md, check-summary.md and conclusion. It exits 1 when a tool could not read its input, ran " +
 			"past its deadline or ran at a version other than its pin, or when a path has no class or one the census table does not " +
 			"hold; never for a new finding. The conclusion is failure when it exits 1, neutral for a PARTIAL row (a tool that did " +
 			"not read all of the change), and success otherwise.",
@@ -91,7 +91,7 @@ func newReport(stdout io.Writer) *cobra.Command {
 	fl.StringVar(&f.base, "base", "", "the base commit (default: the first parent of the head, which must be a merge commit)")
 	fl.StringVar(&f.head, "head", "HEAD", "the head commit")
 	fl.StringVar(&f.repo, "repo", "", "the repository's root (default: the root of the working directory's repository)")
-	fl.StringVar(&f.out, "out", "", "the directory report.json and summary.md go to (default: a new temporary directory)")
+	fl.StringVar(&f.out, "out", "", "the directory report.json, summary.md, check-summary.md and conclusion go to (default: a new temporary directory)")
 	fl.StringVar(&f.summary, "summary", "", "a file the summary is appended to, such as $GITHUB_STEP_SUMMARY (default: standard output)")
 	fl.StringVar(&f.tools, "tools", "", "the tools to run, comma-separated (default: all eight)")
 	fl.DurationVar(&f.busyLimit, "busy-limit", 5*time.Minute, "skip the whole-tree tools when this job waited longer than this for its runner")
@@ -232,8 +232,8 @@ func (c *cleanups) run(ctx context.Context) {
 	}
 }
 
-// outputDir makes the directory report.json and summary.md go to (a new temporary one for "") and
-// writes the placeholder summary into it.
+// outputDir makes the report's output directory (a new temporary one for "") and writes the
+// unfinished placeholder into both summaries.
 func outputDir(out string) (string, error) {
 	if out == "" {
 		dir, err := os.MkdirTemp("", "quality-report-")
@@ -245,7 +245,12 @@ func outputDir(out string) (string, error) {
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return "", err
 	}
-	return out, os.WriteFile(filepath.Join(out, "summary.md"), []byte(placeholder), 0o644)
+	for _, name := range []string{"summary.md", "check-summary.md"} {
+		if err := os.WriteFile(filepath.Join(out, name), []byte(placeholder), 0o644); err != nil {
+			return "", err
+		}
+	}
+	return out, nil
 }
 
 // commits resolves the repository and the two commits: the head, and the base (by default the
@@ -416,15 +421,18 @@ func rows(ctx context.Context, all []run.Tool, selected map[string]bool, skipped
 	return out
 }
 
-// writeOutputs writes report.json, summary.md and conclusion into out, which the post step reads
-// (a report that never wrote conclusion, one its step limit ended, is posted as failure), and
-// the summary to f.summary or stdout.
+// writeOutputs writes report.json, summary.md, check-summary.md and conclusion into out. The post
+// step reads check-summary.md and conclusion (a report that never wrote conclusion, one its step
+// limit ended, is posted as failure). The step summary also goes to f.summary or stdout.
 func writeOutputs(out string, f reportFlags, r report.Report, stdout io.Writer) error {
 	if err := report.WriteJSON(filepath.Join(out, "report.json"), r); err != nil {
 		return err
 	}
-	summary := report.Markdown(r, report.SummaryLimit)
+	summary, checkSummary := report.Summaries(r)
 	if err := os.WriteFile(filepath.Join(out, "summary.md"), []byte(summary), 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(out, "check-summary.md"), []byte(checkSummary), 0o644); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(out, "conclusion"), []byte(report.Conclusion(r)+"\n"), 0o644); err != nil {
@@ -447,7 +455,7 @@ func writeOutputs(out string, f reportFlags, r report.Report, stdout io.Writer) 
 		}
 	}
 	if f.out == "" {
-		p.Printf("\nreport.json and summary.md are in %s\n", out)
+		p.Printf("\nreport.json, summary.md, check-summary.md and conclusion are in %s\n", out)
 	}
 	if p.Err != nil {
 		return fmt.Errorf("write report summary: %w", p.Err)
