@@ -28,6 +28,8 @@ go_test(
         "leftlog_test.go",
         "leftsettings_test.go",
         "ompsessions_test.go",
+        "opening_owned_test.go",
+        "opening_test.go",
         "order_test.go",
         "planted_test.go",
         "readdsn_test.go",
@@ -58,11 +60,12 @@ go_test(
         "//packages/envoy/lockwaittest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
     ],
 )
 
-# The session client under PostgreSQL 16's and PgBouncer's left settings (daemon-go's legs unit,
-# daemon-go/legs), with -test.v for its summary line.
+# The session client under PostgreSQL 16's, PostgreSQL 18's and PgBouncer's left settings
+# (daemon-go's legs unit, daemon-go/legs), with -test.v for its summary line.
 # keep
 go_test_part(
     name = "ompsessions_left_settings_test",
