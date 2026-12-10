@@ -8,8 +8,10 @@
 import { DISPATCH_ASKS_HEADER } from "@legion/contracts";
 import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 
+import { ISSUE_PAGE_ROWS } from "../../../web/src/api/issue-pages";
 import type { StubHttpAnswer } from "./answer";
 import { issueCommentThreads } from "./builders/comments";
+import { issueSummaryPage } from "./builders/issues";
 import type { AnswerBody } from "./contract";
 import {
   type AnswerComparison,
@@ -228,6 +230,80 @@ export function deriveCommentThreadPage<Ids extends IdMap, Scene>(
         throw new Error(`${base.id} is not a read of an issue's whole flat comment list`);
       }
       return { ...request, query: CONVERSATION_PAGE };
+    },
+  };
+}
+
+type IssuesBody = AnswerBody<"/api/v1/issues", "GET", 200>;
+type IssueList = Extract<IssuesBody, readonly unknown[]>;
+
+/** The issue listing that `base` answers for `ids`, whole. */
+function issueListOf(base: HttpInventoryEntry, ids: IdMap): IssueList {
+  const answer = base.answer(ids);
+  if (
+    answer.format !== "json" ||
+    answer.route !== "/api/v1/issues" ||
+    answer.method !== "GET" ||
+    answer.status !== 200 ||
+    !Array.isArray(answer.body)
+  ) {
+    throw new Error(`${base.id} does not answer a whole issue listing`);
+  }
+  return answer.body as IssueList;
+}
+
+/** The first page of the listing `base` answers whole, as the web app's paged issue reads ask for
+ *  it beside their whole read (`web/src/api/queries.ts`, `listingFirstPageQuery`, and
+ *  `listIssuePage` in `web/src/api/client.ts`): the same reader, path, filters and headers with
+ *  `limit` `ISSUE_PAGE_ROWS` and `offset` 0, which the server answers with a page object where it
+ *  answers `base`'s request with the bare list (`api/issue_page.go`). The page is cut from
+ *  `base`'s answer, in the listing's own order, with the count of every issue it holds; `base`'s
+ *  comparisons and minted and varying fields move under `issues`, beside the page's count, size
+ *  and start. */
+export function deriveIssueSummaryPage<Ids extends IdMap, Scene>(
+  state: StateDefinition<Ids, Scene>,
+  base: HttpInventoryEntry,
+  id: string
+): HttpInventoryEntry {
+  if (base.state !== state.id) throw new Error(`${base.id} is not an entry of state ${state.id}`);
+  if (issueListOf(base, state.fixed).length > ISSUE_PAGE_ROWS) {
+    throw new Error(`${base.id} holds more issues than the first page of a paged read`);
+  }
+  const move = (pointer: string): string => {
+    if (pointer === "") return "/issues";
+    const [, head = "", ...rest] = pointer.split("/");
+    if (!/^\d+$/.test(head)) throw new Error(`${base.id}'s pointer ${pointer} names no issue`);
+    return ["/issues", head, ...rest].join("/");
+  };
+  return {
+    ...base,
+    id,
+    compare: [
+      { kind: "value", pointer: "/total" },
+      { kind: "value", pointer: "/limit" },
+      { kind: "value", pointer: "/offset" },
+      ...base.compare.map((comparison) =>
+        "pointer" in comparison ? { ...comparison, pointer: move(comparison.pointer) } : comparison
+      ),
+    ],
+    minted: base.minted.map(move),
+    ...(base.varies === undefined ? {} : { varies: base.varies.map(move) }),
+    answer: (ids) => {
+      const issues = issueListOf(base, ids);
+      return issueSummaryPage({
+        issues,
+        total: issues.length,
+        limit: ISSUE_PAGE_ROWS,
+        offset: 0,
+      });
+    },
+    request: (ids) => {
+      const request = base.request(ids);
+      if (request.method !== "GET") throw new Error(`${base.id} is not a read`);
+      return {
+        ...request,
+        query: { ...request.query, limit: String(ISSUE_PAGE_ROWS), offset: "0" },
+      };
     },
   };
 }

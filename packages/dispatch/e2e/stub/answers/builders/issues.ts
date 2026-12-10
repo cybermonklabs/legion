@@ -16,6 +16,19 @@ export const issuesList = defineBuilder(
   []
 );
 
+/** The same route read in pages (`limit` and `offset`): one page of the listing with the count
+ *  of every issue it matches (`api/issue_page.go`), by default a first page of none.
+ *  `deriveIssueSummaryPage` (`get-entry.ts`) builds it from an `issuesList` answer. */
+export const issueSummaryPage = defineBuilder(
+  {
+    name: "issueSummaryPage",
+    route: "/api/v1/issues",
+    method: "GET",
+    status: 200,
+  },
+  { issues: [], total: 0, limit: 1, offset: 0 }
+);
+
 /** One row of `GET /api/v1/issues`. */
 export type IssueSummaryRow = Extract<
   AnswerBody<"/api/v1/issues", "GET", 200>,

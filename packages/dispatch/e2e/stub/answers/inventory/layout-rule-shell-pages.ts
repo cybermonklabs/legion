@@ -4,8 +4,8 @@
  *  `e2e/layout-seed-texts.ts`), the delivery fixture's settings (`e2e/delivery-fixture.ts`), and the
  *  server's own empty lists where the state writes nothing. A time is the fixed run's, `minted`. */
 import { DELIVERY_SETTINGS, PIPELINE_JOB_NAMES, SEED_ACTOR } from "../../../delivery-fixture";
-import { ANSWERS_TITLE, mentionBody, STRESS_TITLE } from "../../../layout-seed-texts";
-import { WORKSPACE_COMMENTS, WORKSPACE_TITLES } from "../../../workspace-texts";
+import { ANSWERS_TITLE, STRESS_TITLE } from "../../../layout-seed-texts";
+import { WORKSPACE_TITLES } from "../../../workspace-texts";
 import { myAnswers } from "../builders/asks";
 import {
   agentTokens,
@@ -23,10 +23,10 @@ import { personNodes, signins } from "../builders/users";
 import { apiWhoami } from "../builders/whoami";
 import { defineGetEntry } from "../get-entry";
 import { layoutStressState } from "../states/layout-stress";
-import { textWithTree } from "../trees";
+import { type StubTreeName, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
 import { DELIVERY_FRESHNESS } from "./layout-rule-delivery";
-import { at, each, FIXED, places, projectsAnswer, stress, trees } from "./layout-stress";
+import { at, each, FIXED, places, projectsAnswer, trees } from "./layout-stress";
 import { architectureAnswer } from "./layout-stress-issue";
 
 /** The project keys the shell lists, in its order: Settings reads each one's Legion daemon. */
@@ -122,13 +122,14 @@ const answered = defineGetEntry(layoutStressState, {
 // --- A person's page ------------------------------------------------------------------------
 
 /** What alice wrote, newest first: her mention of the stress layer's replying session, then her
- *  mention of the Tester and her thanks on the broadcast-order issue. */
+ *  mention of the Tester and her thanks on the broadcast-order issue. Each title is its comment's
+ *  one line, with the tree the server reads it in for a comment (`texttrees.ModeOfKind`). */
 const nodesAnswer = (ids: IdMap) => {
-  const comment = (issue: string, id: string, title: string, createdAt: string) => ({
+  const comment = (issue: string, id: string, title: StubTreeName, createdAt: string) => ({
     kind: "comment" as const,
     id,
     relations: ["authored_by" as const],
-    title,
+    ...textWithTree("title", title),
     created_at: createdAt,
     href: `/issues/${issue}/comments/${id}`,
   });
@@ -137,11 +138,21 @@ const nodesAnswer = (ids: IdMap) => {
       comment(
         "CORE-6221",
         ids.mentionCommentCore6221,
-        mentionBody(stress(6).title),
+        "layout-stress-mention-subject",
         at("17:56:30.807254")
       ),
-      comment("CORE-3", ids.mentionCommentCore3, WORKSPACE_COMMENTS.mention, at("17:56:29.579607")),
-      comment("CORE-3", ids.thanksCommentCore3, WORKSPACE_COMMENTS.thanks, at("17:56:29.573721")),
+      comment(
+        "CORE-3",
+        ids.mentionCommentCore3,
+        "layout-stress-tester-mention-subject",
+        at("17:56:29.579607")
+      ),
+      comment(
+        "CORE-3",
+        ids.thanksCommentCore3,
+        "layout-rule-thanks-comment",
+        at("17:56:29.573721")
+      ),
     ],
     total: 3,
   });
@@ -156,6 +167,7 @@ const personNodesEntry = defineGetEntry(layoutStressState, {
     ...each(nodesAnswer(FIXED).body, "/rows/*/id", "value"),
     ...each(nodesAnswer(FIXED).body, "/rows/*/relations", "value"),
     ...each(nodesAnswer(FIXED).body, "/rows/*/title", "value"),
+    ...trees(nodesAnswer(FIXED).body),
     ...each(nodesAnswer(FIXED).body, "/rows/*/href", "value"),
     { kind: "value", pointer: "/total" },
   ],

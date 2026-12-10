@@ -160,17 +160,61 @@ type EmptyTextKeysIn<Schema, Value> = {
     : never;
 }[TextTreeKeys<Schema>];
 
+/** The text fields whose tree the server reads for some kinds of member alone, each with those
+ *  kinds: a reference target's `name` has a tree only where its `kind` names a node of the
+ *  node-model kinds (`TREE_PAIR_KINDS` in `web/src/__tests__/tree-pairs.ts`, from
+ *  `nameTreeKinds` in `api/reference_targets.go`). The rule below reads them where the schema
+ *  declares a `kind` beside the text, and row 6 of the inventory test holds the same pairs on
+ *  every answer at run time, a member whose kind is no literal included. */
+export interface KindScopedTrees {
+  readonly name: "constraint" | "interaction" | "lens" | "lens_kind" | "risk";
+}
+
+/** The kinds `K`'s tree is read for where `Schema` names its member's kind; `never` where it is
+ *  read for every member. */
+type TreeKinds<Schema, K> = "kind" extends keyof Schema
+  ? K extends keyof KindScopedTrees
+    ? KindScopedTrees[K]
+    : never
+  : never;
+
+/** `Value`'s kind, where it names one. */
+type KindOf<Value> = "kind" extends keyof Value ? Value["kind" & keyof Value] : never;
+
+/** The non-empty text fields of `Value` whose tree the rule demands: every one, except a
+ *  kind-scoped field of a member whose kind is not one its tree is read for, or is no literal. */
 type NonEmptyTextKeysIn<Schema, Value> = {
   [K in TextTreeKeys<Schema>]: K extends keyof Value
     ? [Value[K]] extends ["" | null | undefined]
       ? never
-      : K
+      : [TreeKinds<Schema, K>] extends [never]
+        ? K
+        : [KindOf<Value>] extends [never]
+          ? K
+          : [KindOf<Value>] extends [TreeKinds<Schema, K>]
+            ? K
+            : never
     : never;
+}[TextTreeKeys<Schema>];
+
+/** The kind-scoped text fields of a member whose literal kind is none its tree is read for, which
+ *  must carry no tree. */
+type OffKindTextKeysIn<Schema, Value> = {
+  [K in TextTreeKeys<Schema>]: [TreeKinds<Schema, K>] extends [never]
+    ? never
+    : [KindOf<Value>] extends [never]
+      ? never
+      : string extends KindOf<Value>
+        ? never
+        : [KindOf<Value>] extends [TreeKinds<Schema, K>]
+          ? never
+          : K;
 }[TextTreeKeys<Schema>];
 
 /** Compile-time rule for text-bearing builder bodies and overrides:
  *  - Beside a non-empty text field `K`, `${K}_tree` is required and must be a `NonEmptyDisplayTree`.
  *  - Beside an empty (`""`), `null`, or `undefined` text field `K`, `${K}_tree` must be absent.
+ *  - A kind-scoped text field (`KindScopedTrees`) carries its tree as the member's kind says.
  *  Applies recursively to nested objects and arrays (such as comment lists and reference graphs). */
 export type CheckTextTrees<Schema, Value> = Schema extends readonly (infer SItem)[]
   ? Value extends readonly (infer VItem)[]
@@ -188,6 +232,8 @@ export type CheckTextTrees<Schema, Value> = Schema extends readonly (infer SItem
             readonly [K in NonEmptyTextKeysIn<Schema, Value> as `${K}_tree`]: NonEmptyDisplayTree;
           } & {
             readonly [K in EmptyTextKeysIn<Schema, Value> as `${K}_tree`]?: never;
+          } & {
+            readonly [K in OffKindTextKeysIn<Schema, Value> as `${K}_tree`]?: never;
           }
         : unknown
     : unknown;

@@ -11,6 +11,12 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import Ajv2020 from "ajv/dist/2020";
 import ts from "typescript";
 
+import {
+  pairField,
+  TREE_HOLDERS,
+  TREE_PAIR_KINDS,
+  TREE_PAIRS,
+} from "../../web/src/__tests__/tree-pairs";
 import { isStubAnswer } from "../stub/answers/answer";
 import { buildDocState } from "../stub/answers/builders/doc";
 import { compareAnswer, resolveJsonPointer } from "../stub/answers/compare";
@@ -502,10 +508,17 @@ function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unkn
     if (!one && !Object.hasOwn(properties, `${field}_trees`)) continue;
     demanded.push({ schema: name, field });
     const trees = one ? `${field}_tree` : `${field}_trees`;
+    // A pair whose tree its schema carries for some kinds of member alone (`TREE_PAIR_KINDS`, a
+    // reference target's name) is demanded of a member of those kinds alone, and a member of any
+    // other kind must carry no tree of it. A member that names no kind is demanded the tree as
+    // any other pair's member is.
+    const pair = `${name}.${field}`;
+    const kinds = Object.hasOwn(TREE_PAIR_KINDS, pair) ? TREE_PAIR_KINDS[pair] : undefined;
     demands.push({
       if: {
         properties: {
           [field]: one ? { type: "string", minLength: 1 } : { type: "array", minItems: 1 },
+          ...(kinds === undefined ? {} : { kind: { enum: kinds } }),
         },
         required: [field],
       },
@@ -517,6 +530,13 @@ function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unkn
         required: [trees],
       },
     });
+    if (kinds !== undefined) {
+      demands.push({
+        if: { properties: { kind: { not: { enum: kinds } } }, required: ["kind"] },
+        // biome-ignore lint/suspicious/noThenProperty: JSON Schema keyword, never a thenable
+        then: { not: { required: [trees] } },
+      });
+    }
     if (one) {
       // Beside an empty text, no tree may be carried (row 6).
       demands.push({
@@ -541,7 +561,12 @@ const demandedDocument = demandingTrees(openApiDoc, "", demandedPairs) as Record
 const withTreesAjv = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
 withTreesAjv.addSchema({ $id: "trees", ...demandedDocument });
 
-const storedTextFields = new Set(demandedPairs.map(({ field }) => field));
+/** Every member of a payload that can hold a stored text: the field of every pair
+ *  (`TREE_PAIRS`, which the row below holds to the pairs the document declares). A field that
+ *  values of another kind also hold (`TREE_HOLDERS`) is one only under a member whose type names
+ *  a schema of its pair, an ask option's `label` under `options`, so an `issue.created`'s
+ *  `title` or an artifact event's `name` demands no tree. */
+const storedTextFields = new Set(TREE_PAIRS.map(pairField));
 const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
 
 function carriesEventTrees(schema: unknown): boolean {
@@ -578,26 +603,29 @@ function isClaimReason(event: RecordedEvent, at: string): boolean {
   return typeof payload?.reason === "string" && claimReasons.has(payload.reason);
 }
 
-function isArtifactName(event: RecordedEvent, at: string): boolean {
-  if (!event.type.startsWith("artifact.")) return false;
-  return at === "payload.name" || at === "payload.artifact.name";
-}
-
+/** Every stored text an event's payload holds, by the path its tree is keyed under. `holder` is
+ *  the member `node` stands under, a list's own name for each of its items. */
 function eventTextPaths(
   node: unknown,
   at: string,
+  holder: string,
   found: Array<readonly [string, string]>
 ): Array<readonly [string, string]> {
   if (node === null || typeof node !== "object") return found;
   if (Array.isArray(node)) {
-    for (const [index, held] of node.entries()) eventTextPaths(held, `${at}.${index}`, found);
+    for (const [index, held] of node.entries()) {
+      eventTextPaths(held, `${at}.${index}`, holder, found);
+    }
     return found;
   }
   for (const [key, held] of Object.entries(node)) {
-    if (storedTextFields.has(key) && typeof held === "string") {
+    const stored =
+      storedTextFields.has(key) &&
+      (!Object.hasOwn(TREE_HOLDERS, key) || TREE_HOLDERS[key].includes(holder));
+    if (stored && typeof held === "string") {
       found.push([`${at}.${key}`, held]);
     }
-    eventTextPaths(held, `${at}.${key}`, found);
+    eventTextPaths(held, `${at}.${key}`, key, found);
   }
   return found;
 }
@@ -1105,8 +1133,8 @@ export function checkRow6TextTrees(
     if (isEventList(schema) && Array.isArray(ans.body)) {
       checkedCount += 1;
       for (const event of ans.body as RecordedEvent[]) {
-        for (const [textPath, text] of eventTextPaths(event.payload, "payload", [])) {
-          if (isClaimReason(event, textPath) || isArtifactName(event, textPath)) continue;
+        for (const [textPath, text] of eventTextPaths(event.payload, "payload", "payload", [])) {
+          if (isClaimReason(event, textPath)) continue;
           if (text === "") {
             if (event.trees !== undefined && Object.hasOwn(event.trees, textPath)) {
               failures.push(
@@ -1487,6 +1515,16 @@ describe("the inventory's display-tree checks cover answer values", () => {
     type: "doc",
     content: [{ type: "paragraph", content: [{ type: "text", text: "Stored text." }] }],
   };
+
+  // Row 6 demands a tree of every pair the document declares, read out of the walk itself, so a
+  // walk that found none would hold no answer to anything. The pairs it demanded are held to
+  // `TREE_PAIRS`, the list the dashboard's test holds to the generated contract: a commit that
+  // adds a tree adds its pair there, and one that takes a tree away takes its pair out.
+  test("the contract declares which stored texts carry a tree", () => {
+    expect(demandedPairs.map(({ schema, field }) => `${schema}.${field}`).sort()).toEqual([
+      ...TREE_PAIRS,
+    ]);
+  });
 
   test("a non-empty artifact text requires a non-empty display tree", () => {
     const failures = (markdownTree: unknown) =>

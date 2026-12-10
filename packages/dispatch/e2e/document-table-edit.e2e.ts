@@ -10,8 +10,11 @@ import {
   DOCUMENT_PAGES,
   DOCUMENT_PAGES_WITHOUT_MENUS,
   documentViewport,
+  emptyLineAfter,
   expectSaved,
   insertButton,
+  insertMenu,
+  item,
   openDocument,
   type SeededDocument,
   savedDocument,
@@ -33,9 +36,7 @@ const undo = (page: Page) => page.keyboard.press("ControlOrMeta+z");
 const tableChord = (page: Page) => page.keyboard.press("ControlOrMeta+/");
 
 const tableButton = (page: Page) => page.getByRole("button", { name: "Edit table", exact: true });
-const insertMenu = (page: Page) => page.getByRole("menu", { name: "Insert", exact: true });
 const tableMenu = (page: Page) => page.getByRole("menu", { name: "Edit table", exact: true });
-const item = (menu: Locator, name: string) => menu.getByRole("menuitem", { exact: true, name });
 const table = (page: Page) => documentEditor(page).locator("table");
 const cell = (page: Page, row: number, col: number) =>
   table(page).locator("tr").nth(row).locator("th, td").nth(col);
@@ -121,11 +122,6 @@ async function expectCaretIn(target: Locator) {
     .toBe(true);
 }
 
-async function emptyLineAfter(page: Page, text: string) {
-  await placeCaret(page, "after", text);
-  await page.keyboard.press("Enter");
-}
-
 async function openTableMenu(page: Page) {
   const button = tableButton(page);
   await expect(button).toBeVisible();
@@ -174,7 +170,7 @@ for (const target of DOCUMENT_PAGES) {
 }
 
 // SLOW(>=2s): The keyboard actions make a live table and save the first header cell.
-test("insert: slash filters to Table and typing starts in its first header cell", async ({
+test("insert: slash and `ta` list Table first, and typing starts in its first header cell", async ({
   page,
 }) => {
   const document = await spec.seed(paragraphs);
@@ -184,7 +180,7 @@ test("insert: slash filters to Table and typing starts in its first header cell"
   await expect(item(insertMenu(page), "Table")).toBeVisible();
   await expect(item(insertMenu(page), "Image")).toBeVisible();
   await page.keyboard.type("ta");
-  await expect(insertMenu(page).getByRole("menuitem")).toHaveText(["Table"]);
+  await expect(insertMenu(page).getByRole("menuitem")).toHaveText(["Table", "Task list"]);
   await page.keyboard.press("Enter");
   await expectGrid(page, blankTable);
   await page.keyboard.type("H1");

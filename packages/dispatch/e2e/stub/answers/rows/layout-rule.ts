@@ -112,13 +112,19 @@ const SHELL_PAGES: readonly (readonly [string, readonly string[]])[] = [
   ],
   [
     "priorities-in-flight",
-    ["layout-stress-me-state", "layout-stress-priorities", "layout-rule-in-flight-issues"],
+    [
+      "layout-stress-me-state",
+      "layout-stress-priorities",
+      "layout-rule-in-flight-issues-page",
+      "layout-rule-in-flight-issues",
+    ],
   ],
   [
     "priority",
     [
       "layout-stress-me-state",
       "layout-stress-priorities",
+      "layout-rule-priority-issues-page",
       "layout-rule-priority-issues",
       "layout-rule-parent-issue",
       "layout-rule-priority-history",

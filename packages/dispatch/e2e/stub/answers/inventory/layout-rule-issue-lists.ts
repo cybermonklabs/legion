@@ -30,7 +30,7 @@ import {
   issuesList,
 } from "../builders/issues";
 import { priorityHistory } from "../builders/projects";
-import { defineGetEntry } from "../get-entry";
+import { defineGetEntry, deriveIssueSummaryPage } from "../get-entry";
 import { keyName, layoutStressState } from "../states/layout-stress";
 import type { IdMap, InventoryEntry } from "../types";
 import {
@@ -426,6 +426,19 @@ const priorityIssues = listEntry(
   ]
 );
 
+/** The first pages the two tables read in pages ask for beside their whole reads: the work in
+ *  flight under no priority, and the priority's work. */
+const inFlightPage = deriveIssueSummaryPage(
+  layoutStressState,
+  inFlight,
+  "layout-rule-in-flight-issues-page"
+);
+const priorityIssuesPage = deriveIssueSummaryPage(
+  layoutStressState,
+  priorityIssues,
+  "layout-rule-priority-issues-page"
+);
+
 /** The stress issue's parent, which its row's chip opens: a triage issue whose one child is the
  *  stress issue. */
 const parentAnswer = (ids: IdMap) => {
@@ -608,7 +621,9 @@ const projectIssues = listEntry("layout-rule-project-issues", { project: "CORE" 
 export const layoutRuleIssueListsInventory: readonly InventoryEntry[] = [
   ...summaries,
   backlog,
+  inFlightPage,
   inFlight,
+  priorityIssuesPage,
   priorityIssues,
   parentIssue,
   history,

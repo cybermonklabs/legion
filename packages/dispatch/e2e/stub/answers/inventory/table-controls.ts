@@ -35,7 +35,7 @@ import {
 } from "../builders/issues";
 import { priorities, priorityHistory, projects } from "../builders/projects";
 import { searchResults, searchUnnarrowed } from "../builders/search";
-import { defineGetEntry, READS_ASKS } from "../get-entry";
+import { defineGetEntry, deriveIssueSummaryPage, READS_ASKS } from "../get-entry";
 import {
   PHONE_LIST_COUNT,
   PHONE_OPTIONS_COUNT,
@@ -461,6 +461,19 @@ export const tableControlsLooseIssues = defineGetEntry(tableControlsState, {
     status: ["in_progress", "testing", "needs_review", "retro"],
   },
 });
+
+/** The first pages the two tables read in pages ask for beside their whole reads
+ *  (`readsInPages`): the priority's own work, and the work in flight under no priority. */
+const tableControlsPriorityIssuesPage = deriveIssueSummaryPage(
+  tableControlsState,
+  tableControlsPriorityIssues,
+  "table-controls-priority-issues-page"
+);
+const tableControlsLooseIssuesPage = deriveIssueSummaryPage(
+  tableControlsState,
+  tableControlsLooseIssues,
+  "table-controls-loose-issues-page"
+);
 
 /** The priorities page's tab of the reader's priority work parked in backlog or icebox, with
  *  when it was moved there. */
@@ -1409,7 +1422,9 @@ export const tableControlsInventory: readonly InventoryEntry[] = [
   tableControlsProjectIssues,
   tableControlsProjectOpenIssues,
   tableControlsBothLabelsIssues,
+  tableControlsPriorityIssuesPage,
   tableControlsPriorityIssues,
+  tableControlsLooseIssuesPage,
   tableControlsLooseIssues,
   tableControlsParkedIssues,
   tableControlsPriorities,
