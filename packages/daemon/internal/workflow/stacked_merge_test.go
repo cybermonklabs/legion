@@ -184,8 +184,9 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 	const checkOnBase, checkOff = "production_check_on_the_base_merge", "no_production_check_names_none"
 	const projectBase, rerunBase = "base_merges_into_project_base", "base_rerun_keeps_the_hold"
 	const unnamedClosed, unnamedMerged = "unnamed_base_closed_unmerged", "unnamed_base_merged"
+	const linkedOtherKey = "linked_row_on_another_issues_branch"
 	for _, name := range []string{"in_merging", "after_a_restart", "base_closed_unmerged", rerunBase,
-		"before_merging", checkOnBase, projectBase, checkOff, unnamedClosed, unnamedMerged} {
+		"before_merging", checkOnBase, projectBase, checkOff, unnamedClosed, unnamedMerged, linkedOtherKey} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			base, merge := base, merge
@@ -194,6 +195,13 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 				merge.Base = base
 				if _, named := claim.BranchIssue(base); named {
 					t.Fatalf("premise: %s names an issue, want a branch no issue key names", base)
+				}
+			}
+			if name == linkedOtherKey {
+				base = "legion/ACME-9"
+				merge.Base = base
+				if key, named := claim.BranchIssue(base); !named || key != "ACME-9" {
+					t.Fatalf("premise: claim.BranchIssue(%s) = %q, %t; want ACME-9, true", base, key, named)
 				}
 			}
 			pool := migratedPool(t)
@@ -230,6 +238,18 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 				rootPR.State, rootPR.MergeSHA, rootPR.MergedAt = record.PullRequestMerged, "merge-42-before", mergedAt.Add(-time.Hour)
 			}
 			seedPR(t, pool, rootPR)
+			if name == linkedOtherKey {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().ReplacePullRequestLinks(t.Context(), tx, root, []record.PullRequestLink{{Repo: repo, Number: carrier.Number}})
+				})
+				if got := storedPullRequest(t, pool, repo, carrier.Number); got == nil || got.Issue != root || got.Branch != base ||
+					got.State != record.PullRequestOpen || !got.Linked {
+					t.Fatalf("premise: %s#%d = %+v, want %s's linked pull request open on %s", repo, carrier.Number, got, root, base)
+				}
+				if other := issueRecord(t, pool, "ACME-9"); other != nil {
+					t.Fatalf("premise: ACME-9 is recorded as %+v, want no issue of that key", other)
+				}
+			}
 			issue := record.Issue{Key: child, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
 				DefaultBranch: "main", Title: "child", Phase: phase.Merging, Status: "retro", Generation: 1, Rank: "B"}
 			if name == "after_a_restart" || name == "before_merging" {
@@ -277,7 +297,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 				seedIssue(t, pool, issue)
 				apply("boot", "restart", intake.DaemonBooted{Boot: 1})
 				assertStanding(phase.Merging, "retro")
-			case "base_closed_unmerged", rerunBase, unnamedClosed, unnamedMerged:
+			case "base_closed_unmerged", rerunBase, unnamedClosed, unnamedMerged, linkedOtherKey:
 				assertStackedMergeNotice(t, pool, issue)
 				if name == rerunBase {
 					closeBase()
