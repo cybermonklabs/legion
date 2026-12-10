@@ -1,6 +1,6 @@
 ---
 title: Envoy client
 parent: legion
-depends_on: {contracts: build, broker-client: build, envoy-listener: runtime}
+depends_on: {contracts: build, broker-client: build, envoy: runtime, envoy-listener: runtime, dispatch-server: runtime}
 paths: [packages/envoy-client]
 ---

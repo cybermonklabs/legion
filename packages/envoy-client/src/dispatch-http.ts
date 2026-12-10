@@ -1352,14 +1352,11 @@ function refusalError(
  * calls go through `#sendWrite`, which asks again under the same key as its table says
  * (write-outcome.ts, where a 429 is `try-later` and a 5xx `may-have-run`), so Dispatch runs the
  * write once.
- * A GET also waits out `503 SEARCH_BUSY`, which refuses a search before its meaning statement runs.
  */
 function waitsOut(method: string, status: number, code: string | undefined): boolean {
   if (status === 429) return code === "OVERLOADED" || code === "EDIT_QUEUE_FULL";
   return (
-    status === 503 &&
-    method === "GET" &&
-    (code === "DATABASE_BUSY" || code === "REQUEST_TIMEOUT" || code === "SEARCH_BUSY")
+    status === 503 && method === "GET" && (code === "DATABASE_BUSY" || code === "REQUEST_TIMEOUT")
   );
 }
 
@@ -2318,10 +2315,14 @@ export class DispatchClient {
     return this.#json("POST", ["api", "v1", "projects", project, "delivery-rank"], input);
   }
 
+  /** `GET /api/v1/issues/{key}` with `referenced_by_count=none`: no caller of this client shows
+   *  the issue's backlink count, which is most of the read's database time on an issue many
+   *  documents cite, so the read asks Dispatch to count none and the answer's
+   *  `referenced_by_count` is null. A Dispatch older than the parameter ignores it and counts. */
   async getIssue(issue: string, read: AsOfRead = {}): Promise<IssueDetails> {
     return this.#read(
       ["api", "v1", "issues", await this.#resolveIssue(issue, read)],
-      undefined,
+      { referenced_by_count: "none" },
       read
     );
   }

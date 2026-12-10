@@ -531,7 +531,7 @@ describe("executeDispatchTool", () => {
 
     const read = await run("dispatch_read", { issue: "DSP-1" });
     expect(read).toStartWith(
-      "GET http://dispatch.test/api/v1/issues/DSP-1 answered 502 Bad Gateway with a body that is not Dispatch's error JSON"
+      "GET http://dispatch.test/api/v1/issues/DSP-1?referenced_by_count=none answered 502 Bad Gateway with a body that is not Dispatch's error JSON"
     );
     expect(read).not.toContain("<");
     expect(read).toEndWith("so a retry may succeed.");
@@ -2073,34 +2073,83 @@ describe("executeDispatchTool", () => {
     ).rejects.toThrow("it predates search paging and ignored offset 20");
   });
 
-  // A search whose statement ran past Dispatch's bound answers 503 SEARCH_TIMEOUT, naming the
-  // bound. Asking again at once costs the database the bound again and finds nothing more, so
-  // the command asks once, and the line it prints is Dispatch's own with the bound in it: the
-  // command prints `messageFor` of what the call threw (dispatch-cli.ts).
-  test("dispatch_search answered 503 SEARCH_TIMEOUT asks once and prints the bound", async () => {
-    const refusal =
-      "the search statement ran past its 15s bound, so nothing was found; try again later or narrow the query";
-    const requests: string[] = [];
-    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      const target = new URL(String(url));
-      requests.push(target.pathname + target.search);
-      return response({ code: "SEARCH_TIMEOUT", error: refusal }, 503);
-    };
+  // A search Dispatch could not run now answers 503 SEARCH_TIMEOUT (its statement ran past the
+  // bound) or 503 SEARCH_BUSY (every meaning slot was held), and its text tells the caller to try
+  // again. Asking again at once costs the database the same load and finds nothing more, so
+  // `dispatch search` and a GET of a search route through `dispatch api` ask once, keep Dispatch's
+  // code, status and `Retry-After`, and replace its text: go on without the results rather than
+  // try again.
+  const notRun = [
+    [
+      "SEARCH_TIMEOUT",
+      "the search statement ran past its 15s bound, so nothing was found; try again later or narrow the query",
+    ],
+    ["SEARCH_BUSY", "Search is busy. Try again in 1 second."],
+  ] as const;
+  // A search with a kind filter goes to /api/v1/search/results, which the same rewording covers.
+  test.each([
+    ...notRun.map(
+      ([code, refusal]) =>
+        ["dispatch_search", code, { query: "astrolabe" }, "/api/v1/search?", refusal] as const
+    ),
+    ...notRun.map(
+      ([code, refusal]) =>
+        [
+          "dispatch_search",
+          code,
+          { query: "astrolabe", kind: ["issue"] },
+          "/api/v1/search/results?",
+          refusal,
+        ] as const
+    ),
+    ...notRun.map(
+      ([code, refusal]) =>
+        [
+          "dispatch_api",
+          code,
+          { path: "/api/v1/search?q=astrolabe" },
+          "/api/v1/search?",
+          refusal,
+        ] as const
+    ),
+  ])(
+    "%s answered 503 %s asks once and does not advise trying again",
+    async (tool, code, args, route, refusal) => {
+      const requests: string[] = [];
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const target = new URL(String(url));
+        requests.push(target.pathname + target.search);
+        return Response.json(
+          { code, error: refusal },
+          { headers: { "Retry-After": "1" }, status: 503 }
+        );
+      };
 
-    const failure: unknown = await executeDispatchTool({
-      tool: "dispatch_search",
-      args: { query: "astrolabe" },
-      cwd: "/workspace",
-      host: "omp",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    }).catch((error: unknown) => error);
+      const failure: unknown = await executeDispatchTool({
+        tool,
+        args,
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      }).catch((error: unknown) => error);
 
-    expect(messageFor(failure)).toBe(`SEARCH_TIMEOUT: ${refusal}`);
-    expect(requests).toEqual(["/api/v1/search?q=astrolabe"]);
-  });
+      expect(failure).toMatchObject({
+        name: "DispatchServiceError",
+        code,
+        status: 503,
+        retryAfterMs: 1000,
+      });
+      expect(messageFor(failure)).toStartWith(`${code}: `);
+      expect(messageFor(failure)).not.toMatch(/try again/i);
+      expect(messageFor(failure)).toMatch(/do not run this search again/i);
+      expect(messageFor(failure)).toMatch(/continue without its results/i);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toStartWith(route);
+    }
+  );
 
   test("dispatch_search reports no results for an accepted stop-word query", async () => {
     const requests: string[] = [];
@@ -8536,7 +8585,7 @@ describe("executeDispatchTool", () => {
     });
     expect(followedAsk(result.details)).toBeNull();
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42",
+      "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/artifact-42/versions/3",
       "/api/v1/issues/DSP-42/comments",
     ]);
@@ -8704,7 +8753,7 @@ describe("executeDispatchTool", () => {
     });
     // One read of the issue's comments, unfiltered, so the replies come back with their roots.
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42",
+      "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/artifact-42/text",
       "/api/v1/issues/DSP-42/comments",
     ]);
@@ -8933,9 +8982,9 @@ describe("executeDispatchTool", () => {
       details: { issue: "DSP-42" },
     });
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42",
+      "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/file-7/versions/2",
-      "/api/v1/issues/DSP-42",
+      "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/file-7/versions/1",
     ]);
   });
@@ -8959,7 +9008,10 @@ describe("executeDispatchTool", () => {
         "dispatch doc-read cannot show it. GET /api/v1/artifacts/image-8/versions/1 serves its bytes.",
       details: { issue: "DSP-42" },
     });
-    expect(requests).toEqual(["/api/v1/issues/DSP-42", "/api/v1/artifacts/image-8/versions/1"]);
+    expect(requests).toEqual([
+      "/api/v1/issues/DSP-42?referenced_by_count=none",
+      "/api/v1/artifacts/image-8/versions/1",
+    ]);
   });
 
   // INFRA-4071 R15: a plan stored as a file becomes a document with the next Markdown upload, and
@@ -9027,9 +9079,9 @@ describe("executeDispatchTool", () => {
       details: { issue: "DSP-42" },
     });
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42",
+      "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/plan-9/versions/1",
-      "/api/v1/issues/DSP-42",
+      "/api/v1/issues/DSP-42?referenced_by_count=none",
       "/api/v1/artifacts/plan-9/versions/2",
       "/api/v1/issues/DSP-42/comments",
     ]);

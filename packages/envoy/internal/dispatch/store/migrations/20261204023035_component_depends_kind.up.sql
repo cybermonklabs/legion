@@ -32,7 +32,7 @@
 -- Adding the column writes the catalog and rewrites no row; its check reads each stored edge once
 -- under component_depends' ACCESS EXCLUSIVE lock, and every one of them holds a null kind, which
 -- the check passes. Restating the view holds graph_edges ACCESS EXCLUSIVE for the migration's
--- short transaction, so a reference read waits behind it. The census answers 0. The rollback is
+-- short transaction, so a reference read waits behind it. The rollback is
 -- 20261204023035_component_depends_kind.down.sql, by hand.
 alter table component_depends add column kind text check (kind in ('build', 'runtime'));
 
