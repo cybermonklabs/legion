@@ -248,17 +248,7 @@ func (r Reads) IntentRuns(ctx context.Context, repo, sha, intent string) ([]merg
 				return nil, fmt.Errorf("dispatch attempt answered another commit")
 			}
 		}
-		item := mergebot.StagingRun{GroupRun: mergebot.GroupRun{ID: run.RunID, Attempt: 1, Completed: run.Status == "completed"}}
-		if run.HeadBranch != nil {
-			item.Branch = *run.HeadBranch
-		}
-		if run.Conclusion != nil {
-			item.Conclusion = *run.Conclusion
-		}
-		if run.CompletedAt != nil {
-			item.CompletedAt = *run.CompletedAt
-		}
-		out = append(out, item)
+		out = append(out, stagingRunOf(run))
 	}
 	return out, nil
 }

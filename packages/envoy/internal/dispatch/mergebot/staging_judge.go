@@ -81,9 +81,10 @@ func retryPairs(ctx context.Context, f FlakyRecord, repo string, c Cause, retrie
 
 func admitRetry(pairs []RetryPair, run RunState, retryCause Cause, executed []ExecutedTarget) (bool, Cause) {
 	merged := retryCause
-	merged.Targets = slices.Clone(retryCause.Targets)
 	if run == RunGreen {
 		merged = Cause{Complete: true}
+	} else {
+		merged.Targets = slices.Clone(retryCause.Targets)
 	}
 	all := true
 	for _, pair := range pairs {
