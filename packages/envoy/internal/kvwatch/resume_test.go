@@ -494,11 +494,15 @@ func newRollbackRig(t *testing.T, steps ...watchStep) *rollbackRig {
 	return newRollbackRigWith(t, rollbackSetup{}, steps...)
 }
 
-// rollbackSetup is what a row adds to the rig's watcher: options after the rig's own, and a wrap
-// of the watcher's first handle (its reads of the stream, say), around the steps' script.
+// rollbackSetup is what a row adds to the rig's watcher: options after the rig's own, a wrap of the
+// watcher's first handle (its reads of the stream, say), around the steps' script, and whether the
+// watcher starts on the bucket before the rig writes its records (startEmpty): its first read is
+// then of a stream that held no message, the read certified complete that a resume needs a proof
+// from, and the copy follows the records as they are written.
 type rollbackSetup struct {
-	options []kvwatch.Option
-	wrap    func(bus.KeyValue) bus.KeyValue
+	options    []kvwatch.Option
+	wrap       func(bus.KeyValue) bus.KeyValue
+	startEmpty bool
 }
 
 // newRollbackRigWith is newRollbackRig with setup's options and handle.
@@ -521,17 +525,22 @@ func newRollbackRigWith(t *testing.T, setup rollbackSetup, steps ...watchStep) *
 		t.Fatalf("create the bucket: %v", err)
 	}
 	r.kv = kv
-	filler := 0
-	for revision := uint64(1); revision <= cachedRevision; revision++ {
-		key := rollbackKey
-		if revision != restoredRevision && revision != cachedRevision {
-			filler++
-			key = fmt.Sprintf("f%02d", filler)
+	write := func() {
+		filler := 0
+		for revision := uint64(1); revision <= cachedRevision; revision++ {
+			key := rollbackKey
+			if revision != restoredRevision && revision != cachedRevision {
+				filler++
+				key = fmt.Sprintf("f%02d", filler)
+			}
+			written, err := kv.Put(key, []byte(revisionValue(revision)))
+			if err != nil || written != revision {
+				t.Fatalf("put %s as the bucket's record %d: revision %d, %v", key, revision, written, err)
+			}
 		}
-		written, err := kv.Put(key, []byte(revisionValue(revision)))
-		if err != nil || written != revision {
-			t.Fatalf("put %s as the bucket's record %d: revision %d, %v", key, revision, written, err)
-		}
+	}
+	if !setup.startEmpty {
+		write()
 	}
 	watched, err := bus.OpenKeyValue(testwait.Context(t), r.watched, jetStream(t, r.watched), testBucketName)
 	if err != nil {
@@ -548,6 +557,14 @@ func newRollbackRigWith(t *testing.T, setup rollbackSetup, steps ...watchStep) *
 	r.w = kvwatch.New("test cache", watched, r.cache, options...)
 	t.Cleanup(r.w.Stop)
 	r.w.Start()
+	if setup.startEmpty {
+		eventually(t, "the first read's completion", r.w.Following)
+		write()
+		eventually(t, "the copy to follow the bucket's records", func() bool {
+			through, _, _ := kvwatch.Through(r.w)
+			return through == cachedRevision
+		})
+	}
 	return r
 }
 
@@ -744,19 +761,40 @@ func (r *rollbackRig) requireRolledBack(t *testing.T) {
 
 // valuesCache is a recording Cache, as seen is, whose copy keeps each record's value, so a row reads
 // which of a key's revisions the copy holds. It records every record it was handed (Apply), every
-// read that began and every read that completed.
+// read that began and every read that completed, and the key of every entry its copy stored
+// (Rows.Stored, the hook a store's holder-change and relay code hangs on).
 type valuesCache struct {
 	mu        sync.Mutex
 	values    kvwatch.Copy[string]
 	applied   []kvwatch.Entry
 	begun     []kvwatch.Read
 	completed []kvwatch.Read
+	stored    []string
 }
 
 func newValuesCache() *valuesCache {
-	return &valuesCache{values: kvwatch.NewCopy(kvwatch.Rows[string]{Decode: func(entry kvwatch.Entry) (string, bool, error) {
-		return string(entry.Value), true, nil
-	}})}
+	c := &valuesCache{}
+	c.values = kvwatch.NewCopy(kvwatch.Rows[string]{
+		Decode: func(entry kvwatch.Entry) (string, bool, error) {
+			return string(entry.Value), true, nil
+		},
+		// The copy calls it under c.mu, which each of its callers here holds.
+		Stored: func(key, _ string) { c.stored = append(c.stored, key) },
+	})
+	return c
+}
+
+// storedCount is how many times the copy stored an entry for key.
+func (c *valuesCache) storedCount(key string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, stored := range c.stored {
+		if stored == key {
+			n++
+		}
+	}
+	return n
 }
 
 func (c *valuesCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
@@ -3529,19 +3567,24 @@ func TestAFailedAgeFallbackKeepsItsEpochWithoutARollback(t *testing.T) {
 	r.holds(t, "b", "b")
 }
 
-// setupMetadataHold holds only the next metadata request, honoring its real context, so an
-// expired setup can obtain fresh metadata for its whole-read fallback through the same handle.
+// setupMetadataHold holds one metadata request, the one after the first skip it answers, honoring
+// its real context, so an expired setup can obtain fresh metadata for its whole-read fallback
+// through the same handle.
 type setupMetadataHold struct {
 	jetstream.JetStream
-	once    sync.Once
+	skip    int
+	mu      sync.Mutex
+	sent    int
 	entered chan context.Context
 	release <-chan struct{}
 }
 
 func (h *setupMetadataHold) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
-	first := false
-	h.once.Do(func() { first = true })
-	if first {
+	h.mu.Lock()
+	held := h.sent == h.skip
+	h.sent++
+	h.mu.Unlock()
+	if held {
 		h.entered <- ctx
 		select {
 		case <-ctx.Done():
@@ -3590,4 +3633,353 @@ func TestAResumeDeadlineCancelsInFlightMetadataSetup(t *testing.T) {
 	if reads := r.cache.reads(); len(reads) != 2 || reads[1].Resumed || reads[1].Recreated {
 		t.Fatalf("the setup's reads are %+v, want the initial and one same-epoch whole-read fallback", reads)
 	}
+}
+
+// A Rewatch's setup can take the rollback transition itself and then meet the resume deadline it
+// armed: its first read of the stream finds the stream back at a lower sequence, which invalidates
+// the proof its deadline was armed for, and its second read is held past that deadline. No resume
+// is left for the deadline to bound, so the second read keeps none: once it answers, the watch
+// creates the one whole read that repairs the copy in a new revision space, where a missed deadline
+// judged against the point the watch began at would return with no consumer, no re-read armed and
+// the copy frozen.
+func TestASetupsOwnRollbackLeavesNoResumeDeadlineToFreezeTheCopy(t *testing.T) {
+	r := newRollbackRigWith(t, rollbackSetup{options: []kvwatch.Option{kvwatch.WithResumeAge(100 * time.Second)}, startEmpty: true})
+	r.rollBack(t)
+	r.now.advance(70 * time.Second)
+	r.w.Disconnected()
+	r.observing()
+	end := newHeldEnd(t)
+	handle := scripted(r.kv, end.step()).handle()
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	let := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(let)
+	metadata := &setupMetadataHold{JetStream: handle.Streams(), skip: 1, entered: make(chan context.Context, 1), release: release}
+	wrapped := bus.NewKeyValue(handle.Legacy(), handle.WatchHandle(), metadata)
+	mark := r.timers.count()
+	moved := make(chan error, 1)
+	go func() { moved <- kvwatch.WatchOn(r.w, wrapped) }()
+	testwait.Receive(t, "the setup's second read of the stream, after its first found the stream back", metadata.entered)
+	r.now.advance(40 * time.Second)
+	for _, timer := range r.timers.since(mark) {
+		timer.fire()
+	}
+	let()
+	if err := testwait.Receive(t, "the setup to return", moved); err != nil {
+		t.Fatalf("the setup after its own rollback transition: %v", err)
+	}
+	r.requireReplacement(t, "the setup after its own rollback transition")
+	wait(t, end.reached, "the repair to deliver every record")
+	end.let()
+	eventually(t, "the repair to complete", r.w.Following)
+	r.requireRolledBack(t)
+}
+
+// A Rewatch of a copy that still follows its bucket, as the listener's self-health rebuild makes,
+// resumes after the revision the copy was complete through when its continuity check passed, while
+// the replaced generation goes on applying records until the install: here a new key's put and its
+// delete land while the resumed consumer's create is held. At the install the copy is complete
+// through the revision the replay starts after, so the cleanup at the setup's end forgets no fence
+// the replay still meets: the replay's put of the deleted key, below the fence of its delete, is
+// fenced out, the key stays out of the copy, and no store of it follows the old generation's own.
+func TestAResumedInstallKeepsOutAKeyTheOldGenerationDeletedDuringItsSetup(t *testing.T) {
+	const key = "fresh"
+	r := newRollbackRigWith(t, rollbackSetup{options: []kvwatch.Option{kvwatch.WithResumeAge(time.Hour)}, startEmpty: true})
+	from, _, resumable := kvwatch.Through(r.w)
+	if from != cachedRevision || !resumable {
+		t.Fatalf("before the move the copy is complete through %d (proof %v), want %d with its proof", from, resumable, cachedRevision)
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	let := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(let)
+	heldCreate := func(ctx context.Context, kv jetstream.KeyValue, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+		close(entered)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return kv.WatchAll(ctx, opts...)
+	}
+	moved := make(chan error, 1)
+	go func() { moved <- kvwatch.WatchOn(r.w, scripted(r.kv, heldCreate).handle()) }()
+	wait(t, entered, "the resumed consumer's create to be sent")
+	put, err := r.kv.Put(key, []byte(key))
+	if err != nil {
+		t.Fatalf("put %s: %v", key, err)
+	}
+	if err := r.kv.Delete(key); err != nil {
+		t.Fatalf("delete %s: %v", key, err)
+	}
+	deleted := put + 1
+	eventually(t, "the replaced generation to apply the delete", func() bool {
+		through, _, _ := kvwatch.Through(r.w)
+		return through == deleted
+	})
+	if stored := r.cache.storedCount(key); stored != 1 {
+		t.Fatalf("the replaced generation stored %s %d times, want once", key, stored)
+	}
+	applied := r.cache.appliedCount()
+	let()
+	if err := testwait.Receive(t, "the move to install", moved); err != nil {
+		t.Fatalf("the move: %v", err)
+	}
+	if reads := r.cache.reads(); !reads[len(reads)-1].Resumed || reads[len(reads)-1].FromRevision != from+1 {
+		t.Fatalf("the move began %+v, want a read resumed from revision %d", reads[len(reads)-1], from+1)
+	}
+	eventually(t, "the replay to deliver the delete again", func() bool {
+		for _, entry := range r.cache.appliedSince(applied) {
+			if entry.Key == key && entry.Revision == deleted {
+				return true
+			}
+		}
+		return false
+	})
+	if value, held := r.cache.value(key); held || r.cache.storedCount(key) != 1 {
+		t.Fatalf("after the replay the copy holds %s = %q (%v), stored %d times; want it out, stored only by the replaced generation",
+			key, value, held, r.cache.storedCount(key))
+	}
+}
+
+// A Rewatch of a copy that still follows its bucket compares the answer of its stream read with
+// what the copy was complete through when the read was sent, not when the answer is decided on: the
+// replaced generation applies a record stored after the server took the answer's last sequence,
+// before the setup decides, and that record is no rollback. The read resumes after the record, with
+// no whole read and no line naming a stream that went back.
+func TestAContinuityCheckComparesItsStreamReadWithTheCopyAtTheSend(t *testing.T) {
+	r := newResumeRig(t, nil, nil)
+	r.put(t, "a", "a")
+	r.holds(t, "a", "a")
+	answers := &heldAnswers{JetStream: r.handle.Streams()}
+	creates := testnats.FollowConsumerCreates(t, r.admin, testStream)
+	answered, let := answers.hold(t)
+	moved := make(chan error, 1)
+	go func() { moved <- kvwatch.WatchOn(r.w, answers.handle(r.handle)) }()
+	wait(t, answered, "the setup's read of the stream to be answered")
+	revision := r.put(t, "newer", "newer")
+	eventually(t, "the replaced generation to apply the newer record", func() bool {
+		through, _, _ := kvwatch.Through(r.w)
+		return through == revision
+	})
+	let()
+	if err := testwait.Receive(t, "the setup to finish", moved); err != nil {
+		t.Fatalf("the move: %v", err)
+	}
+	if read := r.lastRead(t); !read.Resumed || read.FromRevision != revision+1 || read.LastSeq != revision-1 {
+		t.Fatalf("the move began %+v, want a read resumed from revision %d on an answer whose last sequence is %d", read, revision+1, revision-1)
+	}
+	if got := creates.Take(t); len(got) != 1 || got[0].DeliverPolicy != "by_start_sequence" || got[0].OptStartSeq != revision+1 {
+		t.Fatalf("the move created %+v, want one consumer by start sequence at %d", got, revision+1)
+	}
+	if refusals, wentBack := r.refusals(), causing(r.logs(), kvwatch.WentBackCause); len(refusals) != 0 || len(wentBack) != 0 {
+		t.Fatalf("the move logged the continuity refusals %v and the stream-went-back lines %v, want none", refusals, wentBack)
+	}
+	eventually(t, "the resumed read to complete", r.w.Following)
+	r.holds(t, "newer", "newer")
+}
+
+// lagging is a watch whose consumer stands for one on a copy of the stream behind its leader, as
+// nats-server may place a watch's consumer (createGroupForConsumer): until the test lets the copy
+// catch up (catchUp), its watcher hands on the records at or below stored, the last revision that
+// copy has stored, and holds every later one; at its scan's end it hands on first each record the
+// test says that copy still holds of a key whose later record it has not stored (holdsOlder), then
+// the scan's nil. Once caught up it hands on what it held, in order, and every record after.
+type lagging struct {
+	stored uint64
+	caught chan struct{}
+	once   sync.Once
+	mu     sync.Mutex
+	older  []jetstream.KeyValueEntry
+}
+
+func newLagging(t *testing.T, stored uint64) *lagging {
+	l := &lagging{stored: stored, caught: make(chan struct{})}
+	t.Cleanup(l.catchUp)
+	return l
+}
+
+// catchUp lets the copy behind catch up.
+func (l *lagging) catchUp() { l.once.Do(func() { close(l.caught) }) }
+
+// holdsOlder says the copy behind still holds entry, an older record of a key whose later record
+// it has not stored.
+func (l *lagging) holdsOlder(entry jetstream.KeyValueEntry) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.older = append(l.older, entry)
+}
+
+func (l *lagging) step() watchStep {
+	return func(ctx context.Context, kv jetstream.KeyValue, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+		watcher, err := kv.WatchAll(ctx, opts...)
+		if err != nil {
+			return nil, err
+		}
+		updates := make(chan jetstream.KeyValueEntry)
+		go func() {
+			defer close(updates)
+			var held []jetstream.KeyValueEntry
+			caught, scanning := l.caught, true
+			delivered := watcher.Updates()
+			for {
+				select {
+				case entry, open := <-delivered:
+					switch {
+					case !open:
+						return
+					case entry == nil && scanning:
+						scanning = false
+						l.mu.Lock()
+						older := slices.Clone(l.older)
+						l.mu.Unlock()
+						for _, kept := range older {
+							updates <- kept
+						}
+						updates <- nil
+					case entry != nil && caught != nil && entry.Revision() > l.stored:
+						held = append(held, entry)
+					default:
+						updates <- entry
+					}
+				case <-caught:
+					caught = nil
+					for _, entry := range held {
+						updates <- entry
+					}
+					held = nil
+				}
+			}
+		}()
+		return &forwardedWatcher{KeyWatcher: watcher, updates: updates}, nil
+	}
+}
+
+// A whole read's consumer runs on the copy of the stream nats-server places it on, which can be
+// behind the stream's leader that answered the read's stream read, so its scan can end before
+// records at or below that read's LastSeq. Here the copy follows four records from an empty start,
+// and a whole read it asks for (ReadAgain) runs on a copy of the stream that has stored the first
+// two (lagging): uncertified, it leaves the copy complete through its prefix, the second, alone,
+// moves neither the proof nor its time, and keeps its stream read as an open answer; its sweep takes
+// out the two records it did not deliver. After a disconnect the rewatch resumes from the revision
+// after the prefix, and the copy gets those two back.
+func TestAWholeReadWhoseDeliveryStopsBelowItsLastSequenceResumesAfterItsPrefix(t *testing.T) {
+	const prefix = 2
+	behind := newLagging(t, prefix)
+	r := newResumeRig(t, nil, nil, nil, behind.step())
+	for _, key := range []string{"a", "b", "c", "d"} {
+		r.put(t, key, key)
+	}
+	last := r.lastSeq(t)
+	eventually(t, "the copy to follow the bucket's records", func() bool {
+		through, _, _ := kvwatch.Through(r.w)
+		return through == last
+	})
+	shown := kvwatch.ShownAt(r.w)
+	completions := len(r.cache.completions())
+	if !r.w.ReadAgain(r.w.ReadPoint(), "a read the test asks for") {
+		t.Fatal("ReadAgain refused the watcher's own current point")
+	}
+	r.timers.last(t, rereadNow).fire()
+	eventually(t, "the whole read to complete", func() bool { return len(r.cache.completions()) > completions && r.w.Following() })
+	read := r.lastRead(t)
+	through, _, resumable := kvwatch.Through(r.w)
+	if read.Resumed || read.LastSeq != last || through != prefix || !resumable || !kvwatch.ShownAt(r.w).Equal(shown) || kvwatch.Candidates(r.w) != 1 {
+		t.Fatalf("after the whole read %+v: through %d (proof %v), shown at %v, %d open answers; want through its prefix %d, the proof and its time %v kept, and its stream read open",
+			read, through, resumable, kvwatch.ShownAt(r.w), kvwatch.Candidates(r.w), prefix, shown)
+	}
+	r.holds(t, "c", "")
+	r.outage(time.Second)
+	creates := testnats.FollowConsumerCreates(t, r.admin, testStream)
+	r.rewatch(t)
+	r.requireResumed(t, "the rewatch after the whole read that stopped below its last sequence", creates, prefix+1, 2)
+	r.holds(t, "c", "c")
+	r.holds(t, "d", "d")
+}
+
+// A resumed read whose delivery stops below its stream read's LastSeq leaves the copy complete
+// through its prefix alone: its consumer's copy of the stream has stored the first of the three
+// records written during the outage (lagging). Uncertified, it keeps the proof time it resumed on
+// and its stream read as an open answer. After a second disconnect the rewatch resumes from the
+// revision after that prefix.
+func TestAResumedReadWhoseDeliveryStopsBelowItsLastSequenceResumesAfterItsPrefix(t *testing.T) {
+	r := newResumeRig(t, nil, nil)
+	r.put(t, "a", "a")
+	from := r.put(t, "b", "b")
+	eventually(t, "the copy to follow the bucket's records", func() bool {
+		through, _, _ := kvwatch.Through(r.w)
+		return through == from
+	})
+	shown := kvwatch.ShownAt(r.w)
+	r.outage(time.Second)
+	prefix := r.put(t, "c", "c")
+	r.put(t, "d", "d")
+	last := r.put(t, "e", "e")
+	behind := newLagging(t, prefix)
+	r.move(t, behind.step())
+	eventually(t, "the resumed read to complete", r.w.Following)
+	read := r.lastRead(t)
+	through, _, resumable := kvwatch.Through(r.w)
+	if !read.Resumed || read.FromRevision != from+1 || read.LastSeq != last || through != prefix || !resumable || !kvwatch.ShownAt(r.w).Equal(shown) || kvwatch.Candidates(r.w) != 1 {
+		t.Fatalf("after the resumed read %+v: through %d (proof %v), shown at %v, %d open answers; want a read from %d complete through its prefix %d, the proof and its time %v kept, and its stream read open",
+			read, through, resumable, kvwatch.ShownAt(r.w), kvwatch.Candidates(r.w), from+1, prefix, shown)
+	}
+	r.outage(time.Second)
+	creates := testnats.FollowConsumerCreates(t, r.admin, testStream)
+	r.rewatch(t)
+	r.requireResumed(t, "the rewatch after the resumed read that stopped below its last sequence", creates, prefix+1, 2)
+	r.holds(t, "d", "d")
+	r.holds(t, "e", "e")
+}
+
+// An uncertified whole read shows the copy complete at no moment of its own, so an old marker it
+// left undelivered stays inside the outage the next continuity check measures. The copy follows
+// three keys from an empty start, and c is deleted at once. A minute later a whole read runs on a
+// copy of the stream that has stored c's put and not its delete (lagging): it hands the copy c again
+// and leaves it complete through c's put alone, with the proof time still the empty start's. 45 s
+// later the marker is past the purge age and a collector purges it; after a disconnect the rewatch,
+// 106 s past the proof time, reads in full and takes c out, where a proof time at the read's own
+// send would have let it resume past the purged marker and keep c.
+func TestAnOldMarkerAnUncertifiedReadLeftUndeliveredStaysInsideTheOutage(t *testing.T) {
+	const stored = 3
+	behind := newLagging(t, stored)
+	r := newResumeRig(t, nil, nil, nil, behind.step())
+	r.put(t, "a", "a")
+	r.put(t, "b", "b")
+	if revision := r.put(t, "c", "c"); revision != stored {
+		t.Fatalf("c's put is at %d, want %d", revision, stored)
+	}
+	older, err := r.kv.WatchHandle().Get(testwait.Context(t), "c")
+	if err != nil {
+		t.Fatalf("read c's put: %v", err)
+	}
+	marker := r.del(t, "c")
+	eventually(t, "the copy to follow the delete", func() bool {
+		through, _, _ := kvwatch.Through(r.w)
+		return through == marker
+	})
+	r.holds(t, "c", "")
+	shown := kvwatch.ShownAt(r.w)
+	behind.holdsOlder(older)
+	r.now.advance(time.Minute)
+	r.mono.advance(time.Minute)
+	completions := len(r.cache.completions())
+	if !r.w.ReadAgain(r.w.ReadPoint(), "a read the test asks for") {
+		t.Fatal("ReadAgain refused the watcher's own current point")
+	}
+	r.timers.last(t, rereadNow).fire()
+	eventually(t, "the whole read to complete", func() bool { return len(r.cache.completions()) > completions && r.w.Following() })
+	r.holds(t, "c", "c")
+	if through, _, _ := kvwatch.Through(r.w); through != stored || !kvwatch.ShownAt(r.w).Equal(shown) {
+		t.Fatalf("after the whole read the copy is complete through %d, shown at %v; want through c's put %d, still shown at %v", through, kvwatch.ShownAt(r.w), stored, shown)
+	}
+	r.now.advance(45 * time.Second)
+	r.mono.advance(45 * time.Second)
+	r.purge(t, &natsgo.StreamPurgeRequest{Subject: "$KV." + testBucketName + ".c"})
+	r.outage(time.Second)
+	creates := testnats.FollowConsumerCreates(t, r.admin, testStream)
+	r.rewatch(t)
+	r.requireWholeRead(t, "the rewatch past the purge age since the proof time", creates, kvwatch.OutageCause)
+	r.holds(t, "c", "")
 }

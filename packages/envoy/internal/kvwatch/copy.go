@@ -190,10 +190,11 @@ func (c *Copy[V]) Delivered(entry Entry) error {
 // CompleteRead completes read (Cache.CompleteRead). A whole read removes every entry and fence
 // entry it found no evidence of, handing each removed entry to Rows.Removed, and ends its marks:
 // the bucket no longer holds those keys. Each key it leaves a fence entry for and no entry, a key a
-// marker or a local delete removed during the read, waits to be forgotten (CleanupFences): at or
-// below the read's LastSeq, which the watcher records as the revision the copy is complete through
-// once the read completes, and past it once ordered delivery reaches its revision. A resumed read
-// marked nothing and removes nothing.
+// marker or a local delete removed during the read, waits to be forgotten (CleanupFences) until
+// the revision the copy is complete through reaches its fence: once the read completes, the read's
+// prefix, the highest revision its own consumer delivered, or its LastSeq once certified
+// (Watcher.completeRead), and each later revision ordered delivery reaches. A resumed read marked
+// nothing and removes nothing.
 func (c *Copy[V]) CompleteRead(read Read) {
 	if read.Resumed {
 		return

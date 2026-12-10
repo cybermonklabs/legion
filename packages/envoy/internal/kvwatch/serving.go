@@ -136,13 +136,14 @@ type Progress struct {
 // What it proves: on CaughtUp, the copy is on the same stream incarnation the read answered for,
 // in the revision space and proof generation the barrier began in, and either that stream held no
 // messages (Msgs == 0, so no manifest can name a chunk) or the current read reached LastSeq: it
-// completed at a Read.LastSeq at or past it (which covers a tail message since purged or expired
-// whose revision no scan delivers), or the current watcher, since its watch installed, handed
-// Cache.Apply a record at or past it. Only that read's own progress counts, since every whole
-// read's install starts applied again at 0, and a resumed read's at the revision the copy it keeps
-// is complete through. A watcher delivers in stream order, so once that read has completed too
-// (Following, which the caller checks), every record the bucket stored up through LastSeq is in
-// the copy, or a later record of its key.
+// completed with the copy complete through a revision at or past it (the read's prefix, the
+// highest revision its own consumer delivered, or the LastSeq of a read certified, completeRead),
+// or the current watcher, since its watch installed, handed Cache.Apply a record at or
+// past it. Only that read's own progress counts, since every whole read's install starts applied
+// again at 0, and a resumed read's at the revision it resumes after. A watcher delivers in stream
+// order, so once that read has completed too (Following, which the caller checks), every record the
+// bucket stored up through LastSeq is in the copy, or a later record of its key. A read of a stream
+// whose last records were purged (a purged tail) reaches LastSeq only with a later record.
 //
 // The one window left is a record stored after the current read's own stream read, past its
 // Read.LastSeq, that reached the copy before the current watcher delivered it: one a write site

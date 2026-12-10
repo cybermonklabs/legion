@@ -123,10 +123,14 @@ type Read struct {
 	RaftGroup string
 	// LastSeq is the stream's last sequence as the same read of it found it, before the watch
 	// created this read's watcher: a record at a later revision was stored after the read's first
-	// request. 0 is a stream that had stored nothing.
+	// request. 0 is a stream that had stored nothing. Only a certified read leaves the copy
+	// complete through it once the read completes (certifiedLocked).
 	LastSeq uint64
-	// Sent is when that read of the stream was sent, on the watcher's clock (WithNow): a read that
-	// completes shows the copy complete as of this moment.
+	// FirstSeq is the stream's first sequence as the same read of it found it: past LastSeq for a
+	// stream that held no message.
+	FirstSeq uint64
+	// Sent is when that read of the stream was sent, on the watcher's clock (WithNow): a certified
+	// read that completes shows the copy complete as of this moment (certifiedLocked, proveLocked).
 	Sent time.Time
 	// StreamRead numbers that read of the stream among every one this watcher's watches began
 	// (Watcher.StreamReads), counting from 1: a key a write site applied once that read had begun,
@@ -305,15 +309,16 @@ type Watcher struct {
 	bound time.Duration
 	// applied is the highest stream sequence the current read has applied since its watch
 	// installed: the highest Entry.Revision the current watcher handed to Cache.Apply
-	// (applyCurrent), and the read's own LastSeq once it completed (completeRead). Every whole
-	// read's install starts it again at 0, so only the current read's own progress counts: a
-	// record the replaced watcher delivered past this read's stream read is one the read can sweep
-	// until the current watcher delivers it again, and a recreated bucket's stream numbers from 1.
-	// A resumed read's install starts it at the revision the copy is complete through, which the
-	// copy it keeps has applied. A replaced generation's deliveries and completion are dropped
-	// after the install (applyCurrent, completes). appliedChanged is created when a WaitCaughtUp
-	// waiter blocks, and closed and cleared whenever applied moves or a read installs, so
-	// steady-state Apply calls allocate nothing.
+	// (applyCurrent), and once the read completed, at least the revision its completion left the
+	// copy complete through (completeRead). Every whole read's install starts it again at 0, so
+	// only the current read's own progress counts: a record the replaced watcher delivered past
+	// this read's stream read is one the read can sweep until the current watcher delivers it
+	// again, and a recreated bucket's stream numbers from 1. A resumed read's install starts it at
+	// the revision the read resumes after, which the copy it keeps has applied. A replaced
+	// generation's deliveries and completion are dropped after the install (applyCurrent,
+	// completes). appliedChanged is created when a WaitCaughtUp waiter blocks, and closed and
+	// cleared whenever applied moves or a read installs, so steady-state Apply calls allocate
+	// nothing.
 	applied        uint64
 	appliedChanged chan struct{}
 	// streamReads counts the reads of the bucket's stream that this watcher's watches began, each
@@ -321,21 +326,25 @@ type Watcher struct {
 	streamReads uint64
 
 	// The resume point, kept across generations (resume.go). through is the revision the copy is
-	// complete through in the revision space throughEpoch: a completed whole read's LastSeq,
-	// raised by each record applied in stream order while the copy follows or a resumed read runs,
-	// as long as no disconnect or reconnect broke that order since the read's watch began
-	// (advanceThroughLocked), and by a resumed read's completion to its LastSeq. shownAt is when the
-	// copy was last shown complete through it: the send of that whole read's stream read, or of a
-	// later probe whose LastSeq the copy had applied. resumable is the resume proof, set only by a
-	// whole read that completed in the proof generation it began in, and proofGeneration counts its
+	// complete through in the revision space throughEpoch: a completed whole read's prefix, the
+	// highest revision its own consumer delivered, or its LastSeq once it is certified
+	// (certifiedLocked), raised by each record applied in stream order while the copy follows or a
+	// resumed read runs, as long as no disconnect or reconnect broke that order since the read's
+	// watch began (advanceThroughLocked), and by a resumed read's completion. A resumed read's
+	// install takes it back to the revision the read resumes after, past which the read delivers
+	// every record again. shownAt is when the copy was last shown complete through it: the send of
+	// the stream read of a certified read (certifiedLocked), or of a later probe whose LastSeq the
+	// copy had applied (showLocked). resumable is the resume proof, set only by a certified whole
+	// read that completed in the proof generation it began in, and proofGeneration counts its
 	// invalidations: a read, probe or check that began in an earlier one proves nothing.
-	// candidates are the answered probes whose LastSeq the copy had not applied yet, in send order
-	// on the monotonic clock (showLocked): once it has, each probe's send moves shownAt. Their
-	// backing is candidate, inline, for a watcher that keeps one, and otherwise one array of the
-	// bound's capacity (candidateCap), made at the first answer kept, so keeping answers never
-	// allocates again. resetPending records a stream found back at a lower sequence under the same
-	// identity: the next install begins a new revision space (Read.Recreated), and until then no
-	// record of the current generation reaches the cache.
+	// candidates are the answered stream reads whose LastSeq the copy had not applied yet, a
+	// probe's or an uncertified read's own, in send order on the monotonic clock (keepLocked): once
+	// it has, each probe's send moves shownAt. Their backing is candidate, inline, for a watcher
+	// that keeps one, and otherwise one array of the bound's capacity (candidateCap), made at the
+	// first answer kept, so keeping answers never allocates again. resetPending records a stream
+	// found back at a lower sequence under the same identity: the next install begins a new
+	// revision space (Read.Recreated), and until then no record of the current generation reaches
+	// the cache.
 	through, throughEpoch uint64
 	shownAt               instant
 	resumable             bool
@@ -345,8 +354,10 @@ type Watcher struct {
 	resetPending          bool
 	// read is the current generation's read, as its install handed it to the cache, and readSent
 	// its stream read's send on both clocks; readOpen is set from that install until the read
-	// completes. A whole read that is open and began in the current proof generation is the
-	// reference its own probes compare a stream read with (pointLocked).
+	// completes. While no reset of the revision space is pending, the LastSeq of a read of the
+	// current revision space is part of the reference a stream read is compared with
+	// (pointLocked), whether the read is whole or resumed, open or completed, and whatever proof
+	// generation it began in.
 	read     Read
 	readSent instant
 	readOpen bool
@@ -646,8 +657,9 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, mov
 	disconnects := w.disconnects
 	// The retention boundary belongs to the attempt, not to a later probe or setup answer.
 	proofFrom, attemptPoint := w.shownAt, w.pointLocked()
-	// Only a resume-eligible move has a retention deadline to bound its setup; every move still runs
-	// the continuity check, which names why a move without a proof reads in full.
+	// Only a resume-eligible move has a retention deadline to bound its setup; every move of a
+	// watcher with a resume age still runs the continuity check, which names why a move without a
+	// proof reads in full.
 	mayResume, decideMove := move && w.resumable, move
 	w.mu.Unlock()
 	if stopped {
@@ -680,7 +692,8 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, mov
 				return err
 			}
 			// The resumed attempt exhausted its fixed window before metadata answered. Its
-			// replacement starts with fresh metadata and no retention deadline.
+			// replacement starts with fresh metadata and no retention deadline. Only the first read
+			// gets here: a later one runs with no deadline (below).
 			w.mu.Lock()
 			if !w.pointHoldsLocked(attemptPoint) {
 				w.mu.Unlock()
@@ -689,13 +702,23 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, mov
 			w.invalidateLocked()
 			w.stopFollowing()
 			w.mu.Unlock()
-			w.logLate()
+			w.logSetupLate()
 			decideMove, metadataCtx, metadataBound = false, run, nil
 			continue
 		}
 		s.state = state
 		if !w.decideSetup(&s, attempt, decideMove) {
 			break
+		}
+		// decideSetup took the rollback transition, or found the proof this watch began on
+		// invalidated elsewhere: the resume its deadline was armed for cannot happen, so the reads
+		// left keep no deadline, and one that fails ends the watch with its error, never as a
+		// missed deadline judged against the point the watch began at, which the invalidation
+		// overtook. A resume they still decide on is held to its window by the check at its
+		// decision and by its create's own bound (createWatch).
+		if metadataBound != nil {
+			metadataBound.end(w, proofFrom)
+			metadataCtx, metadataBound = run, nil
 		}
 	}
 	if metadataBound != nil {
@@ -783,7 +806,15 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, mov
 	w.clearCandidatesLocked()
 	w.applied = 0
 	if s.resume {
+		// The replaced generation can have applied records past s.from while this setup ran, and
+		// the deletes among them queued fences that no setup let the copy forget. The replay from
+		// s.from+1 delivers those records again, and a delivery is held to no rule of a forgotten
+		// key (Copy.Delivered): the revision the copy is complete through goes back to s.from, so
+		// the cleanup at this setup's end (watchDone) forgets no fence the replay still meets, and
+		// the replay's own records move it on again. Every fence forgotten before is at or below
+		// s.from, since none is forgotten while a setup runs.
 		w.applied = s.from
+		w.through = min(w.through, s.from)
 	}
 	w.wakeApplied()
 	w.generation++
@@ -823,6 +854,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, mov
 		Stream:          stream,
 		RaftGroup:       state.RaftGroup,
 		LastSeq:         state.LastSeq,
+		FirstSeq:        state.FirstSeq,
 		Sent:            s.sent,
 		StreamRead:      s.streamRead,
 		ProofGeneration: s.proofGeneration,
@@ -1076,10 +1108,12 @@ func (w *Watcher) clearIdleArm() {
 // is. Then, under applyMu, so no other hook runs between the check and the state write, it checks
 // a resumed read's fixed deadline (lateLocked) and that the read may still complete (completes),
 // has the cache sweep what a whole read did not find (CompleteRead), and only then records that
-// the copy follows its bucket and how far the copy is shown complete (proveLocked), so expiry that
-// waits on following resumes only after the sweep. A recreate found, or a disconnect, between the
-// sweep and the state write skips the write: the read did deliver every record of the stream it
-// read, so its sweep stands, and the copy stays not following until the next read. A read an
+// the copy follows its bucket and that it is complete through the read's prefix, the highest
+// revision the read's own consumer delivered, or through its LastSeq once the read is certified
+// (certifiedLocked, proveLocked), so expiry that waits on following resumes only after the sweep.
+// A recreate found, or a disconnect, between the sweep and the state write skips the write: the
+// read did deliver every record of the stream it read, so its sweep stands, and the copy stays not
+// following until the next read. A read an
 // invalidation took the right to complete from is replaced by one whole read, unless a re-read is
 // already due or a watch is starting that replaces it. A read that completes has the cache forget
 // the fences its completion proved (Cache.CleanupFences), arms the generation's scheduled read
@@ -1148,8 +1182,14 @@ func (w *Watcher) completeRead(generation uint64, read Read, ended bool) {
 		w.following = true
 		w.completedOnce = true
 		w.staleSince = time.Time{}
-		w.advanceApplied(read.Epoch, read.LastSeq)
-		w.proveLocked(read)
+		prefix := w.applied
+		certified := w.certifiedLocked(read, prefix)
+		through := prefix
+		if certified {
+			through = max(prefix, read.LastSeq)
+		}
+		w.advanceApplied(read.Epoch, through)
+		w.proveLocked(generation, read, through, certified)
 		w.rereads = 0
 		w.armScheduledRead(generation)
 		// The copy can be served now, so a caller waiting for one (WaitComplete) is released.

@@ -18,10 +18,11 @@ import (
 //
 // A Rewatch resumes after the revision the copy is complete through (Watcher.through) when the
 // bucket's stream shows that nothing the copy needs is gone (continuityLocked). The proof that the
-// copy is complete through that revision (Watcher.resumable) is set only by a whole read that
-// completed in the proof generation it began in, and every observer that finds the proof no longer
-// holds invalidates it (invalidateLocked): each moves the proof generation, so a read, probe,
-// check or role comparison that began before that moment proves nothing afterwards.
+// copy is complete through that revision (Watcher.resumable) is set only by a certified whole read
+// (certifiedLocked) that completed in the proof generation it began in, and every observer that
+// finds the proof no longer holds invalidates it (invalidateLocked): each moves the proof
+// generation, so a read, probe, check or role comparison that began before that moment proves
+// nothing afterwards.
 //
 // What the stream is known to have held is kept apart from that proof: the revision the copy is
 // complete through in the current revision space, and the last installed read's LastSeq, stay the
@@ -46,9 +47,12 @@ const maxSetupReads = 3
 const (
 	noProofCause     = "no whole read of the bucket completed since its resume proof was last cleared"
 	otherStreamCause = "the bucket's stream is not the one the copy followed"
-	removedCause     = "messages past the resume point were removed"
-	emptiedCause     = "the stream holds no message"
-	outageCause      = "the outage leaves no room for a resumed read inside the resume age"
+	// removedCause's wording, with the start of the INFO line decideSetup logs for it ("<name>
+	// rewatch reads its bucket whole:"), is the refill rig's key (internal/testnats/cmd/refillrig,
+	// judge_resume.go).
+	removedCause = "messages past the resume point were removed"
+	emptiedCause = "the stream holds no message"
+	outageCause  = "the outage leaves no room for a resumed read inside the resume age"
 )
 
 // instant is one moment on both of the watcher's clocks: wall on its clock (WithNow), without the
@@ -84,14 +88,18 @@ func (i instant) notBefore(other instant) bool {
 	return !i.wall.Before(other.wall) && i.mono >= other.mono
 }
 
-// proofCandidate is one answered probe whose LastSeq the copy had not applied when its answer came:
-// once the copy is complete through lastSeq, the probe's send shows the copy complete (showLocked,
-// advanceThroughLocked). A watcher keeps them in send order (Watcher.candidates): one, so a later
-// probe waits until the first is applied or cleared, unless WithMissedChangeRead gives it a bound,
-// which keeps up to the bound's worth of probes, the oldest of them timing the missed change.
+// proofCandidate is one answered stream read whose LastSeq the copy had not applied when its answer
+// came: a probe's (showLocked), or an uncertified read's own (proveLocked). A watcher keeps them in
+// send order (Watcher.candidates): one, so a later probe waits until the first is applied or
+// cleared, unless WithMissedChangeRead gives it a bound, which keeps up to the bound's worth of
+// them, the oldest of them timing the missed change. Once the copy is complete through lastSeq,
+// the candidate is applied (advanceThroughLocked): a probe's send then shows the copy complete
+// (shows), and an uncertified read's shows nothing, since delivery after a read certifies no read
+// (certifiedLocked).
 type proofCandidate struct {
 	lastSeq uint64
 	sent    instant
+	shows   bool
 }
 
 // ReadPoint is one reading, taken together under the watcher's lock, of what a stream read sent
@@ -352,7 +360,7 @@ func (w *Watcher) decideSetup(s *setup, attempt int, move bool) (again bool) {
 	}
 	refused := ""
 	if move && w.resumeAge > 0 && point.ProofGeneration == w.proofGeneration {
-		refused = w.continuityLocked(state, s.shownAt, s.sentAt, w.instantOf(w.now()))
+		refused = w.continuityLocked(state, point.Through, s.shownAt, s.sentAt, w.instantOf(w.now()))
 		switch {
 		case refused == "":
 			s.resume, s.from = true, w.through
@@ -379,26 +387,32 @@ func (w *Watcher) decideSetup(s *setup, attempt int, move bool) (again bool) {
 }
 
 // continuityLocked is a Rewatch's continuity check, under mu, of state, what a stream read sent at
-// sent found and decided is when its answer is decided on: it names the condition that failed, or
-// is empty when the watch may resume after the revision the copy is complete through. It passes
-// only when the resume proof is set, which a whole read of the current revision space completed in
-// its proof generation sets; the stream is the one the copy followed (Created and RaftGroup); its
-// last sequence is not below that revision (a lower one took the rollback transition already,
-// decideSetup); its first sequence is not past the revision after it, so no message the copy needs
-// was removed; the stream holds a message where the bucket has no MaxAge and the copy is past
-// revision 0, since a purge of a whole quiet stream leaves the first sequence just past the last;
-// and the outage since the copy was last shown complete, to the send or to the decision, whichever
-// measures longer, plus one scan's idle timeout, is shorter than the resume age, so the resumed
-// consumer is created, and its read can end, before any collector purges a marker it needs.
-// decideSetup runs no check for a watcher with no resume age: it names nothing, and reads in full
-// after every outage.
-func (w *Watcher) continuityLocked(state bus.StreamState, from, sent, decided instant) string {
+// sent found and decided is when its answer is decided on, with sentThrough the revision the copy
+// was complete through when that read was sent (its ReadPoint.Through): it names the condition
+// that failed, or is empty when the watch may resume after the revision the copy is complete
+// through. It passes only when the resume proof is set, which a certified whole read of the
+// current revision space completed in its proof generation sets (certifiedLocked); the stream is
+// the one the copy followed (Created and RaftGroup); its last sequence is not below sentThrough (a
+// lower one took the rollback transition already, decideSetup, unless the point the read was sent
+// at no longer holds); its
+// first sequence is not past the revision after the one the copy is complete through, so no message
+// the copy needs was removed; the stream holds a message where the bucket has no MaxAge and the
+// copy is past revision 0, since a purge of a whole quiet stream leaves the first sequence just past
+// the last; and the outage since the copy was last shown complete, to the send or to the decision,
+// whichever measures longer, plus one scan's idle timeout, is shorter than the resume age, so the
+// resumed consumer is created, and its read can end, before any collector purges a marker it needs.
+// The last sequence is compared with sentThrough and not with the revision the copy is complete
+// through now: a copy that still follows its bucket can apply a record stored after the server
+// computed the answer's last sequence before the answer is decided on, and that record is no
+// rollback (wentBackLocked compares the same way). decideSetup runs no check for a watcher with no
+// resume age: it names nothing, and reads in full after every outage.
+func (w *Watcher) continuityLocked(state bus.StreamState, sentThrough uint64, from, sent, decided instant) string {
 	switch {
 	case !w.resumable || w.throughEpoch != w.epoch:
 		return noProofCause
 	case !w.sameStreamLocked(state):
 		return otherStreamCause
-	case state.LastSeq < w.through:
+	case state.LastSeq < sentThrough:
 		return wentBackCause
 	case state.FirstSeq > w.through+1:
 		return removedCause
@@ -411,20 +425,53 @@ func (w *Watcher) continuityLocked(state bus.StreamState, from, sent, decided in
 	return ""
 }
 
-// proveLocked records, under mu, what read's completion shows: a whole read sets the revision the
-// copy is complete through to its LastSeq, a lower one after a rollback included, shows the copy
-// complete at its stream read's send, and sets the resume proof (it completed in its proof
-// generation: completes). A resumed read raises the revision to at least its LastSeq and the proof
-// time to at least its send, and keeps the proof it resumed on.
-func (w *Watcher) proveLocked(read Read) {
-	if read.Resumed {
-		w.through = max(w.through, read.LastSeq)
-		w.showAtLocked(w.readSent)
-		return
+// proveLocked records, under mu, what generation's read showed by its completion: through is the
+// revision the read leaves the copy complete through, and certified whether the read proved its
+// copy complete through its stream read's LastSeq (certifiedLocked, completeRead). A whole read
+// sets the revision the copy is complete through to through, a lower one than before after a
+// rollback included; a resumed read raises it to at least through. A certified whole read also
+// shows the copy complete at its stream read's send and sets the resume proof (it completed in its
+// proof generation: completes), and a certified resumed read raises the proof time to at least its
+// send and keeps the proof it resumed on. An uncertified read moves neither the proof time nor the
+// proof, and the records between through and its LastSeq stay its stream read's open answer
+// (keepLocked): that answer times the missed change (armMissedLocked), the next Rewatch resumes
+// after through, and ordered delivery applies it without showing the copy complete.
+func (w *Watcher) proveLocked(generation uint64, read Read, through uint64, certified bool) {
+	switch {
+	case read.Resumed:
+		w.through = max(w.through, through)
+		if certified {
+			w.showAtLocked(w.readSent)
+		}
+	case certified:
+		w.through, w.throughEpoch = through, read.Epoch
+		w.shownAt = w.readSent
+		w.resumable = true
+	default:
+		w.through, w.throughEpoch = through, read.Epoch
 	}
-	w.through, w.throughEpoch = read.LastSeq, read.Epoch
-	w.shownAt = w.readSent
-	w.resumable = true
+	if !certified && w.through < read.LastSeq {
+		w.keepLocked(generation, proofCandidate{lastSeq: read.LastSeq, sent: w.readSent})
+	}
+}
+
+// certifiedLocked reports, under mu, whether read, a read of the current generation whose scan has
+// delivered every record its consumer was to deliver, proved its copy complete through its stream
+// read's LastSeq, deletes and purges included, with prefix the highest revision its own consumer
+// delivered (Watcher.applied). Neither that prefix nor the LastSeq proves it by itself. The consumer
+// is the one nats.go creates on the copy of the stream the server picks, which can be behind the
+// stream's leader that answered the read's stream read: nats-server places a consumer of one
+// replica on a peer current in the meta group, not in the stream's own group (v2.15.1
+// jetstream_cluster.go createGroupForConsumer). nats.go ends the scan at a record whose pending
+// count, taken on that peer as it sends the record, is 0 (jetstream/kv.go), so the scan can end
+// before records at or below the read's LastSeq that peer has not stored yet; and a peer that
+// catches up during the scan can store a delete marker and a collector's purge of it before the
+// consumer reaches the marker, so a prefix at or past the LastSeq can still leave a deleted key in
+// the copy. The one read certified is a whole read that delivered nothing of a stream that held no
+// message, its FirstSeq past its LastSeq or its LastSeq 0: its copy holds nothing of it to have
+// missed.
+func (w *Watcher) certifiedLocked(read Read, prefix uint64) bool {
+	return !read.Resumed && prefix == 0 && (read.FirstSeq > read.LastSeq || read.LastSeq == 0)
 }
 
 // readLife is the life of the connection a read is created on: the connection, and nats.go's count
@@ -497,7 +544,9 @@ func (w *Watcher) advanceThroughLocked(generation uint64, read Read, revision ui
 	w.through, w.throughEpoch = revision, w.epoch
 	applied := 0
 	for applied < len(w.candidates) && w.through >= w.candidates[applied].lastSeq {
-		w.showAtLocked(w.candidates[applied].sent)
+		if w.candidates[applied].shows {
+			w.showAtLocked(w.candidates[applied].sent)
+		}
 		applied++
 	}
 	if applied > 0 {
@@ -509,14 +558,8 @@ func (w *Watcher) advanceThroughLocked(generation uint64, read Read, revision ui
 
 // showLocked records, under mu, what a probe of generation sent at sent found while the copy
 // follows its bucket: lastSeq, the stream's last sequence. A copy complete through it was complete
-// at the send; one behind keeps the answer, in send order among the answers it keeps, until it
-// applies that sequence (advanceThroughLocked). Send order is the monotonic clock's, which a step
-// of the wall clock does not change, so a probe sent after the answers kept never takes the oldest
-// place however the wall clock moved between them. A watcher keeps as many as candidateCap allows
-// and drops an answer past them: the oldest kept answer is the one that shows the copy complete
-// first and times the missed change (armMissedLocked), so a newer answer changes neither. An
-// answer that takes the oldest place, one sent before the answers kept but answered after them,
-// arms the missed change's wait again from its earlier send.
+// at the send; one behind keeps the answer (keepLocked) until it applies that sequence
+// (advanceThroughLocked), which then shows the copy complete at the probe's send.
 func (w *Watcher) showLocked(generation, lastSeq uint64, sent instant) {
 	if !w.resumable {
 		return
@@ -525,6 +568,18 @@ func (w *Watcher) showLocked(generation, lastSeq uint64, sent instant) {
 		w.showAtLocked(sent)
 		return
 	}
+	w.keepLocked(generation, proofCandidate{lastSeq: lastSeq, sent: sent, shows: true})
+}
+
+// keepLocked keeps kept, an answered stream read of generation whose LastSeq the copy has not
+// applied, in send order among the answers it keeps, under mu. Send order is the monotonic clock's,
+// which a step of the wall clock does not change, so an answer sent after the answers kept never
+// takes the oldest place however the wall clock moved between them. A watcher keeps as many as
+// candidateCap allows and drops an answer past them: the oldest kept answer is the one applied
+// first and times the missed change (armMissedLocked), so a newer answer changes neither. An
+// answer that takes the oldest place, one sent before the answers kept but answered after them,
+// arms the missed change's wait again from its earlier send.
+func (w *Watcher) keepLocked(generation uint64, kept proofCandidate) {
 	limit := w.candidateCap()
 	if len(w.candidates) >= limit {
 		return
@@ -537,10 +592,10 @@ func (w *Watcher) showLocked(generation, lastSeq uint64, sent instant) {
 		}
 	}
 	at := len(w.candidates)
-	for at > 0 && sent.mono < w.candidates[at-1].sent.mono {
+	for at > 0 && kept.sent.mono < w.candidates[at-1].sent.mono {
 		at--
 	}
-	w.candidates = slices.Insert(w.candidates, at, proofCandidate{lastSeq: lastSeq, sent: sent})
+	w.candidates = slices.Insert(w.candidates, at, kept)
 	if at == 0 {
 		w.armMissedLocked(generation)
 	}
@@ -815,6 +870,14 @@ func (w *Watcher) expireLocked(generation uint64) {
 // logLate logs a resumed read that missed its deadline.
 func (w *Watcher) logLate() {
 	w.logger().Info(w.name+" resumed read did not end before its resume deadline; its cache is read whole",
+		slog.String("bucket", w.bucket), slog.String("cause", deadlineCause), slog.Duration("resume_age", w.resumeAge))
+}
+
+// logSetupLate logs a resumed watch whose setup's read of the bucket's stream had not answered by
+// its resume deadline, before any consumer was created: a line of its own, apart from the one a
+// resumed create past the deadline logs (createWatch).
+func (w *Watcher) logSetupLate() {
+	w.logger().Info(w.name+" could not read its bucket's stream before its resume deadline, so it created no resumed watch; it reads its bucket in full instead",
 		slog.String("bucket", w.bucket), slog.String("cause", deadlineCause), slog.Duration("resume_age", w.resumeAge))
 }
 
