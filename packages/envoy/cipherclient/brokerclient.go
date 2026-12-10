@@ -96,7 +96,9 @@ func NewTokenTransport(client *Client, base http.RoundTripper) http.RoundTripper
 
 // TokenInvalidated forwards to internal/cipherclient.TokenInvalidated: whether resp is a complete
 // coded 401 BROKER_TOKEN_NOT_ACTIVE refusal whose exact presented broker token NewTokenTransport
-// dropped so the next request trades again.
+// then had the client drop (Client.Drop): dropped, or already superseded, since Client.Drop keeps
+// a newer token the client holds. Either way the refused token is not presented again by a request
+// that reads the client's token after this refusal.
 func TokenInvalidated(resp *http.Response) bool {
 	return internal.TokenInvalidated(resp)
 }

@@ -15,7 +15,9 @@ import (
 type tokenInvalidatedKey struct{}
 
 // TokenInvalidated reports whether resp is a complete coded 401 BROKER_TOKEN_NOT_ACTIVE refusal
-// whose exact presented broker token tokenTransport dropped so the next request trades again.
+// whose exact presented broker token tokenTransport then had the client drop (Drop): dropped, or
+// already superseded, since Drop keeps a newer token the client holds. Either way the refused
+// token is not presented again by a request that reads the client's token after this refusal.
 // Only tokenTransport marks resp.Request's context on that refusal path; successful and ordinary
 // responses allocate no metadata, and a server response header or body cannot forge it.
 func TokenInvalidated(resp *http.Response) bool {

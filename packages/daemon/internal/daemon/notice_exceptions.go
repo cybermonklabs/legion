@@ -344,11 +344,11 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, ar
 // under the lease that ran it: the stopped tree's relay and end, a spent catch-up's hand-over and
 // end, and the copy, the claims it takes over and a superseded catch-up's end and hand-over each
 // commit in one transaction that holds the row for update under that lease, in the settlement's
-// lock order (leasedSettle, lockSettlement), so a run whose lease lapsed writes none of them and
-// answers record.ErrOutboxLeaseLost. A listener's report holds no row: no run leases it, its
-// writes claim no decision (no copy takes claims over, and a spent report's catch-up names only
-// what nothing claims), and each serializes with the executor on the logical key the executor's
-// own retry, end and settlement take (record.LockNoticeSend).
+// lock order (leasedSettle, lockSettlement), so where its row is gone or another run holds its
+// lease, a run writes none of them and answers record.ErrOutboxLeaseLost. A listener's report
+// holds no row: no run leases it, its writes claim no decision (no copy takes claims over, and a
+// spent report's catch-up names only what nothing claims), and each serializes with the executor
+// on the logical key the executor's own retry, end and settlement take (record.LockNoticeSend).
 func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reason, recipient string) error {
 	key := record.OutboxKey(reported.row)
 	issue, notice := reported.issue, reported.notice

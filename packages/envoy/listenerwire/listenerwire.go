@@ -116,10 +116,11 @@ type APIError struct {
 // SenderRateLimited is the 429 a send or a publish gets when the sending session's count on the
 // listener pod that took it is empty. Error is what the agent reads: each client shows a refusal's
 // error as it is written, and packages/envoy-client's transport does not send a request again on
-// a 429 (it sends one again only on a 5xx or a 408), so the sentence alone says that the session's
-// sending is limited, that this message went nowhere, and when to send it again. Three autonomous
-// publishers send their message again after a 429, each under its own idempotency key and no
-// earlier than the wait the 429 names: the Legion daemon's outbox (under its row's key),
+// a 429 (among HTTP answers, it sends one again only on a 5xx or a 408; it also sends one again
+// after an attempt that got no answer or was not sent), so the sentence alone says that the
+// session's sending is limited, that this message went nowhere, and when to send it again. Three
+// autonomous publishers send their message again after a 429, each under its own idempotency key
+// and no earlier than the wait the 429 names: the Legion daemon's outbox (under its row's key),
 // packages/pi-legion's stall teller (its notice's key) and packages/pi-shared's phase reminder
 // (its run's report key). Reason is sender_rate_limited, the outcome the listener's request log
 // line records. RetryAfterSeconds is the whole seconds the Retry-After header names too, and

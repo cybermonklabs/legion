@@ -234,11 +234,11 @@ func (r *outbox) tellControllerOfKeptPodIn(ctx context.Context, tx pgx.Tx, issue
 // because nobody will hold its architect's role: a person's spec decision relayed to the
 // controller and kept for the root (parkDecisionIn), and a disk notice's copy for the controller
 // (tellControllerOfKeptPodIn). Both commit in one transaction that holds the row under the lease
-// that ran it (leasedSettle), so a run whose lease lapsed writes neither. It takes no kept-row lock
-// before the row: the relay's one kept row is the decision it upserts, which it locks after its
-// processed mark, as every relay of the same key does (parkDecision, from reholdNotice), so a run
-// and a re-hold of one notice never take the two in opposite orders. A notice of neither kind
-// writes nothing and takes no lock.
+// that ran it (leasedSettle), so where its row is gone or another run holds its lease, a run
+// writes neither. It takes no kept-row lock before the row: the relay's one kept row is the
+// decision it upserts, which it locks after its processed mark, as every relay of the same key
+// does (parkDecision, from reholdNotice), so a run and a re-hold of one notice never take the two
+// in opposite orders. A notice of neither kind writes nothing and takes no lock.
 func (r *outbox) endUndeliveredNotice(ctx context.Context, row record.OutboxRow, root string, payload, notice record.Notice, key string,
 	architect claim.Token, why string) error {
 	if _, spec := record.SpecDecision(payload.Kind); !spec && !diskNotice(notice.Kind) {

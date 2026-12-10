@@ -2461,9 +2461,10 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // exception of an earlier listener reaches by the same route (rehold). A listener of this release
 // never answers that a session did not confirm a delivery (`receipt_timeout`): no session confirms
 // a forward any more, since each session reads its own JetStream consumer and no plain NATS
-// subscription, and every forward its stream did not store is `delivery_failed`, or the stream's
-// 409 where the stream refused the message itself, so that answer reaches the policy only from a
-// listener of the deployed, older build, until that rollout finishes.
+// subscription, and every forward its stream did not store is `delivery_failed`, or, where the
+// stream refused the message itself, the stream's 409, which only a listener that tells the
+// stream's refusal apart answers, so `receipt_timeout` reaches the policy only from a listener of
+// the deployed, older build, until that rollout finishes.
 // The runner executes a row it leased from memory, so a row deleted under its lease since (a
 // catch-up a newer ready dropped, or a changes request a clear of its generation dropped,
 // errNoticeRowGone) is found gone in the tree's snapshot and finishes without a publish, and so
