@@ -5,6 +5,13 @@
 // rows_<owner key in lower case>.go, and each row's Owner is that key, so a change to a row is a
 // change to its owner's file. Each call to Declared returns fresh values that callers may change.
 //
+// Each byte limit keeps 30% of itself free at ten times today's load. A row production has held
+// for 7 days takes ⌈10 × its 7-day maximum ÷ 0.7⌉ bytes, rounded up to a whole MiB (Measured), or
+// 64 MiB where that maximum is 0. Every other row takes at least ⌈its stated input at ten times ÷
+// 0.7⌉, rounded up to a MiB (Sizing), each number of the input with its source. The two rows sized
+// by a rate, CIRevisionsStream and DPoPProofBucket, keep their stated input once measured too and
+// take the larger of the two limits, and CIStateBucket adds its owed revisions (OwedRevisions).
+//
 // The package imports the standard library, nats.go and legiontasks, for the task bucket's name,
 // and nothing else of the Envoy module (TestTopologyImportsNoServingPackage). natsgrant builds the
 // topology service's grant from this table and imports internal/bus, and internal/bus takes its
@@ -158,8 +165,9 @@ func InputsDigest(inputs Inputs) string {
 }
 
 // Store is one row of the table: a stream, a bucket or an object store, its declared consumers,
-// its owner, its writer and write rule, whether the backup takes it, its measured size, and the
-// source of its settings. Exactly one of Stream, Bucket and ObjectStore is set.
+// its owner, its writer and write rule, whether the backup takes it, its measured size and stated
+// sizing input, and the source of its settings. Exactly one of Stream, Bucket and ObjectStore is
+// set.
 type Store struct {
 	// Stream is a stream's declared configuration, nil for a bucket or an object store.
 	Stream *nats.StreamConfig
@@ -189,9 +197,12 @@ type Store struct {
 	// testdata/measured-2026-12-10.json, for a store production held for those 7 days, and nil for
 	// every other row.
 	Measured *MeasuredStore
-	// Limit is how the stream's byte limit is sized, for a row whose limit comes from measured
-	// readings of its rate, and nil for every other row.
-	Limit *ByteLimit
+	// Sizing is the row's stated input: for each store production has not held for 7 days, and in
+	// either class for the rows sized by a rate, CIRevisionsStream and DPoPProofBucket. Nil for a
+	// row whose limit comes from its measured bytes alone.
+	Sizing *Sizing
+	// Owed is CIStateBucket's input beside its measured bytes, and nil for every other row.
+	Owed *OwedRevisions
 
 	// stamps are the metadata the row's rendered configuration carries (Config): VersionMetadataKey
 	// and InputsMetadataKey, and on Stream StreamGenerationMetadataKey too. DeclaredFor sets them.
@@ -226,34 +237,95 @@ type MeasuredStore struct {
 // 2026-12-10T01:36:35Z.
 var measuredAt = time.Unix(1796866529, 0).UTC()
 
-// ByteLimit is how a stream's byte limit is sized from measured readings: Budget of messages that
-// no reader has acknowledged, written at Multiplier times Rate, each of Size bytes, fills Fill of
-// the limit, so the limit is ⌈Budget × Multiplier × Rate × Size ÷ Fill⌉ bytes, rounded up to a
-// whole MiB. The stream has no age limit, so Budget is a capacity, not an expiry.
-type ByteLimit struct {
-	// Size is the bytes of one message.
-	Size Reading
-	// Rate is the busiest hour's write rate, in messages a second.
-	Rate Reading
-	// Multiplier is how many times Rate the limit holds.
-	Multiplier int
-	// Budget is how long the stream holds the writes of Multiplier times Rate.
-	Budget time.Duration
-	// Fill is the share of the limit that Budget's writes fill.
-	Fill float64
-	// Source is where Multiplier, Budget and Fill come from.
+// Sizing is a row's stated input: the bytes its Terms hold at ten times today's load, each number
+// with its source. The row's byte limit is at least ⌈those bytes ÷ 0.7⌉, rounded up to a whole MiB,
+// so that 30% of it stays free.
+type Sizing struct {
+	// Terms are the parts of the input, whose bytes add up.
+	Terms []Term
+	// MaxMsgs is the message-count limit of a stream that sets one, its Stream.MaxMsgs, with its
+	// source, and nil for every other row.
+	MaxMsgs *Number
+	// Source is where the input's rule comes from.
 	Source string
 }
 
-// Reading is one value read from Managed Prometheus, as topology/testdata/revisions-measured.json records
-// it beside the other readings of its time.
-type Reading struct {
-	// Value is the value as Prometheus returned it, with every digit.
+// Term is one part of a Sizing: messages of Size bytes, as many as Rate writes in Hold or, for a
+// part its owner bounds by a count rather than a rate, Count. Exactly one of Rate, with Hold, and
+// Count is set.
+type Term struct {
+	// What names what the term counts, such as "GitHub deliveries".
+	What string
+	// Size is the bytes of one message.
+	Size Number
+	// Rate is the messages written each second, and its basis.
+	Rate *Rate
+	// Hold is how long, in seconds, the store holds each message Rate writes: its age or TTL, or
+	// for a store with no age limit the capacity budget its owner states.
+	Hold *Number
+	// Count is how many messages the store holds at ten times today's load, for a part its owner
+	// bounds by a count.
+	Count *Number
+}
+
+// Rate is a rate of a stated input, in messages a second, with its basis.
+type Rate struct {
+	Number
+	// Basis is whether Value is today's rate or ten times it.
+	Basis Basis
+}
+
+// Basis is whether a stated rate is today's or ten times today's, so that no input multiplies a
+// rate already at ten times by ten again.
+type Basis string
+
+const (
+	// Today is a rate of today's load: the input takes ten times it.
+	Today Basis = "today"
+	// TenTimes is a rate at ten times today's load: the input takes it as it is.
+	TenTimes Basis = "ten times"
+)
+
+// Number is one number of a row's stated input, with its source.
+type Number struct {
+	// Value is the number with every digit, a decimal or a fraction a/b, and empty while it is not
+	// known.
 	Value string
-	// Query is the PromQL query that returned it.
+	// Source is where the number comes from: an owner's spec, the code, or a fixture of readings.
+	Source string
+	// Query is the PromQL query that returned Value, for a number read from Managed Prometheus.
 	Query string
-	// EvaluatedAt is the time the query was evaluated at, its time= parameter.
+	// EvaluatedAt is the time Query was evaluated at, its time= parameter.
 	EvaluatedAt time.Time
+	// Owed names, while Value is empty, the issue that owes it and the read that gives it.
+	Owed string
+}
+
+// OwedRevisions is CIStateBucket's input beside its measured bytes: the texts of the CI revisions
+// each head owes, at most two (the one whose send started and the one that collects the changes
+// after it), and the evidence records the revision publisher's release adds, one for each head,
+// which the 7-day maximum does not hold until production has held them for 7 days. The byte limit
+// is ⌈(10 × M + E + 2 × 10 × H × L) ÷ 0.7⌉, rounded up to a whole MiB: M is Measured.Bytes, H the
+// larger of Heads and Measured.Subjects, L is Largest, and E is 10 × H × L while the window starts
+// before Released or no rollout is recorded, and 0 once the whole window follows Released.
+type OwedRevisions struct {
+	// Largest is L, the largest encoded revision, in bytes.
+	Largest Number
+	// Typical is the p99 encoded revision where the publisher's pull request states one, else its
+	// mean, in bytes, and TypicalIs names which: "p99" or "mean".
+	Typical   Number
+	TypicalIs string
+	// Heads is the head count the revision publisher's issue states.
+	Heads Number
+	// WindowStart and WindowEnd bound the 7 days whose maximum Measured.Bytes is.
+	WindowStart, WindowEnd time.Time
+	// Released is when the revision publisher's evidence writer first ran in production, as the
+	// deployment's image and successful rollout record give it, and zero while none records it.
+	Released time.Time
+	// ReleaseSource is the record Released comes from, or why none does.
+	ReleaseSource string
+	// Source is where the formula comes from.
+	Source string
 }
 
 // Declared is the table for a deployment that sets no input: DeclaredFor(DefaultInputs()).

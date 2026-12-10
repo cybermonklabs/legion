@@ -24,6 +24,7 @@ go_test(
     name = "topology_test",
     srcs = [
         "inventory_test.go",
+        "limits_test.go",
         "topology_test.go",
     ],
     # The inventories parse the sources of the packages beside this one (internal/bus, natsgrant,

@@ -49,7 +49,7 @@
         "retention": "limits",
         "max_consumers": -1,
         "max_msgs": -1,
-        "max_bytes": 12582912,
+        "max_bytes": 23068672,
         "discard": "new",
         "max_age": 181000000000,
         "max_msgs_per_subject": 1,

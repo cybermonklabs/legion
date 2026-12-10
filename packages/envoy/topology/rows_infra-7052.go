@@ -1,6 +1,7 @@
 package topology
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -23,12 +24,50 @@ const notificationMaxBytes = 74_896 << 20
 // 2 × ProofClockSkew + ProofLifespan + 1 minute, 181 seconds.
 const spentProofRetention = 181 * time.Second
 
-// spentProofMaxBytes is DPoPProofBucket's byte limit: 510 writes a second at ten times, for the
-// bucket's 181-second TTL, of the measured size of one spent proof, 15,480 B ÷ 165 keys, fill 70%:
-// ⌈510 × 181 × 15,480 ÷ 165 ÷ 0.7⌉ = 12,371,938 B, 11.8 MiB, so 12 MiB.
-const spentProofMaxBytes = 12 << 20
+// spentProofMaxBytes is DPoPProofBucket's byte limit. Its input, spentProofSizing, is 510 writes a
+// second at ten times, for the bucket's 181-second TTL, of the measured size of one stored proof,
+// 172 B (testdata/spent-proof-size-2026-12-10.json), so the limit is ⌈510 × 181 × 172 ÷ 0.7⌉ =
+// 22,681,886 B, 21.6 MiB, rounded up to 22 MiB.
+const spentProofMaxBytes = 22 << 20
 
-// floorMaxBytes is the byte limit of a bucket with no measured bytes: 64 MiB.
+// spentProofSizing is DPoPProofBucket's input, which the row keeps in either class: one key for
+// each request's proof, at R1's 510 writes a second at ten times, each held for the bucket's TTL.
+func spentProofSizing() *Sizing {
+	return &Sizing{
+		Terms: []Term{{
+			What: "spent proofs",
+			Size: Number{
+				Value:       "172",
+				Source:      "Managed Prometheus, project theorem-agent-infra: KV_envoy_dpop_proofs' bytes over its messages on one server at one instant, the largest over 7 days (testdata/spent-proof-size-2026-12-10.json)",
+				Query:       `max_over_time((max by (stream_name) (nats_stream_total_bytes{namespace="envoy",stream_name="KV_envoy_dpop_proofs"} / (nats_stream_total_messages{namespace="envoy",stream_name="KV_envoy_dpop_proofs"} > 0)))[7d:5m])`,
+				EvaluatedAt: time.Date(2026, 12, 10, 10, 30, 55, 269_000_000, time.UTC),
+			},
+			Rate: &Rate{
+				Number: Number{Value: "510", Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1): about 510 writes a second at ten times, one for each request once INFRA-6428 removes the shared token"},
+				Basis:  TenTimes,
+			},
+			Hold: &Number{
+				Value:  strconv.FormatInt(int64(spentProofRetention/time.Second), 10),
+				Source: "the bucket's TTL, ciphertoken.SpentProofRetention (spentProofRetention)",
+			},
+		}},
+		Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1)",
+	}
+}
+
+// measureSizing is MeasureStream's input: no grant publishes on its subjects, so it holds no
+// message.
+func measureSizing() *Sizing {
+	const none = "natsgrant.Measure: no grant publishes on envoy-measure.>, so the stream holds no message"
+	return &Sizing{
+		Terms:  []Term{{What: "messages", Size: Number{Value: "0", Source: none}, Count: &Number{Value: "0", Source: none}}},
+		Source: "cybermonklabs/legion#6707 at a51db471, internal/streamset/streamset.go:93-96",
+	}
+}
+
+// floorMaxBytes is the byte limit of a row production holds at 0 bytes: 64 MiB, since a limit of
+// 0 would refuse its first write. A row production has not held, whose owner states no input yet,
+// keeps it too until the owner does; TestEveryNewStoreRowNamesTheSourceOfEachNumber names each.
 const floorMaxBytes = 64 << 20
 
 // measureMaxBytes is MeasureStream's byte limit, #6707's measureMaxBytes: the stream stores
@@ -94,7 +133,8 @@ func rowsINFRA7052() []Store {
 			Writer:    "every listener's broker auth (cmd/listener/brokerauth.go)",
 			WriteRule: "a create of one key per spent proof, its jti and target URI, which expires with the bucket's TTL; the one delete gives a proof back after a 503 an edge listener answered before serving anything (proofSpend.release)",
 			Measured:  &MeasuredStore{Bytes: 15_480, Subjects: 165, EvaluatedAt: measuredAt},
-			Source:    "dispatch://INFRA-7052/spec#b-storage-bytes (R1): 510 writes a second at ten times × the 181-second TTL × the measured proof size ÷ 0.7, rounded up to a MiB (spentProofMaxBytes)",
+			Sizing:    spentProofSizing(),
+			Source:    "dispatch://INFRA-7052/spec#b-storage-bytes (R1): 510 writes a second at ten times × the 181-second TTL × the measured proof size ÷ 0.7, rounded up to a MiB (Sizing)",
 		},
 		{
 			Bucket: &nats.KeyValueConfig{
@@ -138,6 +178,7 @@ func rowsINFRA7052() []Store {
 			Writer:    "none: no grant publishes on envoy-measure.> (natsgrant.Measure)",
 			WriteRule: "stores nothing; the operator makes and raises it inside a hold",
 			Source:    "cybermonklabs/legion#6707 at a51db471, internal/streamset/streamset.go:93-96, and measureMaxBytes at :50-51",
+			Sizing:    measureSizing(),
 		},
 	}
 }

@@ -1,0 +1,32 @@
+{
+  "store": "KV_envoy_ci_state",
+  "readOn": "2026-12-10",
+  "reads": [
+    "dispatch read --issue INFRA-8376 --artifact spec: the spec's newest version, 22",
+    "dispatch doc-read --issue INFRA-8376 --artifact spec: version 22",
+    "gh pr list --repo cybermonklabs/legion --search 'INFRA-8376' --state open: cybermonklabs/legion#8560, head 9c659d1822151796da3a62a48b041ee41abf9354",
+    "gh pr view 8560 --repo cybermonklabs/legion --json body,files,comments: no mean, p99 or largest encoded revision and no head count in its body, its 70 files or its comments"
+  ],
+  "window": {
+    "start": "2026-12-03T01:35:29Z",
+    "end": "2026-12-10T01:35:29Z",
+    "source": "the bytes reading of testdata/measured-2026-12-10.json: the 7 days before its evaluation time"
+  },
+  "heads": {
+    "value": "87691",
+    "source": "dispatch://INFRA-8376/spec version 22, Problem: 87,691 records of envoy_ci_state, read on 2026-12-01; its pull request states no head count"
+  },
+  "largest": {
+    "value": "",
+    "owed": "INFRA-8376: its pull request states the largest encoded revision from its measurement (its spec's R4); cybermonklabs/legion#8560 at 9c659d18 stated none"
+  },
+  "typical": {
+    "is": "p99",
+    "value": "",
+    "owed": "INFRA-8376: its pull request states the p99 encoded revision beside the largest (its spec's R4); cybermonklabs/legion#8560 at 9c659d18 stated none"
+  },
+  "rollout": {
+    "at": null,
+    "source": "no rollout record: the evidence writer is in INFRA-8376's pull request cybermonklabs/legion#8560, open at 9c659d18 on 2026-12-10, so no deployment image or rollout of it exists"
+  }
+}

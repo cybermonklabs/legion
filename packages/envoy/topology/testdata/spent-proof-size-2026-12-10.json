@@ -1,0 +1,48 @@
+{
+  "project": "theorem-agent-infra",
+  "endpoint": "https://monitoring.googleapis.com/v1/projects/theorem-agent-infra/location/global/prometheus/api/v1/query",
+  "capturedOn": "2026-12-10",
+  "what": "the size of one stored spent proof: the bytes of KV_envoy_dpop_proofs over its messages on the same server at the same instant, and the largest such mean over 7 days",
+  "readings": [
+    {
+      "query": "max by (stream_name) (nats_stream_total_bytes{namespace=\"envoy\",stream_name=\"KV_envoy_dpop_proofs\"} / (nats_stream_total_messages{namespace=\"envoy\",stream_name=\"KV_envoy_dpop_proofs\"} > 0))",
+      "answer": {
+        "status": "success",
+        "data": {
+          "resultType": "vector",
+          "result": [
+            {
+              "metric": {
+                "stream_name": "KV_envoy_dpop_proofs"
+              },
+              "value": [
+                1796898654.824,
+                "172"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "query": "max_over_time((max by (stream_name) (nats_stream_total_bytes{namespace=\"envoy\",stream_name=\"KV_envoy_dpop_proofs\"} / (nats_stream_total_messages{namespace=\"envoy\",stream_name=\"KV_envoy_dpop_proofs\"} > 0)))[7d:5m])",
+      "answer": {
+        "status": "success",
+        "data": {
+          "resultType": "vector",
+          "result": [
+            {
+              "metric": {
+                "stream_name": "KV_envoy_dpop_proofs"
+              },
+              "value": [
+                1796898655.269,
+                "172"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

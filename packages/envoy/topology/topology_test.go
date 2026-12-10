@@ -149,7 +149,7 @@ func TestEveryBucketRowNamesItsOwnerWriterRuleTTLsAndLimit(t *testing.T) {
 	t.Parallel()
 	week, month := 7*24*time.Hour, 30*24*time.Hour
 	want := map[string]bucketRow{
-		"envoy_dpop_proofs":        {"INFRA-7052", ciphertoken.SpentProofRetention, 12 * mib, false},
+		"envoy_dpop_proofs":        {"INFRA-7052", ciphertoken.SpentProofRetention, 22 * mib, false},
 		"legion_agents":            {"INFRA-7052", 0, 64 * mib, false},
 		"legion_tasks":             {"INFRA-7052", 0, 64 * mib, false},
 		"envoy_interests":          {"INFRA-7053", 0, 64 * mib, true},
@@ -740,18 +740,17 @@ func exact(t *testing.T, value string) *big.Rat {
 // limitOf is R2's byte limit for rate and size: ⌈3,600 × 10 × rate × size ÷ 0.7⌉ bytes, rounded up
 // to a whole MiB, computed exactly.
 func limitOf(rate, size *big.Rat) int64 {
-	mib := new(big.Rat).Mul(rate, size)
-	mib.Mul(mib, big.NewRat(3600*10*10, 7))
-	mib.Quo(mib, big.NewRat(1<<20, 1))
-	whole := new(big.Int).Quo(mib.Num(), mib.Denom())
-	if new(big.Int).Mul(whole, mib.Denom()).Cmp(mib.Num()) != 0 {
-		whole.Add(whole, big.NewInt(1))
-	}
-	return whole.Int64() << 20
+	bytes := new(big.Rat).Mul(rate, size)
+	return limitOver(bytes.Mul(bytes, big.NewRat(3600*10, 1)))
 }
 
 // The revisions stream's byte limit is R2's, computed from the fixture's size and rate with every
 // digit; one sized at half the fixture's rate is another value, so the comparison tells them apart.
+// Once production has held the stream for 7 days, its row keeps its rate input, and its limit is
+// the larger of ⌈10 × its 7-day maximum ÷ 0.7⌉ and ⌈its rate input ÷ 0.7⌉ (limitFaults): at a
+// stand-in maximum of 1 GB the rate input is the larger, so the declared limit holds, and the
+// control, which drops the rate term and takes ten times the maximum alone, fails; at a stand-in
+// maximum of 5 GB ten times it is the larger, and the declared limit fails.
 func TestTheRevisionsLimitHoldsTenTimesTheMeasuredRate(t *testing.T) {
 	t.Parallel()
 	readings := measuredReadings(t)
@@ -764,19 +763,40 @@ func TestTheRevisionsLimitHoldsTenTimesTheMeasuredRate(t *testing.T) {
 	if half := limitOf(halfRate, size); half == declared {
 		t.Fatalf("a limit sized at half the fixture's rate is %d bytes, the declared one too: the comparison cannot tell them apart", half)
 	}
+	held := map[string]bool{topology.CIRevisionsStream: true}
+	for _, row := range []struct {
+		name    string
+		maximum int64
+		sized   bool
+		holds   bool
+	}{
+		{"a 1 GB maximum with its rate input", 1_000_000_000, true, true},
+		{"a 1 GB maximum without its rate term (control)", 1_000_000_000, false, false},
+		{"a 5 GB maximum with its rate input", 5_000_000_000, true, false},
+	} {
+		store := revisionsRow(t)
+		if !row.sized {
+			store.Sizing = nil
+		}
+		got := limitFaults([]topology.Store{store}, map[string]*big.Rat{topology.CIRevisionsStream: big.NewRat(row.maximum, 1)}, held)
+		if holds := len(got) == 0; holds != row.holds {
+			t.Errorf("in the measured class at %s, the declared limit holds: %t (%q), want %t", row.name, holds, got, row.holds)
+		}
+	}
 }
 
-// The revisions row states the size, the rate, ten times and the 1-hour budget its limit takes:
-// the size and the rate are the fixture's, each with its query and evaluation time, and the
-// multiplier, budget and fill are R2's, with their source.
+// The revisions row states the size, the rate and the 1-hour budget its limit takes: the size and
+// the rate are the fixture's, each with its query, its evaluation time and a source; the rate is
+// today's, which the limit takes ten times; and the budget is R2's 3,600 seconds, with its source.
 func TestTheRevisionsRowNamesEachInputWithItsSource(t *testing.T) {
 	t.Parallel()
 	readings := measuredReadings(t)
-	limit := revisionsRow(t).Limit
-	if limit == nil {
-		t.Fatal("ENVOY_CI_REVISIONS states no input of its byte limit")
+	sizing := revisionsRow(t).Sizing
+	if sizing == nil || len(sizing.Terms) != 1 || sizing.Terms[0].Rate == nil || sizing.Terms[0].Hold == nil {
+		t.Fatal("ENVOY_CI_REVISIONS states no input of one term with a rate and a hold time")
 	}
-	for name, stated := range map[string]topology.Reading{"size": limit.Size, "rate": limit.Rate} {
+	term := sizing.Terms[0]
+	for name, stated := range map[string]topology.Number{"size": term.Size, "rate": term.Rate.Number} {
 		fixture := readings[name]
 		if !fixture.TakenByLimit {
 			t.Errorf("the fixture's %s reading is not marked as one the limit takes", name)
@@ -785,8 +805,8 @@ func TestTheRevisionsRowNamesEachInputWithItsSource(t *testing.T) {
 		if err != nil || evaluated.Unix() != fixture.EvaluatedAtUnix {
 			t.Fatalf("the fixture's %s reading was evaluated at %s and Unix %d, which disagree (%v)", name, fixture.EvaluatedAt, fixture.EvaluatedAtUnix, err)
 		}
-		if stated.Value != fixture.Value || stated.Query != fixture.Query || !stated.EvaluatedAt.Equal(evaluated) {
-			t.Errorf("the row states its %s as %q by %q at %s, want the fixture's %q by %q at %s", name, stated.Value, stated.Query, stated.EvaluatedAt.Format(time.RFC3339), fixture.Value, fixture.Query, fixture.EvaluatedAt)
+		if stated.Value != fixture.Value || stated.Query != fixture.Query || !stated.EvaluatedAt.Equal(evaluated) || stated.Source == "" {
+			t.Errorf("the row states its %s as %q by %q at %s from %q, want the fixture's %q by %q at %s, with a source", name, stated.Value, stated.Query, stated.EvaluatedAt.Format(time.RFC3339), stated.Source, fixture.Value, fixture.Query, fixture.EvaluatedAt)
 		}
 	}
 	for _, name := range []string{"meanRate", "meanSize"} {
@@ -794,11 +814,11 @@ func TestTheRevisionsRowNamesEachInputWithItsSource(t *testing.T) {
 			t.Errorf("the fixture marks its %s reading as one the limit takes; the limit takes the size and the rate alone", name)
 		}
 	}
-	if limit.Multiplier != 10 || limit.Budget != time.Hour || limit.Fill != 0.7 {
-		t.Errorf("the row states %d times the rate for %s filling %v of the limit, want R2's 10 times for 1h0m0s filling 0.7", limit.Multiplier, limit.Budget, limit.Fill)
+	if term.Rate.Basis != topology.Today || term.Hold.Value != "3600" || term.Hold.Source == "" {
+		t.Errorf("the row states a rate of basis %q held %q seconds from %q, want today's rate, which the limit takes ten times, held R2's 1-hour budget, 3600 seconds, with its source", term.Rate.Basis, term.Hold.Value, term.Hold.Source)
 	}
-	if limit.Source == "" {
-		t.Error("the row names no source of its multiplier, budget and fill")
+	if sizing.Source == "" {
+		t.Error("the row names no source of its input's rule")
 	}
 }
 
