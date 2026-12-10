@@ -411,6 +411,10 @@ func (h *handedFacts) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (inta
 	return intake.Result{}, nil
 }
 
+// retriedProject is the project of the claims operatorsRetries admits and of the API server it
+// builds (api.Options.Project), so each claims read of retriedClaims names it in SQL.
+const retriedProject = "legion"
+
 // retriedClaims is the claims the API's retry route reaches (api.Supervisor): the machine of each
 // claim operatorsRetries admits, over the rig's store. The route creates no claim.
 type retriedClaims struct {
@@ -427,8 +431,35 @@ func (c retriedClaims) Create(_ context.Context, created supervise.Claim, _ stri
 	return nil, false, fmt.Errorf("the retry route creates no claim, and it created %s", created.Token)
 }
 
-func (c retriedClaims) Claims(ctx context.Context) ([]supervise.Claim, error) {
-	return c.store.Claims(ctx)
+// The claims reads, each the store's own with retriedProject in SQL, as the daemon's supervisor
+// reads them (internal/daemon's supervisor).
+
+func (c retriedClaims) EveryClaimOfProject(ctx context.Context) ([]supervise.Claim, error) {
+	return c.store.EveryClaimOfProject(ctx, retriedProject)
+}
+
+func (c retriedClaims) ClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
+	return c.store.ClaimsPage(ctx, retriedProject, after, limit)
+}
+
+func (c retriedClaims) ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	return c.store.ClaimOfProject(ctx, retriedProject, token)
+}
+
+func (c retriedClaims) IssueClaims(ctx context.Context, issue string) ([]supervise.Claim, error) {
+	return c.store.IssueClaims(ctx, retriedProject, issue)
+}
+
+func (c retriedClaims) TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error) {
+	return c.store.TreeLiveClaims(ctx, retriedProject, tree)
+}
+
+func (c retriedClaims) GrantClaim(ctx context.Context, issue, tree, session string) (supervise.Claim, bool, error) {
+	return c.store.GrantClaim(ctx, retriedProject, issue, tree, session)
+}
+
+func (c retriedClaims) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	return c.store.ReadClaim(ctx, token)
 }
 
 func (c retriedClaims) Step(ctx context.Context, token claim.Token) (supervise.StepRecord, error) {
@@ -493,7 +524,7 @@ func (h heldParent) operatorsRetries(t *testing.T, roles []claim.Role) []string 
 	generation := h.issue(t).Generation
 	for _, role := range roles {
 		token := claim.Token(treeRoleToken(t, key, role))
-		failed, err := st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key, Role: role,
+		failed, err := st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: retriedProject, Tree: key, Issue: key, Role: role,
 			Generation: generation, State: supervise.StateFailed})
 		if err != nil {
 			t.Fatalf("admit the failed claim of the %s: %v", role, err)
@@ -503,7 +534,7 @@ func (h heldParent) operatorsRetries(t *testing.T, roles []claim.Role) []string 
 		}
 	}
 	handed := &handedFacts{}
-	server := api.NewServer("127.0.0.1", 8437, api.Options{Supervisor: claims, Project: "legion", DispatchProject: "LEGION",
+	server := api.NewServer("127.0.0.1", 8437, api.Options{Supervisor: claims, Project: retriedProject, DispatchProject: "LEGION",
 		OperatorToken: operator, Pool: st.Pool(), Record: h.r.engine.store, Handlers: []intake.Handler{handed, h.r.engine, admissionStub{}},
 		Log: quiet})
 	answers := make([]string, 0, len(roles))
