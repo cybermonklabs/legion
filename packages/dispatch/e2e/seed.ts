@@ -227,7 +227,21 @@ const tables = [
 // the harness also runs against a server of the commit before these tables, whose browser runs
 // are the controls of the checks the ask card's specs run (e2e/ask-card-*.e2e.ts). The records
 // job's cursor (word_records_cursor) stays, as `kept` says.
-const tablesIfPresent = ["writing_check_events", "word_questions", "ask_rewrites", "definitions"];
+//
+// No foreign key reaches the merge-bot's repository-keyed state from the roots above.
+// It is optional here too, since an older server schema has none of these tables.
+const tablesIfPresent = [
+  "writing_check_events",
+  "word_questions",
+  "ask_rewrites",
+  "definitions",
+  "merge_bot_groups",
+  "merge_bot_judgements",
+  "merge_bot_outcome_claims",
+  "merge_bot_outcomes",
+  "merge_bot_queue_reads",
+  "merge_bot_run_causes",
+];
 
 /** The closure a TRUNCATE ... CASCADE of `tables` would empty, which is the closure the deletes
  *  reach: each table `tables` names, each table of `tablesIfPresent` the schema holds
