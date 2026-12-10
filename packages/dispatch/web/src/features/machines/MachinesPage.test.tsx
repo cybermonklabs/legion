@@ -126,21 +126,26 @@ test("a list with no agent in it says that nobody is connected", async () => {
   }
 });
 
-// A process of an older build refuses the view of every session after it answered, and the route
-// read in its place (`GET /api/v1/agents`) lands in a read that fails until the view's next frame,
-// which the next socket's resume brings. The page draws the route's machines under the refresh's
-// failure (`AgentListRefreshLine`), as the Agents page and a machine's page draw it over the rows
-// they keep, so no count drawn from them reads as current, and the line goes with that frame.
-test("a refused agents view's machines are drawn under the refresh's failure until the view's next frame", async () => {
+// A process of an older build refuses the view of every session after it answered, and the page
+// reads the route in its place (`GET /api/v1/agents`). While that read is out, the page keeps the
+// machines the view drew under the refusal (`AgentListRefreshLine`), and draws no loading state in
+// their place. The route's machines replace them once the read lands, in a read that fails until
+// the view's next frame, which the next socket's resume brings: the line stays over them, as the
+// Agents page and a machine's page draw it over the rows they keep, so no count drawn from them
+// reads as current, and the line goes with that frame.
+test("a refused agents view keeps its machines while the route read is out, and draws the route's under the refresh's failure until the view's next frame", async () => {
   const registry = answerRegistry([session("a".repeat(16), "sand-devbox", PLACE)]);
-  registry.listAgents.mockResolvedValue([
-    session("a".repeat(16), "sand-devbox"),
-    session("b".repeat(16), "legion-infra-daemon"),
-  ]);
+  const route = Promise.withResolvers<Agent[]>();
+  registry.listAgents.mockReturnValue(route.promise);
+  const machines = () =>
+    screen
+      .queryAllByTestId("machine-row")
+      .map((row) => [row.getAttribute("data-machine"), row.getAttribute("data-in-tmux")]);
   const view = renderMachines();
   try {
     expect(await screen.findByText("1 session · 1 in a pane")).toBeDefined();
     expect(screen.queryByRole("alert"), "the line over a current list").toBeNull();
+    const drawn = screen.getByTestId("machines-page");
 
     const socket = registry.views.sockets.latest();
     await act(async () => {
@@ -148,17 +153,29 @@ test("a refused agents view's machines are drawn under the refresh's failure unt
         errorFrame(socket.subscribed("agents").sub, "INVALID_FRAME", "view kind agents is unknown")
       );
     });
+    await waitFor(() => expect(registry.listAgents).toHaveBeenCalledTimes(1));
+    // The route read is out: the view's machine stays, in the page it was drawn in.
+    expect(screen.queryByRole("status", { name: "Loading machines" })).toBeNull();
+    expect(screen.getByTestId("machines-page")).toBe(drawn);
+    expect(machines()).toEqual([["sand-devbox", "1"]]);
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Could not refresh agents: view kind agents is unknown"
+    );
+
+    await act(async () =>
+      route.resolve([
+        session("a".repeat(16), "sand-devbox"),
+        session("b".repeat(16), "legion-infra-daemon"),
+      ])
+    );
     // The route's rows: two machines, neither session in a pane.
     await waitFor(() =>
-      expect(
-        screen
-          .queryAllByTestId("machine-row")
-          .map((row) => [row.getAttribute("data-machine"), row.getAttribute("data-in-tmux")])
-      ).toEqual([
+      expect(machines()).toEqual([
         ["legion-infra-daemon", "0"],
         ["sand-devbox", "0"],
       ])
     );
+    expect(screen.getByTestId("machines-page")).toBe(drawn);
     expect(screen.getByRole("alert").textContent).toBe(
       "Could not refresh agents: view kind agents is unknown"
     );

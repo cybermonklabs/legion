@@ -21,7 +21,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
 import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
-import { serveListViews } from "../../__tests__/live-socket-harness";
+import { errorFrame, serveListViews } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
 import {
@@ -4817,6 +4817,83 @@ test("a listener-failure frame keeps every row and its draft, and says so", asyn
     expect(card(region, "Planner")).toBe(planner);
     expect(field.isConnected).toBe(true);
     expect(field.value).toBe("Half a thought");
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// A process of an older build refuses the roster's view after its rows have drawn, and the page
+// reads the route in its place (`GET /api/v1/agents`). While that read is out, the page keeps the
+// rows the view drew under the refusal, with the broadcast the reader began - its selection and
+// its draft - where they left it: the loading state in the page's place would unmount every row
+// and the composer until the route read lands. The route's rows land in the same page.
+test("a refusal of the roster's view after its rows drew keeps the page and the broadcast begun while the route read is out", async () => {
+  const user = userEvent.setup();
+  // What each commit of the app drew: the page's loading state, or not.
+  const commits = recordCommits<null>(() =>
+    document.querySelector('[role="status"][aria-label="Loading agents"]') === null
+      ? "no loading state"
+      : "Loading agents"
+  );
+  const page = renderAgents({ commits });
+  const route = Promise.withResolvers<Agent[]>();
+  page.listAgents.mockReturnValue(route.promise);
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const planner = card(region, "Planner");
+    const mark = within(region).getByRole("checkbox", { name: "Select Planner for broadcast" });
+    await user.click(mark);
+    const broadcast = within(region).getByRole("region", { name: "Broadcast" });
+    const body = within(broadcast).getByRole("textbox", {
+      name: "Broadcast message",
+    }) as HTMLTextAreaElement;
+    await type(user, body, "Stand by.");
+
+    const socket = serveListViews().sockets.latest();
+    const roster = socket
+      .subscribes()
+      .filter(({ view }) => view.kind === "agents" && "all" in view && view.seen === true)
+      .at(-1);
+    if (roster === undefined) throw new Error("the roster's view was not subscribed");
+    const sinceRefusal = commits.markAt(document, "refusal");
+    document.dispatchEvent(new Event("refusal"));
+    await act(async () => {
+      socket.receive(errorFrame(roster.sub, "INVALID_FRAME", "view kind agents is unknown"));
+    });
+    await waitFor(() => expect(page.listAgents).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+
+    // The route read is out, and no commit since the refusal drew the loading state.
+    expect([...new Set(sinceRefusal().map(({ drawn }) => drawn))]).toEqual(["no loading state"]);
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Could not refresh agents: view kind agents is unknown"
+    );
+    expect(screen.getByRole("region", { name: "Agents" })).toBe(region);
+    expect(card(region, "Planner")).toBe(planner);
+    expect(mark.isConnected).toBe(true);
+    expect(mark).toBeChecked();
+    expect(broadcast.isConnected).toBe(true);
+    expect(body.isConnected).toBe(true);
+    expect(body.value).toBe("Stand by.");
+
+    // The route read lands: its rows are the page's, drawn into the same page under the same line.
+    await act(async () => route.resolve(agents));
+    await waitFor(() =>
+      expect(page.queryClient.getQueryState(["agents"])?.fetchStatus, "the route read").toBe("idle")
+    );
+    await afterFrameAndTasks();
+    expect([...new Set(sinceRefusal().map(({ drawn }) => drawn))]).toEqual(["no loading state"]);
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Could not refresh agents: view kind agents is unknown"
+    );
+    expect(screen.getByRole("region", { name: "Agents" })).toBe(region);
+    expect(card(region, "Planner")).toBe(planner);
+    expect(card(region, "Reviewer")).toBeTruthy();
+    expect(body.isConnected).toBe(true);
+    expect(body.value).toBe("Stand by.");
+    expect(page.listAgents).toHaveBeenCalledTimes(1);
   } finally {
     page.view.unmount();
     page.restore();

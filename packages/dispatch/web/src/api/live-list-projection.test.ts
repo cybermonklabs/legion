@@ -4,7 +4,9 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import type { CredentialRequestsLiveBody } from "@legion/contracts";
 import { until } from "@legion/test-fixtures/wait";
-import { hashKey, QueryObserver } from "@tanstack/react-query";
+import { hashKey, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
+import { act, renderHook } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
 
 import credentialRequestsDelta from "../../../../contracts/fixtures/live/credential_requests_delta.json";
 import credentialRequestsSnapshot from "../../../../contracts/fixtures/live/credential_requests_snapshot.json";
@@ -18,7 +20,13 @@ import {
   listDeltaFrame,
 } from "../__tests__/live-socket-harness";
 import { applyDelta } from "../features/delivery/lib/applyDelta";
-import { type LiveList, listViewQuery, projectedReadQuery } from "./live-list-projection";
+import {
+  type LiveList,
+  listViewQuery,
+  projectedReadQuery,
+  useLiveAnswered,
+  useLiveHoldAnswered,
+} from "./live-list-projection";
 import { liveSocketFor } from "./live-socket";
 import { DispatchQueryClient, holdBackReads } from "./query-client";
 import type { CredentialPendingResponse, DeliveryLiveDelta, DeliveryLiveSnapshot } from "./types";
@@ -289,6 +297,82 @@ test("a refusal of a view that has answered reads its route once and fails its r
   expect(answered.status).toBe("success");
   expect(answered.data).toEqual({ pending: snapshotBody.pending });
   expect(routeReads()).toBe(1);
+});
+
+// A refusal of a view that has answered takes its last answer from the view as held now until the
+// route read in its place lands (`useLiveAnswered`), but not the hold's answer
+// (`useLiveHoldAnswered`): the read fails with the refusal, keeping the rows that answer brought,
+// and a reader keeps drawing them, one drawn after the refusal too. Once the view is let go, the
+// rows it left in its read are no answer of any hold.
+test("a hold its view answered stays answered through a refusal, for a reader drawn after it too, until the view is let go", async () => {
+  const route = Promise.withResolvers<CredentialRead>();
+  const list: LiveList<"pending", CredentialRead> = {
+    ...credentialTestList().list,
+    fallback: () => route.promise,
+  };
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  // Each reader this row draws, unmounted as the row ends.
+  const drawn: { unmount(): void }[] = [];
+  /** Draws a reader of the read's two answers, and gives what it reads as it is drawn again. */
+  const reader = () => {
+    const hook = renderHook(
+      () => ({
+        current: useLiveAnswered(list.readQuery.queryKey),
+        hold: useLiveHoldAnswered(list.readQuery.queryKey),
+      }),
+      { wrapper }
+    );
+    drawn.push(hook);
+    return hook.result;
+  };
+  const stopView = new QueryObserver(client, listViewQuery(list)).subscribe(() => {});
+  stops.push(stopView, new QueryObserver(client, projectedReadQuery(list)).subscribe(() => {}));
+  try {
+    const first = reader();
+    await settle();
+    const socket = sockets.latest();
+    socket.open();
+    const { sub } = socket.subscribed("credential_requests");
+    await act(async () => {
+      socket.receive({ ...snapshotFrame, sub });
+      await settle();
+    });
+    expect(first.current, "after the snapshot").toEqual({ current: true, hold: true });
+
+    await act(async () => {
+      socket.receive(errorFrame(sub, "INVALID_FRAME", "view kind credential_requests is unknown"));
+      await settle();
+    });
+    expect(client.getQueryState(list.readQuery.queryKey)).toMatchObject({
+      data: { pending: snapshotBody.pending },
+      fetchStatus: "fetching",
+      status: "error",
+    });
+    expect(first.current, "while the route read is out").toEqual({ current: false, hold: true });
+    const late = reader();
+    expect(late.current, "drawn while the route read is out").toEqual({
+      current: false,
+      hold: true,
+    });
+
+    await act(async () => {
+      route.resolve({ pending: afterBody.pending });
+      await settle();
+    });
+    expect(first.current, "once the route read lands").toEqual({ current: true, hold: true });
+
+    await act(async () => {
+      stopView();
+      await until(
+        "the let-go view's body leaves the cache",
+        () => client.getQueryState(list.bodyQuery.queryKey) === undefined
+      );
+    });
+    expect(late.current, "after the view is let go").toEqual({ current: false, hold: false });
+  } finally {
+    for (const hook of drawn) hook.unmount();
+  }
 });
 
 // The page's own query defaults ask a failed read again (`APP_QUERY_DEFAULTS`, a 500 among the

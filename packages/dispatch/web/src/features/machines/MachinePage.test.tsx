@@ -1,10 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { errorFrame } from "../../__tests__/live-socket-harness";
 import { serveRegistry } from "../../__tests__/registry-states";
 import { AGENT_LIST_REFILLING, api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
@@ -489,6 +490,59 @@ test("a drawn machine keeps its drawing through a refresh that failed or a refil
     expect(screen.queryByTestId("agent-list-refilling")).toBeNull();
     expect(drawn()).toBe("@1");
     expect(machine.listAgents).not.toHaveBeenCalled();
+  } finally {
+    machine.close();
+  }
+});
+
+// A process of an older build refuses the view of every session after it answered, and the page
+// reads the route in its place (`GET /api/v1/agents`). While that read is out, the machine keeps
+// the drawing the view's rows gave it under the refusal, and draws no loading state in its place;
+// the route's rows are drawn into the same page once the read lands, under the same line.
+test("a refused agents view keeps the machine drawn while the route read is out", async () => {
+  const machine = renderMachine([session(id("a"), PLACE)]);
+  const route = Promise.withResolvers<Agent[]>();
+  machine.listAgents.mockReturnValue(route.promise);
+  const drawn = () => screen.queryByTestId("window-drawing")?.getAttribute("data-window");
+  try {
+    const server = await screen.findByTestId("machine-server");
+    expect(drawn()).toBe("@1");
+    expect(screen.queryByRole("alert"), "the line over a current list").toBeNull();
+
+    const socket = machine.views.sockets.latest();
+    await act(async () => {
+      socket.receive(
+        errorFrame(socket.subscribed("agents").sub, "INVALID_FRAME", "view kind agents is unknown")
+      );
+    });
+    await waitFor(() => expect(machine.listAgents).toHaveBeenCalledTimes(1));
+    // The route read is out: the server the view's rows hold stays, in the page it was drawn in.
+    expect(screen.queryByRole("status", { name: "Loading machine" })).toBeNull();
+    expect(screen.getByTestId("machine-server")).toBe(server);
+    expect(drawn()).toBe("@1");
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Could not refresh agents: view kind agents is unknown"
+    );
+
+    // The route lists the session in another window, which the page draws once the read lands.
+    await act(async () =>
+      route.resolve([
+        session(id("a"), {
+          ...PLACE,
+          layout: "b262,80x24,0,0,5",
+          pane_id: "%5",
+          window_id: "@2",
+          window_index: 1,
+          window_name: "builds",
+        }),
+      ])
+    );
+    await waitFor(() => expect(drawn()).toBe("@2"));
+    expect(screen.getByTestId("machine-server")).toBe(server);
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Could not refresh agents: view kind agents is unknown"
+    );
+    expect(machine.listAgents).toHaveBeenCalledTimes(1);
   } finally {
     machine.close();
   }

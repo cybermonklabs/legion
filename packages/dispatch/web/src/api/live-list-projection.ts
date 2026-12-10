@@ -21,7 +21,9 @@
 // (`useListView`), and reads the read by `projectedReadQuery(list)`, which is the read's own
 // options: live-owned (`meta.live`), so the event feed's refreshes pass it by, and never stale, so
 // no focus or reconnect asks it again. The read outlives its view, so the rows it holds may be the
-// answer of a view let go since: `useLiveAnswered` says whether they answer the view as held now.
+// answer of a view let go since: `useLiveAnswered` says whether they answer the view as held now,
+// and `useLiveHoldAnswered` whether that view has answered since it was held, though a refusal
+// since may have made that answer not current.
 import type {
   AgentsLiveBody,
   AgentsLiveView,
@@ -144,10 +146,15 @@ const projections = new WeakMap<QueryClient, Map<string, Projection>>();
 
 /** The reads of one client whose last settled answer is of their view as held now - a frame's
  *  landing, a failure of the view, or the route read after a refusal - by hash
- *  (`useLiveAnswered`). A listener is told in TanStack's batch, the one that tells the observers
- *  of the read whose answer changed it, so a reader draws the two together. */
+ *  (`useLiveAnswered`), and those whose view has answered them since it was held, a refusal since
+ *  that answer included (`useLiveHoldAnswered`). A listener is told in TanStack's batch, the one
+ *  that tells the observers of the read whose answer changed it, so a reader draws the two
+ *  together. */
 class AnsweredReads {
   readonly #reads = new Set<string>();
+  /** Each of `#reads`, and each read a refusal has taken out of it since its view, as held now,
+   *  answered it. */
+  readonly #held = new Set<string>();
   readonly #listeners = new Set<() => void>();
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -162,10 +169,28 @@ class AnsweredReads {
     return this.#reads.has(readHash);
   }
 
+  heldAnswered(readHash: string): boolean {
+    return this.#held.has(readHash);
+  }
+
+  /** Notes whether the read's last settled answer is of its view as held now. One that is not - a
+   *  refusal's - leaves standing that the view answered it this hold, until `release`. */
   set(readHash: string, answered: boolean): void {
-    if (this.#reads.has(readHash) === answered) return;
+    this.#note(readHash, answered, answered || this.#held.has(readHash));
+  }
+
+  /** Notes that no answer the read holds is of its view as held now: the view was let go, or the
+   *  read left the cache. */
+  release(readHash: string): void {
+    this.#note(readHash, false, false);
+  }
+
+  #note(readHash: string, answered: boolean, held: boolean): void {
+    if (this.#reads.has(readHash) === answered && this.#held.has(readHash) === held) return;
     if (answered) this.#reads.add(readHash);
     else this.#reads.delete(readHash);
+    if (held) this.#held.add(readHash);
+    else this.#held.delete(readHash);
     for (const listener of this.#listeners) listener();
   }
 }
@@ -201,9 +226,30 @@ export function useLiveAnswered(
   queryKey: QueryKey | undefined,
   { subscribed = true }: { readonly subscribed?: boolean } = {}
 ): boolean {
+  return useAnsweredFact(queryKey, subscribed, "has");
+}
+
+/** Whether the view of the read `queryKey`, still held, has answered it since it was last
+ *  subscribed: as `useLiveAnswered`, but true still once a refusal has made that answer not
+ *  current. The read then fails with the refusal, keeping the rows the answer brought, until the
+ *  route read in the view's place lands (`onRefused`), so a reader keeps drawing those rows under
+ *  that failure. A hold its view has not answered - its first load refused, until that route read
+ *  lands - reads false, so the rows a view let go left in its read stay no answer of it. False
+ *  with no key, which adds no listener. */
+export function useLiveHoldAnswered(queryKey: QueryKey | undefined): boolean {
+  return useAnsweredFact(queryKey, true, "heldAnswered");
+}
+
+/** One fact `AnsweredReads` keeps of the read `queryKey`, followed while `subscribed`
+ *  (`useLiveAnswered` says what a reader that is not reads). */
+function useAnsweredFact(
+  queryKey: QueryKey | undefined,
+  subscribed: boolean,
+  fact: "has" | "heldAnswered"
+): boolean {
   const reads = answeredOf(useQueryClient());
   const readHash = queryKey === undefined ? undefined : hashKey(queryKey);
-  const answered = () => readHash !== undefined && reads.has(readHash);
+  const answered = () => readHash !== undefined && reads[fact](readHash);
   return useSyncExternalStore(
     subscribed && readHash !== undefined ? reads.subscribe : followNothing,
     answered,
@@ -433,7 +479,10 @@ function projectionOf<L extends LiveListName, R>(
         projection.refusal.resolve();
         projection.refusal = Promise.withResolvers<void>();
         // The rows the read holds are not current from here: it fails with the refusal, keeping
-        // them, and its hold has no answer until the route read lands.
+        // them, and its last answer is no answer of the view as held now until the route read
+        // lands (`useLiveAnswered`). A hold the view answered before stays answered
+        // (`useLiveHoldAnswered`), so a reader keeps those rows under the refusal; a hold it has
+        // not answered has no answer until the route read lands.
         refusals.add(failure);
         answeredOf(client).set(readHash, false);
         const read = client
@@ -481,7 +530,7 @@ function projectionOf<L extends LiveListName, R>(
       stop();
       const held = projections.get(client);
       if (held?.get(readHash) === projection) held.delete(readHash);
-      answeredOf(client).set(readHash, false);
+      answeredOf(client).release(readHash);
       return;
     }
     if (event.query.queryHash === bodyHash) viewChanged(client, list, projection, readHash, event);
@@ -511,7 +560,7 @@ function viewChanged<L extends LiveListName, R>(
     projection.fallbackDue = false;
     projection.failure = undefined;
     projection.refusedWith = undefined;
-    answeredOf(client).set(readHash, false);
+    answeredOf(client).release(readHash);
     return;
   }
   if (event.type !== "updated") return;
@@ -551,7 +600,7 @@ function heard<L extends LiveListName, R>(
     projection.served = new Map();
     projection.shown = undefined;
     // A removal of a query the cache no longer holds leaves the read it holds as it answered.
-    if (client.getQueryCache().get(readHash) === undefined) answeredOf(client).set(readHash, false);
+    if (client.getQueryCache().get(readHash) === undefined) answeredOf(client).release(readHash);
     return;
   }
   if (event.type !== "updated") return;

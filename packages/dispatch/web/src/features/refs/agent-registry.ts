@@ -33,6 +33,7 @@ import {
   listViewQuery,
   projectedReadQuery,
   useLiveAnswered,
+  useLiveHoldAnswered,
 } from "../../api/live-list-projection";
 import type { Agent, AgentStateRow } from "../../api/types";
 import { ORDERS } from "../delivery/lib/applyDelta";
@@ -1256,14 +1257,17 @@ export function cachedAgentStates(
   return registry.known && registry.complete ? (registry.rows ?? EMPTY_AGENTS) : undefined;
 }
 
-/** What a held list's reader takes from its read while the read's last answer is no answer of the
- *  view as held now (`useLiveAnswered`): nothing settled yet. */
+/** What a held list's reader takes from its read while the view as held now has not answered it
+ *  (`useLiveHoldAnswered`): nothing settled yet. */
 const UNSETTLED: Settled = { current: false, failure: undefined, isError: false, refilling: false };
 
 /** `list`'s view, held while the caller is mounted and `enabled`, and the read it lands in, as a
  *  list. Only an answer of the view as held now settles it: until the view's first frame lands,
- *  or after a refusal the route's answer, the rows a view let go before left in the read are no
- *  answer, and the list is pending, so nothing is judged from them. */
+ *  or after a refusal of its first load the route's answer, the rows a view let go before left in
+ *  the read are no answer, and the list is pending, so nothing is judged from them. A refusal
+ *  after the view has answered leaves the list settled: it fails with the refusal over the rows it
+ *  holds, so a reader keeps its page under the list's state line until the route read in the
+ *  view's place lands. */
 function useRosterList<Row extends AgentStateRow>(
   list: LiveList<"agents", AgentsRead<Row>>,
   enabled: boolean
@@ -1283,7 +1287,7 @@ function useRosterList<Row extends AgentStateRow>(
     ...projectedReadQuery(list),
     enabled,
   });
-  const answered = useLiveAnswered(list.readQuery.queryKey);
+  const answered = useLiveHoldAnswered(list.readQuery.queryKey);
   const complete = data?.complete ?? true;
   // What the answers last settled, rather than what an answer is doing now (`listSettled`): a
   // view that read a list gone back to pending as no answer yet would put its loading state in
