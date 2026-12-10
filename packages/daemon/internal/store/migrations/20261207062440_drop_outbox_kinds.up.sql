@@ -11,7 +11,9 @@
 -- does not know. The store held the same list a
 -- second time: the check outbox_kind_check, which each migration that added a kind wrote again
 -- whole, and from 20261203030347_outbox_kinds the table outbox_kinds, the forty-one kinds of that
--- migration and the row of cap_prompt 20261204085751_cap_prompt inserted, which the foreign key
+-- migration, the row of cap_prompt 20261204085751_cap_prompt inserted and the rows of
+-- pull_request_link_read and pull_request_branch_read
+-- 20261204192929_pull_requests_by_repository_and_number inserted, which the foreign key
 -- outbox_kind_fkey from outbox.kind refers to. So each new kind took a migration beside its
 -- constant. This migration drops the foreign key and then the table: the store takes a row of any
 -- kind, and a new kind is its constant, with no migration.
@@ -28,15 +30,15 @@
 -- 20261204085751_cap_prompt, which deletes the row of cap_prompt from outbox_kinds, and before the
 -- way back of 20261203030347_outbox_kinds, which writes outbox_kind_check again from the rows of
 -- the table and drops it: both need the table this way back puts back. It creates outbox_kinds as
--- 20261203030347 created it, inserts the forty-two kinds the table held at this migration, the
--- forty-one of 20261203030347 and cap_prompt, adds outbox_kind_fkey again, and deletes this
--- migration's schema_version row, so the roll forward applies this file again. This block is the
--- one place that list of kinds is written. The foreign key checks every row the outbox holds as it
--- is added: a row of a kind the list does not hold, which only a release after this one can have
--- queued, makes it refuse with SQLSTATE 23503, naming the kind, and the transaction changes
--- nothing. The release before runs no row of such a kind, since none of its lanes lists it
--- (record.LaneKinds), so delete those rows (delete from outbox where kind = '<kind>') and run the
--- transaction again. Each statement runs again with no error.
+-- 20261203030347 created it, inserts the forty-four kinds the table held at this migration, the
+-- forty-one of 20261203030347, cap_prompt and the two of 20261204192929, adds outbox_kind_fkey
+-- again, and deletes this migration's schema_version row, so the roll forward applies this file
+-- again. This block is the one place that list of kinds is written. The foreign key checks every
+-- row the outbox holds as it is added: a row of a kind the list does not hold, which only a
+-- release after this one can have queued, makes it refuse with SQLSTATE 23503, naming the kind,
+-- and the transaction changes nothing. The release before runs no row of such a kind, since none
+-- of its lanes lists it (record.LaneKinds), so delete those rows (delete from outbox where kind =
+-- '<kind>') and run the transaction again. Each statement runs again with no error.
 --
 -- begin;
 -- create table if not exists outbox_kinds (
@@ -52,7 +54,7 @@
 --   ('merge_forward'), ('design_changes'), ('pending_basis_seed'), ('reparent_seed'),
 --   ('state_change'), ('state_admission'), ('state_boot'), ('retro_bound'),
 --   ('project_controller_publish'), ('close_read'), ('close_wait_publish'), ('merge_read'),
---   ('task_branch'), ('cap_prompt')
+--   ('task_branch'), ('cap_prompt'), ('pull_request_link_read'), ('pull_request_branch_read')
 -- on conflict do nothing;
 -- alter table outbox drop constraint if exists outbox_kind_fkey;
 -- alter table outbox add constraint outbox_kind_fkey foreign key (kind) references outbox_kinds (kind);
