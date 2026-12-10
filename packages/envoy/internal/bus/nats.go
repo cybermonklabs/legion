@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -261,7 +262,8 @@ func WithStreamMaxBytes(n int64) ConnectOption {
 // replica count, which the keeper of a ConnectOwningStream client raises back to WithReplicas'
 // count each period (keep). Each name must be a bucket the program's NATS grant covers: the
 // keeper reads and updates each one's stream. A named bucket that does not exist yet is skipped
-// until the program creates it.
+// until the program creates it. A bucket the program may open only once its grant has let it is
+// added at that open instead (Client.KeepBucket), to the same keeper.
 func WithKeptBuckets(buckets ...string) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keptBuckets = buckets })
 }
@@ -946,6 +948,10 @@ type Client struct {
 	// nothing to restore logs nothing and sends no update, so the count is the one sign it ran. It
 	// says nothing of whether the pass did what it set out to; a failed pass logs that.
 	keepPasses atomic.Uint64
+	// keptMu guards kept, the buckets the keeper raises (keep): WithKeptBuckets' at the connect,
+	// then each KeepBucket added, each once. The keeper reads a copy at each pass (keptBuckets).
+	keptMu sync.Mutex
+	kept   []string
 }
 
 // Dial opens a tuned core NATS connection using envoy's standard options (5s connect timeout,
@@ -1186,6 +1192,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		closeSettleBound:            opts.closeSettleBound,
 		stopCh:                      make(chan struct{}),
 		logger:                      opts.logger,
+		kept:                        slices.Clone(opts.keptBuckets),
 	}
 	stream := opts.streamConfig()
 	if ownsStream {
@@ -1203,7 +1210,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		// subjects. The keeper starts once the first ensure has succeeded (startKeeperOnce), not
 		// here: a pass before it could write back a subject the ensure replaced.
 		if ownsStream {
-			c.AddReconnectHook(c.startKeeperOnce(opts.keptBuckets, opts.keepInterval))
+			c.AddReconnectHook(c.startKeeperOnce(opts.keepInterval))
 		} else {
 			c.AddReconnectHook(c.readDeployedSubjectsUntilRead)
 		}
@@ -1249,7 +1256,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		// Registered before the caller can add a hook of its own, so after a connection event the
 		// stream is ensured before the hooks that rewatch state kept on it.
 		c.AddReconnectHook(c.ensureStreamOn)
-		c.startKeeper(stream, opts.keptBuckets, opts.keepInterval)
+		c.startKeeper(stream, opts.keepInterval)
 	} else {
 		readable = c.readDeployedSubjects(context.Background(), nc, firstStreamSubjectsRead)
 	}
@@ -1573,13 +1580,13 @@ func (c *Client) followRead(conn *nats.Conn) bool {
 
 // startKeeperOnce is the reconnect hook of an owning client that connects in the background: it
 // ensures the stream on every connection event (ensureStreamOn), and the first ensure that
-// succeeds starts the client's keeper with buckets and interval (startKeeper), where every other
+// succeeds starts the client's keeper with interval (startKeeper), where every other
 // owning client's constructor starts it. It is the client's first hook, and the hooks run one at a
 // time (rewatch), so keeping needs no lock of its own. No pass of the keeper runs before that
 // first ensure: a pass that read the stream before the ensure's write and wrote after it would put
 // back a subject the ensure replaced, and no later ensure would remove it. A client stopped before
 // then never starts one.
-func (c *Client) startKeeperOnce(buckets []string, interval time.Duration) func(context.Context, *nats.Conn) error {
+func (c *Client) startKeeperOnce(interval time.Duration) func(context.Context, *nats.Conn) error {
 	keeping := false
 	return func(ctx context.Context, conn *nats.Conn) error {
 		if err := c.ensureStreamOn(ctx, conn); err != nil {
@@ -1587,7 +1594,7 @@ func (c *Client) startKeeperOnce(buckets []string, interval time.Duration) func(
 		}
 		if !keeping {
 			keeping = true
-			c.startKeeper(*c.streamConfig, buckets, interval)
+			c.startKeeper(*c.streamConfig, interval)
 		}
 		return nil
 	}

@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "metrics",
     srcs = [
+        "counter_snapshot.go",
         "fixed.go",
         "float.go",
         "max.go",
@@ -20,6 +21,7 @@ go_library(
 go_test(
     name = "metrics_test",
     srcs = [
+        "counter_snapshot_test.go",
         "fixed_test.go",
         "float_test.go",
         "max_test.go",

@@ -48,6 +48,14 @@ type Service struct {
 	// EdgeAdmits). Empty, the variable unset or empty, is every other listener, which reads
 	// nothing of it.
 	EdgeProjects []string
+	// ProfileAddress is where ENVOY_PROFILE_PORT asks the listener's profile server to bind:
+	// ListenHost on that port, port 0 being one the kernel chooses (parseProfilePort). Empty when
+	// the variable is unset or empty, and then no profile server starts.
+	ProfileAddress string
+	// StreamCensusListInterval is ENVOY_STREAM_CENSUS_LIST_INTERVAL
+	// (parseStreamCensusListInterval): how often the stream census reads the stream's consumer
+	// list, 5 minutes when the variable is unset or empty.
+	StreamCensusListInterval time.Duration
 }
 
 func (s Service) ListenAddress() string {
@@ -126,17 +134,27 @@ func Load(defaultPort int) (Service, error) {
 	if err != nil {
 		return Service{}, err
 	}
+	profileAddress, err := parseProfilePort(os.Getenv(ProfilePortEnvVar), listenHost)
+	if err != nil {
+		return Service{}, err
+	}
+	censusListInterval, err := parseStreamCensusListInterval(os.Getenv(StreamCensusListIntervalEnvVar))
+	if err != nil {
+		return Service{}, err
+	}
 	return Service{
-		AllowedHosts:   allowedHosts,
-		MachineID:      machine,
-		NATSURLs:       urls,
-		NATSReplicas:   replicas,
-		StreamMaxBytes: streamMaxBytes,
-		SessionMaxAge:  sessionMaxAge,
-		ListenHost:     listenHost,
-		Port:           port,
-		ListenSocket:   listenSocket,
-		EdgeProjects:   edgeProjects,
+		AllowedHosts:             allowedHosts,
+		MachineID:                machine,
+		NATSURLs:                 urls,
+		NATSReplicas:             replicas,
+		StreamMaxBytes:           streamMaxBytes,
+		SessionMaxAge:            sessionMaxAge,
+		ListenHost:               listenHost,
+		Port:                     port,
+		ListenSocket:             listenSocket,
+		EdgeProjects:             edgeProjects,
+		ProfileAddress:           profileAddress,
+		StreamCensusListInterval: censusListInterval,
 	}, nil
 }
 
@@ -189,6 +207,50 @@ func HostName(host string) string {
 		host = host[1 : len(host)-1]
 	}
 	return strings.TrimSuffix(fold.ASCII(host), ".")
+}
+
+// ProfilePortEnvVar names the port of the listener's profile server (Service.ProfileAddress).
+const ProfilePortEnvVar = "ENVOY_PROFILE_PORT"
+
+// parseProfilePort reads ENVOY_PROFILE_PORT as the address of the profile server on host: a port
+// from 0 to 65535, 0 being one the kernel chooses. Unset or empty is no profile server, the empty
+// address. Any other value is refused naming the variable, so a listener asked for a profile
+// server never starts without one.
+func parseProfilePort(raw, host string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	port, err := strconv.ParseUint(raw, 10, 16)
+	if err != nil {
+		return "", fmt.Errorf("invalid %s %q: want a port from 0 to 65535", ProfilePortEnvVar, raw)
+	}
+	return net.JoinHostPort(host, strconv.FormatUint(port, 10)), nil
+}
+
+// StreamCensusListIntervalEnvVar names how often the stream census reads the stream's consumer
+// list (Service.StreamCensusListInterval).
+const StreamCensusListIntervalEnvVar = "ENVOY_STREAM_CENSUS_LIST_INTERVAL"
+
+// defaultStreamCensusListInterval is the census's list cadence when
+// ENVOY_STREAM_CENSUS_LIST_INTERVAL is unset or empty.
+const defaultStreamCensusListInterval = 5 * time.Minute
+
+// parseStreamCensusListInterval reads ENVOY_STREAM_CENSUS_LIST_INTERVAL: unset or blank is
+// defaultStreamCensusListInterval, and otherwise a positive Go duration ("90s", "10m"). Zero, a
+// negative duration or a word is refused naming the variable and the value, as
+// bus.ParseSessionMaxAge refuses its own, so a listener asked for a cadence never starts on
+// another.
+func parseStreamCensusListInterval(raw string) (time.Duration, error) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return defaultStreamCensusListInterval, nil
+	}
+	interval, err := time.ParseDuration(value)
+	if err != nil || interval <= 0 {
+		return 0, fmt.Errorf("invalid %s %q: want a positive Go duration such as 5m, or unset for 5m", StreamCensusListIntervalEnvVar, value)
+	}
+	return interval, nil
 }
 
 // EdgeProjectsEnvVar names the projects an edge listener serves (Service.EdgeProjects).

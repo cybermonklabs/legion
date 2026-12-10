@@ -504,7 +504,7 @@ func TestAHeartbeatAndARoleSetKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 	// The role set below lands, and a claim that lands hands its role over to its new holder
 	// (runTakenRoleDrain), so these deps carry the delivery configuration that handover runs on. A
 	// heartbeat asks for the session's own consumer, since the listener refuses a registration
-	// without delivery.consumer (deliveryReasonNotRequested) unless its client reads its relay
+	// without delivery.consumer (refusedNotRequested) unless its client reads its relay
 	// subject unasked (readsUnaskedRelay), so they carry the session consumers too.
 	d := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client)})
 	const sessionID = "ses_newer_build"

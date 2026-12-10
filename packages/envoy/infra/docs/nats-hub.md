@@ -239,6 +239,14 @@ The bucket is not one of the listener's buckets, so a `machineId`, `dispatchMach
 `sessionUser` user holds nothing of it. A `daemon: true` user holds nothing of it either: the
 daemon code that writes the bucket brings the daemon's grant.
 
+The same three sets, and no other, also hold the calls of the census bucket `envoy_census`
+(`natsgrant.Census`), which holds the stream census's committed record and the floor counting's
+checkpoint: the bucket's KV calls with its create and the keeper's raise, and
+`$JS.API.STREAM.PURGE.KV_envoy_census`, which the census store sends filtered to one deleted
+chunk's subject to remove its delete marker, since the bucket has no maximum age. A `machineId`,
+`dispatchMachineId`, `sessionUser`, `daemon: true` or measurement user, and an edge listener's
+grant, hold none of its writes and not its purge.
+
 `nkey` is the public key `envoy-infra seed generate` prints, and the seed stays in the secret
 store it wrote (see [NATS seeds](../README.md#nats-seeds)): a host's listener reads it from there
 into its `seed` with the hub's `natsUrl` as its `natsUrls`, and a Legion daemon reads its own. In the authorization `core`
@@ -913,6 +921,11 @@ while `HostPermissions`, `DispatchPermissions`, `SessionPermissions` and `Daemon
 nothing of it; that changes the rendered users of every hub with a `listener` or a
 `listenerMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
 and a hub with neither keeps its VM.
+The release that adds the census bucket `envoy_census` adds its calls and its purge to
+`ListenerPermissions`, and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`,
+while every other set gains nothing of it; it likewise changes the rendered users of every hub with
+a `listener` or a `listenerMachineId` user and replaces such a hub's VM once, and a hub with
+neither keeps its VM.
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no

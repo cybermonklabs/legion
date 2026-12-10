@@ -333,7 +333,8 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 	// instant the token stops being live, which tells its expiry from a revoke once it is over.
 	_, expires, err := s.brokers.verifier.Load().LiveUntil(r.Context(), r)
 	if err != nil {
-		refuseBrokerToken(w, s.logger, r, s.brokers, err)
+		// A relay socket is no registration, so its refusal counts under no cause.
+		refuseBrokerToken(w, s.logger, r, s.brokers, nil, err)
 		return
 	}
 	socket := &relaySocket{

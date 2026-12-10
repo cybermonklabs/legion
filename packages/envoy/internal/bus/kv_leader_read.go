@@ -36,16 +36,18 @@
 // Three deletes are decided from a copy - a store's cache, fed by its watcher of the bucket, or
 // the list of chunk markers that watcher delivered - and not from the leader, and no
 // compare-and-swap refuses them where that copy is behind:
-//   - The collection of chunks no record names (internal/kvchunk, store's collectInterestChunks
-//     and session's collectChunks). No read of one key proves that no manifest of the bucket
-//     names a chunk, so the cache decides, and only for a chunk its copy has held for
-//     kvchunk.Grace (10 minutes) while no record named it, and only in a pass whose copy follows
-//     the bucket and whose current read has itself applied the bucket stream's last sequence,
-//     read at the pass's start, within kvchunk.WriteBound (1 minute) (kvchunk.CollectionReady,
-//     which says why that names every chunk a manifest stored before that read of the stream
-//     names, and kvwatch.Watcher.WaitCaughtUp the one window it waits out: a manifest the
-//     replaced watcher delivered and the current read swept; a pass whose copy stays behind is
-//     skipped with a WARN).
+//   - The collection of chunks no record names (internal/kvchunk, store's collectInterestChunks,
+//     session's collectChunks and censusstate's collectChunks). No read of one key proves that no
+//     manifest of the bucket names a chunk, so the cache decides, and only for a chunk its copy
+//     has held for kvchunk.Grace (10 minutes) while no record named it, and only in a pass whose
+//     copy follows the bucket and whose current read has itself applied the bucket stream's last
+//     sequence, read at the pass's start, within kvchunk.WriteBound (1 minute)
+//     (kvchunk.CollectionReady, which says why that names every chunk a manifest stored before
+//     that read of the stream names, and kvwatch.Watcher.WaitCaughtUp the one window it waits
+//     out: a manifest the replaced watcher delivered and the current read swept; a pass whose copy
+//     stays behind is skipped with a WARN). The census store reads the named generations, the
+//     unnamed chunks and the handle it deletes through under its one cache lock, so the three
+//     belong to the same copy of the same bucket incarnation.
 //   - A known-session write's delete of the chunks of the record it replaces (session's
 //     KnownSessions.writeWithin, through kvchunk.Write), whose layout is this listener's copy of
 //     that record. The record's head is written only at the revision the write read (kv.Update
@@ -65,19 +67,26 @@
 //     chunks are deleted under it, so that key then reads as a damaged record. No record a write
 //     of this build stored loses a chunk so. Session's
 //     TestAKnownSessionWriteFromACopyBehindTheBucketDeletesOnlyChunksNoHeadNames pins it.
-//   - The known-session store's purge of the markers its chunk keys' deletes left (session's
-//     purgeChunkMarkers, kvchunk.PurgeMarkers), each one its watcher was delivered
-//     kvchunk.MarkerGrace (5 minutes) ago or more. A chunk key is never written again, since each
-//     write names a new generation, so the purge of a deleted chunk's subject takes no chunk a
-//     record names; and the grace is long enough that every running listener's watcher has been
-//     delivered the delete and dropped the chunk from its copy, so the purge takes nothing a copy
-//     still holds. A watcher that missed the delete drops the chunk at its next read of the bucket.
+//   - The known-session store's and the census store's purge of the markers their chunk keys'
+//     deletes left (session's purgeChunkMarkers and censusstate's purgeChunkMarkers,
+//     kvchunk.PurgeMarkers), each one its watcher was delivered kvchunk.MarkerGrace (5 minutes) ago
+//     or more. A chunk key is never written again, since each write names a new generation, so the
+//     purge of a deleted chunk's subject takes no chunk a record names; and the grace is long
+//     enough that every running listener's watcher has been delivered the delete and dropped the
+//     chunk from its copy, so the purge takes nothing a copy still holds. A watcher that missed the
+//     delete drops the chunk at its next read of the bucket. A record's own key is never purged:
+//     only chunk keys in the shape a write of this build makes become a purge filter. The census
+//     bucket keeps a marker for good (it has no maximum age), so its store keeps every marker whose
+//     purge failed for a later pass, and never drops one for its age.
 //
 // A reaper's delete of a record its copy judged gone (session's SessionRegistry.deleteGone, store's
-// reapInterest) and an interest write's delete of the chunks of the row it replaced (store's
-// putInterestAt) are judged on a copy too, but the bucket decides each: the delete, or the write,
-// is a compare-and-swap at the revision the judgement read, which the bucket refuses once another
-// write has landed since, and the chunks it leaves unnamed are deleted only once it has landed.
+// reapInterest), an interest write's delete of the chunks of the row it replaced (store's
+// putInterestAt) and a census floor write's delete of the chunks of the checkpoint it replaced
+// (censusstate's Store.CommitFloor, which judges on the leader's read of the checkpoint) are judged
+// on a read the bucket may since have overtaken, but the bucket decides each: the delete, or the
+// write, is a compare-and-swap at the revision the judgement read, which the bucket refuses once
+// another write has landed since, and the chunks it leaves unnamed are deleted only once it has
+// landed.
 // The interest marker collector's purge is decided from the stream itself, its own scan of the
 // bucket and two reads of the stream's state, not from a store's cache (store's
 // interestMarkerCollector).
