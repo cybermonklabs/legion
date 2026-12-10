@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"runtime"
 	"slices"
@@ -1437,6 +1438,288 @@ func TestTheFirstCensusOnAnEmptyStreamDoesNotUnderflow(t *testing.T) {
 			t.Fatalf("the listener counted %d messages, want the 2 stored after the baseline", got)
 		}
 		requireRecord(t, "after the first batch", rig.frontierRecord(t), later[2], nil, 1)
+	})
+}
+
+// A census record names the stream it counts (envoy_stream_id), and a record that names another
+// stream is no record of this one: its frontier and awaited sequences are places in a stream that
+// is gone. A live census has a committed record when the notification stream is deleted and
+// created again, under a new identity, and its census durable goes with it. Each message stored
+// on the new stream then counts once, in the stored total and the recipients histogram, none reads
+// as committed already, and the record that counts them names the new stream.
+//
+// Where no census durable is there, the listener writes a new baseline over the other stream's
+// record, at its revision, and counts no reset. Where a durable is there, which another listener
+// made on the new stream meanwhile, the listener starts a new count from that durable's
+// acknowledgement floor at its pin gain and counts one reset. Either way it logs both identities,
+// and never a recovered history.
+func TestARecordOfAnotherStreamIsNoRecordOfThisOne(t *testing.T) {
+	t.Parallel()
+	// recreated is a live census with a record of five messages on the stream it names, whose
+	// stream is then deleted and created again; before the stream goes, the holder is held before
+	// its next fetch where pause asks it. It answers the holder, the gate where it is held, the
+	// record on the old stream and both stream identities.
+	recreated := func(t *testing.T, rig *frontierRig, pause bool) (*censusHolder, *censusGate, censusstate.FrontierRead, string, string) {
+		t.Helper()
+		a, _ := rig.holding(t, "a")
+		fetch := a.pausedBeforeFetch(t)
+		earlier := rig.storedN(t, 4)
+		fetch.open()
+		a.acknowledged(t, earlier[3])
+		old, err := rig.consumers.StreamID(rig.ctx)
+		if err != nil {
+			t.Fatalf("read the stream's identity: %v", err)
+		}
+		before := rig.frontierRecord(t)
+		if before.Record.Stream != old || before.Record.Frontier != earlier[3] {
+			t.Fatalf("the record names the stream %q at frontier %d, want %q at %d", before.Record.Stream, before.Record.Frontier, old, earlier[3])
+		}
+		var gate *censusGate
+		if pause {
+			gate = a.pausedBeforeFetch(t)
+		}
+		if err := rig.js.DeleteStream(rig.ctx, bus.Stream); err != nil {
+			t.Fatalf("delete the notification stream: %v", err)
+		}
+		owner, err := bus.ConnectOwningStream([]string{rig.url}, bus.WithReplicas(1), answeredRequests(t))
+		if err != nil {
+			t.Fatalf("create the notification stream again: %v", err)
+		}
+		t.Cleanup(owner.Close)
+		renewed, err := rig.consumers.StreamID(rig.ctx)
+		if err != nil || renewed == old {
+			t.Fatalf("the stream created again has the identity %q (%v), want one other than %q", renewed, err, old)
+		}
+		return a, gate, before, old, renewed
+	}
+	// requireCountedOnTheNewStream fails unless a counted each of the three messages stored on the
+	// new stream once, beside the five of the old one, and the record names the new stream.
+	requireCountedOnTheNewStream := func(t *testing.T, rig *frontierRig, a *censusHolder, stored []uint64, renewed string) censusstate.FrontierRead {
+		t.Helper()
+		a.acknowledged(t, stored[2])
+		if got := a.observed(t); got != 8 {
+			t.Fatalf("the holder counted %d stored messages in all, want 8: the old stream's 5 and the new stream's 3, none of which reads as committed already", got)
+		}
+		recipients := fmt.Sprintf("%s_count{family=%q,kind=%q}", streamMessageRecipientsMetric, "team", censusKindSession)
+		if got := censusSample(t, a.met, streamMessageRecipientsMetric, recipients); got != 8 {
+			t.Fatalf("%s = %v, want 8", recipients, got)
+		}
+		read := rig.frontierRecord(t)
+		requireRecord(t, "after the new stream's messages were counted", read, stored[2], nil, 0)
+		if read.Record.Stream != renewed {
+			t.Fatalf("the record names the stream %q, want the new stream's %q", read.Record.Stream, renewed)
+		}
+		rig.awaitAcknowledged(t, stored[2])
+		return read
+	}
+	// requireBothIdentitiesLogged fails unless a logged that the record named the old stream and
+	// the stream is the new one, and claims no recovered history.
+	requireBothIdentitiesLogged := func(t *testing.T, a *censusHolder, old, renewed string) {
+		t.Helper()
+		if lines := a.logs.Lines("names another stream"); !strings.Contains(lines, old) || !strings.Contains(lines, renewed) {
+			t.Fatalf("the holder logged no line naming the record's stream %q and the stream %q:\n%s", old, renewed, a.logs.String())
+		}
+		if logs := a.logs.String(); strings.Contains(logs, "recovered") {
+			t.Fatalf("the holder claims a recovered history:\n%s", logs)
+		}
+	}
+
+	t.Run("no census durable: a new baseline", func(t *testing.T) {
+		t.Parallel()
+		rig := newFrontierRig(t)
+		a, _, before, old, renewed := recreated(t, rig, false)
+		stored := rig.storedN(t, 3)
+		read := requireCountedOnTheNewStream(t, rig, a, stored, renewed)
+		if read.Record.BaselineSequence > stored[0] || !read.Record.BaselineWrittenAt.After(before.Record.BaselineWrittenAt) {
+			t.Fatalf("the record's baseline is %d written at %s, want a new baseline on the new stream at or below %d, written after %s",
+				read.Record.BaselineSequence, read.Record.BaselineWrittenAt, stored[0], before.Record.BaselineWrittenAt)
+		}
+		if resets := a.resets(t); resets != 0 {
+			t.Fatalf("the holder counted %v resets, want none for a new baseline", resets)
+		}
+		requireBothIdentitiesLogged(t, a, old, renewed)
+	})
+
+	t.Run("a census durable another listener made: a new count", func(t *testing.T) {
+		t.Parallel()
+		rig := newFrontierRig(t)
+		a, held, _, old, renewed := recreated(t, rig, true)
+		if err := rig.consumers.MakeCensusConsumer(rig.ctx, frontierTTL); err != nil {
+			t.Fatalf("make the census durable on the new stream: %v", err)
+		}
+		stored := rig.storedN(t, 3)
+		held.open()
+		read := requireCountedOnTheNewStream(t, rig, a, stored, renewed)
+		if read.Record.BaselineSequence != 0 {
+			t.Fatalf("the new count's baseline sequence is %d, want the new durable's acknowledgement floor 0", read.Record.BaselineSequence)
+		}
+		if resets := a.resets(t); resets != 1 {
+			t.Fatalf("the holder counted %v resets, want 1 for the new count", resets)
+		}
+		requireBothIdentitiesLogged(t, a, old, renewed)
+	})
+
+	t.Run("a sequence the old stream left observed counts on the new stream", func(t *testing.T) {
+		t.Parallel()
+		rig := newFrontierRig(t)
+		relay := testnats.StartUnansweredRelayOn(t, rig.url, kvFrontierSubject)
+		a, first := rig.holding(t, "a", storeThrough(relay.URL()), requestsWithin(time.Second))
+		fetch := a.pausedBeforeFetch(t)
+		left := rig.stored(t)
+		counted := a.hold(barrierCensusBeforeCommit)
+		fetch.open()
+		counted.await(t)
+		relay.Arm(censusCommitRounds)
+		parked := a.hold(barrierCensusBeforeFetch)
+		counted.open()
+		if end := a.settled(t); end.End != censusEndLeft || end.LastSeq != left {
+			t.Fatalf("the old stream's batch whose commit could not be made settled as %+v, want %s at %d", end, censusEndLeft, left)
+		}
+		parked.await(t)
+		if got := a.observed(t); got != 2 {
+			t.Fatalf("the holder counted %d messages on the old stream, want 2: sequences %d and %d", got, first, left)
+		}
+		old, err := rig.consumers.StreamID(rig.ctx)
+		if err != nil {
+			t.Fatalf("read the stream's identity: %v", err)
+		}
+
+		if err := rig.js.DeleteStream(rig.ctx, bus.Stream); err != nil {
+			t.Fatalf("delete the notification stream: %v", err)
+		}
+		owner, err := bus.ConnectOwningStream([]string{rig.url}, bus.WithReplicas(1), answeredRequests(t))
+		if err != nil {
+			t.Fatalf("create the notification stream again: %v", err)
+		}
+		t.Cleanup(owner.Close)
+		renewed, err := rig.consumers.StreamID(rig.ctx)
+		if err != nil || renewed == old {
+			t.Fatalf("the stream created again has the identity %q (%v), want one other than %q", renewed, err, old)
+		}
+		stored := rig.storedN(t, int(left))
+		if stored[len(stored)-1] != left {
+			t.Fatalf("UNKNOWN: the new stream stored its messages at %v, not up to the old stream's sequence %d", stored, left)
+		}
+		parked.open()
+
+		a.acknowledged(t, left)
+		if got := a.observed(t); got != 2+len(stored) {
+			t.Fatalf("the holder counted %d messages in all, want %d: the old stream's 2 and each of the new stream's %d once, its message at %d among them", got, 2+len(stored), len(stored), left)
+		}
+		read := rig.frontierRecord(t)
+		requireRecord(t, "after the new stream's messages were counted", read, left, nil, 0)
+		if read.Record.Stream != renewed {
+			t.Fatalf("the record names the stream %q, want the new stream's %q", read.Record.Stream, renewed)
+		}
+	})
+}
+
+// A stream that carries no identity (bus.StreamIDMetadataKey) proves nothing about whether the
+// census record is its own: at such a read the census writes no new baseline and commits nothing,
+// and it counts and acknowledges nothing; it logs this once. The stream's keeper puts a missing
+// identity back, which the rows do themselves with their keepers held off, and a read after that
+// decides: the census then counts each stored message once.
+func TestAStreamThatCarriesNoIdentityProvesNothing(t *testing.T) {
+	t.Parallel()
+	// identityRemoved takes the identity off the stream's metadata, and answers what puts it back.
+	identityRemoved := func(t *testing.T, rig *frontierRig) func() {
+		t.Helper()
+		info, err := rig.stream.Info(rig.ctx)
+		if err != nil {
+			t.Fatalf("read the stream: %v", err)
+		}
+		id := info.Config.Metadata[bus.StreamIDMetadataKey]
+		if id == "" {
+			t.Fatalf("UNKNOWN: the stream carries no %s to take off", bus.StreamIDMetadataKey)
+		}
+		bare := info.Config
+		bare.Metadata = maps.Clone(info.Config.Metadata)
+		delete(bare.Metadata, bus.StreamIDMetadataKey)
+		if _, err := rig.js.UpdateStream(rig.ctx, bare); err != nil {
+			t.Fatalf("take the stream's identity off: %v", err)
+		}
+		if _, err := rig.consumers.StreamID(rig.ctx); !errors.Is(err, bus.ErrNoStreamID) {
+			t.Fatalf("the stream's identity reads %v once taken off, want bus.ErrNoStreamID", err)
+		}
+		return func() {
+			t.Helper()
+			restored := bare
+			restored.Metadata = maps.Clone(bare.Metadata)
+			restored.Metadata[bus.StreamIDMetadataKey] = id
+			if _, err := rig.js.UpdateStream(rig.ctx, restored); err != nil {
+				t.Fatalf("put the stream's identity back: %v", err)
+			}
+		}
+	}
+	// requireLoggedOnce fails unless a logged the stream's missing identity in one line.
+	requireLoggedOnce := func(t *testing.T, a *censusHolder) {
+		t.Helper()
+		if lines := strings.Count(a.logs.Lines("the stream carries no identity"), "\n"); lines != 1 {
+			t.Fatalf("the holder logged the stream's missing identity in %d lines, want 1:\n%s", lines, a.logs.String())
+		}
+	}
+
+	t.Run("at a pin gain over a record", func(t *testing.T) {
+		t.Parallel()
+		rig := frontierRigOver(t, newKnownSessionRig(t, bus.WithKeepInterval(time.Hour)))
+		a, first := rig.holding(t, "a")
+		fetch := a.pausedBeforeFetch(t)
+		restore := identityRemoved(t, rig)
+		before := rig.frontierRecord(t)
+		rig.unpinned(t)
+		message := rig.stored(t)
+		fetch.open()
+
+		for range 2 {
+			if end := a.settled(t); end.End != censusEndLeft || end.LastSeq != message {
+				t.Fatalf("the batch of a pin gain on a stream with no identity settled as %+v, want %s at %d", end, censusEndLeft, message)
+			}
+		}
+		if read := rig.frontierRecord(t); read.Revision != before.Revision {
+			t.Fatalf("the record moved to revision %d on a stream with no identity, want it at %d", read.Revision, before.Revision)
+		}
+		if got := a.observed(t); got != 1 {
+			t.Fatalf("the holder counted %d messages on a stream with no identity, want only the 1 before it (sequence %d)", got, first)
+		}
+		if info := rig.info(t); info.NumAckPending != 1 || info.AckFloor != first {
+			t.Fatalf("the durable holds %d unacknowledged above floor %d on a stream with no identity, want the message %d unacknowledged above %d", info.NumAckPending, info.AckFloor, message, first)
+		}
+		requireLoggedOnce(t, a)
+
+		restore()
+		a.acknowledged(t, message)
+		if got := a.observed(t); got != 2 {
+			t.Fatalf("the holder counted %d messages once the identity was back, want 2", got)
+		}
+		requireRecord(t, "once the identity was back", rig.frontierRecord(t), message, nil, 0)
+	})
+
+	t.Run("at the start, with no record", func(t *testing.T) {
+		t.Parallel()
+		rig := frontierRigOver(t, newKnownSessionRig(t, bus.WithKeepInterval(time.Hour)))
+		restore := identityRemoved(t, rig)
+		message := rig.stored(t)
+		a := rig.startHolder(t, "a")
+		testwait.Until(t, "the holder to log the stream's missing identity", func() (string, bool) {
+			lines := a.logs.Lines("the stream carries no identity")
+			return lines, lines != ""
+		})
+		// Its open is tried again meanwhile, every retryWait, and each read finds no identity.
+		testwait.Span(t, 10*a.engine.cfg.retryWait, "no event reports an open that read no identity: the test's state shows nothing of the retried reads, and no later action of the test reaches them")
+		if read, err := rig.admin.ReadFrontier(rig.ctx); err != nil || read.Record != nil {
+			t.Fatalf("the census record reads %+v, %v on a stream with no identity, want none: no new baseline", read, err)
+		}
+		if _, err := rig.consumers.CensusInfo(rig.ctx); !errors.Is(err, bus.ErrCensusConsumerNotFound) {
+			t.Fatalf("the census durable reads %v on a stream with no identity, want none", err)
+		}
+		requireLoggedOnce(t, a)
+
+		restore()
+		a.acknowledged(t, message)
+		if got := a.observed(t); got != 1 {
+			t.Fatalf("the holder counted %d messages once the identity was back, want 1", got)
+		}
+		requireRecord(t, "once the identity was back", rig.frontierRecord(t), message, nil, 0)
 	})
 }
 

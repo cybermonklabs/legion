@@ -857,6 +857,8 @@ Before it observes a batch, the census requires the known-session copy to be ope
 It gathers the batch's distinct controller notice lanes and reads the holders of each once (`store.Registry.ReadLaneHolders`), all within one shared budget of 500 ms (`recipientLaneReadTimeout`) for the whole batch, not one budget for each lane or message.
 A read that did not answer is no empty set of holders.
 Until every input is available, the census makes no histogram observation, records no message as counted and acknowledges nothing.
+A batch it cannot judge whole is left unacknowledged, and the server delivers it again once the census's `AckWait` runs out.
+The census runs the start rule before it counts the next batch, so the messages of the left batch are on the awaited list and count once when they come again, and no later commit takes them for holes.
 The first read of the consumer list is among the inputs, so no batch is ready before it.
 It prepares every eligibility result of a batch before it publishes the batch's first observation, so a retry in the same process cannot observe a prefix again.
 A start commit made before the evidence is complete can still keep awaited sequences and classify proved removals, and never records an unjudged message as counted.
@@ -905,6 +907,11 @@ The holder takes each batch in this order:
 3. The count.
    Each message above F, and each awaited message, counts once in the histograms.
    A sequence between F and the batch's highest sequence that the batch does not hold is a hole: a message the stream removed before the census read it, since the server delivers the stream in order and an earlier holder's unacknowledged messages are on the awaited list, not above F.
+   A message this listener observed in a batch it could not record, its commit refused, unanswered or not made, is not observed again by this listener when the server delivers it again.
+   The listener keeps such a message in mind until the record shows it classified, at or below F and not on the awaited list.
+   A message the record holds as awaited stays in mind, so this listener commits it without observing it again.
+   A change of the stream's identity empties that memory, since a new stream's sequences start again at 1.
+   A successor that takes the count meanwhile still counts such a message again, within the bound below.
 
 4. The commit.
    One compare-and-set of the record sets F to the batch's highest sequence where that is above F, takes the counted awaited messages off the list, and adds the holes to U.
@@ -913,6 +920,10 @@ The holder takes each batch in this order:
    Where it still holds the pin, because an earlier holder committed first, it reads the record again, runs the start rule on it, and commits its batch on that record, counting none of the batch's messages again.
    A commit that finds no record starts a new count ("A new baseline and a lost record", below) and records the batch in it.
    A commit whose answer was lost is read back by its nonce.
+
+   The observation build reports each batch's end as `census-batch-settled`: `acknowledged`, `dropped-at-pin-check`, `dropped-at-refused-commit`, `recorded-in-new-count`, or `left-unacknowledged`.
+   A batch ends `left-unacknowledged` when its eligibility cannot be judged whole, its start rule cannot complete or its commit cannot be made, and when the listener stops before it counts the batch.
+   Such a batch is recorded nowhere and comes again from the server, and the start rule runs before the next count.
 
 5. U served.
    `envoy_stream_messages_uncounted_total` serves U as the committed record holds it ("Reading the census", below).
@@ -970,6 +981,7 @@ A later message has a sequence above L, so it cannot change that prefix.
 ### A new baseline and a lost record
 
 At its start the census reads its record and its durable before it creates either.
+It does the same again whenever its durable disappears under it: a fetch or a read of the durable's info that finds no census durable sends it back to that start.
 That neither exists does not prove a first deployment.
 
 - No record and no census durable: a new baseline.
@@ -999,6 +1011,18 @@ That neither exists does not prove a first deployment.
   The server moves a consumer's floor past a pending message that the stream removes, with no acknowledgement.
   So a message removed while the record was lost, whose sequence the new floor has already passed, is in neither count: the record that would show it is gone.
   A message removed above that floor still counts in U.
+
+- A record of another stream.
+  The record names the stream it counts, the stream's `envoy_stream_id` metadata as `bus` reads it.
+  A record whose stream is not the stream's current identity is no record of this one: its frontier and awaited sequences are places in a stream that is gone, as after the stream was deleted and created again.
+  The listener logs both identities and never a recovered history.
+  With no census durable, it writes a new baseline as above, over that record and at its revision, and counts no reset.
+  With a census durable, the listener that holds the pin starts a new count from the durable's acknowledgement floor as for a lost record, over that record and at its revision, and adds one to `envoy_stream_census_resets_total`.
+  The old stream's messages above its last committed F are in neither count, as when both objects are deleted.
+  A reading sees the change of stream as a new baseline identity, in `envoy_stream_census_baseline_sequence` and `envoy_stream_census_baseline_timestamp_seconds`, not as a reset.
+  A stream that carries no identity proves nothing: at such a read the census writes no new baseline, commits nothing, and counts and acknowledges nothing, and it logs this once.
+  The stream's keeper puts a missing identity back, and a later read decides.
+  An empty identity never matches another.
 
 A normal commit keeps `baseline_sequence` and `baseline_written_at` as they are.
 A write whose answer was lost is read back by its nonce, which finds the same baseline, so the readback makes no new time.

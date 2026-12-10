@@ -264,22 +264,30 @@ func (e *censusFrontier) nonce() string {
 }
 
 // open reads the census record and the census durable before it creates either, and opens the
-// engine's pull. With neither there it writes a new baseline and only then makes the durable
-// (newBaseline); with a record and no durable, as a start that ended between the two leaves them,
-// it makes the durable, whose messages at or below the record's frontier then come again and
-// count nothing. With a durable and no record the record was lost: the listener the server pins
-// starts a new count at its start rule, so nothing is written here. It reports false, having
-// logged why, where a read, the baseline, the make or the pull's open failed.
+// engine's pull. A record that names another stream than the one the census reads is no record
+// of this one (ofThisStream). With no record and no durable it writes a new baseline and only then
+// makes the durable (newBaseline); with a record and no durable, as a start that ended between the
+// two leaves them, it makes the durable, whose messages at or below the record's frontier then come
+// again and count nothing. With a durable and no record the record was lost: the listener the
+// server pins starts a new count at its start rule, so nothing is written here. It reports false,
+// having logged why, where a read, the baseline, the make or the pull's open failed.
 func (e *censusFrontier) open(ctx context.Context) bool {
 	read, err := e.readRecord(ctx)
 	if err != nil {
 		e.warn("read the census record", err)
 		return false
 	}
+	read, stream, first, err := e.ofThisStream(ctx, read)
+	if err != nil {
+		if !errors.Is(err, bus.ErrNoStreamID) {
+			e.warn("read the stream's identity and first sequence", err)
+		}
+		return false
+	}
 	_, err = e.info(ctx)
 	switch {
 	case errors.Is(err, bus.ErrCensusConsumerNotFound):
-		if read.Record == nil && !e.newBaseline(ctx, read) {
+		if read.Record == nil && !e.newBaseline(ctx, read, stream, first) {
 			return false
 		}
 		makeCtx, cancel := e.within(ctx)
@@ -305,21 +313,15 @@ func (e *censusFrontier) open(ctx context.Context) bool {
 	return true
 }
 
-// newBaseline writes the record of a new baseline over read, a read that found no record while
-// the stream holds no census durable: its sequence is the stream's first sequence as one stream
-// read gives it, its frontier max(that, 1) - 1, so a stream never written starts at 0, its
-// uncounted total 0 and its awaited list empty, written where read found the key. That neither
-// object exists does not say this is a first deployment: the line it logs claims a new baseline
-// alone. It reports whether a record is there for the durable to be made after: the one it wrote,
-// or the one another listener's write left when it refused this one.
-func (e *censusFrontier) newBaseline(ctx context.Context, read censusstate.FrontierRead) bool {
-	streamCtx, cancel := e.within(ctx)
-	stream, first, err := e.cfg.consumers.StreamIDAndFirstSequence(streamCtx)
-	cancel()
-	if err != nil {
-		e.warn("read the stream's identity and first sequence for a new baseline", err)
-		return false
-	}
+// newBaseline writes the record of a new baseline over read, a read that found no record of this
+// stream while the stream holds no census durable: its sequence is first, the stream's first
+// sequence as the stream read that named stream gave it, its frontier max(first, 1) - 1, so a
+// stream never written starts at 0, its uncounted total 0 and its awaited list empty, written
+// where read found the key: over nothing, a marker, or another stream's record. That no record
+// and no durable are there does not say this is a first deployment: the line it logs claims a new
+// baseline alone. It reports whether a record is there for the durable to be made after: the one
+// it wrote, or the one another listener's write left when it refused this one.
+func (e *censusFrontier) newBaseline(ctx context.Context, read censusstate.FrontierRead, stream string, first uint64) bool {
 	baseline := censusstate.Baseline{Stream: stream, Sequence: first, Frontier: max(first, 1) - 1}
 	landed, current, err := e.write(ctx, read, false, func(ctx context.Context) (censusstate.FrontierCommit, error) {
 		return e.cfg.store.StartBaseline(ctx, read, baseline)
@@ -330,6 +332,7 @@ func (e *censusFrontier) newBaseline(ctx context.Context, read censusstate.Front
 		return false
 	case landed:
 		e.cfg.logger.Info("census new baseline",
+			slog.String("stream", current.Record.Stream),
 			slog.Uint64("baseline_sequence", current.Record.BaselineSequence),
 			slog.Time("baseline_written_at", current.Record.BaselineWrittenAt),
 			slog.Uint64("frontier", current.Record.Frontier),
@@ -337,6 +340,44 @@ func (e *censusFrontier) newBaseline(ctx context.Context, read censusstate.Front
 		return true
 	}
 	return current.Record != nil
+}
+
+// ofThisStream reads the stream's identity (bus.StreamIDMetadataKey) and first sequence with one
+// stream read, and answers read as a read of this stream's record: as it is where its record names
+// this stream or it found none, and with no record where its record names another stream. Such a
+// record's frontier and awaited sequences are places in a stream that is gone, so it is no record
+// of this one; the read keeps its revision, so a new baseline or a new count is written over it,
+// fenced where it stands. The sequences this engine observed and did not see recorded were of that
+// other stream, whose sequences a new stream starts again at 1, so they are forgotten. It logs
+// both identities.
+//
+// A stream that carries no identity proves nothing: its error is bus.ErrNoStreamID, logged once
+// until the engine next settles a batch, and the caller then commits, writes and counts nothing
+// and acknowledges nothing. The stream's keeper adds a missing identity, and a later read decides.
+// An empty identity is no identity, so it never matches a record's.
+func (e *censusFrontier) ofThisStream(ctx context.Context, read censusstate.FrontierRead) (censusstate.FrontierRead, string, uint64, error) {
+	streamCtx, cancel := e.within(ctx)
+	stream, first, err := e.cfg.consumers.StreamIDAndFirstSequence(streamCtx)
+	cancel()
+	if err == nil && stream == "" {
+		err = bus.ErrNoStreamID
+	}
+	if errors.Is(err, bus.ErrNoStreamID) && !e.warned["no stream identity"] {
+		e.warned["no stream identity"] = true
+		e.cfg.logger.Warn("the stream carries no identity, so the census cannot tell whether its record is this stream's; it commits, counts and acknowledges nothing until a read finds one",
+			slog.String("metadata_key", bus.StreamIDMetadataKey))
+	}
+	if err != nil || read.Record == nil || read.Record.Stream == stream {
+		return read, stream, first, err
+	}
+	if key := "another stream " + read.Record.Stream; !e.warned[key] {
+		e.warned[key] = true
+		e.cfg.logger.Warn("the census record names another stream than the one the census reads; it is no record of this one, and the census starts its count on this stream",
+			slog.String("record_stream", read.Record.Stream), slog.String("stream", stream),
+			slog.Uint64("revision", read.Revision), slog.Uint64("record_frontier", read.Record.Frontier))
+	}
+	clear(e.observed)
+	return censusstate.FrontierRead{Epoch: read.Epoch, Revision: read.Revision}, stream, first, nil
 }
 
 // readRecord reads the census record from the bucket's leader (censusstate.Store.ReadFrontier).
@@ -362,13 +403,18 @@ func (e *censusFrontier) readRecord(ctx context.Context) (censusstate.FrontierRe
 	return read, nil
 }
 
-// info reads the census durable's info and sets envoy_stream_census_pending from it.
+// info reads the census durable's info and sets envoy_stream_census_pending from it. An info that
+// answers that the stream holds no census durable has the loop open the census again (reopen):
+// the durable was deleted, with its stream or alone.
 func (e *censusFrontier) info(ctx context.Context) (bus.CensusInfo, error) {
 	infoCtx, cancel := e.within(ctx)
 	defer cancel()
 	info, err := e.cfg.consumers.CensusInfo(infoCtx)
-	if err == nil {
+	switch {
+	case err == nil:
 		e.series.setPending(info.NumPending)
+	case errors.Is(err, bus.ErrCensusConsumerNotFound):
+		e.reopen = true
 	}
 	return info, err
 }
@@ -380,8 +426,9 @@ func (e *censusFrontier) info(ctx context.Context) (bus.CensusInfo, error) {
 // The server's 423 answer to a fetch (bus.ErrCensusHoldLost) is a loss of the hold and nothing
 // more: the loop goes on, and its next pin gain runs the start rule. Any other error of a fetch
 // can follow messages the server delivered and the fetch dropped, so the start rule runs again
-// before the next count; the loop pauses, and opens the census again where the connection was
-// replaced or the durable is gone.
+// before the next count; the loop pauses, reads the durable's info, and opens the census again
+// where the connection was replaced or the info finds the durable gone (info), deleted alone or
+// with its stream. Any other read of the info that finds it gone opens the census again too.
 func (e *censusFrontier) pullBatches(ctx context.Context) {
 	for !e.reopen {
 		if e.stopping(ctx) {
@@ -408,8 +455,8 @@ func (e *censusFrontier) pullBatches(ctx context.Context) {
 			if !e.pause(ctx, e.cfg.retryWait) {
 				return
 			}
-			if _, infoErr := e.info(ctx); errors.Is(err, nats.ErrConnectionClosed) || errors.Is(infoErr, bus.ErrCensusConsumerNotFound) {
-				return
+			if _, _ = e.info(ctx); errors.Is(err, nats.ErrConnectionClosed) {
+				e.reopen = true
 			}
 		case len(batch) > 0:
 			e.count(ctx, batch, began)
@@ -485,7 +532,9 @@ func (e *censusFrontier) count(ctx context.Context, fetched []bus.CensusMessage,
 	}
 	leave := func(step string, err error) {
 		e.started = false
-		e.warn(step, err)
+		if !errors.Is(err, bus.ErrNoStreamID) {
+			e.warn(step, err)
+		}
 		settle(censusEndLeft)
 	}
 	if pin == "" || slices.ContainsFunc(batch, func(message bus.CensusMessage) bool { return message.PinID != pin }) {
@@ -707,10 +756,11 @@ func censusBatchUpdate(record censusstate.Frontier, sequences []uint64) censusst
 // whatever its info says. counted is nil but after a refused commit, where it is the sequences of
 // the batch the engine counted and holds.
 //
-// Over a record it commits the start (startOnRecord). Where the bucket holds no record, the
-// record was lost, and it starts a new count (startNewCount), reporting newCount true where its
-// own write won. A commit another writer refused sends it around again on the record that
-// writer left, at most censusCommitRounds times.
+// Over a record of this stream it commits the start (startOnRecord). Where the bucket holds no
+// record, the record was lost, and where it holds a record that names another stream, that is no
+// record of this one (ofThisStream): either way it starts a new count (startNewCount), reporting
+// newCount true where its own write won. A commit another writer refused sends it around again on
+// the record that writer left, at most censusCommitRounds times.
 //
 // It answers errCensusNotPinned where the durable's pinned client is not pin, and any other
 // error where a read failed, the awaited list would pass its bound, or the commit could not be
@@ -721,9 +771,13 @@ func (e *censusFrontier) start(ctx context.Context, pin string, through uint64, 
 		if err != nil {
 			return false, fmt.Errorf("read the census record: %w", err)
 		}
+		read, stream, _, err := e.ofThisStream(ctx, read)
+		if err != nil {
+			return false, fmt.Errorf("read the stream's identity: %w", err)
+		}
 		var landed bool
 		if read.Record == nil {
-			landed, err = e.startNewCount(ctx, read, pin, through, counted)
+			landed, err = e.startNewCount(ctx, read, stream, pin, through, counted)
 		} else {
 			landed, err = e.startOnRecord(ctx, read, pin, through)
 		}
@@ -792,9 +846,10 @@ func (e *censusFrontier) startOnRecord(ctx context.Context, read censusstate.Fro
 	return landed, err
 }
 
-// startNewCount starts a new count over read, a read that found no record though the stream
-// holds the census durable: the bucket was deleted or created again after a record was written.
-// It reports whether its write landed; the listener whose write lands counts one reset.
+// startNewCount starts a new count of stream over read, a read that found no record of stream
+// though the stream holds the census durable: the bucket was deleted or created again after a
+// record was written, or the record names another stream. It reports whether its write landed;
+// the listener whose write lands counts one reset.
 //
 // The new record's frontier starts at the durable's acknowledgement floor, which is its baseline
 // sequence too, with an uncounted total of 0. As at any start, the messages the stream still
@@ -802,14 +857,9 @@ func (e *censusFrontier) startOnRecord(ctx context.Context, read censusstate.Fro
 // higher (startOnRecord), are awaited, except those of counted, a batch this engine counted and
 // holds, which the same write records as counted; the sequences of that range the stream no
 // longer holds add to the uncounted total; and the frontier is d. The write is fenced where read
-// found the key, revision 0 in a new bucket, so of two listeners one write lands.
-func (e *censusFrontier) startNewCount(ctx context.Context, read censusstate.FrontierRead, pin string, through uint64, counted []uint64) (bool, error) {
-	streamCtx, cancel := e.within(ctx)
-	stream, _, err := e.cfg.consumers.StreamIDAndFirstSequence(streamCtx)
-	cancel()
-	if err != nil {
-		return false, fmt.Errorf("read the stream's identity for a new count: %w", err)
-	}
+// found the key, revision 0 in a new bucket or the revision of the other stream's record, so of
+// two listeners one write lands.
+func (e *censusFrontier) startNewCount(ctx context.Context, read censusstate.FrontierRead, stream, pin string, through uint64, counted []uint64) (bool, error) {
 	info, err := e.info(ctx)
 	switch {
 	case err != nil:
@@ -840,11 +890,12 @@ func (e *censusFrontier) startNewCount(ctx context.Context, read censusstate.Fro
 	return landed, err
 }
 
-// countReset counts the new count record started after a lost record, which this listener's
-// write won, in envoy_stream_census_resets_total, and logs it.
+// countReset counts the new count record started, which this listener's write won after it found
+// no record of this stream beside the durable, in envoy_stream_census_resets_total, and logs it.
 func (e *censusFrontier) countReset(record censusstate.Frontier) {
 	e.series.reset()
-	e.cfg.logger.Warn("the census found no record beside its durable and started a new count; what the lost record had counted is not recovered",
+	e.cfg.logger.Warn("the census found no record of this stream beside its durable and started a new count; what an earlier record counted is not in it",
+		slog.String("stream", record.Stream),
 		slog.Uint64("baseline_sequence", record.BaselineSequence),
 		slog.Time("baseline_written_at", record.BaselineWrittenAt),
 		slog.Uint64("frontier", record.Frontier),
