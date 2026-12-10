@@ -2,11 +2,14 @@ package bus
 
 import (
 	"errors"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // writingOnDelete stores value under the key as the first delete of it reaches the bucket, and
@@ -269,5 +272,106 @@ func TestADeleteAtReadDeletesACopyAtItsTrueSequence(t *testing.T) {
 	}
 	if entry, err := kv.Get("ses_raced_live"); err != nil || string(entry.Value()) != "registered since" {
 		t.Fatalf("ses_raced_live after the refused delete is %v (%v), want the record written under the delete's read", entry, err)
+	}
+}
+
+type deleteSentCount struct{ count atomic.Int64 }
+
+func (c *deleteSentCount) Inc(...[2]string) { c.count.Add(1) }
+
+func TestADeleteAtReadCountsEachDeleteItSends(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		want int64
+	}{
+		{"absent", 0},
+		{"marker", 0},
+		{"read bound refused key", 1},
+		{"fenced delete", 1},
+		{"server written fallback", 2},
+		{"delete bound refused key", 0},
+		{"key alphabet refused", 0},
+		{"direct fenced delete", 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const bucket = "delete_sent_counts"
+			url, kv := leaderReadBucket(t, bucket)
+			key := "ses_counted"
+			switch row.name {
+			case "read bound refused key":
+				key = strings.Repeat("r", maxSubjectBytes-getOverhead(bucket)+1)
+				if len(key)+putOverhead(bucket) > maxSubjectBytes {
+					t.Fatal("the read-refused key must still fit the delete's own bound")
+				}
+			case "delete bound refused key":
+				key = strings.Repeat("d", maxSubjectBytes-putOverhead(bucket)+1)
+			case "key alphabet refused":
+				key = "ses:refused"
+			}
+			var revision uint64
+			if row.name != "absent" && row.name != "key alphabet refused" {
+				var err error
+				revision, err = kv.Legacy().Put(key, []byte("the record judged by the delete"))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.name == "marker" {
+				if err := kv.Delete(key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			deleting := kv
+			var copying *copyingOnDelete
+			if row.name == "server written fallback" {
+				if _, err := kv.Put("ses_source", []byte("the server's source")); err != nil {
+					t.Fatal(err)
+				}
+				copying = &copyingOnDelete{KeyValue: kv.Legacy(), t: t, conn: kv.Streams().Conn(), bucket: bucket, source: "ses_source"}
+				deleting = NewKeyValue(copying, kv.WatchHandle(), kv.Streams())
+			}
+			observer := testnats.Connect(t, url)
+			var received atomic.Int64
+			if _, err := observer.Subscribe("$KV."+bucket+".>", func(message *nats.Msg) {
+				if message.Header.Get("KV-Operation") == "DEL" {
+					received.Add(1)
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := observer.FlushWithContext(testwait.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+			sent := &deleteSentCount{}
+			var err error
+			if row.name == "direct fenced delete" {
+				_, err = deleting.DeleteAt(testwait.Context(t), key, revision, sent)
+			} else {
+				_, err = deleting.DeleteAtRead(testwait.Context(t), key, sent)
+			}
+			if refused := row.name == "delete bound refused key" || row.name == "key alphabet refused"; refused != errors.Is(err, ErrRefused) {
+				t.Errorf("delete error = %v, want locally refused %t", err, refused)
+			} else if !refused && err != nil {
+				t.Errorf("delete: %v", err)
+			}
+			if err := observer.FlushWithContext(testwait.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+			delivered := make(chan struct{})
+			if err := observer.Barrier(func() { close(delivered) }); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Receive(t, "the server's delete observations to finish", delivered)
+			if got := received.Load(); got != row.want {
+				t.Errorf("server received %d deletes, want %d", got, row.want)
+			}
+			if got := sent.count.Load(); got != row.want || got != received.Load() {
+				t.Errorf("sent counter = %d, want %d deletes received by the server (server received %d)", got, row.want, received.Load())
+			}
+			if copying != nil && copying.deletes != 2 {
+				t.Errorf("fallback made %d delete calls, want a refused fenced delete and its fallback", copying.deletes)
+			}
+		})
 	}
 }

@@ -184,6 +184,9 @@ type sessionDelivery struct {
 	// checkCounters holds this listener's production-check series for consumer repairs. No
 	// repair write counts on it yet.
 	checkCounters productionCheckCounters
+	// rewrites keeps entry rewrites independent of the request that found their cause; nil
+	// means this delivery has no rewrite queue.
+	rewrites *sessionRewrites
 	// stream is the client whose read of the deployed stream's subjects decides which topics
 	// /v1/interests/subscribe names in its warning that no stream subject captures them yet
 	// (uncapturedTopics). It decides neither the topics a registration stores nor those a

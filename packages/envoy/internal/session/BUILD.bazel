@@ -58,6 +58,7 @@ go_test(
         "legacy_keys_test.go",
         "parallel_rule_test.go",
         "read_test.go",
+        "reap_last_seen_test.go",
         "reaper_forms_test.go",
         "reaper_test.go",
         "record_binding_decode_test.go",
