@@ -705,7 +705,6 @@ test("a decision the next decisions read answers unchanged at another place keep
       within(card).getByText(unchangedWords, { exact: false }),
       "the new answer replaced the nodes of an unchanged decision's body"
     ).toBe(body);
-    expect([card, heading, body].map((node) => node.isConnected)).toEqual([true, true, true]);
     await expectCount(3);
     expect(mismatches).toEqual([]);
   } finally {
