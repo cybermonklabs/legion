@@ -608,8 +608,7 @@ function drawnTitlesByRow(page: Page): Promise<Record<string, string[]>> {
 
 // SLOW(>=2s): the reference world, a document of every row of the shared table, and every
 // reference the editor draws read, then followed twice.
-// @pr: The live document: every reference of the shared table drawn in the editor, followed, and the stored text left as written.
-test("the live editor draws each reference the shared table links whose target exists, follows it, and leaves the stored text as written @pr", async ({
+test("the live editor draws each reference the shared table links whose target exists, follows it, and leaves the stored text as written", async ({
   browser,
 }) => {
   test.setTimeout(60_000 + DISPATCH_TEXT_REFERENCES.length * 1_500);
