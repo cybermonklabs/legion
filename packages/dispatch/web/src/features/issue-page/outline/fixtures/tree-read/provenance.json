@@ -1,0 +1,2749 @@
+{
+  "format_version": 1,
+  "hash_encoding": "SHA-256 of uncompressed bytes; body_sha256 covers only the exact HTTP body.",
+  "synthetic_only": true,
+  "source_heads": [
+    {
+      "commit": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "tree": "80e6c6f4133502fa1902460c9fb26052db99a347",
+      "binary_sha256": "506eadba8eb679cddf957143f0767f4dd77510e432ed111355c10d9d2f14658b",
+      "baseline": "47c4815299d1bc7a5828dbde03ce914e2ce0fe32",
+      "tests": [
+        "TestNodeReadTree",
+        "TestNodeReadTreeDefaultMatchesRU1"
+      ]
+    },
+    {
+      "commit": "47c4815299d1bc7a5828dbde03ce914e2ce0fe32",
+      "tree": "a6bbe464f62b38cca884aadc004764eb4a9605cf",
+      "binary_sha256": "0360ea20ad6ff7e7f7d4fe15e8de8dff6990a092678c3ddc85382f260ff26af5",
+      "baseline": null,
+      "tests": [
+        "TestNodeReadTreeDefaultMatchesRU1"
+      ]
+    },
+    {
+      "commit": "f6e969538d9747d457ad3cf40e39593b7e7e07c6",
+      "tree": "fb8f62f15ab01772464b660baba731920d19b04d",
+      "binary_sha256": "db35ad2f299e4975cf38808caa0844dc38d9dd76b69e41803a13fba12ebc8cad",
+      "baseline": null,
+      "tests": [
+        "TestNodeReadRollout"
+      ]
+    }
+  ],
+  "rollout_producer": {
+    "commit": "c9a2cc0337d5b0c33b3f7392c2433fed837e33ab",
+    "tree": "a6bbe464f62b38cca884aadc004764eb4a9605cf",
+    "baseline": "f6e969538d9747d457ad3cf40e39593b7e7e07c6",
+    "test": "TestNodeReadRollout"
+  },
+  "metadata_note": "Catalog and inventory entries make no capture, build, sequence or seeding claim. The inventory cannot contain its own byte digest.",
+  "files": [
+    {
+      "path": "README.md",
+      "class": "metadata",
+      "sha256": "e5d5cffa9fd0f367d0afd22e995f29965b4d358af7016b1ebe3ac2119813fe9d",
+      "kind": "catalog"
+    },
+    {
+      "head": "f6e969538d9747d457ad3cf40e39593b7e7e07c6",
+      "capture": "ru1-rollout",
+      "run": "TestNodeReadRollout",
+      "sequence": 36,
+      "build_role": "baseline",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-13"
+      ],
+      "kind": "response",
+      "body_sha256": "dac575f37437de9d4ca8ceadbb3a07c2a029a9131895bc3db3f466a47ba13f21",
+      "path": "answers/ru1-rollout/0036-baseline.http",
+      "sha256": "e1cd0b413447922afe3d7a3aca8e99d2a4dffb384a19d44007f97b1ee17dcdc1"
+    },
+    {
+      "head": "f6e969538d9747d457ad3cf40e39593b7e7e07c6",
+      "capture": "ru1-rollout",
+      "run": "TestNodeReadRollout",
+      "sequence": 36,
+      "build_role": "baseline",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-13"
+      ],
+      "kind": "request",
+      "path": "answers/ru1-rollout/0036-baseline.request.http",
+      "sha256": "fa7bf0dd24919d319348ed3a0b5b9654ac6322a1cc07807d99a23b6ec39b1461"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "default-0",
+      "sequence": 26,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-24"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "d66a5bb72dfb14b6426440452faa6f990cafaa351ab8cf7cc1ab04321962313a",
+      "path": "answers/ru2-client/0026-default-0.http",
+      "sha256": "98932b52c16166bb9752acf0bc4b85573090d512459c953d46d059d839fe874a"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "default-0",
+      "sequence": 26,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-24"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0026-default-0.request.http",
+      "sha256": "23f8761b5d7718546de4bdf94cf936c83598cee25a49b5d588053c2dec5ad303"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "spec-0",
+      "sequence": 27,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-15",
+        "C-16"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "3ab7249a752d84fc3ebe9d5c45f824d9454e526c016d58931d0cb5ba623498fb",
+      "path": "answers/ru2-client/0027-spec-0.http",
+      "sha256": "f79b38c4464847d4bf6964a2b28c8101f5bf37350bbaa1a91b7ff4a70a1a4daf"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "spec-0",
+      "sequence": 27,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-15",
+        "C-16"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0027-spec-0.request.http",
+      "sha256": "c26e5942dcb0432267b44dcbea4a08fc2bdb962624956aa22b472dad70c72af2"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "verification-0",
+      "sequence": 28,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-15",
+        "C-16",
+        "C-17",
+        "C-18",
+        "C-19"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "fcc8f8aa912d8bcda685ad1053f8c42808e71b1449d27de6ced933e633526883",
+      "path": "answers/ru2-client/0028-verification-0.http",
+      "sha256": "b19c65741989bcc69e2667d8b0d8b603de862499e866fa26903a2acff4cb67e2"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "verification-0",
+      "sequence": 28,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-15",
+        "C-16",
+        "C-17",
+        "C-18",
+        "C-19"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0028-verification-0.request.http",
+      "sha256": "94e2c5e3e5e4b65fcaaf42cac04437d4120dc46062e7605f61a922b54e29024c"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "decisions-0",
+      "sequence": 29,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-15"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "87078290047c5427a8c93d60968d4544a5f4ffd7a9e5bab3f5a9f9ecf2e46d46",
+      "path": "answers/ru2-client/0029-decisions-0.http",
+      "sha256": "d2f78e33938f52d05da833bff1432be8fc3fb4a6e1090d45c2db0d24dc95b762"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "decisions-0",
+      "sequence": 29,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-15"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0029-decisions-0.request.http",
+      "sha256": "4d353096a528f312cfccf60159da7f44423e1fb45c020b4d1be348c575ce9621"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-ask-0",
+      "sequence": 30,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "b0be45a86597610a2a0b9a66b843b3af6462dca8f839fb5bc25f4ed95f6452c4",
+      "path": "answers/ru2-client/0030-kind-ask-0.http",
+      "sha256": "4d47f3115b5dbe1acd8fd5823345d76ef542e439e53ecf8c963d1c12d1a9bb36"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-ask-0",
+      "sequence": 30,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0030-kind-ask-0.request.http",
+      "sha256": "04f45a02cd1700fae652c03d49403ade7996425b17d36676f779d171051261f6"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-callout-0",
+      "sequence": 31,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "d626d5e65dffbf236d71eac085eaac9bc6942d017f5a59c823c31b5cfb6fe19d",
+      "path": "answers/ru2-client/0031-kind-callout-0.http",
+      "sha256": "c2e87b43615969f459bc7ad20acd355a2fdd398a86673726548a5ebd7a56d11c"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-callout-0",
+      "sequence": 31,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0031-kind-callout-0.request.http",
+      "sha256": "f526f89aa6f16ae10de1076ed00a4ac55cc74fa0e0caa2fcc2746607bfc7ba19"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-check-0",
+      "sequence": 32,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "9e63c290fee085b758f51928b2955b83f4dd8ef7e27c2a670e20375778105846",
+      "path": "answers/ru2-client/0032-kind-check-0.http",
+      "sha256": "1bc3a54d1533cf99b1b1695235a424afebad375056555e6794fad308710e877d"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-check-0",
+      "sequence": 32,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0032-kind-check-0.request.http",
+      "sha256": "9d77f9833821566ccea86e9ccd10e585834786d6e574b5e5e2f1400127f18e94"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-comment-0",
+      "sequence": 33,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "0b92ca26405c7419321214f6d0d6b38aba569fcce406c2d257847edb3ceea1d8",
+      "path": "answers/ru2-client/0033-kind-comment-0.http",
+      "sha256": "5fb0b16d49fd707beec1245dc82f1eb7c40ce2d3d2dafc51fe336cc67eb19050"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-comment-0",
+      "sequence": 33,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0033-kind-comment-0.request.http",
+      "sha256": "f4a9a5a193fc1a51d31c190fd3bc5f1c9882b7b0b83c9773d1f1f52a420ccf6a"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-constraint-0",
+      "sequence": 34,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-21",
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "1bba3c27c04ab5f2a1943590a4b5ef37e0aa94668311b03feb5691d3c4af6318",
+      "path": "answers/ru2-client/0034-kind-constraint-0.http",
+      "sha256": "dbe1cc349404080724c7d17cef252e91afae71c1763902e1099d3d6cbda5ab4f"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-constraint-0",
+      "sequence": 34,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-21",
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0034-kind-constraint-0.request.http",
+      "sha256": "d416815fe52245ceb30eda6edb9477dc616aeccaf75c78cbdb083ac3ce0ab2c4"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-decision-0",
+      "sequence": 35,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "e92534d7205200c90ddd33966c6092e170a61b53288617c41f1c305e748e643b",
+      "path": "answers/ru2-client/0035-kind-decision-0.http",
+      "sha256": "fb0d00389f4f216576e6152f23613b894abbbd3182d2dda0012382e2164f8f8c"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-decision-0",
+      "sequence": 35,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0035-kind-decision-0.request.http",
+      "sha256": "bd8ee561ee6373d080ba0cac58ab1f7cf365bebb521f760fb711c1ced0ae881f"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-finding-0",
+      "sequence": 36,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-21",
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "b7db7fa957fb6a0f130aebb142e0b44737de98c1ecdea9540ebc1ef72b535e3d",
+      "path": "answers/ru2-client/0036-kind-finding-0.http",
+      "sha256": "3d7dad5089cc85c28f5678f8ab85d1646a2386accefe3f4a46323d25a2930fdd"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-finding-0",
+      "sequence": 36,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-21",
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0036-kind-finding-0.request.http",
+      "sha256": "924286ed605d87101ff8a344ece1d71371d219622410e21ffd3a80e611e1642b"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-issue-0",
+      "sequence": 37,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-20",
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "7fe236c4d12ca7333c8dbf23181f9e90146a61c7f6706838d34024fca63d4e30",
+      "path": "answers/ru2-client/0037-kind-issue-0.http",
+      "sha256": "083640ee3b8305ffb067f3f19f06638ee706c7b72e20905ba8259e0f4ee6a9d7"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-issue-0",
+      "sequence": 37,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-20",
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0037-kind-issue-0.request.http",
+      "sha256": "4ffd82a5a303418d7c93355cbb1ed07cbb864b7fd8494f164fe6dd4bb19c7eb6"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-lens-0",
+      "sequence": 38,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-21",
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "dec14693eaa77acb0bb8a8ec4c6be2b8e1c44d3c87ab48a2ac4f9b54c4f73089",
+      "path": "answers/ru2-client/0038-kind-lens-0.http",
+      "sha256": "0ffdb7c127584bba6feab79a9da1a04fa9ce46ec530ec7bdc031215fc323a51c"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-lens-0",
+      "sequence": 38,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-21",
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0038-kind-lens-0.request.http",
+      "sha256": "9514906ce93bea2137fbbe8e36f64903509dbfb2c8667cf896c583259ed434a7"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-message-0",
+      "sequence": 39,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "2a26aafce4611531e34405cb6bfb5d3a45b2626e0551ce0e73d80c902de297fc",
+      "path": "answers/ru2-client/0039-kind-message-0.http",
+      "sha256": "65feddc38dc1cf4eef113d44b481b5f183dd8c66f5d5598ff6055823034b504c"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-message-0",
+      "sequence": 39,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0039-kind-message-0.request.http",
+      "sha256": "cc5dfa41ad11fa89342cc30943d65f200de777700b25f6dc53973e3e0a15456b"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-plan_role-0",
+      "sequence": 40,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "8ba392adbf676082a4227ce58fc2c18ea7a9e14ab66897de3a2a90fa8155a07e",
+      "path": "answers/ru2-client/0040-kind-plan_role-0.http",
+      "sha256": "ee09d987d3e50c0d1ea5348a59dcdb3a0e7d92a6430f485c24b0c11f26a2d130"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-plan_role-0",
+      "sequence": 40,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0040-kind-plan_role-0.request.http",
+      "sha256": "49aa502fd39c3cad070ca5189b3f599a38e70140497cc7e882828a367c3edf70"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-plan_task-0",
+      "sequence": 41,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "19cf59e3209f45f33fb3d2fdcba673f6da891fb4f6504fa6e18ca0c519f60363",
+      "path": "answers/ru2-client/0041-kind-plan_task-0.http",
+      "sha256": "e17d3783d3db2e9afdf1421b5cb3ea4697ee773054153a64747e41adde6c54a5"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-plan_task-0",
+      "sequence": 41,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0041-kind-plan_task-0.request.http",
+      "sha256": "0e0abe49c521481d69fbddda42aacd24b3a59766eb3595dc93e72c7b86309878"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-prose-0",
+      "sequence": 42,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "8ba392adbf676082a4227ce58fc2c18ea7a9e14ab66897de3a2a90fa8155a07e",
+      "path": "answers/ru2-client/0042-kind-prose-0.http",
+      "sha256": "09e67a6fb0ad579da93c5c46df0890c1d905bd6531d908000deec7c68171f29a"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-prose-0",
+      "sequence": 42,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0042-kind-prose-0.request.http",
+      "sha256": "d4162d908d2462ce7de0cc00d870d01d05c18effcf3d06429274b73e6400ea38"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-reading-0",
+      "sequence": 43,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "310fd1a90c3f64faae3b94e4b75944422d1cfce283f922ac54c922c2532cfc65",
+      "path": "answers/ru2-client/0043-kind-reading-0.http",
+      "sha256": "2faa02ab3abd5b89d3468f929a51724e1fbeb98bf79c6e559ef37a2372947df8"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-reading-0",
+      "sequence": 43,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0043-kind-reading-0.request.http",
+      "sha256": "5dc2841cee97b583682cf86702143817c885fc8e336b881377df377f832cb3a2"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-requirement-0",
+      "sequence": 44,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "0d646a30bf818873796919dfab2373729dc8abb3ee7a8d925308cfd4f9194be6",
+      "path": "answers/ru2-client/0044-kind-requirement-0.http",
+      "sha256": "d27e8d106338ef81050703a8bb2424bd97da057518bbc4942d9e2760fd98f37a"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-requirement-0",
+      "sequence": 44,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0044-kind-requirement-0.request.http",
+      "sha256": "8fc5c6f5f4b47c26750a6aaac57777c8ee80df63efc9fb2bac75aa7bf8baeb5f"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-result-0",
+      "sequence": 45,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-19",
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "0062e5e3354b6253066a6cb742347a2861bacf78370f3ea1fa89eea4eef49aac",
+      "path": "answers/ru2-client/0045-kind-result-0.http",
+      "sha256": "cb55a872552e03bede79685e85418fa6c9f1bf7f5528f0b404bdf350c0bc06e3"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-result-0",
+      "sequence": 45,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-19",
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0045-kind-result-0.request.http",
+      "sha256": "027c6e0525b46bfb7c3b5914af967a1e60f43f3af71b30ec2270ab13aa43daf0"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-risk-0",
+      "sequence": 46,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-21",
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "728a99b5b366c020274c4db551109b61d599fa27de32ed2ee133c2fcc8cc8f24",
+      "path": "answers/ru2-client/0046-kind-risk-0.http",
+      "sha256": "1ecf236dc205bf8037868f4359405991db1c5bf2a31d7f0b204b5385f17cb196"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "kind-risk-0",
+      "sequence": 46,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-21",
+        "C-22"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0046-kind-risk-0.request.http",
+      "sha256": "46b30318dcf0f4a2b6ea448e2b1b806e68f7aeec90fa2cdbb50d0fb5e043788a"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "graph-kinds-0",
+      "sequence": 47,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-23"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "44b36f013393f5423f446ff071e567ea30da246fd7659f2979e6df5336158ab0",
+      "path": "answers/ru2-client/0047-graph-kinds-0.http",
+      "sha256": "de927df3a319e09461116e4f1ea401951b1b9711f38f29fd6535a90d45d9b9b2"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "graph-kinds-0",
+      "sequence": 47,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-23"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0047-graph-kinds-0.request.http",
+      "sha256": "175e61116d96ac0a0c909c851cae4dc84595842148c291484ee6bf0877d2cbd4"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "conversation-kinds-0",
+      "sequence": 48,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-23"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "9fe4f4d41cd69b84c445b13d8cde7299b3c7858d7b5eb20f1df5efd58a684e93",
+      "path": "answers/ru2-client/0048-conversation-kinds-0.http",
+      "sha256": "189b2219f673cd04e6e335a20942ffbca0700cb96ad8154fa8e2688b647732a9"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "conversation-kinds-0",
+      "sequence": 48,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-23"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0048-conversation-kinds-0.request.http",
+      "sha256": "62e99f2255025231987342f572067716b79c5188089488ff52a97a3149952eb7"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "criterion-not-served",
+      "sequence": 52,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "2413de390499439ca14b80c7169d0875a0c6a3b577f323e22306b6cd9e1c2351",
+      "path": "answers/ru2-client/0052-criterion-not-served.http",
+      "sha256": "27210a59482e8b92ddb3664308643e52c3c676bc690452594e02403321ad2f6f"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "criterion-not-served",
+      "sequence": 52,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0052-criterion-not-served.request.http",
+      "sha256": "51d22f680212fd2bbad3c0e89e26d43b384053efa2ee622d6b1e5d943b01e1d5"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "plan-not-served",
+      "sequence": 53,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "2d89fd07b449ff6f70cc57a39782ed55f75e5c6917fd6bd627835c8662d7bbec",
+      "path": "answers/ru2-client/0053-plan-not-served.http",
+      "sha256": "e32a883c6c9a20a4dc89e91c91943d256a9310e808744d4bf3716e433b3b65c3"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "plan-not-served",
+      "sequence": 53,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "answers/ru2-client/0053-plan-not-served.request.http",
+      "sha256": "e29da46e9ee01b5f86f85c11b02cbd0d915bbe6405fecf041d9b55d36abc0534"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "paged-graph-kinds-0",
+      "sequence": 55,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-25"
+      ],
+      "phase": "page-cap-5",
+      "kind": "response",
+      "body_sha256": "0ef95cdaaefde82aed4aa998dbb787262b9141a7379c99aca24d7cc0e966dc5f",
+      "path": "answers/ru2-client/0055-paged-graph-kinds-0.http",
+      "sha256": "aeb556e80624d4b10b52c724cd8fcf3e24e703348713774de2df871277a011ee"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "paged-graph-kinds-0",
+      "sequence": 55,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-25"
+      ],
+      "phase": "page-cap-5",
+      "kind": "request",
+      "path": "answers/ru2-client/0055-paged-graph-kinds-0.request.http",
+      "sha256": "175e61116d96ac0a0c909c851cae4dc84595842148c291484ee6bf0877d2cbd4"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "paged-graph-kinds-1",
+      "sequence": 56,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-25"
+      ],
+      "phase": "page-cap-5",
+      "kind": "response",
+      "body_sha256": "a90564f7150aba3509eb9451dd45238945570f258c6b9589d1a1d06aa6ad44e3",
+      "path": "answers/ru2-client/0056-paged-graph-kinds-1.http",
+      "sha256": "a83e0033752e5f0b68fa9a0228667d8db39f5204ea8aa3b91eee7d14e8ad9843"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "paged-graph-kinds-1",
+      "sequence": 56,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-25"
+      ],
+      "phase": "page-cap-5",
+      "kind": "request",
+      "path": "answers/ru2-client/0056-paged-graph-kinds-1.request.http",
+      "sha256": "c5b8ef2491912cd1705e3f08cf477bfd2f6fe86e33dce8f2e5b625c0494c1c19"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "paged-graph-kinds-2",
+      "sequence": 57,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-25"
+      ],
+      "phase": "page-cap-5",
+      "kind": "response",
+      "body_sha256": "0811d7e3aba07aa2393db3db09bd8ae6b7802ebd85eeb316c2c38c2b56684e41",
+      "path": "answers/ru2-client/0057-paged-graph-kinds-2.http",
+      "sha256": "0e58b4f222bbaa188d728dcce99af6306c3f3390880e9d1df3ba17756a41477b"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "paged-graph-kinds-2",
+      "sequence": 57,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-25"
+      ],
+      "phase": "page-cap-5",
+      "kind": "request",
+      "path": "answers/ru2-client/0057-paged-graph-kinds-2.request.http",
+      "sha256": "717d92922126928cc9218544c473d4b9b90cb1f5746ccb0a3b30f977d92a8a3e"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "paged-graph-kinds-3",
+      "sequence": 58,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-25"
+      ],
+      "phase": "page-cap-5",
+      "kind": "response",
+      "body_sha256": "157c7d4d3b9092912012163f5d85db933dad8b76279f7f907e8d708e09068051",
+      "path": "answers/ru2-client/0058-paged-graph-kinds-3.http",
+      "sha256": "9bd837929c2f90ba30bc3c35bce845de1b03acae9827ce45a139068b497013f6"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "paged-graph-kinds-3",
+      "sequence": 58,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-25"
+      ],
+      "phase": "page-cap-5",
+      "kind": "request",
+      "path": "answers/ru2-client/0058-paged-graph-kinds-3.request.http",
+      "sha256": "899a71c8338522b6e606870340b60ee499e32c5097e5a62332b7e37111cf7847"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "paged-graph-kinds-4",
+      "sequence": 59,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-25"
+      ],
+      "phase": "page-cap-5",
+      "kind": "response",
+      "body_sha256": "5d55064be2e4055fe97b2aad5226143332d30f2d6f56b94558b784fd636e4ec3",
+      "path": "answers/ru2-client/0059-paged-graph-kinds-4.http",
+      "sha256": "34951fcd015392a091e320cf7a7de481f7e5e913450e36779d99c913c9a98077"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "paged-graph-kinds-4",
+      "sequence": 59,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-25"
+      ],
+      "phase": "page-cap-5",
+      "kind": "request",
+      "path": "answers/ru2-client/0059-paged-graph-kinds-4.request.http",
+      "sha256": "9761a454f9ed35ee13d13d11774ab330af8196af0ded91fb9e176ed6548865b5"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "paged-graph-kinds-5",
+      "sequence": 60,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-25"
+      ],
+      "phase": "page-cap-5",
+      "kind": "response",
+      "body_sha256": "04ba76d3344d3148a943459d77163543be6ce3e28372e6827d1b3a2af0ffab1b",
+      "path": "answers/ru2-client/0060-paged-graph-kinds-5.http",
+      "sha256": "8c5655084566fa2abef2a35bede0401de006a23a6f475bfea0baa6fd961c6c0a"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "paged-graph-kinds-5",
+      "sequence": 60,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-25"
+      ],
+      "phase": "page-cap-5",
+      "kind": "request",
+      "path": "answers/ru2-client/0060-paged-graph-kinds-5.request.http",
+      "sha256": "0bbb20c35b5725c1cf1c3c172d29e06ca6a4db40c9fdc241bcebedbe26ade0de"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "paged-verification-0",
+      "sequence": 61,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-25"
+      ],
+      "phase": "page-cap-5",
+      "kind": "response",
+      "body_sha256": "8bc657d8117c5703c5db20b869dda8141dedd6518e0c22e82f49fccd6c1672b4",
+      "path": "answers/ru2-client/0061-paged-verification-0.http",
+      "sha256": "8274b2ceb8d30a5f8f12654742368aad274c8c10b5184e146d6434976e66158a"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "paged-verification-0",
+      "sequence": 61,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-25"
+      ],
+      "phase": "page-cap-5",
+      "kind": "request",
+      "path": "answers/ru2-client/0061-paged-verification-0.request.http",
+      "sha256": "94e2c5e3e5e4b65fcaaf42cac04437d4120dc46062e7605f61a922b54e29024c"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "paged-verification-1",
+      "sequence": 62,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-25"
+      ],
+      "phase": "page-cap-5",
+      "kind": "response",
+      "body_sha256": "226b98c67cca994bc06c8a00d1e4fad420527231aa69cf37c83d59f02f7c4b6e",
+      "path": "answers/ru2-client/0062-paged-verification-1.http",
+      "sha256": "c46140269e631f4f512a85645db0e59eda3f8334aa74b2a094d71bf9cb701ea0"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "paged-verification-1",
+      "sequence": 62,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-25"
+      ],
+      "phase": "page-cap-5",
+      "kind": "request",
+      "path": "answers/ru2-client/0062-paged-verification-1.request.http",
+      "sha256": "1a61e35a7bfa761feb8e19a0718a5bf26289711ccf969605ff7d23189ef93d5f"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "paged-verification-2",
+      "sequence": 63,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-25"
+      ],
+      "phase": "page-cap-5",
+      "kind": "response",
+      "body_sha256": "6329859887e5974c73351eeed0b6b49cdbf81445bff10d858329ddd7ff312a63",
+      "path": "answers/ru2-client/0063-paged-verification-2.http",
+      "sha256": "c473aa2c1cbbd43f777f93b3fa50c8d5b6bf9999643b9321e360dc54019e1e40"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "paged-verification-2",
+      "sequence": 63,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-25"
+      ],
+      "phase": "page-cap-5",
+      "kind": "request",
+      "path": "answers/ru2-client/0063-paged-verification-2.request.http",
+      "sha256": "a2dcbc521f1723dee33ceb32c35b7fc07d869e36e17ec553db4e296642343846"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "paged-results-0",
+      "sequence": 64,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-25"
+      ],
+      "phase": "page-cap-5",
+      "kind": "response",
+      "body_sha256": "047859409646c06e759a511641c16574a8458a97b212355216e35487dff6952e",
+      "path": "answers/ru2-client/0064-paged-results-0.http",
+      "sha256": "fb161723da33d8ca6b2afa268530eed61f923df5f5f300e4848de6ab9acadaf6"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "paged-results-0",
+      "sequence": 64,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-25"
+      ],
+      "phase": "page-cap-5",
+      "kind": "request",
+      "path": "answers/ru2-client/0064-paged-results-0.request.http",
+      "sha256": "027c6e0525b46bfb7c3b5914af967a1e60f43f3af71b30ec2270ab13aa43daf0"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "paged-results-1",
+      "sequence": 65,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-25"
+      ],
+      "phase": "page-cap-5",
+      "kind": "response",
+      "body_sha256": "0fdc1d6514af1f41e2661af575af5ffced8ee639eda35cce4cd168725ea78d91",
+      "path": "answers/ru2-client/0065-paged-results-1.http",
+      "sha256": "f7029e4d05fe69f109cb1154a0f72291e7ff16f11e357f117c70a894ff1cc58d"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "paged-results-1",
+      "sequence": 65,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-25"
+      ],
+      "phase": "page-cap-5",
+      "kind": "request",
+      "path": "answers/ru2-client/0065-paged-results-1.request.http",
+      "sha256": "a5a8c9634c33a4a4cae1886504afab1d17af092c6044a0069252b4babfe7476e"
+    },
+    {
+      "head": "47c4815299d1bc7a5828dbde03ce914e2ce0fe32",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTreeDefaultMatchesRU1",
+      "sequence": 45,
+      "build_role": "baseline",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-14"
+      ],
+      "kind": "response",
+      "body_sha256": "0589a31e918444177fd2945aacb423f869e790b12fae76977eab9e519e9996c4",
+      "path": "answers/ru2-default/0045-baseline.http",
+      "sha256": "8d44db6498d2b73c7045601736526f4f1d0352ff52f4afd97a0c3a1dde540157"
+    },
+    {
+      "head": "47c4815299d1bc7a5828dbde03ce914e2ce0fe32",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTreeDefaultMatchesRU1",
+      "sequence": 45,
+      "build_role": "baseline",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-14"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-default/0045-baseline.request.http",
+      "sha256": "2f62d1609fdf0f8c5be2f0f1c57ad2ce7c19a42ed89ecb4b25e9cd8511f6e47c"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTreeDefaultMatchesRU1",
+      "sequence": 46,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-14"
+      ],
+      "kind": "response",
+      "body_sha256": "a58798cd5057d9897a9bddac35da17f2d22d2db556dd5adbbca3c5bd1512793f",
+      "path": "answers/ru2-default/0046-head.http",
+      "sha256": "286140d4c946539d9453db29cd9e74c3adf0ea1a9a2b5d4eb4a591085a2d58c1"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTreeDefaultMatchesRU1",
+      "sequence": 46,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-14"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-default/0046-head.request.http",
+      "sha256": "04150109d75df28af40ea5f12b307b2d4e06ddcf3f3eda4f3fbbf26bd3d48b79"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 37,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-01",
+        "C-03"
+      ],
+      "kind": "response",
+      "body_sha256": "8595a259acd866d9ea0805a145ef194a02a0d1e1bbd0f879c42d9878bc227de5",
+      "path": "answers/ru2-tree/0037-head.http",
+      "sha256": "872cb50848efa14a705ded9adc36545a1d41d09974c8e350929738ca32809392"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 37,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-01",
+        "C-03"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0037-head.request.http",
+      "sha256": "f63572c23be1ffdeb1358979e347ec6a9dac8078ec227e6af8281d5e4c9a1bde"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 39,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-04"
+      ],
+      "kind": "response",
+      "body_sha256": "d9df0b2eac26f2ffd7b92c9b7dc30cffda0bcaa60460032f0daf782b6117bf7a",
+      "path": "answers/ru2-tree/0039-head.http",
+      "sha256": "d022f0709a7e2d6fd2aa9de7e7dd3c1ca79f4b9030c76d94ca8f198d987fdd2d"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 39,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-04"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0039-head.request.http",
+      "sha256": "f63572c23be1ffdeb1358979e347ec6a9dac8078ec227e6af8281d5e4c9a1bde"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 41,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "C-05"
+      ],
+      "kind": "response",
+      "body_sha256": "557420cee97d661af1585d25f94624caf77612d8c9cb4cf103c8a624d4d9a889",
+      "path": "answers/ru2-tree/0041-head.http",
+      "sha256": "99b74f0bb8400e160f1b313afb992acc3f24f5b0e20004fc0c676d91d867a396"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 41,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "C-05"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0041-head.request.http",
+      "sha256": "db3dd7e4ae48851655f3d624b19c8fefe8bddf01d880528f2248029d338f15fa"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 65,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "C-28"
+      ],
+      "kind": "response",
+      "body_sha256": "b935bf652a1ff65bd08e56ff33ddc0f49762b9532e8ac805e107d0c2fe27939a",
+      "path": "answers/ru2-tree/0065-head.http",
+      "sha256": "c58d33632a3863ca1e51782fbfc6bcb4b7543f98912b299a0088ffe2ec7bd3cd"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 65,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "C-28"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0065-head.request.http",
+      "sha256": "ad2cd0e0b157fd15feede8123e7aca27f26ec7ca078d3ab420a942d241439043"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 69,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "C-27"
+      ],
+      "kind": "response",
+      "body_sha256": "c27d36d3372f97d9d8a967cb004973f1d619d6896ad83e9b41f418c563394124",
+      "path": "answers/ru2-tree/0069-head.http",
+      "sha256": "613c5b28c4e454f675f4963d97dbffca44a7842da150690958a6844461582f72"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 69,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "store-seeded",
+      "rows": [
+        "C-27"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0069-head.request.http",
+      "sha256": "76f60248efce12e4d51283db8bf7ba814e531c08809619a7ad15cfd2e24f7509"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 77,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-26"
+      ],
+      "kind": "response",
+      "body_sha256": "84fa59bd2c14ab4be0593140277589431dade52275218ab5716c34b219b3b4db",
+      "path": "answers/ru2-tree/0077-head.http",
+      "sha256": "94392f8f777d613ab56f9ecffdfcb7f861f3bd075c3f41d8d4e5dd25559f7955"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 77,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-26"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0077-head.request.http",
+      "sha256": "c9c6ab76aed94ebde0a16851e7b97e4caf2a46d1163e0a10b3a31dc4272b2d77"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 181,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "response",
+      "body_sha256": "25df37735ef259d337e3c38f513bd71a2e259e3d582b56b2e5328017417f05ff",
+      "path": "answers/ru2-tree/0181-head.http",
+      "sha256": "19cd3db1ee56799272329eb5d03179f5bf0f36fea8b15e78f030a10db86ca790"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 181,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0181-head.request.http",
+      "sha256": "269251d6fb6a446ea4aa55b1a5319e431e1eaf268b3719d005035479af3ea6a6"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 185,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "response",
+      "body_sha256": "472e13f9dec5d8f4ae4b2e667eed7bf31cd85751ef3c47e1856ce62272084ca3",
+      "path": "answers/ru2-tree/0185-head.http",
+      "sha256": "b882486827fdabdc0cc45555917907af50a590b789322930a71cd42dba25c280"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 185,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0185-head.request.http",
+      "sha256": "59c3bd27d68150ec70aa9364ddd88e9eab3439f9e9c8fdd39546d3348ed6cd61"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 187,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "response",
+      "body_sha256": "61aeb807e7b81da8d7b3bd45bf54a8a3bfe7a9026d5a6b13cea7d681af395aee",
+      "path": "answers/ru2-tree/0187-head.http",
+      "sha256": "c86db8d874f96c32eac469dc874967b97cffd5103c4dd582135c01a4a262836b"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 187,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0187-head.request.http",
+      "sha256": "b2b1c36edc1f1e0f442d8725ada78807002c5cac8bf886ef59a115b112f144f2"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 192,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "response",
+      "body_sha256": "1e8eff5e6a2c4763abd638adcf3f2fcad3855e4ac8e50184621f82f5800f21da",
+      "path": "answers/ru2-tree/0192-head.http",
+      "sha256": "2aa276765c9ec6414b17ad6366836918fa379def4d427819dfcdc8e9435ecc3d"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 192,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0192-head.request.http",
+      "sha256": "c8a1ea72e81bdd4ab9bdd0f18e6b544736d6435b190434dfa20a8ebb7c075b71"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 195,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "response",
+      "body_sha256": "5357a81bbbd00781af691cdc306f497d4b8ca05ccf70292c21e7721fee597dc4",
+      "path": "answers/ru2-tree/0195-head.http",
+      "sha256": "54c2cc2ae5db812349df587c3acc58d95afe6c8a9d8d117f633b7c6fdf5e4ab4"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 195,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0195-head.request.http",
+      "sha256": "0b83b8eab8484d9f9af7561892b7eae1e6b24e5bcc709407c5034a00556c1439"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 198,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "response",
+      "body_sha256": "d138e2ab813ad5bf266597b27ee748b3ff379b5792ad9d91688de464c1c7af65",
+      "path": "answers/ru2-tree/0198-head.http",
+      "sha256": "de3528ce3e69bda00c7637b0a7bf810f4795d37a1ed5117163185da7a16c9b5a"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 198,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0198-head.request.http",
+      "sha256": "0b0449f4a4fb26458a7911aee0bed89bf525909e17b121610c3bd14b621764bd"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 199,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "response",
+      "body_sha256": "7f3759681453f3687f041589d855433537f08620ea52b31355a299f5e3f0b7ef",
+      "path": "answers/ru2-tree/0199-head.http",
+      "sha256": "98711f85a76ccb32a6175514380ac31111f202c1ddf48d95b345016b34e161b7"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 199,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0199-head.request.http",
+      "sha256": "f7009ab5b5ab1fdea8fec6cb59afadb13857cddd2bfef7c4988f693aa42897de"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 200,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "response",
+      "body_sha256": "24a6774f125016a83529fa0124487dc7bf268b53c44ab39f2a8b08ac0867db97",
+      "path": "answers/ru2-tree/0200-head.http",
+      "sha256": "790e1237c3cbfb1b81a24b5cb7092aca95802ea6225c18b4261617fd345d77be"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 200,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0200-head.request.http",
+      "sha256": "01a133847cc6a3dd515922a02557e7ab1ee069e84bd1d45c348d6de07e63c612"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 201,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "response",
+      "body_sha256": "5c44b498b2f8b2b4e184b6b8cc5067566650639a1dcd4ae555022c50b611df0c",
+      "path": "answers/ru2-tree/0201-head.http",
+      "sha256": "be849e2b8d3b2b25aefb5a742bb9590604b41539af38934d5c01ad1e0bbdb7d5"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 201,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0201-head.request.http",
+      "sha256": "5cfee4e0a20116f1ada2cdd16f5bcae485425c558662e1792bdb44061b3fa8e3"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 202,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "response",
+      "body_sha256": "54499ba129faa2ed02be7a1c7b2c870bced092f1e391507770468096f27f617c",
+      "path": "answers/ru2-tree/0202-head.http",
+      "sha256": "2fb9532248373d6147c041e0b88df33e549d3eca379f40210c37b4fde710aa5d"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 202,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0202-head.request.http",
+      "sha256": "a1daa16aeb48c91170024c0844d48e9d708aa66138b721b8a7e099d864136777"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 203,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "response",
+      "body_sha256": "ec870719cf6cfc578f88d93832c69329110479e3a14a12d1f8453cae3fb4ac65",
+      "path": "answers/ru2-tree/0203-head.http",
+      "sha256": "c3df3e415465c6056409af5b156719dfca1bed7d10b8626e26c3a6e7f8acb772"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 203,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0203-head.request.http",
+      "sha256": "a05f7068d8af4ecc793a153491720e93376b6af5b6d25cd56d68615acefc6237"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 204,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "response",
+      "body_sha256": "8300c9acddd5b7ec0814e0b449a8707056faa2c5b35e4a41c3fc9beccab9f0e4",
+      "path": "answers/ru2-tree/0204-head.http",
+      "sha256": "343ec7d35c20783bb5c98a139e03f906eff558649889bd5c217b9d88ebac380f"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 204,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0204-head.request.http",
+      "sha256": "eaad6a17d9e48d6d51bdc8422e85951acfbfdbd9e3b38989473f9a48464a87c7"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 206,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "response",
+      "body_sha256": "29f0424962e16b22384665ae44b44bd317a1b3ffd52442a8cf598cc3a8e98322",
+      "path": "answers/ru2-tree/0206-head.http",
+      "sha256": "3e529aa588777d0d7524d7095a716b3e352feb2ebba7cba0952ae651d37decda"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 206,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0206-head.request.http",
+      "sha256": "8d89c1edcb9653882e1300feb1566215c367e2300d044db0e94e01b23cafc803"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 210,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "response",
+      "body_sha256": "65a6ce74b706c0cbe4393825e76996597294008377f97cafc219b91c01f36c43",
+      "path": "answers/ru2-tree/0210-head.http",
+      "sha256": "aca1f6787a452920274e617d6074537a250c4fe855e0650452fb0f142ff299f0"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 210,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0210-head.request.http",
+      "sha256": "874b99303a26d63875a396da5ed5c3eab6345cf0101d7fdea68d28584990da1d"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 212,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "response",
+      "body_sha256": "a2b5bcb2a587d68e753f87b458857353c451d2e55f1b9a0da0f36822b932afd5",
+      "path": "answers/ru2-tree/0212-head.http",
+      "sha256": "3dcd535d4a891acd13bfea8d5069214eeaa6040767b9e1a9a5589ec52c44c7e9"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 212,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0212-head.request.http",
+      "sha256": "315256511f26c5899936fadf60c958997c970a1f732cf3ddf3e6dfe90ebd6cce"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 213,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "response",
+      "body_sha256": "54a27474a7cc389595ceb215a7f4676bb12d2b7a7a46d3582c78728c9926740d",
+      "path": "answers/ru2-tree/0213-head.http",
+      "sha256": "1155eee00b10c5b3fa63e97d11965a682f6ef129ddadd132d6bd1ff5d7df1537"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 213,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0213-head.request.http",
+      "sha256": "940f5208776226b67168966687b872e63a782adda9f87a69b5d2567e3bb525ca"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 214,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "response",
+      "body_sha256": "0e87c7ae97dd4251c6cb55f62f4b4759a3eafff725c7916c41f016aa341aed5a",
+      "path": "answers/ru2-tree/0214-head.http",
+      "sha256": "b5f6a06f9726d5b79ec3dfd886b276e69b276cd083ee3ccbee4cbde7d98208a9"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 214,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0214-head.request.http",
+      "sha256": "e3e36eb5f033a1541a0244a79e3637c5927511de2e3f9b7a86280e8306fdfc1b"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 216,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "response",
+      "body_sha256": "52f53a185a9d64fff6972d939065445a889793bbf22569c5f1e3270636abcf53",
+      "path": "answers/ru2-tree/0216-head.http",
+      "sha256": "48f263ffd4b0683b9f4254915b1ed5417211c881bd05650c912fa8aa72419b24"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 216,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-12"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0216-head.request.http",
+      "sha256": "9ac90f1bd71588b4616bab3cfb9e394fdb9ab8790b42f6e157c5ac91bdcdd0a7"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 220,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-06",
+        "C-07"
+      ],
+      "kind": "response",
+      "body_sha256": "80fa477a036aec12f0c80593e5623fa3f1087892af1c16ef19ff22230a387673",
+      "path": "answers/ru2-tree/0220-head.http.gz",
+      "sha256": "3237ee494d22e7371018fb28ea4300321ad0afbbeb9757007bd94dbb2af8d274"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 220,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-06",
+        "C-07"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0220-head.request.http",
+      "sha256": "8a0f398cec5da84e532176e0fa38eba2cc8bea8788fbc0193927abdfb76d8ccc"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 221,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-06",
+        "C-07"
+      ],
+      "kind": "response",
+      "body_sha256": "a60701d4ae5b7f8311ea3120cbe73bb76287c35d612e989f40d3049d60fe63d0",
+      "path": "answers/ru2-tree/0221-head.http.gz",
+      "sha256": "025410a37adc5b89f021da5af72035e1538ffe926d6310d69690250e87dfe116"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 221,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-06",
+        "C-07"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0221-head.request.http",
+      "sha256": "365d9abf7baeac40c10df1f014dab676f3767f1008b53c60763ad091bb20535d"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 225,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-08"
+      ],
+      "kind": "response",
+      "body_sha256": "1439c6c8872581a793254a0b09407dbe11c3a23e1d82f4822abde852438cecaf",
+      "path": "answers/ru2-tree/0225-head.http",
+      "sha256": "e945dbbf354a63c0f04755a6be6c31a824e86cc40c4fb9d2130e7696651b00fa"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 225,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-08"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0225-head.request.http",
+      "sha256": "e5ae461ea30a4e4eb7e06bdea2a9a459e26bb47301687fb7ad7f144534a12cb7"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 228,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-08"
+      ],
+      "kind": "response",
+      "body_sha256": "2a59ce7d9d7c37ebbb9aefc38c4795446ebc47afbbea1afa080e3c5466ea09d5",
+      "path": "answers/ru2-tree/0228-head.http",
+      "sha256": "6f0340eab0be4df6bf1e54cfa6d5c4f8a10ddf98025a4b9bc7b05ba58b5b3a1c"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 228,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-08"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0228-head.request.http",
+      "sha256": "e8b7288f01cf4512b4d4429a5d42ba3eecf50cdce14bd374b7864956799d7c18"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 681,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-02",
+        "C-09"
+      ],
+      "kind": "response",
+      "body_sha256": "69ec26d95a697301fe334b42f0d7f1f7b918163d26d290a26a6955d12db0f9c7",
+      "path": "answers/ru2-tree/0681-head.http",
+      "sha256": "6594be95813393ed22377c4599bf3a2af127c6d13d576a3d58d5280fe1a738bb"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 681,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-02",
+        "C-09"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0681-head.request.http",
+      "sha256": "7637cc483e03593d374afca92768b80a44ef2061bc8823b8e730a31d587528f7"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 710,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-09"
+      ],
+      "kind": "response",
+      "body_sha256": "37e4d530fdc4fa0a3add9da71fae76037882a97492d5f2c39bbc90773704c82d",
+      "path": "answers/ru2-tree/0710-head.http",
+      "sha256": "4891b56de7a0e9b8b8fadcb7270a0310123406ca4d2f5ba478312a54e0ab67ba"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 710,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-09"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0710-head.request.http",
+      "sha256": "59e296bbc83c7f98e8e0d6f48e6dbf1b4b24d92996cea2218d6ceeb25bbb3260"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 750,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-10"
+      ],
+      "kind": "response",
+      "body_sha256": "c895ba47e8efad4b17bfa94b697ab311bd81832690914ac47c28519ddef1e900",
+      "path": "answers/ru2-tree/0750-head.http",
+      "sha256": "d2071a492f48578f5a109030a94cc20efd5440f20467e6724c6a8268b6f44268"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 750,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-10"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0750-head.request.http",
+      "sha256": "f3a317d6165e43adb6c2984366c3aa278d0989c7e5f30e35cc90e89235884d01"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 751,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-10"
+      ],
+      "kind": "response",
+      "body_sha256": "7f954282f05c971788bd89a9cf453226a2b424fd5be78db60529e07a453298a6",
+      "path": "answers/ru2-tree/0751-head.http",
+      "sha256": "02e12c77908a6d28abec1270cb776c6d5a29d1542b1787f49cd014d36abdd845"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 751,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-10"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0751-head.request.http",
+      "sha256": "f81fee3546a52f56f76a45651b08f9b69495f0e8e37a319b821d752187434d5b"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 760,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-11"
+      ],
+      "kind": "response",
+      "body_sha256": "782f89d93d8f5fb18261e92b3f785718cc37e0ae0a2a7818e8a222641652c864",
+      "path": "answers/ru2-tree/0760-head.http",
+      "sha256": "75f414565ed30d45f78e953b4921f34694a6958dae878e35bdc823cc3657661a"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 760,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-11"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0760-head.request.http",
+      "sha256": "042c61595c772ac3954b67b4fec80a361e7178dd3c47c9a764a60c6ea6a11404"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 761,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-11"
+      ],
+      "kind": "response",
+      "body_sha256": "fbcefa13e1dd80f37c8f8132c1c75fb17a414a141276df5e31ff077fa75ed5bf",
+      "path": "answers/ru2-tree/0761-head.http",
+      "sha256": "4daa1e65602de420c9d33069e2b9ee6655abbb570c3103b1c849cb355d1e94c2"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": 761,
+      "build_role": "head",
+      "class": "fixture",
+      "seeding": "routes",
+      "rows": [
+        "C-11"
+      ],
+      "kind": "request",
+      "path": "answers/ru2-tree/0761-head.request.http",
+      "sha256": "67d6fc2bd09468f6ae181f84982cfa1a9fd261749703c6b180c977397622e205"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "own-result-oracle",
+      "sequence": 49,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "routes",
+      "rows": [],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "3c88230813e9ccd219ce7ef1acd84919ae1bff2c17d87b6d91bbb462b78ca412",
+      "path": "oracles/ru2-client/0049-own-result-oracle.http",
+      "sha256": "0d21b5ebe3b65dc2ed67b79bcd41d83fca6f7c5a8c752a6cb7dcea2ea79cb2a3"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "own-result-oracle",
+      "sequence": 49,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "routes",
+      "rows": [],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "oracles/ru2-client/0049-own-result-oracle.request.http",
+      "sha256": "bd65476624d41f45745a0e7b433c20aee0406a9397b25a5086ab003e2a0b4ff5"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "child-result-oracle",
+      "sequence": 50,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "routes",
+      "rows": [],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "a04679285b02ea6c51a21cc3425b9fe868d5d234555e85adcd82a3643dbef469",
+      "path": "oracles/ru2-client/0050-child-result-oracle.http",
+      "sha256": "fb169e058a585be75e8f9d70ad2b9fefe8cb3d24d66d2f4d7dd37d4dfbdaf133"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "child-result-oracle",
+      "sequence": 50,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "routes",
+      "rows": [],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "oracles/ru2-client/0050-child-result-oracle.request.http",
+      "sha256": "b34ed0906bd29b2a67369bd7cdcff3d596260de566efdac4de340c66e61d4cfb"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "coverage-oracle",
+      "sequence": 51,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "routes",
+      "rows": [],
+      "phase": "default-cap",
+      "kind": "response",
+      "body_sha256": "9276a80e0ac7a75aef3efda2e0cf50bbde85a267f22c687aced9c9d3a6a0caf0",
+      "path": "oracles/ru2-client/0051-coverage-oracle.http",
+      "sha256": "f0f3d04b24ba3250ae567599650123f45f0224bddcbad14ad38fba35c926e0f0"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "coverage-oracle",
+      "sequence": 51,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "routes",
+      "rows": [],
+      "phase": "default-cap",
+      "kind": "request",
+      "path": "oracles/ru2-client/0051-coverage-oracle.request.http",
+      "sha256": "9882bd5afc275228c3048f1e0a00c93392691117cf2a3929f067653f57164611"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "seed-oracle",
+      "sequence": null,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "routes",
+      "rows": [],
+      "kind": "json",
+      "source_name": "seed-oracle.json",
+      "phase": "default-cap",
+      "path": "oracles/ru2-client/seed-oracle.json",
+      "sha256": "8f6a86f7548af78b11734923e1f18ca7359531d5068af8c3b8335ea11a444fa4"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-client",
+      "run": "store-oracle",
+      "sequence": null,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "routes",
+      "rows": [],
+      "kind": "json",
+      "source_name": "store-oracle.json",
+      "phase": "default-cap",
+      "path": "oracles/ru2-client/store-oracle.json",
+      "sha256": "14ceab0441d89ccb284340976b10dc3c0c9967133c6d5eebcfae7380ef3e661c"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTreeDefaultMatchesRU1",
+      "sequence": null,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "routes",
+      "rows": [],
+      "kind": "json",
+      "source_name": "default-ru1-selection-candidates-fixture.json",
+      "path": "oracles/ru2-default/default-ru1-selection-candidates-fixture.json",
+      "sha256": "935e6ad314109b345dea3c311ae9182cd59c53d6c3c5b2a778d9bf2e30a79cf6"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": null,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "routes",
+      "rows": [],
+      "kind": "json",
+      "source_name": "legacy-comments-fixture.json",
+      "path": "oracles/ru2-tree/legacy-comments-fixture.json",
+      "sha256": "7a5625fbc6135161dd0191d301d011b8f64789e7baa5892d3ce676fd8b2ce748"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": null,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "store-seeded",
+      "rows": [],
+      "kind": "json",
+      "source_name": "legacy-hidden-parent-fixture.json",
+      "path": "oracles/ru2-tree/legacy-hidden-parent-fixture.json",
+      "sha256": "3bae4e53b4d0751b0db16005a69d426dfa59cf7c4bdf82f84bff465bbcfb4c08"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": null,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "routes",
+      "rows": [],
+      "kind": "json",
+      "source_name": "legacy-kind-ask-thread-fixture.json",
+      "path": "oracles/ru2-tree/legacy-kind-ask-thread-fixture.json",
+      "sha256": "381d8d3db248735c6d4364716b4d2696eb9c0034172397935ea14ef18eb736ff"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": null,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "routes",
+      "rows": [],
+      "kind": "json",
+      "source_name": "legacy-kind-fixture.json",
+      "path": "oracles/ru2-tree/legacy-kind-fixture.json",
+      "sha256": "8f1c39139e586a57c30b838f0addc49ba768b97a19aa2efa7ff54377232cc8a3"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": null,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "routes",
+      "rows": [],
+      "kind": "json",
+      "source_name": "legacy-large-fixture.json",
+      "path": "oracles/ru2-tree/legacy-large-fixture.json",
+      "sha256": "471159d8785dc2ded239d7a595c575bd7a9fe4893e1f9cf3bc4535678fb93675"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": null,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "routes",
+      "rows": [],
+      "kind": "json",
+      "source_name": "legacy-node-bound-fixture.json",
+      "path": "oracles/ru2-tree/legacy-node-bound-fixture.json",
+      "sha256": "f793be98fb05b9a3edc4a05deb09eec8c551bd1a7555b7075bd1922c5d341021"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": null,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "routes",
+      "rows": [],
+      "kind": "json",
+      "source_name": "legacy-query-errors-fixture.json",
+      "path": "oracles/ru2-tree/legacy-query-errors-fixture.json",
+      "sha256": "b781a8e0a68223ed8be79362624f6ec552c8a9f8b9d9d09c165a8ee8ec6b93ff"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": null,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "routes",
+      "rows": [],
+      "kind": "json",
+      "source_name": "legacy-removed-parent-fixture.json",
+      "path": "oracles/ru2-tree/legacy-removed-parent-fixture.json",
+      "sha256": "3193401ea08c2b7444973b2ce97fab8f487c11545be49b226d6d98dcba3f5c83"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": null,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "routes",
+      "rows": [],
+      "kind": "json",
+      "source_name": "legacy-skeleton-fixture.json",
+      "path": "oracles/ru2-tree/legacy-skeleton-fixture.json",
+      "sha256": "6a5812aec8b379678bfb743fdd62dadded7bc26c1bdf943cfbed5618a33f0dd9"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": null,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "routes",
+      "rows": [],
+      "kind": "json",
+      "source_name": "legacy-small-fixture.json",
+      "path": "oracles/ru2-tree/legacy-small-fixture.json",
+      "sha256": "27c89393d819392c88f876f4e09c40e55de9c88902e322dab0a76ad30af49c0c"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": null,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "store-seeded",
+      "rows": [],
+      "kind": "json",
+      "source_name": "legacy-views-descendant-scope-fixture.json",
+      "path": "oracles/ru2-tree/legacy-views-descendant-scope-fixture.json",
+      "sha256": "d9a68a62e04ebce9e359e323b17f03caf37cde597cb6dbf1d65b411b38ecc9f5"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": null,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "store-seeded",
+      "rows": [],
+      "kind": "json",
+      "source_name": "legacy-views-fixture.json",
+      "path": "oracles/ru2-tree/legacy-views-fixture.json",
+      "sha256": "c3f62f676392d856cb89c0ea9d873ca609a36c93e5044455d15d36e30451b686"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": null,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "store-seeded",
+      "rows": [],
+      "kind": "json",
+      "source_name": "legacy-views-human-text-thread-fixture.json",
+      "path": "oracles/ru2-tree/legacy-views-human-text-thread-fixture.json",
+      "sha256": "aa4536ffc7258d5ea535a5d3c487ec122d70d2aec6e69ac8f7b7921e04190819"
+    },
+    {
+      "head": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+      "capture": "ru2-provider",
+      "run": "TestNodeReadTree",
+      "sequence": null,
+      "build_role": "head",
+      "class": "oracle",
+      "seeding": "routes",
+      "rows": [],
+      "kind": "json",
+      "source_name": "legacy-wide-fixture.json",
+      "path": "oracles/ru2-tree/legacy-wide-fixture.json",
+      "sha256": "fe903748323f2246604523ac452dd688fb2c05d5aca28a75d48b65a33253fd77"
+    },
+    {
+      "path": "provenance.json",
+      "class": "metadata",
+      "sha256": null,
+      "kind": "inventory",
+      "digest_note": "Self-describing metadata; no recursive digest."
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Deprecation: @1795824000
+Link: </api/v2/issues/WIRE-1/coverage>; rel="successor-version"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+Date: Thu, 10 Dec 2026 06:24:55 GMT
+Content-Length: 710
+
+{"issue":"WIRE-1","spec_artifact_id":"6a617e88-a1ee-48a1-9733-853d5524ecef","has_plan":true,"requirements":[{"block_id":"r1","ref":"dispatch://WIRE-1/spec#b-r1","text":"First requirement.","state":"live","checks":2,"plan_tasks":0,"gaps":["has no plan task"]},{"block_id":"r2","ref":"dispatch://WIRE-1/spec#b-r2","text":"Second requirement.","state":"live","checks":2,"plan_tasks":0,"gaps":["has no plan task"]},{"block_id":"unserved","ref":"dispatch://WIRE-1/spec#b-unserved","text":"Compulsory unserved requirement.","state":"live","checks":0,"plan_tasks":0,"gaps":["has no check","has no plan task"]}],"gaps":["r1 has no plan task","r2 has no plan task","unserved has no check","unserved has no plan task"]}

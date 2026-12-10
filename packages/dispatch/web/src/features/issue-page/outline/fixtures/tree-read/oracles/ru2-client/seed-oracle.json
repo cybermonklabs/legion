@@ -1,0 +1,186 @@
+{
+  "source_commit": "fd237c4a806b49afba5ce24b111e9b3f50aaab24",
+  "seed_sources": [
+    "api/apitest/tree_views.go:91-123",
+    "api/apitest/tree_views.go:54-88",
+    "api/apitest/tree.go:128-140",
+    "api/reasoning_routes_test.go:131-237"
+  ],
+  "adaptations": [
+    "Project key WIRE, to isolate captures",
+    "Child check id cx alpha-renamed c1, to collide only the document-local id",
+    "Own and child plan docs reuse the source plan task Markdown"
+  ],
+  "root": "WIRE-1",
+  "child": "WIRE-2",
+  "spec_key": "WIRE-1/spec",
+  "non_memo_callout": "WIRE-1/spec#not-memo",
+  "memo": "WIRE-1/spec#memo",
+  "two_served_requirements": [
+    "WIRE-1/spec#r1",
+    "WIRE-1/spec#r2"
+  ],
+  "checks": [
+    "WIRE-1/verification-md#c1",
+    "WIRE-2/verification-md#c1"
+  ],
+  "results": [
+    {
+      "id": "0cfb98a8-3eb2-47fa-854d-35bdc7b126ea",
+      "issue_key": "WIRE-1",
+      "check_issue_key": "WIRE-1",
+      "check_artifact_id": "43ec8655-6fac-4860-b9c0-127d6c4287c0",
+      "check_block_id": "c1",
+      "check_version": 1,
+      "check_sha256": "93016217491fb78434ae44701f5c4a67403e3c6b0bc7d7faf6d6e0fc08c07564",
+      "role": "tester",
+      "surface": "api",
+      "run": "go test ./tree",
+      "observed": "The real process answered.",
+      "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "negative_control": "Remove the required node; the membership assertion fails.",
+      "failed": 0,
+      "skipped": 0,
+      "excluded": 0,
+      "verdict": "pass",
+      "screenshots": [
+        "dispatch://WIRE-1/artifact/result-image-png"
+      ],
+      "session": "tree-recorder",
+      "actor": {
+        "kind": "session",
+        "id": "tree-recorder"
+      },
+      "created_at": "2026-12-10T06:24:24.578563Z",
+      "event_seq": 5
+    },
+    {
+      "id": "c2e7392d-d873-4ad3-bb99-727d09c450f4",
+      "issue_key": "WIRE-2",
+      "check_issue_key": "WIRE-2",
+      "check_artifact_id": "93ce756c-9f01-4a6e-b3c6-5dacfd3fb094",
+      "check_block_id": "c1",
+      "check_version": 1,
+      "check_sha256": "9722fa1808506baaf5a2bbd0012857a9b90ad1fe3f01107afa97debe16dd0fc7",
+      "role": "tester",
+      "surface": "api",
+      "run": "go test ./tree",
+      "observed": "The real process answered.",
+      "commit_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "negative_control": "Remove the required node; the membership assertion fails.",
+      "failed": 2,
+      "skipped": 1,
+      "excluded": 1,
+      "verdict": "fail",
+      "screenshots": [
+        "dispatch://WIRE-2/artifact/result-image-png"
+      ],
+      "session": "tree-recorder",
+      "actor": {
+        "kind": "session",
+        "id": "tree-recorder"
+      },
+      "created_at": "2026-12-10T06:24:27.957811Z",
+      "event_seq": 5
+    }
+  ],
+  "plans": [
+    "WIRE-1/plan-md#same",
+    "WIRE-2/plan-md#same"
+  ],
+  "lens_receipt": {
+    "address": "dispatch://lens/5c79ee0f-9989-402d-b973-b5ca919e8d83",
+    "id": "5c79ee0f-9989-402d-b973-b5ca919e8d83",
+    "kind": "trade-off",
+    "on": "dispatch://WIRE-1/spec",
+    "verdict": "Keep one region.",
+    "triggered_by": null,
+    "author": {
+      "kind": "person",
+      "id": "alice"
+    },
+    "created_at": "2026-12-10T06:24:33.969536Z",
+    "state": "live",
+    "visibility": "project",
+    "findings": [
+      {
+        "address": "dispatch://lens/5c79ee0f-9989-402d-b973-b5ca919e8d83#b-4b37e669-fe71-4648-929a-f77dadb39d34",
+        "id": "lens/5c79ee0f-9989-402d-b973-b5ca919e8d83#4b37e669-fe71-4648-929a-f77dadb39d34",
+        "block_id": "4b37e669-fe71-4648-929a-f77dadb39d34",
+        "lens": "dispatch://lens/5c79ee0f-9989-402d-b973-b5ca919e8d83",
+        "text": "A second region doubles the cost.",
+        "author": {
+          "kind": "person",
+          "id": "alice"
+        },
+        "created_at": "2026-12-10T06:24:33.969536Z",
+        "state": "live",
+        "visibility": "project"
+      },
+      {
+        "address": "dispatch://lens/5c79ee0f-9989-402d-b973-b5ca919e8d83#b-c9f4d5a4-5e61-423e-90d8-e4779d01529d",
+        "id": "lens/5c79ee0f-9989-402d-b973-b5ca919e8d83#c9f4d5a4-5e61-423e-90d8-e4779d01529d",
+        "block_id": "c9f4d5a4-5e61-423e-90d8-e4779d01529d",
+        "lens": "dispatch://lens/5c79ee0f-9989-402d-b973-b5ca919e8d83",
+        "text": "Failover takes minutes.",
+        "author": {
+          "kind": "person",
+          "id": "alice"
+        },
+        "created_at": "2026-12-10T06:24:33.969536Z",
+        "state": "live",
+        "visibility": "project"
+      }
+    ]
+  },
+  "premortem_receipt": {
+    "address": "dispatch://lens/22515650-e2e0-439d-9fdf-aec8e5833edd",
+    "id": "22515650-e2e0-439d-9fdf-aec8e5833edd",
+    "kind": "pre-mortem",
+    "on": "dispatch://WIRE-1/spec#b-r1",
+    "verdict": null,
+    "triggered_by": null,
+    "author": {
+      "kind": "person",
+      "id": "alice"
+    },
+    "created_at": "2026-12-10T06:24:34.715539Z",
+    "state": "live",
+    "visibility": "project",
+    "findings": []
+  },
+  "risk_receipt": {
+    "address": "dispatch://risk/0b172d89-128c-4fdc-8f5f-3ba6509becb4",
+    "id": "0b172d89-128c-4fdc-8f5f-3ba6509becb4",
+    "lens": "dispatch://lens/22515650-e2e0-439d-9fdf-aec8e5833edd",
+    "heading": "The migration locks the table.",
+    "early_warning": "Writes queue.",
+    "prevention": "Build the index concurrently.",
+    "prevented_by": [
+      "dispatch://WIRE-1/artifact/verification-md#b-c1"
+    ],
+    "author": {
+      "kind": "person",
+      "id": "alice"
+    },
+    "created_at": "2026-12-10T06:24:35.330504Z",
+    "state": "live",
+    "visibility": "project"
+  },
+  "constraint_receipt": {
+    "address": "dispatch://constraint/d12a7d65-bf6e-4b2b-9938-195c67f3acc0",
+    "id": "d12a7d65-bf6e-4b2b-9938-195c67f3acc0",
+    "standard": "RFC 9110",
+    "reference": "section 9.2.2",
+    "measurement": null,
+    "value": null,
+    "taken_where": null,
+    "author": {
+      "kind": "person",
+      "id": "alice"
+    },
+    "created_at": "2026-12-10T06:24:35.967957Z",
+    "state": "live",
+    "visibility": "project"
+  }
+}

@@ -1,0 +1,11 @@
+HTTP/1.1 413 Request Entity Too Large
+Content-Length: 802
+Content-Type: application/json
+Date: Thu, 10 Dec 2026 06:17:50 GMT
+Deprecation: @1795824000
+Link: </api/v2>; rel="successor-version"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+
+{"code":"TREE_NODE_CONTEXT_TOO_LARGE","error":"the comment 9be98a52-b730-4fdd-8e8b-d8d40f6a8ddb and the context nodes it brings are 3 nodes, past a tree page's bound of 2 nodes; read on from cursor","node":{"kind":"comment","id":"9be98a52-b730-4fdd-8e8b-d8d40f6a8ddb"},"node_count":3,"bound":2,"cursor":"eyJwIjoiV0lERS01IiwicyI6ImI4Njk4MzMyZjY4YWM4NjM1YTY4YTJmNzgyYTk1NzE2YWVmMzc5ZjFiN2U0ZTQ5MTcwZDYyNzg0YTJiNDYxZGIiLCJyIjoiZmE4ZjU4YmEwYzVmMmRmN2VkYTI5NDAyYTc2NjM0YzAiLCJmIjoiMjAyNi0xMi0xMFQwNjoxNzo1MC43OTk0NjRaLDliZTk4YTUyLWI3MzAtNGZkZC04ZThiLWQ4ZDQwZjZhOGRkYiIsImMiOiIyMDI2LTEyLTEwVDA2OjE3OjUwLjc5OTQ2NFosOWJlOThhNTItYjczMC00ZmRkLThlOGItZDhkNDBmNmE4ZGRiIiwiayI6ImFzayIsImkiOiJjNTZmZjY1NS0yY2E2LTRkNDctOGM2Ny1jYzgyMGUyMzhmYjAiLCJvIjpbWyJhcnRpZmFjdCIsIldJREUtNS9zcGVjIl0sWyJwZXJzb24iLCJhbGljZSJdXX0"}

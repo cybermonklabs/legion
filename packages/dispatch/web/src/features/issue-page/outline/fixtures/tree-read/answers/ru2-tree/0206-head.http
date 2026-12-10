@@ -1,0 +1,11 @@
+HTTP/1.1 400 Bad Request
+Content-Length: 207
+Content-Type: application/json
+Date: Thu, 10 Dec 2026 06:17:38 GMT
+Deprecation: @1795824000
+Link: </api/v2>; rel="successor-version"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+
+{"code":"INVALID_QUERY","error":"comments_before must be \u003cmade_at\u003e,\u003cid\u003e: the made_at (RFC 3339, in UTC, with microseconds) and the id of a comment, as the read that named it answers it"}

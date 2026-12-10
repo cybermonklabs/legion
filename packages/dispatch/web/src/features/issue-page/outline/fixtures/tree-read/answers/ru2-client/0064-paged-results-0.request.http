@@ -1,0 +1,4 @@
+GET /api/v1/issues/WIRE-1/tree?kind=result HTTP/1.1
+Content-Type: application/json
+X-Dispatch-User: alice
+

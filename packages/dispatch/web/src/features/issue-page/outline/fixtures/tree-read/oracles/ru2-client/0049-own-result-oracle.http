@@ -1,0 +1,11 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Deprecation: @1795824000
+Link: </api/v2/issues/WIRE-1/checks>; rel="successor-version"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+Date: Thu, 10 Dec 2026 06:24:54 GMT
+Content-Length: 1452
+
+{"checks":[{"block_id":"c1","ref":"dispatch://WIRE-1/artifact/verification-md#b-c1","issue_key":"WIRE-1","artifact_id":"43ec8655-6fac-4860-b9c0-127d6c4287c0","text":"Own check.","when":"before_merge","surface":"api","run":"go test ./tree","negative_control":"","serves":["dispatch://WIRE-1/spec#b-r1","dispatch://WIRE-1/spec#b-r2"],"version":1,"sha256":"93016217491fb78434ae44701f5c4a67403e3c6b0bc7d7faf6d6e0fc08c07564","results":[{"id":"0cfb98a8-3eb2-47fa-854d-35bdc7b126ea","issue_key":"WIRE-1","check_issue_key":"WIRE-1","check_artifact_id":"43ec8655-6fac-4860-b9c0-127d6c4287c0","check_block_id":"c1","check_version":1,"check_sha256":"93016217491fb78434ae44701f5c4a67403e3c6b0bc7d7faf6d6e0fc08c07564","role":"tester","surface":"api","run":"go test ./tree","observed":"The real process answered.","commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","negative_control":"Remove the required node; the membership assertion fails.","failed":0,"skipped":0,"excluded":0,"verdict":"pass","screenshots":["dispatch://WIRE-1/artifact/result-image-png"],"session":"tree-recorder","actor":{"kind":"session","id":"tree-recorder"},"created_at":"2026-12-10T06:24:24.578563Z","event_seq":5,"commit_stands":{"answer":"other_commit"},"check_words_moved":false,"currency":"older"}],"compared_with":[],"compared_nothing":"no_pull_request_or_branch","pass_stands":{"answer":"no"}}],"issue":"WIRE-1","verification_artifact_id":"43ec8655-6fac-4860-b9c0-127d6c4287c0"}

@@ -1,0 +1,6 @@
+{
+  "kind": "block",
+  "id": "RUONE-2/spec#child",
+  "parent_kind": "block",
+  "parent_id": "RUONE-2/spec#outer"
+}

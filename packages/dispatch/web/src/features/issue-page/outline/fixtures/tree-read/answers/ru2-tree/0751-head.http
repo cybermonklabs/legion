@@ -1,0 +1,11 @@
+HTTP/1.1 200 OK
+Content-Length: 854
+Content-Type: application/json
+Date: Thu, 10 Dec 2026 06:17:50 GMT
+Deprecation: @1795824000
+Link: </api/v2>; rel="successor-version"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+
+{"issue":"WIDE-4","converted":false,"documents":{"spec":"a787f1bb-134c-48d5-a23a-58bab1b52ae4","verification":"3ff8ec4d-5580-44a9-ae74-2ffa5681939b","plan":null},"nodes":[{"kind":"block","id":"WIDE-4/verification-md#after","block_id":"after","supertag":"requirement","role":"tree","parent":{"kind":"issue","id":"WIDE-4","supertag":"issue","first_line":"An oversized encoded node"},"rank":null,"author":[{"kind":"user","id":"alice","proven":true}],"state":"live","visibility":"project","made_at":"2026-12-10T06:17:49.151258Z","placement_seq":4029,"attributes":{"project":"WIDE","state":"live","visibility":"project"},"text":":::requirement{#after}\nAfter.\n:::","document":{"artifact_id":"3ff8ec4d-5580-44a9-ae74-2ffa5681939b","slug":"verification-md","position":4}}],"document_nodes":[],"tuples":[],"cursor":null,"remaining":null,"comments_before":null}

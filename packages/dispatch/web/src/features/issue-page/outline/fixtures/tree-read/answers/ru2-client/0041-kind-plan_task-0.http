@@ -1,0 +1,11 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Deprecation: @1795824000
+Link: </api/v2>; rel="successor-version"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+Date: Thu, 10 Dec 2026 06:24:48 GMT
+Content-Length: 1364
+
+{"issue":"WIRE-1","converted":false,"documents":{"spec":"6a617e88-a1ee-48a1-9733-853d5524ecef","verification":"43ec8655-6fac-4860-b9c0-127d6c4287c0","plan":"88c22f35-41c7-45d9-b244-5eda02f215e0"},"nodes":[{"kind":"issue","id":"WIRE-1","supertag":"issue","role":"context","parent":null,"rank":null,"author":[{"kind":"user","id":"alice","proven":true}],"state":"live","visibility":"project","made_at":"2026-12-10T06:24:21.880732Z","attributes":{"project":"WIRE","state":"live","visibility":"project"},"text":"Views of one walk","converted":false,"documents":{"spec":"6a617e88-a1ee-48a1-9733-853d5524ecef","verification":"43ec8655-6fac-4860-b9c0-127d6c4287c0","plan":"88c22f35-41c7-45d9-b244-5eda02f215e0"}},{"kind":"block","id":"WIRE-1/plan-md#same","block_id":"same","supertag":"plan_task","role":"tree","parent":{"kind":"issue","id":"WIRE-1","supertag":"issue","first_line":"Views of one walk"},"rank":null,"author":[{"kind":"user","id":"alice","proven":true}],"state":"live","visibility":"project","made_at":"2026-12-10T06:24:28.599208Z","placement_seq":958,"attributes":{"project":"WIRE","state":"live","visibility":"project"},"text":":::plan_task{#same}\nShip the read.\n:::","document":{"artifact_id":"88c22f35-41c7-45d9-b244-5eda02f215e0","slug":"plan-md","position":0}}],"document_nodes":[],"tuples":[],"cursor":null,"remaining":null,"comments_before":null}

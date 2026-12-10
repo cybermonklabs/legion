@@ -1,0 +1,5 @@
+GET /api/v1/issues/WIDE-3/tree? HTTP/1.1
+Content-Type: application/json
+Host: 127.0.0.1:43147
+X-Dispatch-User: alice
+

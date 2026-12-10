@@ -1,0 +1,11 @@
+HTTP/1.1 400 Bad Request
+Content-Length: 97
+Content-Type: application/json
+Date: Thu, 10 Dec 2026 06:17:38 GMT
+Deprecation: @1795824000
+Link: </api/v2>; rel="successor-version"
+Vary: Accept-Encoding
+Vary: Dispatch-Trees
+X-Content-Type-Options: nosniff
+
+{"code":"INVALID_QUERY","error":"v names a version of a view's query node: give view beside it"}
