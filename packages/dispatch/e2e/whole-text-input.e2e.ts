@@ -28,6 +28,7 @@ import { gfmTable } from "micromark-extension-gfm-table";
 import type { MarkdownNode } from "../web/src/__tests__/markdown-list-items";
 import { createIssue, createProject, getArtifactText } from "./api";
 import { documentEditor, openSpec, paste, placeCaret, selectTextIn } from "./editor";
+import { settledValue } from "./settled";
 import { type CDPSession, expect, type Locator, type Page, test } from "./test";
 
 /** The word shapes, in the order of the document's copies. */
@@ -57,6 +58,7 @@ const PLACES = {
     name: "at the end of a code block's text",
   },
   heading: { block: "# Alpha", caret: "after Alpha", name: "at the end of a heading" },
+  middle: { block: "# AlphaBravo", caret: "before Bravo", name: "in the middle of a heading" },
   item: { block: "- Bravo", caret: "before Bravo", name: "at the start of a list item" },
   opened: {
     block: "Alpha x \\*\\*ZeBravo",
@@ -79,7 +81,7 @@ const SHAPE_PLACES = ["item", "outer", "paragraph"] as const;
 type ShapePlace = (typeof SHAPE_PLACES)[number];
 
 /** The blocks where Markdown gives a line break another form than a hard break. */
-const BLOCK_PLACES = ["heading", "cell", "code"] as const;
+const BLOCK_PLACES = ["heading", "middle", "cell", "code"] as const;
 
 type BlockPlace = (typeof BLOCK_PLACES)[number];
 
@@ -216,6 +218,7 @@ const BLOCKS: Record<BlockPlace, readonly string[]> = {
   cell: ["cell: Head", "cell: AlphaZed More"],
   code: ["code: AlphaZed\nMore"],
   heading: ["heading 0: AlphaZed", "paragraph 0: More"],
+  middle: ["heading 0: AlphaZed", "heading 0: MoreBravo"],
 };
 
 /** The Markdown the server saves for each copy, in the order of the copies: the text after each
@@ -408,14 +411,24 @@ function composed(cdp: CDPSession): (words: string) => Promise<void> {
   };
 }
 
-/** Opens a spec of `spec`, selects with `select`, puts `words` in as one inserted text, and waits
- *  until the server saves `expected`. Attaches the Markdown the server saved. */
+/** Puts `words` in as an input method's composition that grows as an input method updates it at
+ *  each key, one character more at each step, then commits them. */
+function composedInSteps(cdp: CDPSession): (words: string) => Promise<void> {
+  return async (words) => {
+    for (let end = 1; end <= words.length; end += 1) await compose(cdp, words.slice(0, end));
+    await cdp.send("Input.insertText", { text: words });
+  };
+}
+
+/** Opens a spec of `spec`, selects with `select`, puts `words` in with `put`, and waits until the
+ *  server saves `expected`. Attaches the Markdown the server saved. */
 async function expectSavedOver(
   page: Page,
   spec: string,
   select: () => Promise<void>,
   words: string,
-  expected: string
+  expected: string,
+  put: (words: string) => Promise<void> = (text) => page.keyboard.insertText(text)
 ): Promise<void> {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
@@ -425,7 +438,7 @@ async function expectSavedOver(
   });
   await openSpec(page, issue.key, "Bravo");
   await select();
-  await page.keyboard.insertText(words);
+  await put(words);
   let markdown = "";
   try {
     await expect
@@ -465,6 +478,16 @@ for (const place of SHAPE_PLACES) {
   test(`words an input method composes ${name} keep every character`, async ({ page }) => {
     const cdp = await page.context().newCDPSession(page);
     await expectSaved(page, place, SHAPES, composed(cdp), WHOLE[place]);
+  });
+
+  // An input method updates its composition at each key, and the result is that of the
+  // composition set once.
+  // SLOW(>=2s): Opens a real spec, composes nine shapes, and reads the Markdown the server saves.
+  test(`words an input method composes one character more at each step ${name} keep every character`, async ({
+    page,
+  }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await expectSaved(page, place, SHAPES, composedInSteps(cdp), WHOLE[place]);
   });
 
   // This row and the next hold what keys typed one by one and a paste of plain text save, which
@@ -508,6 +531,14 @@ for (const place of BLOCK_PLACES) {
   }) => {
     const cdp = await page.context().newCDPSession(page);
     await expectSaved(page, place, ["Zed\nMore"], composed(cdp), [BLOCKS[place]]);
+  });
+
+  // SLOW(>=2s): Opens a real spec, composes the text, and reads the Markdown the server saves.
+  test(`words with a line break an input method composes one character more at each step ${name} keep every word`, async ({
+    page,
+  }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await expectSaved(page, place, ["Zed\nMore"], composedInSteps(cdp), [BLOCKS[place]]);
   });
 }
 
@@ -557,6 +588,21 @@ test("x **Zed** an input method composes keeps its delimiters as typed text", as
     "paragraph",
     ["x **Zed**"],
     composed(cdp),
+    ["Alpha x **Zed**Bravo"],
+    markedWords
+  );
+});
+
+// SLOW(>=2s): Opens a real spec, composes the text, and reads the Markdown the server saves.
+test("x **Zed** an input method composes one character more at each step keeps its delimiters as typed text", async ({
+  page,
+}) => {
+  const cdp = await page.context().newCDPSession(page);
+  await expectSaved(
+    page,
+    "paragraph",
+    ["x **Zed**"],
+    composedInSteps(cdp),
     ["Alpha x **Zed**Bravo"],
     markedWords
   );
@@ -635,6 +681,111 @@ test("words with a line break put in as one inserted text over the whole documen
     "Zed\\\nMore\n"
   );
 });
+
+/** The two selections across text blocks of the rows above, each with what the server saves once
+ *  `Zed\nMore` goes in over it. */
+const SELECTIONS = [
+  {
+    name: "over a selection across two paragraphs",
+    saved: "AlZed\\\nMorevo\n",
+    select: (page: Page) => selectTextIn(page, documentEditor(page), "phaBra"),
+  },
+  {
+    name: "over the whole document",
+    saved: "Zed\\\nMore\n",
+    select: async (page: Page) => {
+      await placeCaret(page, "after", "Alpha");
+      await page.keyboard.press("ControlOrMeta+a");
+    },
+  },
+] as const;
+
+// A composition that starts with the selection in place replaces it, as one inserted text does,
+// set once or one character more at each step. A build whose composition repair leaves such a
+// selection to the browser fails these rows.
+for (const { name, saved, select } of SELECTIONS) {
+  for (const [how, put] of [
+    ["", composed],
+    [" one character more at each step", composedInSteps],
+  ] as const) {
+    // SLOW(>=2s): Opens a real spec, composes the text, and reads the Markdown the server saves.
+    test(`words with a line break an input method composes${how} ${name} keep the line break`, async ({
+      page,
+    }) => {
+      const cdp = await page.context().newCDPSession(page);
+      await expectSavedOver(
+        page,
+        "Alpha\n\nBravo\n",
+        () => select(page),
+        "Zed\nMore",
+        saved,
+        put(cdp)
+      );
+    });
+  }
+}
+
+/** Puts `words` in with `put` at the end of `Alpha`, in a spec of the paragraphs `Alpha` and
+ *  `Other`, types `Zed` and Enter there in another such spec, and expects each editor to draw the
+ *  paragraphs `AlphaZed`, an empty one and `Other`, and the server to save the same Markdown for
+ *  both, with no backslash after `AlphaZed`. Attaches both. */
+async function expectWhatEnterGives(
+  page: Page,
+  words: string,
+  put: (words: string) => Promise<void>
+): Promise<void> {
+  await createProject({ key: "CORE", name: "Core" });
+  const drawn = ["paragraph 0: AlphaZed", "paragraph 0: ", "paragraph 0: Other"];
+  const saved = async (title: string, act: () => Promise<void>) => {
+    const issue = await createIssue({ project: "CORE", spec: "Alpha\n\nOther\n", title });
+    await openSpec(page, issue.key, "Other");
+    await placeCaret(page, "after", "Alpha");
+    await act();
+    await expect.poll(() => drawnParagraphs(documentEditor(page))).toEqual(drawn);
+    return settledValue(
+      `the Markdown saved for ${title}`,
+      async () => (await getArtifactText(issue.primary_artifact_id)).markdown
+    );
+  };
+  const enter = await saved("Zed and Enter", async () => {
+    await page.keyboard.type("Zed");
+    await page.keyboard.press("Enter");
+  });
+  const whole = await saved("Words put in whole", () => put(words));
+  await test.info().attach("markdown paragraph end.json", {
+    body: JSON.stringify({ enter, whole }, null, 2),
+    contentType: "application/json",
+  });
+  expect(whole).toBe(enter);
+  expect(whole).not.toContain("AlphaZed\\");
+}
+
+// A line break with nothing of its paragraph after it does what Enter does there, since CommonMark
+// reads a hard break at the end of a paragraph as no break. A build that puts a hard break there
+// saves `AlphaZed\` and fails these rows.
+// SLOW(>=2s): Opens two real specs, puts the text in and types the keys, and reads what the server
+// saves for each.
+// @webkit @firefox: the edit the engine makes for a text inserted in one piece that ends in a line
+// break, which Chromium splits the paragraph for unless the editor puts the text in.
+test("words that end in a line break put in as one inserted text at the end of a paragraph give what Zed and Enter give @firefox @webkit", async ({
+  page,
+}) => {
+  await expectWhatEnterGives(page, "Zed\n", (words) => page.keyboard.insertText(words));
+});
+
+for (const [how, put] of [
+  ["", composed],
+  [" one character more at each step", composedInSteps],
+] as const) {
+  // SLOW(>=2s): Opens two real specs, composes the text and types the keys, and reads what the
+  // server saves for each.
+  test(`words that end in a line break an input method composes${how} at the end of a paragraph give what Zed and Enter give`, async ({
+    page,
+  }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await expectWhatEnterGives(page, "Zed\n", put(cdp));
+  });
+}
 
 // SLOW(>=2s): Opens a real spec, composes the text, undoes it, and reads the Markdown the server
 // saves after each.
