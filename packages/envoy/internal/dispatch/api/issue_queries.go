@@ -24,18 +24,32 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// issueStatusOrderSQL derives the SQL ordering from Dispatch's canonical lifecycle.
-func issueStatusOrderSQL() string {
+// issueStatusOrderSQL derives the SQL ordering from Dispatch's canonical lifecycle, over column, a
+// column holding an issue's status: each status of model.IssueStatuses its place from 1, and any
+// other null, which sorts last, or, where placeOutside, issueStatusOutsidePlace, which sorts last
+// too. The listing writes it over the issue aliased `i` with no place outside (issueStatusCase),
+// and a page of one priority's issues over the status priority_members stores with one
+// (priorityPageStatusOrder), the expression priority_members_order (migration 20261206095645)
+// indexes: there a status outside the lifecycle has a place a cursor can name and a row comparison
+// can order, where a null place compares as unknown.
+func issueStatusOrderSQL(column string, placeOutside bool) string {
 	var order strings.Builder
-	order.WriteString("case i.status")
+	order.WriteString("case " + column)
 	for index, status := range model.IssueStatuses {
 		fmt.Fprintf(&order, "\n\t\twhen '%s' then %d", status, index+1)
+	}
+	if placeOutside {
+		fmt.Fprintf(&order, "\n\t\telse %d", issueStatusOutsidePlace)
 	}
 	order.WriteString("\n\t\tend")
 	return order.String()
 }
 
-var issueStatusCase = issueStatusOrderSQL()
+// issueStatusOutsidePlace is the place a page of one priority's issues gives a status outside the
+// lifecycle (issueStatusOrderSQL): after every status of it, as the listing's null sorts.
+var issueStatusOutsidePlace = len(model.IssueStatuses) + 1
+
+var issueStatusCase = issueStatusOrderSQL("i.status", false)
 
 // The texts of a listing at a cut (asof): the unpaged and the paged text written for a cut, which
 // read the priorities live at the cut and no component member (listingAtCut). A pinned listing at
@@ -317,42 +331,15 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 		pinnedJoin = fmt.Sprintf("\n\t\tjoin user_issue_state s on s.issue_key = i.key and s.login = $%d and s.pinned", parameter)
 		parameter++
 	}
-	const chain = "subjects_chain"
 	// seed is where the walk up the rows' chains starts (refs.IssueChainTerm): the rows of
 	// `filtered`, which carry every column the walk reads, for the unpaged text, and the page's
 	// issues by their keys for the paged one.
 	seed := "filtered i"
 	if paged {
-		seed = "subjects s join issues i on i.key = s.key"
+		seed = listingPageSeed
 	}
-	// walked are the terms of a text that reads its rows' values over one walk up their chains:
-	// the walk, which the `advances` terms read too, and the components terms (componentsOn) and
-	// the repository and priority terms over it.
-	walked := func(componentsOn func(string) string) (walk, valueTerms string) {
-		return refs.IssueChainTerm(chain, seed) + `, `,
-			componentsOn(chain) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain)
-	}
-	// Each source names the `advances` filter's terms and the rows' `advances` terms, the walk up
-	// the rows' chains (none where the values are read from issue_resolved), the terms the rows'
-	// other values read, their columns and joins (values), and the `matched` and `filtered` terms.
-	var filterTerms, advancesTerms, walk, valueTerms string
-	values, filtered := listingValuesWalked, issueListFiltered
-	switch source {
-	case listingStored:
-		filterTerms, advancesTerms = issueAdvancesFilterTermsStored, issueAdvancesTermsStored
-		walk, valueTerms = walked(issueComponentsTermsOn)
-	case listingResolved:
-		filterTerms, advancesTerms = issueAdvancesFilterTermsStored, issueAdvancesTermsStored
-		values, valueTerms = listingValuesResolved, issueComponentsTermsResolved
-	case listingAtCut:
-		filterTerms = prioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsAtCut
-		advancesTerms = issueAdvancesTermsOn(chain, issueAdvancesLiveAtCut)
-		filtered = issueListFilteredAtCut
-		walk, valueTerms = walked(issueComponentsTermsAtCutOn)
-	default:
-		filterTerms, advancesTerms = issueAdvancesFilterTerms, issueAdvancesTermsOn(chain, prioritystore.AdvancesLiveJoin)
-		walk, valueTerms = walked(issueComponentsTermsOn)
-	}
+	reads := listingReadsOf(source, seed)
+	values := reads.values
 	advancesColumns := issueAdvancesColumns
 	if !readAdvances {
 		advancesColumns = issueAdvancesColumnsUnread
@@ -375,18 +362,61 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	)`, issueListOrder, parameter, parameter+1)
 		columns = "(select count(*) from filtered) as total, listed.in_page,\n\t       " + columns
 	}
-	terms := valueTerms
+	terms := reads.valueTerms
 	if readAdvances {
-		terms = advancesTerms + `, ` + terms
+		terms = reads.advancesTerms + `, ` + terms
 	}
-	return `with recursive ` + filterTerms + `, ` + priorityTerms + `, ` + filtered(filters, rowColumns, pinnedJoin) + pageTerms + `, subjects as (
+	return `with recursive ` + reads.filterTerms + `, ` + priorityTerms + `, ` + reads.filtered(filters, rowColumns, pinnedJoin) + pageTerms + `, subjects as (
 		select key from ` + rows + `
-	), ` + walk + terms + `
+	), ` + reads.walk + terms + `
 	select ` + columns + `
 	from ` + from + `
-	` + issueSummaryJoins(readAdvances, values) + `
+	` + issueSummaryJoins(readAdvances, values, issueMovedJoin) + `
 	order by ` + issueListOrder + `
 `
+}
+
+// listingPageSeed is where the walk up a page's chains starts: the page's issues by their keys,
+// which `subjects` names (refs.IssueChainTerm reads the columns it climbs by of `issues i`).
+const listingPageSeed = "subjects s join issues i on i.key = s.key"
+
+// listingReads are what a listing text of one source reads (issueListingSource): the `advances`
+// filter's terms and the rows' `advances` terms, the walk up the rows' chains (none where the
+// values are read from issue_resolved), the terms the rows' other values read, their columns and
+// joins (values), and the `matched` and `filtered` terms.
+type listingReads struct {
+	filterTerms, advancesTerms, walk, valueTerms string
+	values                                       listingValues
+	filtered                                     func(filters, columns, pinnedJoin string) string
+}
+
+// listingReadsOf are source's reads, whose walk up the rows' chains starts from seed. The walk is
+// `subjects_chain`, which the `advances` terms read too, and the components terms (componentsOn)
+// and the repository and priority terms read over it (walked).
+func listingReadsOf(source issueListingSource, seed string) listingReads {
+	const chain = "subjects_chain"
+	walked := func(componentsOn func(string) string) (walk, valueTerms string) {
+		return refs.IssueChainTerm(chain, seed) + `, `,
+			componentsOn(chain) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain)
+	}
+	reads := listingReads{values: listingValuesWalked, filtered: issueListFiltered}
+	switch source {
+	case listingStored:
+		reads.filterTerms, reads.advancesTerms = issueAdvancesFilterTermsStored, issueAdvancesTermsStored
+		reads.walk, reads.valueTerms = walked(issueComponentsTermsOn)
+	case listingResolved:
+		reads.filterTerms, reads.advancesTerms = issueAdvancesFilterTermsStored, issueAdvancesTermsStored
+		reads.values, reads.valueTerms = listingValuesResolved, issueComponentsTermsResolved
+	case listingAtCut:
+		reads.filterTerms = prioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsAtCut
+		reads.advancesTerms = issueAdvancesTermsOn(chain, issueAdvancesLiveAtCut)
+		reads.filtered = issueListFilteredAtCut
+		reads.walk, reads.valueTerms = walked(issueComponentsTermsAtCutOn)
+	default:
+		reads.filterTerms, reads.advancesTerms = issueAdvancesFilterTerms, issueAdvancesTermsOn(chain, prioritystore.AdvancesLiveJoin)
+		reads.walk, reads.valueTerms = walked(issueComponentsTermsOn)
+	}
+	return reads
 }
 
 // issueListFiltered is the listing's `matched` and `filtered` terms: filters, the where clause of
@@ -935,19 +965,20 @@ var issueMovedJoin = backlogMoveLateral("i", `$14::boolean and i.status in (`+st
 
 // issueSummaryJoins resolve the eight values a listing row carries beside the issue's own
 // columns, each for every issue of `subjects` at once rather than for one row at a time, and the
-// move a request asked for (issueMovedJoin), one issue at a time. The open-ask read keeps the
-// state filter in its own where clause, so it matches the partial asks_open(issue_key) where
-// state = 'open' index instead of scanning asks, and the closed-issue rule stays in the select
-// list: a closed issue reports 0 open asks however many it has. The `advances` join is the one a
-// text may leave out (issueSummaryQuery's readAdvances), since nothing else reads its terms.
-// values names the joins of the components, repository and priority (listingValues).
+// move a request asked for (moved: issueMovedJoin for a listing text), one issue at a time. The
+// open-ask read keeps the state filter in its own where clause, so it matches the partial
+// asks_open(issue_key) where state = 'open' index instead of scanning asks, and the closed-issue
+// rule stays in the select list: a closed issue reports 0 open asks however many it has. The
+// `advances` join is the one a text may leave out (issueSummaryQuery's readAdvances), since
+// nothing else reads its terms. values names the joins of the components, repository and
+// priority (listingValues).
 //
 // The open-ask count reads the ask's row's state, not its node's: the one writer of an answer
 // state writes the two in one transaction (asks.Settle), so they differ only inside a roll's
 // window, between a process of the release before writing an answer state to the row alone and
 // the decisions step's catch-up tick that states it on the node; R3 holds the reads that show an
 // answer to the node, and a count shows none.
-func issueSummaryJoins(readAdvances bool, values listingValues) string {
+func issueSummaryJoins(readAdvances bool, values listingValues, moved string) string {
 	joins := `left join (
 		select l.issue_key, array_agg(l.target_key order by l.target_key) as keys
 		from issue_links l
@@ -977,7 +1008,7 @@ func issueSummaryJoins(readAdvances bool, values listingValues) string {
 	`
 	}
 	return joins + values.joins + `
-	` + issueMovedJoin
+	` + moved
 }
 
 const (
@@ -1358,6 +1389,26 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	// At a cut the request carries no pinned filter (refuseListingFilterAtCut), and the listing
 	// walks the relations at the cut, which priority_members does not hold.
 	_, atCut := asof.CutFrom(r.Context())
+	// A page of one priority's issues and nothing else reads priority_members' index in the
+	// listing's order with no sort once its fills are done (priorityPageQuery), and answers what
+	// the listing's text answers; a cursor (`after`) pages that statement alone.
+	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); inSQL && !atCut && onePriority {
+		if source, served := s.priorityPageSource(r.Context()); served {
+			s.listPriorityPage(w, r, source, priority, open, *page)
+			return
+		}
+		if page.after != nil {
+			writeError(w, r, apicode.InvalidQuery, priorityPageAfterUnserved)
+			return
+		}
+	} else if page != nil && page.after != nil {
+		refusal := priorityPageAfterRefused
+		if atCut {
+			refusal = priorityPageAfterAtCut
+		}
+		writeError(w, r, apicode.InvalidQuery, refusal)
+		return
+	}
 	var listQuery string
 	switch {
 	case atCut && inSQL:
@@ -1391,10 +1442,8 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 // readIssueListing is the listing both versions of GET issues read once each has parsed its
 // query into a statement and its arguments: the rows listQuery answers - one page and the count
 // of every row the filters match where inSQL, the statement cutting the page, and every matching
-// row otherwise - each routed row's reach read from the Envoy roster, and the rows whose route
-// does not stand in routeStatus left out where the request names one. A route_status read cuts
-// its page itself from what is left, since that filter runs here, after the read. It writes a
-// refusal itself and answers false.
+// row otherwise - finished as finishIssueListing finishes them. It writes a refusal itself and
+// answers false.
 func (s *server) readIssueListing(
 	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus string,
 ) ([]model.IssueSummary, int, bool) {
@@ -1410,6 +1459,19 @@ func (s *server) readIssueListing(
 		s.writeHandlerError(w, r, err)
 		return nil, 0, false
 	}
+	issues, ok := s.finishIssueListing(w, r, issues, inSQL, routeStatus)
+	return issues, total, ok
+}
+
+// finishIssueListing is what a listing does with the rows its statement answered, a page of them
+// where inSQL: each routed row's reach read from the Envoy roster, and the rows whose route does
+// not stand in routeStatus left out where the request names one, or, at a cut, each row as it
+// stood then. A route_status read cuts its page itself from what is left, since that filter runs
+// here, after the read. It writes a refusal itself and answers false.
+func (s *server) finishIssueListing(
+	w http.ResponseWriter, r *http.Request, issues []model.IssueSummary, inSQL bool, routeStatus string,
+) ([]model.IssueSummary, bool) {
+	var err error
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
 		// At a cut the listing reads no route roster, and the request carries no route_status
 		// (refuseListingFilterAtCut), so the page is cut in SQL whenever it is paged.
@@ -1419,7 +1481,7 @@ func (s *server) readIssueListing(
 		}
 		if err := s.issueSummariesAtTheCut(r.Context(), issues, prefix); err != nil {
 			s.writeHandlerError(w, r, err)
-			return nil, 0, false
+			return nil, false
 		}
 	} else if routed := slices.ContainsFunc(issues, func(issue model.IssueSummary) bool { return issue.Route != nil }); routed {
 		judged := routeStatus != "" && routeStatus != model.RouteUnknown
@@ -1430,7 +1492,7 @@ func (s *server) readIssueListing(
 			// a listener that did not answer is the listener's.
 			if roster, err = s.readRouteRoster(r.Context()); err != nil {
 				s.writeHandlerError(w, r, err)
-				return nil, 0, false
+				return nil, false
 			}
 		} else {
 			roster = s.routeRosterOrUnknown(r.Context())
@@ -1440,11 +1502,11 @@ func (s *server) readIssueListing(
 			// a list that would read as "every route reaches someone" (or "nobody's does").
 			if roster.reason == model.RouteReasonRefilling {
 				writeEnvoyRefilling(w, r, roster.retryAfter)
-				return nil, 0, false
+				return nil, false
 			}
 			writeError(w, r, apicode.EnvoyUnavailable,
 				"the Envoy listener did not answer, so Dispatch cannot tell which routes reach a live session; route_status=unknown lists the routed issues")
-			return nil, 0, false
+			return nil, false
 		}
 		for index := range issues {
 			issues[index].IssueRouteReach = roster.reach(issues[index].Route)
@@ -1455,7 +1517,7 @@ func (s *server) readIssueListing(
 			return issue.RouteStatus == nil || *issue.RouteStatus != routeStatus
 		})
 	}
-	return issues, total, true
+	return issues, true
 }
 
 // issueSummaryRow holds one listing row as the statement answers it. Scanning and resolving are

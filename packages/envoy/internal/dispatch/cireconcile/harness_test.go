@@ -40,7 +40,9 @@ import (
 // itself answers with, in its own casing, and every record and every settlement is keyed by those
 // rather than the row's.
 const (
-	rowRepository    = "acme/widgets"
+	rowOwner         = "acme"
+	rowName          = "widgets"
+	rowRepository    = rowOwner + "/" + rowName
 	gitHubOwner      = "Acme"
 	gitHubName       = "Widgets"
 	gitHubRepository = gitHubOwner + "/" + gitHubName
@@ -122,6 +124,8 @@ type harness struct {
 	// judges a mark's age on it. It moves only while a test waits for what the loop writes or
 	// publishes (driveLoop), so two events a test sends with no such wait between them fall in one
 	// debounce.
+	// IO timeout contexts use the test's wall-clock give-up instead, so driveLoop cannot advance
+	// a pending KV call's deadline along with the loop. Bus-owned request limits remain separate.
 	ciClock *clocktest.Fake
 	summary *summaryWitness
 	// ci is the CI bucket the listener makes, opened once as startListener makes it: the test's
@@ -235,6 +239,13 @@ func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOptio
 	// The writer is bound by the first pass that finds NATS connected and the bucket made, as the
 	// running pass binds it, rather than here.
 	h.reconciler.Open = h.openWriter(h.ciClock.Now)
+	// Print a failed test's Reconciler log before the resource cleanups registered above.
+	// Cleanups registered by the caller after this function returns still run first.
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the Reconciler logged:\n%s", logs.String())
+		}
+	})
 	return h
 }
 
@@ -250,10 +261,12 @@ func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOptio
 // pause after a lost compare-and-swap runs on the real clock, a few milliseconds of the pass that
 // makes it: on ciClock it would end only when driveLoop moved it, and a pass a test runs with
 // nothing driving the loop would wait for ever on a race it lost.
+// IO timeout contexts use the test's wall-clock give-up without changing that stamp clock or
+// the backoffs. The caller's context and the bus's own limits still apply.
 func (h *harness) openWriter(now func() time.Time, watchOptions ...kvwatch.Option) func() (Writer, error) {
 	requests := cistore.NewVerifyWatch(logging.New("writer"), watchOptions...)
 	h.t.Cleanup(func() { requests.End(h.natsGiveUp) })
-	stamps := cistore.WithWriterClock(clocktest.WithNow(clock.Real(), now))
+	stamps := cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(h.t, clocktest.WithNow(clock.Real(), now)))
 	return func() (Writer, error) {
 		writer, err := cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, stamps)
 		if err != nil {
@@ -313,7 +326,7 @@ func (h *harness) startListener() {
 	h.t.Helper()
 	h.summary = &summaryWitness{records: map[string]scheduledRecord{}, ended: make(chan struct{})}
 	listener, err := cistore.Open(h.ctx, h.bus.Conn, logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour),
-		cistore.WithClock(h.ciClock), cistore.WithVerify(h.verify), cistore.WithSummaryObserver(h.summary))
+		cistore.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cistore.WithVerify(h.verify), cistore.WithSummaryObserver(h.summary))
 	if err != nil {
 		h.t.Fatalf("open the listener's CI store: %v", err)
 	}
@@ -349,10 +362,10 @@ func (h *harness) startListener() {
 // (cistore.StartSummaryLoop arms it before its pass reports its end); and the backoff of a claim
 // or a mark that lost a compare-and-swap (cistore.Store.casState), armed only inside a running
 // pass, which the move lets go on to its end. The channel is taken before the move, so the end
-// that closes it is that pass's: the next one's, or the running one's. A webhook the listener
-// records arms its RecordWait and the backoff of a write it lost on the same clock (cistore's
-// update), but only while the record is in flight, and no test drives the loop while one is
-// (serve); the reconcile passes' writer waits on the real clock (openWriter). And a pass a move
+// that closes it is that pass's: the next one's, or the running one's. IO timeout contexts arm
+// nothing on this fake (clocktest.TimeoutsAtGiveUp); a pending KV call cannot be ended by driving
+// the loop. A webhook's compare-and-swap backoff still uses this clock, but no test drives the
+// loop while its webhook is in flight (serve). And a pass a move
 // set going loses no compare-and-swap, which would leave it in a backoff only a later move ends:
 // nothing else writes a record while a test drives the loop, since each pass, verify pass and
 // webhook a test runs has returned before the test waits again, and whileWrittenAgain writes only
@@ -679,6 +692,90 @@ func (h *harness) recordAt(repository string, number int64, sha string) (*cistor
 		h.t.Fatalf("the record is not JSON: %v", err)
 	}
 	return &state, entry.Revision()
+}
+
+// putRecordAt writes st as the record of pull at the key owner and repo spell (cistore.Key), as a
+// pass writes a head's record under its row's lower-cased spelling before a read taught it the
+// name GitHub gives the repository, the record a key in that spelling holds.
+func (h *harness) putRecordAt(owner, repo string, pull fakePull, st cistore.State) {
+	h.t.Helper()
+	st.Owner, st.Repo, st.Number, st.SHA = owner, repo, strconv.FormatInt(pull.number, 10), pull.sha
+	st.Schema, st.Generation = 1, 1
+	raw, err := json.Marshal(st)
+	if err != nil {
+		h.t.Fatalf("encode the record of %s/%s#%d: %v", owner, repo, pull.number, err)
+	}
+	if _, err := h.ci.Put(cistore.Key(owner, repo, st.Number, pull.sha), raw); err != nil {
+		h.t.Fatalf("store the record of %s/%s#%d: %v", owner, repo, pull.number, err)
+	}
+}
+
+// completedRecord is a record that holds one run, ci-ok, completed with success, as GitHub lists
+// the harness repository's run 1 (checkRun), with no webhook mark, its last event now on the
+// harness's clock.
+func (h *harness) completedRecord() cistore.State {
+	return cistore.State{
+		Checks: map[string]cistore.Check{
+			"ci-ok": {Name: "ci-ok", CheckRunID: 1, URL: "https://github.com/" + gitHubRepository + "/runs/1", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-05T03:01:00Z"},
+		},
+		Suites:      map[string]cistore.Suite{},
+		LastEventAt: h.ciClock.Now().UnixMilli(),
+	}
+}
+
+// The lines of a process's start read (readStart) and of a repair (noteRepair), as an operator
+// reads them.
+const (
+	startMissingLine = "ci reconcile start: no record for head"
+	startSummaryLine = "ci reconcile start: records read"
+	repairedLine     = "ci reconcile repaired a head's CI record"
+)
+
+// startSummary is the one summary line of h's start read. Where there is not exactly one it fails
+// the test and answers nil, which wantStartCounts reads as nothing to check, so a test goes on to
+// list every other assertion that fails.
+func startSummary(t *testing.T, h *harness) map[string]any {
+	t.Helper()
+	lines := h.lines(startSummaryLine)
+	if len(lines) != 1 {
+		t.Errorf("the process logged %d start summaries, want one:\n%s", len(lines), h.logs.String())
+		return nil
+	}
+	return lines[0]
+}
+
+// wantStartCounts fails the test unless summary counts inspected heads, missing records and
+// uncarried records as given and says whether the read was complete as given. A nil summary, one
+// startSummary did not find, it leaves alone.
+func wantStartCounts(t *testing.T, summary map[string]any, inspected, missing, uncarried int, complete bool) {
+	t.Helper()
+	if summary == nil {
+		return
+	}
+	got := [3]int{number(t, summary, "heads_inspected"), number(t, summary, "records_missing"), number(t, summary, "records_uncarried")}
+	if got != [3]int{inspected, missing, uncarried} || summary["complete"] != complete {
+		t.Errorf("the start summary is %v, want heads_inspected %d, records_missing %d, records_uncarried %d, complete %t",
+			summary, inspected, missing, uncarried, complete)
+	}
+}
+
+// wantStartMissing fails the test unless the start read named exactly the heads of these numbers
+// missing, in any order.
+func wantStartMissing(t *testing.T, h *harness, numbers ...int64) {
+	t.Helper()
+	lines := h.lines(startMissingLine)
+	named := map[float64]bool{}
+	for _, line := range lines {
+		pr, _ := line["pr"].(float64)
+		named[pr] = true
+	}
+	ok := len(lines) == len(numbers)
+	for _, n := range numbers {
+		ok = ok && named[float64(n)]
+	}
+	if !ok {
+		t.Errorf("the start read named %d heads missing: %v; want exactly pull requests %v", len(lines), lines, numbers)
+	}
 }
 
 // post sends the listener's real webhook handler one GitHub event, as GitHub sends it, and fails
