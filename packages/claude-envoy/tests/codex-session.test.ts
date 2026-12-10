@@ -23,6 +23,7 @@ import { bearerCredential } from "@legion/envoy-client/bearer"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import {
   type DeliveryReplyArgs,
+  type DeliveryReplyTarget,
   type DispatchDelivery,
   postDeliveryReply,
   type RenderInboundResult,
@@ -2696,7 +2697,7 @@ test("a Codex Send refused for its hook holds no reservation, and a recovery dur
           }
         },
       }) as unknown as DispatchClient,
-    reply: async (_delivery: DispatchDelivery, result: { body?: string; error?: string }) => {
+    reply: async (_target: DeliveryReplyTarget, result: { body?: string; error?: string }) => {
       replies.push(result)
       // The frame's own refusal waits on its way; any other reply answers at once.
       if (replies.length > 1) return
@@ -3432,7 +3433,7 @@ test("a refused Codex Send stays consumed after hook enablement and restart; a n
           throw new Error("a settled refusal needs no recovery")
         },
       }) as unknown as DispatchClient,
-    reply: async (_delivery: DispatchDelivery, result: { body?: string; error?: string }) => {
+    reply: async (_target: DeliveryReplyTarget, result: { body?: string; error?: string }) => {
       replies.push(result)
     },
     expect: () => undefined,

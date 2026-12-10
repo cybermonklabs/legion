@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { DispatchDelivery } from "@legion/envoy-client/delivery";
+import type { DeliveryReplyTarget } from "@legion/envoy-client/delivery";
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory";
 import { hasErrnoCode } from "@legion/envoy-client/errors";
@@ -114,10 +114,10 @@ export class NativeWriteReceipts {
       /** Whether a live command still owns this receipt's attempt. Read inside recovery's owner. */
       readonly commandRunning: (address: CommandAddress) => boolean;
       readonly warn: (error: unknown) => void;
-      /** Posts on the attempt of `delivery`, as the session `session`, the Stop's error reply of a
-       *  Send whose withdrawal's answer is owed, and resolves once Dispatch holds it. Its caller
+      /** Posts on the attempt `target` names, as the session `session`, the Stop's error reply of
+       *  a Send whose withdrawal's answer is owed, and resolves once Dispatch holds it. Its caller
        *  holds the attempt's owner. */
-      readonly answerWithdrawal: (session: string, delivery: DispatchDelivery) => Promise<void>;
+      readonly answerWithdrawal: (session: string, target: DeliveryReplyTarget) => Promise<void>;
       /** Hears of each recovery step that waits behind another action on its attempt. */
       readonly queued?: (step: QueuedRecovery) => void;
     }
@@ -514,7 +514,7 @@ export class NativeWriteReceipts {
       withdrawn: () => this.withdrawn(address),
       now: () => Date.now(),
       stopAnswerDue: () => this.receipts.get(commandAddressKey(address))?.stopAnswerDue,
-      answer: (delivery) => this.options.answerWithdrawal(address.session_id, delivery),
+      answer: (target) => this.options.answerWithdrawal(address.session_id, target),
       answered: async () => this.withdrawalAnswered(address),
     };
   }

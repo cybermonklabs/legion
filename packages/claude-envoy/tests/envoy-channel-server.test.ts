@@ -6,7 +6,7 @@ import { BROKER_VARIABLES } from "@legion/cipher-client/environment"
 import { METADATA_HOST_VAR } from "@legion/cipher-client/metadata-identity"
 import { IDEMPOTENCY_KEY_COMMITTED, legacyAgentSubject } from "@legion/contracts"
 import { forgetBrokerClients } from "@legion/envoy-client/broker-credential"
-import type { DeliveryReplyArgs, DispatchDelivery } from "@legion/envoy-client/delivery"
+import type { DeliveryReplyArgs, DeliveryReplyTarget } from "@legion/envoy-client/delivery"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
 import { ENVOY_INBOUND_VAR } from "@legion/envoy-client/envoy-settings"
 import { NATS_AUTH_VAR } from "@legion/envoy-client/nats-credential"
@@ -124,7 +124,7 @@ function expectedRelayTiming(request: unknown, storedAt: string) {
 }
 
 interface RecordedReply {
-  readonly target: DispatchDelivery
+  readonly target: DeliveryReplyTarget
   readonly result: { readonly body?: string; readonly error?: string; readonly followUp?: boolean }
 }
 

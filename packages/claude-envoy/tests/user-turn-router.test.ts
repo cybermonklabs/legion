@@ -11,7 +11,7 @@ import { join } from "node:path"
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
 import {
   type DeliveryReplyArgs,
-  type DispatchDelivery,
+  type DeliveryReplyTarget,
   type RenderInboundResult,
   renderInbound,
 } from "@legion/envoy-client/delivery"
@@ -203,7 +203,7 @@ interface Harness {
   readonly state: UserTurnState
   readonly stateFile: string
   readonly directory: string
-  readonly replies: ({ readonly delivery: DispatchDelivery } & DeliveryReplyArgs)[]
+  readonly replies: ({ readonly delivery: DeliveryReplyTarget } & DeliveryReplyArgs)[]
   readonly replySessions: (string | undefined)[]
   /** Every pick handed to the live view, every reply posted and every settings refresh, in the
    *  order they happened. */

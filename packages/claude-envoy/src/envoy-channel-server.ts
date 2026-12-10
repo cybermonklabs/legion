@@ -24,6 +24,7 @@ import {
   createDeliveryDedupe,
   type DeliveryClaim,
   type DeliveryReplyArgs,
+  type DeliveryReplyTarget,
   type DispatchDelivery,
   inboundTimestamp,
   postDeliveryReply,
@@ -700,7 +701,7 @@ class UnsupportedEnvoyToolError extends Error {
 export async function postDispatchReply(
   identity: Pick<SessionIdentity, "id" | "directory">,
   configFile: SessionConfigFile,
-  delivery: DispatchDelivery,
+  target: DeliveryReplyTarget,
   result: DeliveryReplyArgs,
   userAgent: string,
   acceptingSessionId?: string,
@@ -715,10 +716,10 @@ export async function postDispatchReply(
   const replySessionId = identity.id
   if (result.command_outcome !== undefined && replySessionId !== acceptingSessionId) {
     const { command_outcome: _, ...ordinaryReply } = result
-    await postDeliveryReply(config, replySessionId, delivery, ordinaryReply, userAgent)
+    await postDeliveryReply(config, replySessionId, target, ordinaryReply, userAgent)
     return
   }
-  await postDeliveryReply(config, replySessionId, delivery, result, userAgent)
+  await postDeliveryReply(config, replySessionId, target, result, userAgent)
 }
 
 /** How the delivery queue's stderr line for a frame whose delivery failed begins; the failure's

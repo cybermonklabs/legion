@@ -5,8 +5,10 @@ import {
 } from "@legion/contracts/agent-stream";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import {
+  type DeliveryReplyTarget,
   type DispatchDelivery,
   messageDelivery,
+  messageReplyTarget,
   type RenderInboundResult,
 } from "@legion/envoy-client/delivery";
 import {
@@ -147,12 +149,11 @@ export interface UserTurnWithdrawals {
    *  (`stopAnswerOwed`). Undefined for an attempt no Stop withdrew, or once a recovery answer or
    *  a posted withdrawal refusal showed Dispatch holding its outcome. */
   stopAnswerDue(key: string): StopAnswerDue | undefined;
-  /** Posts on the attempt the Stop's error reply, which says a Stop withdrew the Send before it
-   *  reached the session, and resolves once Dispatch holds it, a post Dispatch made and gave no
-   *  copy of its answer for among them. Its caller holds the attempt's owner. `delivery` names the
-   *  attempt the reply answers; a recovery pass that holds no answer of Dispatch's naming the
-   *  stored body gives it an empty body (`recoveryStep`), so the reply reads only its target. */
-  answer(delivery: DispatchDelivery): Promise<void>;
+  /** Posts on the attempt `target` names the Stop's error reply, which says a Stop withdrew the
+   *  Send before it reached the session, and resolves once Dispatch holds it, a post Dispatch made
+   *  and gave no copy of its answer for among them. Its caller holds the attempt's owner. `target`
+   *  is a frame's delivery, or the reply target of the attempt alone (`messageReplyTarget`). */
+  answer(target: DeliveryReplyTarget): Promise<void>;
   /** Records that Dispatch holds the outcome of the attempt `key` names, so that no answer of its
    *  withdrawal is owed from then on. */
   answered(key: string): Promise<void>;
@@ -706,15 +707,15 @@ async function finishWithdrawal(
 /** Finishes the withdrawal of the attempt `key` names whose unaccepted path's accept Dispatch
  *  refused as stale (`stale-withdrawal`), once its Stop answer is owed (`stopAnswerOwed`): no
  *  session holds the attempt accepted and none can, and Dispatch never recorded the Stop's
- *  answer, so the Stop's error reply goes out on `delivery`, and no answer is owed after it. A
+ *  answer, so the Stop's error reply goes out on `target`, and no answer is owed after it. A
  *  reply that cannot be posted rejects and leaves the reservation to the next frame or pass. Its
  *  caller holds the attempt's owner. */
 async function refuseStaleWithdrawal(
   withdrawals: UserTurnWithdrawals,
   key: string,
-  delivery: DispatchDelivery
+  target: DeliveryReplyTarget
 ): Promise<void> {
-  await withdrawals.answer(delivery);
+  await withdrawals.answer(target);
   await withdrawals.answered(key);
 }
 
@@ -772,17 +773,11 @@ async function recoveryStep(
         withdrawals !== undefined &&
         stopAnswerOwed(withdrawals.stopAnswerDue(key), asked)
       ) {
-        // The pass holds no frame of the attempt, and Dispatch's refusal names neither the
-        // message's stored body nor the attempt's mode. A reply reads neither, only the attempt it
-        // answers (`messageReplyTarget`), so the body is empty and the mode is a Send's.
-        const delivery = messageDelivery({
-          id: messageId,
-          attempt,
-          mode: "steer",
-          issueKey: null,
-          body: "",
-        });
-        await refuseStaleWithdrawal(withdrawals, key, delivery);
+        await refuseStaleWithdrawal(
+          withdrawals,
+          key,
+          messageReplyTarget({ id: messageId, attempt })
+        );
       }
       return;
     }

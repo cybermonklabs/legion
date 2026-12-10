@@ -20,6 +20,7 @@ import { comparableLines, type MessageRead } from "@legion/contracts"
 import { mayHaveReachedServer } from "@legion/contracts/http-status"
 import type {
   DeliveryReplyArgs,
+  DeliveryReplyTarget,
   DispatchDelivery,
   RenderInboundResult,
 } from "@legion/envoy-client/delivery"
@@ -396,12 +397,13 @@ export interface UserTurnRouterOptions {
   /** The session's Dispatch for one request, with `ms` to answer; undefined when Dispatch is not
    *  configured, and a rejection when its configuration cannot be read. */
   readonly dispatch: (ms: number) => Promise<DispatchClient | undefined>
-  /** Answers a delivery on Dispatch: the reply the person reads, or the error that stopped it.
-   *  `followUp` is the ask that Dispatch post this answer although the attempt is already
-   *  answered, which every answer to a delivery after the first carries (`post`). When reporting
-   *  a command outcome, `acceptingSessionId` names the original session of the Send or Aside. */
+  /** Answers the attempt `target` names on Dispatch: the reply the person reads, or the error
+   *  that stopped it. `followUp` is the ask that Dispatch post this answer although the attempt is
+   *  already answered, which every answer to a delivery after the first carries (`post`). When
+   *  reporting a command outcome, `acceptingSessionId` names the original session of the Send or
+   *  Aside. */
   readonly reply: (
-    delivery: DispatchDelivery,
+    target: DeliveryReplyTarget,
     result: DeliveryReplyArgs,
     acceptingSessionId?: string,
   ) => Promise<void>
@@ -899,21 +901,22 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     })
   }
 
-  /** Posts one answer to a delivery as an action on its attempt that the caller holds (`post`),
-   *  and saves no record of it (`recordReply`). A post that fails rejects with its own error. */
+  /** Posts one answer on the attempt `target` names as an action on it that the caller holds
+   *  (`post`), and saves no record of it (`recordReply`). A post that fails rejects with its own
+   *  error. */
   const postHeld = async (
-    delivery: DispatchDelivery,
+    target: DeliveryReplyTarget,
     result: DeliveryReplyArgs,
     acceptingSessionId?: string,
   ): Promise<void> => {
-    const key = handledAttemptKey(delivery.id, delivery.attempt)
+    const key = handledAttemptKey(target.id, target.attempt)
     const followUp = answered.has(key)
     if (!followUp) {
       // A reply Dispatch refused leaves the attempt unsettled, and a follow-up on an unsettled
       // attempt is inserted as the first reply anyway, so the record is kept either way.
       rememberBounded(answered, key, ANSWERED_DELIVERIES_MAX)
     }
-    await posted(delivery, reply(delivery, { ...result, followUp }, acceptingSessionId))
+    await posted(target, reply(target, { ...result, followUp }, acceptingSessionId))
   }
 
   /** Saves that Dispatch holds the outcome of the attempt `key` names, which an answer posted on
@@ -982,13 +985,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     withdrawn: (key) => state.withdrawal(key) !== undefined,
     now: state.now,
     stopAnswerDue: state.stopAnswerDue,
-    answer(delivery) {
-      const key = handledAttemptKey(delivery.id, delivery.attempt)
+    answer(target) {
+      const key = handledAttemptKey(target.id, target.attempt)
       return replyRecorded(
         key,
-        delivery.id,
+        target.id,
         async () => {
-          await postHeld(delivery, { error: STOP_WITHDREW_SEND })
+          await postHeld(target, { error: STOP_WITHDREW_SEND })
           return "posted"
         },
         () => recordReply(key),

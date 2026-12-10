@@ -1325,7 +1325,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     outcomeSaved: (address) => commandOutcomes.saved(address),
     commandRunning: (address) => ownedCommands.has(commandAddressKey(address)),
     warn: warnDeliveryWrite,
-    answerWithdrawal: (session, delivery) => answerOwedWithdrawal(session, delivery),
+    answerWithdrawal: (session, target) => answerOwedWithdrawal(session, target),
     // Says when a recovery step waits behind another action on its attempt, and when that step
     // ends, so a test can wait for the first line before it lets that other action go.
     queued: (step) => {
@@ -2244,8 +2244,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // The Stop's error reply of a Send whose Stop answer is owed, where Dispatch answers its attempt
   // accepted and unsettled (`NativeWriteReceipts.withdrawals`), posted as the attempt's
   // action its caller holds.
-  const answerOwedWithdrawal = (session: string, delivery: DispatchDelivery): Promise<void> =>
-    underWay(session, () => postDispatchReply(delivery, { error: STOP_WITHDREW_SEND }, session));
+  const answerOwedWithdrawal = (session: string, target: DeliveryReplyTarget): Promise<void> =>
+    underWay(session, () => postDispatchReply(target, { error: STOP_WITHDREW_SEND }, session));
 
   type PendingCommand = Extract<CommandReceipt, { state: "pending" }>;
   type MarkedCommand = Exclude<
