@@ -514,6 +514,12 @@ type IssueBoxDifference =
       readonly index: number;
       readonly open: IssueBoxEntry;
       readonly reference: IssueBoxEntry;
+      /** A measured difference inside height-only ancestors, not a proven cause. */
+      readonly descendant?: {
+        readonly index: number;
+        readonly open: IssueBoxEntry;
+        readonly reference: IssueBoxEntry;
+      };
     };
 
 /** Return the first mismatch in document order. Exactly one CSS pixel of drift is allowed. */
@@ -543,11 +549,9 @@ export function compareIssueBoxes(
       reference: reference.elements[0],
     };
   const crossing = open.viewport <= 760 !== reference.viewport <= 760;
-  for (
-    let index = 0;
-    index < Math.max(open.elements.length, reference.elements.length);
-    index += 1
-  ) {
+  const compareAt = (
+    index: number
+  ): { readonly difference: IssueBoxDifference; readonly heightOnly?: boolean } | undefined => {
     const a = open.elements[index];
     const b = reference.elements[index];
     if (
@@ -559,7 +563,7 @@ export function compareIssueBoxes(
       (a.contentsHeight === undefined) !== (b.contentsHeight === undefined) ||
       (a.parent !== b.parent && !(crossing && a.referencesRoot))
     )
-      return { index, kind: "list", open: a, reference: b };
+      return { difference: { index, kind: "list", open: a, reference: b } };
     if (
       [a, b].some(
         (entry) =>
@@ -577,11 +581,13 @@ export function compareIssueBoxes(
       )
     )
       return {
-        index,
-        kind: "invalid",
-        reason: "invalid box or Contents height",
-        open: a,
-        reference: b,
+        difference: {
+          index,
+          kind: "invalid",
+          reason: "invalid box or Contents height",
+          open: a,
+          reference: b,
+        },
       };
     if (
       a.anchor?.kind !== b.anchor?.kind ||
@@ -590,11 +596,13 @@ export function compareIssueBoxes(
       a.anchor?.atEdge !== b.anchor?.atEdge
     )
       return {
-        index,
-        kind: "invalid",
-        reason: "sticky/fixed anchor differs (at rest vs at edge)",
-        open: a,
-        reference: b,
+        difference: {
+          index,
+          kind: "invalid",
+          reason: "sticky/fixed anchor differs (at rest vs at edge)",
+          open: a,
+          reference: b,
+        },
       };
     const basis = (entry: IssueBoxEntry): IssueBox => {
       const offset = crossing ? entry.referenceOffset : undefined;
@@ -621,15 +629,44 @@ export function compareIssueBoxes(
     };
     const first = basis(a);
     const second = basis(b);
+    const finite = [...Object.values(first), ...Object.values(second)].every(Number.isFinite);
     if (
-      ![...Object.values(first), ...Object.values(second)].every(Number.isFinite) ||
+      !finite ||
       Math.abs(first.x + first.width - (second.x + second.width)) > 1 ||
       (["x", "y", "width", "height"] as const).some(
         (edge) => Math.abs(first[edge] - second[edge]) > 1
       )
     ) {
-      return { index, kind: "box", open: a, reference: b };
+      return {
+        difference: { index, kind: "box", open: a, reference: b },
+        heightOnly:
+          finite &&
+          Math.abs(first.x + first.width - (second.x + second.width)) <= 1 &&
+          (["x", "y", "width"] as const).every((edge) => Math.abs(first[edge] - second[edge]) <= 1),
+      };
     }
+    return undefined;
+  };
+  const count = Math.max(open.elements.length, reference.elements.length);
+  for (let index = 0; index < count; index += 1) {
+    const result = compareAt(index);
+    if (result === undefined) continue;
+    const { difference } = result;
+    if (difference.kind !== "box" || !result.heightOnly) return difference;
+    // Keep the first mismatch, but descend through height-only differences to report a more
+    // specific measurement without treating later siblings as descendants.
+    let descendant = difference;
+    for (let nextIndex = index + 1; nextIndex < count; nextIndex += 1) {
+      let parent = (open.elements[nextIndex] ?? reference.elements[nextIndex])?.parent ?? -1;
+      while (parent > descendant.index) parent = open.elements[parent]?.parent ?? -1;
+      if (parent !== descendant.index) continue;
+      const next = compareAt(nextIndex);
+      if (next === undefined) continue;
+      if (next.difference.kind !== "box") return difference;
+      descendant = next.difference;
+      if (!next.heightOnly) break;
+    }
+    return descendant === difference ? difference : { ...difference, descendant };
   }
   return undefined;
 }

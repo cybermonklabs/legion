@@ -625,6 +625,50 @@ describe("the issue geometry readings' failures", () => {
     expect(judgeIssuePair(place, 1088, candidate, { ...reference, elements: [] })).toHaveLength(1);
   });
 
+  test("adds the first differing descendant through height-only ancestors without replacing the frame", () => {
+    const frame: IssueBoxEntry = {
+      selector: "[data-body-frame]",
+      parent: -1,
+      box: { x: 0, y: 0, width: 640, height: 200 },
+    };
+    const wrapper = { ...frame, selector: "#wrapper", parent: 0 };
+    const child: IssueBoxEntry = {
+      selector: 'section[aria-label="Referenced by"]',
+      parent: 1,
+      box: { x: 24, y: 100, width: 592, height: 20 },
+    };
+    const sibling = { ...child, selector: "#later-sibling", box: { ...child.box, y: 150 } };
+    const reference = snapshot([frame, wrapper, child, sibling], 1056);
+    const candidate = snapshot(
+      [
+        { ...frame, box: { ...frame.box, height: 212 } },
+        { ...wrapper, box: { ...wrapper.box, height: 212 } },
+        { ...child, box: { ...child.box, y: 112 } },
+        { ...sibling, box: { ...sibling.box, y: 162 } },
+      ],
+      1440
+    );
+    const prefix =
+      "issue-conversation-new in plain load at 1440 px: drawn element 1 moved or changed size: " +
+      "[data-body-frame] (x=0, y=0, width=640, height=212 px) at viewport 1440 px / B=640 px, " +
+      "[data-body-frame] (x=0, y=0, width=640, height=200 px) at viewport 1056 px (declared 1056) / B=640 px";
+    const failures = judgeIssuePair(place, 1056, candidate, reference);
+    expect(failures).toHaveLength(1);
+    expect(failures[0]?.message).toBe(
+      `${prefix}; inside it, drawn element 3 differs: ` +
+        'section[aria-label="Referenced by"] (x=24, y=112, width=592, height=20 px) at viewport 1440 px, ' +
+        'section[aria-label="Referenced by"] (x=24, y=100, width=592, height=20 px) at viewport 1056 px'
+    );
+    const leaf = judgeIssuePair(
+      place,
+      1056,
+      { ...candidate, elements: candidate.elements.slice(0, 1) },
+      { ...reference, elements: [frame] }
+    );
+    expect(leaf).toHaveLength(1);
+    expect(leaf[0]?.message).toBe(prefix);
+  });
+
   const snapshot = (elements: readonly IssueBoxEntry[], viewport = 1024): IssueSnapshot => ({
     elements,
     viewport,

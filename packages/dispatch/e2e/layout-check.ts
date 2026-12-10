@@ -672,12 +672,18 @@ export function judgeIssuePair(
       : difference.kind === "invalid"
         ? `drawn element ${difference.index + 1} has invalid measurement: ${difference.reason}`
         : `drawn element ${difference.index + 1} moved or changed size`;
+  const descendant = difference.kind === "box" ? difference.descendant : undefined;
   return [
     {
       message:
         `${placeText(place)}: ${how}: ` +
         `${a === undefined ? "no element" : `${a.selector} ${boxText(a.box)}`} at viewport ${open.viewport} px / B=${roundHundredths(open.frameWidth)} px${open.frame === undefined ? "" : ` frame ${boxText(open.frame)}`}, ` +
-        `${b === undefined ? "no element" : `${b.selector} ${boxText(b.box)}`} at viewport ${reference.viewport} px (declared ${referenceWidth}) / B=${roundHundredths(reference.frameWidth)} px${reference.frame === undefined ? "" : ` frame ${boxText(reference.frame)}`}`,
+        `${b === undefined ? "no element" : `${b.selector} ${boxText(b.box)}`} at viewport ${reference.viewport} px (declared ${referenceWidth}) / B=${roundHundredths(reference.frameWidth)} px${reference.frame === undefined ? "" : ` frame ${boxText(reference.frame)}`}` +
+        (descendant === undefined
+          ? ""
+          : `; inside it, drawn element ${descendant.index + 1} differs: ` +
+            `${descendant.open.selector} ${boxText(descendant.open.box)} at viewport ${open.viewport} px, ` +
+            `${descendant.reference.selector} ${boxText(descendant.reference.box)} at viewport ${reference.viewport} px`),
       place,
       type: "issue-geometry",
     },
