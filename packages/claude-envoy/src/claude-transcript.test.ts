@@ -736,6 +736,29 @@ test("a body read whose row-identity index's times stay moved without growth is 
   expect(warnings[0]).toStartWith(`${TRANSCRIPT_READ_FAILED} — the row-identity index `)
 })
 
+// The body read's check of the row-identity index after its bodies waits out an append in
+// progress, as the transcript's checks do, and answers once the append completes.
+test("a body read whose row-identity index is in an append during its bodies answers once the append completes", async () => {
+  const time = steppedClock()
+  const { configDir, source, warnings } = await twoRowTranscript(() => undefined, time.clock)
+  const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
+  await writeFile(identities, `${JSON.stringify({ at: AT + 42, uuid: "u1", visible: true })}\n`)
+  const read = await source.read()
+  if (read === undefined) throw new Error("Expected the native transcript")
+  expect([...read.messages]).toMatchObject([{ tag: "u1", timestamp: AT + 42 }, { tag: "u2" }])
+  const appendedIdentity = `${JSON.stringify({ at: AT + 43, uuid: "u2", visible: true })}\n`
+  const answer = await read.withMessageBodies(async () => {
+    moveTimes(identities)
+    // The writer completes its append 30 ms on by the reader's clock (three of its 10 ms
+    // pauses), while the check after the bodies waits.
+    time.afterPauses(3, () => appendFileSync(identities, appendedIdentity))
+    return "bodies"
+  })
+  expect(answer).toBe("bodies")
+  expect(warnings).toEqual([])
+  expect(time.elapsed()).toBeGreaterThan(0)
+})
+
 // An index replaced during the bodies is proven stale, so the body read is refused in silence, as
 // one whose snapshot is proven stale is.
 test("a body read whose row-identity index is replaced during its bodies is refused in silence", async () => {
