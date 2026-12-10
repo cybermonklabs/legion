@@ -17,6 +17,7 @@ go_library(
         "//packages/envoy/internal/bus/kvrecords",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/streamset",
+        "//packages/envoy/internal/topology",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/topology",

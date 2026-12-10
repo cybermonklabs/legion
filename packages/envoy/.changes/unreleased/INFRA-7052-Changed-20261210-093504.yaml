@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
   `envoy-infra streams check|update|lower` and the census declare every store by its row of
-  `topology.Declared()`, at the session age `--session-max-age` gives and the deployment's copies,
+  `topology.Declared()`, at the session age `--session-max-age` gives and the hub's copies,
   with the row's topology stamps: the notification stream, the listener buckets and the webhook
   redelivery bucket now carry the table's byte limits too, where they carried none. The
   notification stream takes the table's byte limit when `--stream-max-bytes`

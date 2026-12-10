@@ -24,10 +24,15 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// Settings are the deployment's settings a declared stream's configuration takes, which every
-// program of one deployment reads alike.
+// Settings are the settings a declared stream's configuration takes: the hub's copies, which the
+// streams commands read from the server they reach, and the deployment's own, which every program
+// of one deployment reads alike.
 type Settings struct {
-	// Replicas is ENVOY_NATS_REPLICAS, the copies of every stream; 0 is 1.
+	// Replicas is the copies of every stream: the streams commands take the hub's
+	// (internal/topology.Copies), 1 on a server in no cluster and the table's 3 on a server in a
+	// cluster, and no flag or setting chooses them. Each row carries the inputs digest of that
+	// count (topology.InputsDigest). 0, which only a test fixture passes, is 1 copy stamped with the
+	// digest of the table's own copies.
 	Replicas int
 	// StreamMaxBytes is ENVOY_STREAM_MAX_BYTES, the notification stream's byte limit in place of
 	// its row's; 0 or less keeps the row's.
@@ -78,8 +83,9 @@ type Stream struct {
 	Config nats.StreamConfig
 }
 
-// Declared is the declared set under s: every row of topology.DeclaredFor at s's session age, each
-// as a declared stream under s (row), in a fixed order: ENVOY_NOTIFICATIONS, each bucket of
+// Declared is the declared set under s: every row of topology.DeclaredFor at s's session age and
+// copies, its inputs stamp naming s.Replicas, each as a declared stream under s (row), in a fixed
+// order: ENVOY_NOTIFICATIONS, each bucket of
 // bus.ListenerBuckets in its order and the webhook redelivery bucket; then every other row, its
 // buckets in the table's order before its streams and object stores in the table's order; and the
 // hold's barrier last.
@@ -97,7 +103,7 @@ func Declared(s Settings) []Stream {
 		}
 		return len(first) + 1
 	}
-	table := topology.DeclaredFor(topology.Inputs{SessionMaxAge: s.SessionMaxAge})
+	table := topology.DeclaredFor(topology.Inputs{SessionMaxAge: s.SessionMaxAge, Replicas: s.Replicas})
 	slices.SortStableFunc(table, func(a, b topology.Store) int { return cmp.Compare(rank(a), rank(b)) })
 	streams := make([]Stream, 0, len(table)+1)
 	for _, store := range table {
@@ -108,9 +114,9 @@ func Declared(s Settings) []Stream {
 
 // row is store, a row of topology.DeclaredFor, as a declared stream under s: the row's rendered
 // configuration (topology.Store.Config: a bucket's or an object store's as nats.go makes its
-// stream), with the metadata the row declares (its topology stamps), at the deployment's copies in
-// place of the table's, and on the notification stream with s.StreamMaxBytes in place of the row's
-// byte limit when it is above 0. It is Protected for a store the build declares itself (first:
+// stream), with the metadata the row declares (its topology stamps), at s's copies, and on the
+// notification stream with s.StreamMaxBytes in place of the row's byte limit when it is above 0.
+// It is Protected for a store the build declares itself (first:
 // the notification stream, each listener bucket and the webhook redelivery bucket) and for the
 // Legion task bucket, and Copied for each bucket a listener copies (bus.CopiedBuckets).
 func row(store topology.Store, s Settings, first bool) Stream {

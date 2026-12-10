@@ -210,7 +210,7 @@ func Check(ctx context.Context, conn *nats.Conn, settings streamset.Settings) Re
 
 // Update makes every store of the declared set that is missing on conn, with its row's
 // configuration and the topology stamps the row carries (streamset.Declared takes both from
-// topology.Declared at the settings' session age), and raises each that is there
+// topology.DeclaredFor at the settings' session age and copies), and raises each that is there
 // (streamset.Ensure): its copies, and its byte, message, per-subject message and age limits
 // wherever the row's value raises them, on the notification stream, the buckets and every other
 // stream alike; the notification stream's subjects only added and its envoy_stream_id kept. Then it
@@ -218,8 +218,9 @@ func Check(ctx context.Context, conn *nats.Conn, settings streamset.Settings) Re
 // raise among them, with one update of its configuration as read, every other setting and metadata
 // key (envoy_stream_id among them) kept: envoy.topology.version (topology.VersionMetadataKey) is
 // topology.Version, envoy.topology.inputs (topology.InputsMetadataKey) the digest of the session
-// age settings gives (topology.InputsDigest), the pair `streams lower` and `streams update` bind to
-// (writerhold's streamsBinding), and on the notification stream topology.StreamGeneration, above
+// age and the copies settings give (topology.InputsDigest), the pair `streams lower` and `streams
+// update` bind to (writerhold's streamsBinding), and on the notification stream
+// topology.StreamGeneration, above
 // every owning build's generation. Before it sends any store create or update it reads every
 // declared store that is there and refuses, naming each store, the setting and both values, every
 // limit the build's value would lower, a limit of 0 or less being no limit, above every finite one,

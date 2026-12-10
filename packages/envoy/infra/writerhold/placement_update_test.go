@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // signalWriter is a command's stdout that closes seen once a line holds mark. With released set,
@@ -65,26 +66,17 @@ func (h *heldStack) updateHold() (string, nats.JetStreamContext) {
 	return id, js
 }
 
-// JetStream refusing to place a three-copy create (code 10005, JSClusterNoPeersErrF) makes `streams
-// update` send its run again (RetryPlacement), and the update in its hold is done once placement is
-// possible again. The refusal is the real server's, planted on one member by a config reload with
-// the server tag "!jetstream" (jsExcludePlacement), which takes the member out of placement; a
-// three-copy create of ENVOY_NOTIFICATIONS as the operator, refused with that code, shows the plant
-// took before the command runs, and one placed before the plant took is deleted again. When the
-// command prints its first retry, the tag is lifted by another reload, and the update must then
-// make the stream and be done. The retry's line is printed just before the next attempt, and the
-// write holding it returns only once the lift's reload has returned (signalWriter's released), so
-// that attempt never runs while the member reloads: a STREAM.NAMES sent during the reload went
-// unanswered for its whole 10 s in 5 of 10 runs here, and the update then stopped UNKNOWN.
-//
-// Control: an update that does not go through RetryPlacement, whose one attempt fails with that code (exit 1).
-func TestHoldAnUpdateJetStreamCannotPlaceYetIsMadeOncePlacementIsPossible(t *testing.T) {
-	h := newHeldStack(t)
-	h.seedProtectedStreams()
+// excludeAMember takes the stack cluster's last member out of placement, by a config reload with
+// the server tag "!jetstream" (jsExcludePlacement), so JetStream refuses a three-copy create with
+// code 10005 (JSClusterNoPeersErrF): a three-copy create of ENVOY_NOTIFICATIONS as the operator,
+// refused with that code, shows the plant took, and one placed before the plant took is deleted
+// again through js. It returns the member and its configuration before the tag, which a reload
+// lifts the tag with.
+func (h *heldStack) excludeAMember(js nats.JetStreamContext) (*testnats.Server, string) {
+	t := h.t
+	t.Helper()
 	ctx := context.Background()
-	id, js := h.updateHold()
-	cluster := h.s.Cluster // its members, for the plant
-	member := cluster.Servers[len(cluster.Servers)-1]
+	member := h.s.Cluster.Servers[len(h.s.Cluster.Servers)-1]
 	config := member.Config(t)
 	require.NoError(t, member.Reload(t, config+"\nserver_tags: [\"!jetstream\"]\n"), "setup: reload with the exclude tag")
 	notifications := streamset.Declared(streamset.Settings{Replicas: 3})[0]
@@ -107,6 +99,28 @@ func TestHoldAnUpdateJetStreamCannotPlaceYetIsMadeOncePlacementIsPossible(t *tes
 		}
 	}
 	require.True(t, planted, "setup: no three-copy create was refused within a minute of the exclude tag")
+	return member, config
+}
+
+// JetStream refusing to place a three-copy create (code 10005, JSClusterNoPeersErrF) makes `streams
+// update` send its run again (RetryPlacement), and the update in its hold is done once placement is
+// possible again. The refusal is the real server's, planted on one member by a config reload with
+// the server tag "!jetstream" (jsExcludePlacement), which takes the member out of placement; a
+// three-copy create of ENVOY_NOTIFICATIONS as the operator, refused with that code, shows the plant
+// took before the command runs, and one placed before the plant took is deleted again. When the
+// command prints its first retry, the tag is lifted by another reload, and the update must then
+// make the stream and be done. The retry's line is printed just before the next attempt, and the
+// write holding it returns only once the lift's reload has returned (signalWriter's released), so
+// that attempt never runs while the member reloads: a STREAM.NAMES sent during the reload went
+// unanswered for its whole 10 s in 5 of 10 runs here, and the update then stopped UNKNOWN.
+//
+// Control: an update that does not go through RetryPlacement, whose one attempt fails with that code (exit 1).
+func TestHoldAnUpdateJetStreamCannotPlaceYetIsMadeOncePlacementIsPossible(t *testing.T) {
+	h := newHeldStack(t)
+	h.seedProtectedStreams()
+	ctx := context.Background()
+	id, js := h.updateHold()
+	member, config := h.excludeAMember(js)
 
 	lifted := make(chan struct{})
 	stdout := &signalWriter{mark: "JetStream could not place it yet", seen: make(chan struct{}), released: lifted}
@@ -131,24 +145,26 @@ func TestHoldAnUpdateJetStreamCannotPlaceYetIsMadeOncePlacementIsPossible(t *tes
 	require.Contains(t, stdout.String(), "streams update done in hold")
 	require.Contains(t, h.journalCommands(id), CommandStreamsUpdate+" done")
 	<-lifted
-	_, err = js.StreamInfo(bus.Stream, nats.MaxWait(30*time.Second))
+	_, err := js.StreamInfo(bus.Stream, nats.MaxWait(30*time.Second))
 	require.NoError(t, err, "%s after the update", bus.Stream)
 }
 
-// A create JetStream refuses with the same code for a reason no retry mends, five copies asked of
-// a three-member cluster, is sent again until the restart's limit and then stops the update as
-// UNKNOWN (exit 2), naming the command, the code and the last refusal's text, so an operator can
-// tell it from a restarted peer still held offline. The update writes a stop, no done entry, and
-// makes nothing. Control: an update that does not go through RetryPlacement, which makes one
-// attempt, a FAIL (exit 1) that names no code.
+// A create JetStream refuses with the same code for a reason no retry mends, a member taken out of
+// placement by the exclude tag (excludeAMember) and never put back, so a three-copy create of a
+// three-member cluster finds too few peers, is sent again until the restart's limit and then stops
+// the update as UNKNOWN (exit 2), naming the command, the code and the last refusal's text, so an
+// operator can tell it from a restarted peer still held offline. The update writes a stop, no done
+// entry, and makes nothing. Control: an update that does not go through RetryPlacement, which
+// makes one attempt, a FAIL (exit 1) that names no code.
 func TestHoldAnUpdateJetStreamCanNeverPlaceStopsUnknownNamingTheCode(t *testing.T) {
 	h := newHeldStack(t)
 	h.seedProtectedStreams()
 	id, js := h.updateHold()
+	h.excludeAMember(js)
 	h.op.RestartLimit = 3 * time.Second
 	t.Cleanup(func() { h.op.RestartLimit = 3 * time.Minute })
 
-	code, stdout, stderr := h.streamsRun(nil, "update", "--hold", id, "--replicas", "5")
+	code, stdout, stderr := h.streamsRun(nil, "update", "--hold", id)
 	require.Equal(t, 2, code, "an update whose create can never be placed")
 	require.Contains(t, stderr, "UNKNOWN")
 	require.Contains(t, stderr, "streams update")

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/streamset"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -30,8 +31,9 @@ admits it by (user service); a static hub's measurement user connects by its nke
 streams update and streams census are the writer hold's held commands, registered with it, which
 write the hold journal's entries; update makes every stream check reports missing or below its
 copies. Exit: 0 clean, 1 a failure, 2 UNKNOWN or a usage error.
-settings: --replicas (ENVOY_NATS_REPLICAS, default 1), --stream-max-bytes (ENVOY_STREAM_MAX_BYTES),
-          --session-max-age (ENVOY_SESSION_MAX_AGE)`
+settings: --stream-max-bytes (ENVOY_STREAM_MAX_BYTES), --session-max-age (ENVOY_SESSION_MAX_AGE).
+The copies are the hub's, and no flag or setting changes them: one on a server in no cluster, the
+table's 3 on a server in a cluster.`
 
 // Command runs `envoy-infra streams check` with args, the words after check, and returns its exit
 // code: the report's (Report.ExitCode), and 2 for a usage error. writerhold.StreamsCommand routes
@@ -45,7 +47,6 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	natsURLs := flags.String("nats-url", "", "the hub's NATS URLs, comma-separated")
 	tokenFile := flags.String("token-file", "", "the platform token the hub's auth service admits the measurement job by")
 	seedFile := flags.String("nkey-seed-file", "", "a static hub's measurement user's nkey seed")
-	replicas := flags.String("replicas", os.Getenv(bus.ReplicasEnvVar), "the deployment's replica count")
 	maxBytes := flags.String("stream-max-bytes", os.Getenv(bus.StreamMaxBytesEnvVar), "the notification stream's byte limit in place of its row's in the topology table (unset or 0: the row's)")
 	maxAge := flags.String("session-max-age", os.Getenv(bus.SessionMaxAgeEnvVar), "the session bucket's age")
 	if code := flagerr.Parse(flags, args, "streams", CheckUsage+"\n", stderr); code >= 0 {
@@ -56,7 +57,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, CheckUsage)
 		return 2
 	}
-	settings, err := ReadSettings(*replicas, *maxBytes, *maxAge)
+	settings, err := ReadSettings(*maxBytes, *maxAge)
 	if err != nil {
 		return usage("%v", err)
 	}
@@ -74,18 +75,17 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	defer conn.Close()
+	settings.Replicas = reconcile.Copies(conn)
 	return printReport(stdout, Check(ctx, conn, settings))
 }
 
-// ReadSettings reads the deployment's settings as each program reads them (bus.ParseNATSReplicas,
-// bus.ParseStreamMaxBytes, bus.ParseSessionMaxAge): `envoy-infra streams check` here, and the
-// writer hold's `streams update|census`.
-func ReadSettings(replicas, maxBytes, maxAge string) (streamset.Settings, error) {
+// ReadSettings reads the deployment's settings as each program reads them (bus.ParseStreamMaxBytes,
+// bus.ParseSessionMaxAge): `envoy-infra streams check` here, and the writer hold's `streams
+// update|lower|census`. The copies are not among them: each command takes the hub's
+// (reconcile.Copies) once it has connected.
+func ReadSettings(maxBytes, maxAge string) (streamset.Settings, error) {
 	var settings streamset.Settings
 	var err error
-	if settings.Replicas, err = bus.ParseNATSReplicas(replicas); err != nil {
-		return settings, err
-	}
 	if settings.StreamMaxBytes, err = bus.ParseStreamMaxBytes(maxBytes); err != nil {
 		return settings, err
 	}

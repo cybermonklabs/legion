@@ -172,24 +172,29 @@ func tableRow(t *testing.T, settings streamset.Settings, name string) topology.S
 }
 
 // Every declared row but the barrier is its row of topology.DeclaredFor at the settings' session
-// age, in every setting: the row's rendered configuration, its metadata among it, at the settings'
-// copies, and on the notification stream at the settings' byte limit where they set one. A bucket's
-// configuration is the row's at those copies, and BucketConfig answers it. The declared set holds
-// no row the table does not. The control is a declared row at another session age, which is not the
-// default age's row: the comparison reads the age the settings give.
+// age and copies, in every setting: the row's rendered configuration, its metadata among it, so its
+// inputs stamp is the digest of that age and those copies (topology.InputsDigest), at the settings'
+// copies, and on the notification stream at the settings' byte limit where they set one. Settings of
+// no copies, a test fixture's, keep the digest of the table's own. A bucket's configuration is the
+// row's at those copies, and BucketConfig answers it. The declared set holds no row the table does
+// not. The control is a declared row at another session age, which is not the default age's row:
+// the comparison reads the age the settings give.
 func TestEveryDeclaredRowIsItsTopologyRow(t *testing.T) {
 	t.Parallel()
 	for _, settings := range []streamset.Settings{
 		{},
 		{Replicas: 3, SessionMaxAge: 3 * time.Hour},
+		{Replicas: 1, SessionMaxAge: 3 * time.Hour},
 		{Replicas: 5, StreamMaxBytes: 1 << 30, SessionMaxAge: 90 * time.Minute},
 	} {
-		table := topology.DeclaredFor(topology.Inputs{SessionMaxAge: settings.SessionMaxAge})
+		inputs := topology.Inputs{SessionMaxAge: settings.SessionMaxAge, Replicas: settings.Replicas}
+		table := topology.DeclaredFor(inputs)
 		declared := streamset.Declared(settings)
 		require.Len(t, declared, len(table)+1, "the declared set under %+v against the table and the barrier", settings)
 		for _, store := range table {
 			stream, ok := streamset.Find(declared, store.Name())
 			require.True(t, ok, "the declared set under %+v lacks %s", settings, store.Name())
+			require.Equal(t, topology.InputsDigest(inputs), stream.Config.Metadata[topology.InputsMetadataKey], "%s's inputs stamp under %+v", store.Name(), settings)
 			want := store.Config()
 			want.Replicas = max(settings.Replicas, 1)
 			if store.Name() == topology.Stream && settings.StreamMaxBytes > 0 {

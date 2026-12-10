@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -54,14 +53,11 @@ func (h *heldStack) streamsRunReaders(readers CensusReaders, args ...string) (in
 	return code, stdout.String(), stderr.String()
 }
 
-// streamsArgs are args with the hold's flags of the stack, three copies unless args give
-// --replicas, and a reason unless they give one.
+// streamsArgs are args with the hold's flags of the stack and a reason unless they give one. The
+// copies are the stack's three-member cluster's, which the words read from it.
 func (h *heldStack) streamsArgs(args ...string) []string {
 	full := append(append([]string{}, args...), commonArgs...)
 	full = append(full, "--nats", h.s.Cluster.URL(), "--probe-token-file", "/dev/null")
-	if !slices.Contains(args, "--replicas") {
-		full = append(full, "--replicas", "3")
-	}
 	if !strings.Contains(strings.Join(args, " "), "--reason") {
 		full = append(full, "--reason", "the row's streams "+args[0])
 	}

@@ -116,19 +116,20 @@ const (
 // target's time.
 var fixtureSlots = make(chan struct{}, 3)
 
-// declaredSettings are the deployment settings every streams command of a fixture runs with: three
-// copies, the notification stream's declared byte limit and the default session age, so the
-// declared set a command applies is the table's.
+// declaredSettings are the deployment settings every streams command of a fixture runs with, and
+// the copies it reads from the fixture's three-member cluster: three copies, the notification
+// stream's declared byte limit and the default session age, so the declared set a command applies
+// is the table's.
 func declaredSettings(t *testing.T) streamset.Settings {
 	t.Helper()
 	notifications := declaredRow(t, topology.Stream)
 	return streamset.Settings{Replicas: 3, StreamMaxBytes: notifications.Config().MaxBytes, SessionMaxAge: topology.DefaultInputs().SessionMaxAge}
 }
 
-// settingsArgs are settings as a streams command's flags.
+// settingsArgs are settings as a streams command's flags: the byte limit and the session age. The
+// copies are no flag: the command reads them from the hub.
 func settingsArgs(settings streamset.Settings) []string {
-	return []string{"--replicas", strconv.Itoa(settings.Replicas), "--stream-max-bytes", strconv.FormatInt(settings.StreamMaxBytes, 10),
-		"--session-max-age", settings.SessionMaxAge.String()}
+	return []string{"--stream-max-bytes", strconv.FormatInt(settings.StreamMaxBytes, 10), "--session-max-age", settings.SessionMaxAge.String()}
 }
 
 // declaredRow is the row of topology.Declared() whose backing stream is name, failing t when the

@@ -12,6 +12,11 @@ body: |-
   authorization. The single-node compose file's one-shot, now `topology`, runs `envoy-infra
   topology apply --no-credential`, which makes every stream and bucket the listener needs, and its
   NATS server takes `single-node.nats.conf`, whose `max_file_store` holds the table's byte limits.
+  `envoy-infra streams check`, `update`, `lower` and `census` take the hub's copies by the same
+  rule, read on their own connection (the held words as the operator before the hold), and no
+  longer take `--replicas` or read `ENVOY_NATS_REPLICAS`; the inputs digest `update` stamps and a
+  `lower` and its `update` bind to names that count, so a held update and a topology apply stamp
+  the same digest on the same hub.
   `envoy-infra buckets create` no longer makes a copied bucket outside a hold as a listener's NATS
   user: no listener's grant holds a stream create. A missing bucket on a hub that runs no hold is
   made by `envoy-infra topology apply` under the topology's identity (`--seed-file` as the static

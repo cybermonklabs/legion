@@ -4566,10 +4566,15 @@ ends `UNKNOWN` (exit 2), naming the reader it lacks, before it sets or takes a h
 until a build passes those readers.
 
 `check`'s token file holds the measurement job's platform token, presented as user `service`. Its
-settings are `--replicas`, `--stream-max-bytes` and `--session-max-age`, which default to
-`ENVOY_NATS_REPLICAS`, `ENVOY_STREAM_MAX_BYTES` and `ENVOY_SESSION_MAX_AGE`, as every program of the
-deployment reads them. It prints one line per failure and unknown read, then `CLEAN`, `FAIL` or
-`UNKNOWN`, and exits 0, 1 or 2; a usage error exits 2.
+settings, and those of `update`, `lower` and `census`, are `--stream-max-bytes` and
+`--session-max-age`, which default to `ENVOY_STREAM_MAX_BYTES` and `ENVOY_SESSION_MAX_AGE`, as every
+program of the deployment reads them. The copies are the hub's, read on the command's own connection
+(`update`, `lower` and `census` read them as the operator before the hold), by the rule
+`envoy-infra topology` takes them by: one on a server in no cluster, three on a server in a
+cluster. No flag or setting changes them, and the inputs digest each declared row carries, which
+`update` stamps and a `lower` and its `update` bind to, names the same count, so a held update and
+a topology apply stamp the same digest on the same hub. It prints one line per failure and unknown
+read, then `CLEAN`, `FAIL` or `UNKNOWN`, and exits 0, 1 or 2; a usage error exits 2.
 
 **The ordering this needs.** No hub sets `streamsOperatorMade` beside its callout before its static
 listener and Dispatch users start with `ENVOY_STREAMS_OPERATOR_MADE=1`, their streams made by

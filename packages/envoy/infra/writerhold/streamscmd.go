@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -64,7 +65,7 @@ each prepares and sets a hold of its own workflow (streams-update for update and
 streams-census), as hold set does; with --hold it runs in that hold, setting it first when its hold
 set is not done. The hold stays set: envoy-infra hold release --hold ID ends it. lower does not
 complete the hold: run update --hold ID next with the same settings, then hold release; update
-refuses a topology version, inputs digest, replica count or stream byte limit other than lower's
+refuses a topology version, inputs digest, copy count or stream byte limit other than lower's
 before it writes any store.
 
 The census's families are every family of the broker's cutover rows: session, dispatch and each
@@ -79,8 +80,9 @@ of ConfigMap envoy-operator/envoy-operator-retired-stores (keys <project>.databa
 store whose database does not exist there is gone: the census prints it GONE, removes none of that
 daemon's consumers and prints each LEFT. A store it cannot match or read leaves it UNKNOWN.
 
-settings: --replicas (ENVOY_NATS_REPLICAS), --stream-max-bytes (ENVOY_STREAM_MAX_BYTES),
-          --session-max-age (ENVOY_SESSION_MAX_AGE)
+settings: --stream-max-bytes (ENVOY_STREAM_MAX_BYTES), --session-max-age (ENVOY_SESSION_MAX_AGE).
+The copies are the hub's, read on one connection as the operator before the hold: one on a server
+in no cluster, the table's 3 on a server in a cluster. No flag or setting changes them.
 The hold's flags, as envoy-infra hold takes them: --broker-url, --token-file, --verify-keys,
 --signing-key-secret, --nats URL (repeatable), --probe-token-file,
 --kube-namespace, --statefulset and --configmap.
@@ -90,11 +92,11 @@ Exit: 0 clean, 1 a failure or a refusal, 2 UNKNOWN or a usage error.
 // streamsOptions are a streams run's flags.
 type streamsOptions struct {
 	HubFlags
-	word, holdID, reason              string
-	families, machineIDs, daemons     flagerr.StringList
-	replicas, maxBytes, sessionMaxAge string
-	daemonDatabases                   flagerr.StringList
-	dispatchDatabaseFile              string
+	word, holdID, reason          string
+	families, machineIDs, daemons flagerr.StringList
+	maxBytes, sessionMaxAge       string
+	daemonDatabases               flagerr.StringList
+	dispatchDatabaseFile          string
 }
 
 // StreamIDWriter reconciles each daemon store's recorded StreamID with the current identity of
@@ -366,7 +368,6 @@ func StreamsCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	flags.Var(&o.daemons, "daemon-consumer", "a Legion daemon's consumer, <name>=<filter>[,<filter>...]; repeat")
 	flags.Var(&o.daemonDatabases, "daemon-database", "a daemon store's database, <project>=<file> (the file's first line holds its URL, its second the Cloud SQL instance that URL reaches); repeat")
 	flags.StringVar(&o.dispatchDatabaseFile, "dispatch-database-file", "", "the file holding Dispatch's database URL, whose selection records name its fresh consumer names")
-	flags.StringVar(&o.replicas, "replicas", os.Getenv(bus.ReplicasEnvVar), "the deployment's replica count")
 	flags.StringVar(&o.maxBytes, "stream-max-bytes", os.Getenv(bus.StreamMaxBytesEnvVar), "the notification stream's byte limit in place of its row's in the topology table (unset or 0: the row's)")
 	flags.StringVar(&o.sessionMaxAge, "session-max-age", os.Getenv(bus.SessionMaxAgeEnvVar), "the session bucket's age")
 	if code := flagerr.Parse(flags, args[1:], "streams", streamsUsage, stderr); code >= 0 {
@@ -376,7 +377,7 @@ func StreamsCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	if o.reason == "" {
 		problems = append(problems, "--reason is required")
 	}
-	settings, err := streams.ReadSettings(o.replicas, o.maxBytes, o.sessionMaxAge)
+	settings, err := streams.ReadSettings(o.maxBytes, o.sessionMaxAge)
 	if err != nil {
 		problems = append(problems, err.Error())
 	}
@@ -399,7 +400,9 @@ func StreamsCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	return code
 }
 
-// heldStreams runs the word inside its hold (RunHeld), and answers the report's exit code.
+// heldStreams runs the word inside its hold (RunHeld), and answers the report's exit code. The
+// declared set and its binding take the hub's copies (hubCopies), read once the census has checked
+// what needs no write and before the hold is prepared or taken.
 func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Settings, shapes []streams.ConsumerShape, stdout io.Writer, d Deps) (int, error) {
 	records, err := d.Records(ctx, o.HubFlags, true)
 	if err != nil {
@@ -407,6 +410,16 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 	}
 	op, err := d.Operator(ctx, o.HubFlags)
 	if err != nil {
+		return 0, err
+	}
+	if o.word == "census" {
+		// What needs no write is checked before the census sets or takes any hold: a census that
+		// fails it leaves no intent, barrier key or stop behind.
+		if err := censusReady(ctx, records, d.Readers, o.families); err != nil {
+			return 0, err
+		}
+	}
+	if settings.Replicas, err = hubCopies(ctx, op); err != nil {
 		return 0, err
 	}
 	w := &heldWord{o: o, settings: settings, binding: streamsBinding(settings), shapes: shapes, records: records, op: op, readers: d.Readers, stdout: stdout}
@@ -417,11 +430,6 @@ func heldStreams(ctx context.Context, o streamsOptions, settings streamset.Setti
 	case "lower":
 		c = w.lower()
 	case "census":
-		// What needs no write is checked before the census sets or takes any hold: a census that
-		// fails it leaves no intent, barrier key or stop behind.
-		if err := censusReady(ctx, records, d.Readers, o.families); err != nil {
-			return 0, err
-		}
 		c = w.census()
 	}
 	id, err := RunHeld(ctx, records, op, c, stdout)
@@ -563,20 +571,34 @@ const lowerReadingPrefix = "reading."
 
 // streamsBinding is the topology a streams run applies under settings, as its journal entries
 // record it: topology.Version under topologyVersionKey; under topologyInputsKey the digest of the
-// table's one input, the session age the run's --session-max-age gives, topology.InputsDigest of
-// topology.Inputs, which is the inputs stamp every row declared for that age carries
-// (topology.InputsMetadataKey); and the two settings that pick the declared rows' copies and the
-// notification stream's byte limit (streamset.Declared), --replicas under replicasKey, 0 read as
-// the 1 it means, and --stream-max-bytes under streamMaxBytesKey, any value of 0 or less read as
-// 0, which leaves the notification stream the table's byte limit. Both commands of one hold apply
-// the same declared set only when every value is equal.
+// table's inputs, the session age the run's --session-max-age gives and the hub's copies,
+// topology.InputsDigest of topology.Inputs, which is the inputs stamp every row declared for them
+// carries (topology.InputsMetadataKey); and the two settings that pick the declared rows' copies and
+// the notification stream's byte limit (streamset.Declared), the hub's copies (hubCopies) under
+// replicasKey, 0 read as the 1 it means, and --stream-max-bytes under streamMaxBytesKey, any value
+// of 0 or less read as 0, which leaves the notification stream the table's byte limit. Both
+// commands of one hold apply the same declared set only when every value is equal.
 func streamsBinding(settings streamset.Settings) map[string]string {
 	return map[string]string{
 		topologyVersionKey: topology.Version,
-		topologyInputsKey:  topology.InputsDigest(topology.Inputs{SessionMaxAge: settings.SessionMaxAge}),
+		topologyInputsKey:  topology.InputsDigest(topology.Inputs{SessionMaxAge: settings.SessionMaxAge, Replicas: settings.Replicas}),
 		replicasKey:        strconv.Itoa(max(settings.Replicas, 1)),
 		streamMaxBytesKey:  strconv.FormatInt(max(settings.StreamMaxBytes, 0), 10),
 	}
+}
+
+// hubCopies is the copies the streams words take on the hub op reaches, by the rule `envoy-infra
+// topology apply` takes them by (reconcile.Copies): one on a server in no cluster, the table's 3 on
+// a server in a cluster. It reads them on one connection as the operator, closed before it returns,
+// so a held update and a topology apply stamp the same inputs digest on the same hub. A connect
+// that fails is UNKNOWN at the preflight, before anything is written.
+func hubCopies(ctx context.Context, op *Operator) (int, error) {
+	nc, err := op.Connect(ctx)
+	if err != nil {
+		return 0, &Unknown{Step: StepPreflight, What: "connect to the hub as the operator to read whether its server is in a cluster", Err: err}
+	}
+	defer nc.Close()
+	return reconcile.Copies(nc), nil
 }
 
 // boundToLower refuses a `streams update` in hold holdID whose binding (w.binding: its topology

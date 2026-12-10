@@ -138,11 +138,11 @@ func makeDeclaredOn(t *testing.T, admin *natsgo.Conn, js natsgo.JetStreamContext
 
 // stampDeclared sets on each declared store under settings that is there the topology stamps an
 // update under settings applies (streams.Update): topology.Version and topology.InputsDigest of
-// its session age, and on the notification stream topology.StreamGeneration, every other metadata
-// key kept.
+// its session age and copies, and on the notification stream topology.StreamGeneration, every
+// other metadata key kept.
 func stampDeclared(t *testing.T, js natsgo.JetStreamContext, settings streamset.Settings) {
 	t.Helper()
-	inputs := topology.InputsDigest(topology.Inputs{SessionMaxAge: settings.SessionMaxAge})
+	inputs := topology.InputsDigest(topology.Inputs{SessionMaxAge: settings.SessionMaxAge, Replicas: settings.Replicas})
 	for _, stream := range streamset.Declared(settings) {
 		if stream.Transient {
 			continue
