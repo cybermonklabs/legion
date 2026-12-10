@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -924,11 +925,11 @@ func (w *asOfWorld) hiddenShown(read asOfRead, caller asOfReader, answer asOfAns
 	if !read.hidden || (caller.login != brokerTestPerson && caller.login != asOfOtherPerson) {
 		return ""
 	}
-	var page model.SearchResponse
+	var page displaymodel.SearchResponse
 	if err := json.Unmarshal(answer.body, &page); answer.status != http.StatusOK || err != nil {
 		return fmt.Sprintf("the search answered %d %s (%v), want 200 with a page of hits", answer.status, abbreviateAnswer(answer.body), err)
 	}
-	shown := slices.ContainsFunc(page.Results, func(hit model.SearchResult) bool { return hit.Kind == "comment" && hit.ID == w.hidden })
+	shown := slices.ContainsFunc(page.Results, func(hit displaymodel.SearchResult) bool { return hit.Kind == "comment" && hit.ID == w.hidden })
 	switch author := caller.login == brokerTestPerson; {
 	case author && !shown:
 		return fmt.Sprintf("the answer lacks the comment %s, which %s keeps to herself and this caller, %s, may see: %s",
@@ -965,11 +966,11 @@ func (w *asOfWorld) resolvedAnswerShown(read asOfRead, answer asOfAnswer) string
 	if !read.resolved || answer.status != http.StatusOK {
 		return ""
 	}
-	var page model.SearchResponse
+	var page displaymodel.SearchResponse
 	if err := json.Unmarshal(answer.body, &page); err != nil {
 		return fmt.Sprintf("the search answered %s (%v), want a page of hits", abbreviateAnswer(answer.body), err)
 	}
-	index := slices.IndexFunc(page.Results, func(hit model.SearchResult) bool { return hit.Kind == "ask" && hit.ID == w.resolved })
+	index := slices.IndexFunc(page.Results, func(hit displaymodel.SearchResult) bool { return hit.Kind == "ask" && hit.ID == w.resolved })
 	if index < 0 {
 		return fmt.Sprintf("the answer lacks the ask %s, whose question holds %q: %s", w.resolved, asOfResolvedQuestionWord, abbreviateAnswer(answer.body))
 	}
