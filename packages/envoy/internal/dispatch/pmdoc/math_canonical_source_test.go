@@ -1243,14 +1243,37 @@ func TestMathMarkAfterAFormulaTheRoomHoldsAsTypedLandsOnItsWords(t *testing.T) {
 // dollar escaped where the document is written as one whose read-back reads math, a build that
 // creates math or a document holding a formula, and bare where it is not, as main writes it. A
 // change that makes the document read math or stop reading it rewrites blocks it did not touch,
-// so it is a whole render.
+// so it is a whole render, whether it changes a block or inserts the first block holding a formula
+// or deletes the last.
 func TestMathIncrementalRenderWritesWhatTheWholeRenderWrites(t *testing.T) {
 	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
 	formula := &Node{Type: "paragraph", Children: []*Node{text("Before "), {Type: "math_inline", Children: mathText("x")}, text(" after $3.")}}
+	display := &Node{Type: "math_block", Children: mathText("x^2")}
 	document := func(first *Node) *Node {
 		return &Node{Type: "doc", Children: []*Node{first, paragraph("Costs $5 here."), paragraph("Third $1.")}}
 	}
 	plain, holding := document(paragraph("Before x after $3.")), document(formula)
+	dollars := &Node{Type: "doc", Children: []*Node{paragraph("Costs $5 here."), paragraph("Third $1.")}}
+	between := &Node{Type: "doc", Children: []*Node{paragraph("Costs $5 here."), formula, paragraph("Third $1.")}}
+	// blockSplice splices change, which inserts or deletes blocks of old, into old's whole
+	// rendering, asserting that Splice answers where spliced says, and that the whole render of the
+	// new document, which a caller makes where Splice declines, writes want in the grammar math
+	// names.
+	blockSplice := func(t *testing.T, old *Node, change blockChange, spliced bool, want string, math bool) {
+		t.Helper()
+		markdown, offsets, layout, err := RenderWithLayout(old)
+		if err != nil {
+			t.Fatalf("%s: %v", change.name, err)
+		}
+		if got := assertSpliceIsWhole(t, change.name, markdown, offsets, layout, change.next, change.runs); got != spliced {
+			t.Errorf("%s: Splice answered %v, want %v", change.name, got, spliced)
+		}
+		whole, _, wholeLayout, err := RenderWithLayout(change.next)
+		if err != nil || whole != want || wholeLayout.WritesMath() != math {
+			t.Errorf("%s: the whole render writes %q, in the math grammar %t (error %v), want %q, in the math grammar %t",
+				change.name, whole, wholeLayout.WritesMath(), err, want, math)
+		}
+	}
 	for _, build := range mathBuilds {
 		t.Run(build.name, func(t *testing.T) {
 			if build.creating {
@@ -1278,6 +1301,17 @@ func TestMathIncrementalRenderWritesWhatTheWholeRenderWrites(t *testing.T) {
 			if !ok || got != want {
 				t.Fatalf("the incremental render wrote %q (answered %t), want %q", got, ok, want)
 			}
+			// On a build that does not create math, inserting the first block that holds a formula
+			// writes every block in the math grammar, and deleting the last writes every block in
+			// the base grammar again.
+			blockSplice(t, dollars, newBlockChanger(dollars, "inserted", "the first formula block inserted").keep(1).insert(display).done(),
+				build.creating, "Costs \\$5 here.\n\n$$\nx^2\n$$\n\nThird \\$1.\n", true)
+			remaining := "Costs $5 here.\n\nThird $1.\n"
+			if build.creating {
+				remaining = "Costs \\$5 here.\n\nThird \\$1.\n"
+			}
+			blockSplice(t, between, newBlockChanger(between, "deleted", "the last formula block deleted").keep(1).remove().done(),
+				build.creating, remaining, build.creating)
 		})
 	}
 }
