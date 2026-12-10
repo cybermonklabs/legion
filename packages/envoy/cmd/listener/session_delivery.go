@@ -125,6 +125,10 @@ type sessionDeliveryOutcome struct {
 	// heard is the registration's mark (sessionDelivery.mark), taken once its topics were stored
 	// and its consumer created or updated, when the session is relayed.
 	heard uint64
+	// floor is what the registration's consumer call read of a consumer it found standing, which
+	// the relay may prune its record to (relayConsumerFloor), and the zero floor where the call
+	// created the consumer, which no start of the session's relay left standing.
+	floor relayConsumerFloor
 	// toldResume is the registration's resume point whose gap this answer tells: its next sequence
 	// is below the stream's first, and the session's entry records no telling of it
 	// (consumerFor). The entry the registration writes records it (session.SessionEntry.ToldResumeGap),
@@ -152,8 +156,10 @@ type sessionRelay interface {
 	// epochChanged is set when the entry it replaced did not hold consumer delivery with the same
 	// epoch: the plugin connected anew, so the relay restarts the session's consumer at its ack
 	// floor before it relays again, unless the relay's run restarted the consumer after heard,
-	// the registration's mark (sessionDelivery.mark).
-	registered(sessionID string, epochChanged bool, heard uint64)
+	// the registration's mark (sessionDelivery.mark). floor is what the registration's consumer
+	// call read of a consumer it found standing (sessionDeliveryOutcome.floor), and the zero floor
+	// for a registration whose call created the consumer and for a claim.
+	registered(sessionID string, epochChanged bool, heard uint64, floor relayConsumerFloor)
 }
 
 // sessionDelivery manages the session consumers (bus.SessionConsumers) for the listener's
@@ -361,7 +367,7 @@ func (d *sessionDelivery) resumeHeld(r *http.Request, sessionID string) {
 		return
 	}
 	if _, held := heldProjects(r); held {
-		d.relay.registered(sessionID, false, d.mark())
+		d.relay.registered(sessionID, false, d.mark(), relayConsumerFloor{})
 	}
 }
 
@@ -983,6 +989,14 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 	// none is a consumer made again after it was lost (sessionConsumerCounts.registered).
 	m.consumerCounts.registered(body.SessionID, start.Created)
 	gap := start.Gap || toldResume != nil
+	// A consumer the call found holds a position of its own, which the call read with it: the
+	// session's relay may prune its record to that floor where the consumer is the one its start
+	// left standing (relayConsumerFloor). The call reports no stream identity for it, so the floor
+	// names the one read above, the identity the answer names too.
+	var floor relayConsumerFloor
+	if !start.Created {
+		floor = relayConsumerFloor{streamID: streamID, created: start.ConsumerCreated, ackFloor: start.AckFloor, delivered: start.PriorDelivered}
+	}
 	// The lock the caller is handed is released once, on every path out of its pass
 	// (registerPass): a session lock held by nobody would stop every later call for that
 	// session, this listener's relay restarts among them.
@@ -998,6 +1012,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 		consumerStart: start.StartSeq,
 		ackFloor:      start.AckFloor,
 		heard:         m.mark(),
+		floor:         floor,
 		toldResume:    toldResume,
 	}, nil, unlock
 }

@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -170,6 +173,111 @@ func TestThePullObserverSeesInitialAndEmptyRenewedRequests(t *testing.T) {
 	got := testwait.Receive(t, "the Next that sent the renewal to hand over the message stored after it", answered)
 	if got.err != nil || got.msg.StreamSeq != stored {
 		t.Fatalf("the Next that sent the renewal answered sequence %d, %v; want %d", got.msg.StreamSeq, got.err, stored)
+	}
+}
+
+// A pull renews its request only once it has handed on every delivery that request brought, and
+// the status that ended it, if any: never while a delivery the server sent before the request ended
+// is still queued, so what the consumer delivered before a renewal reaches the caller before
+// anything the renewal brings. The messages are stored before the pull starts, so its first
+// request takes them at once. In one row that request asks for more than they are and expires at
+// the server after a second (pullExpires), and the row waits until the pull holds them and then the
+// server's 408; in the other the messages fill its whole batch (sessionPullBatch, the consumer's
+// MaxAckPending), and the request, which expires only after an hour, ends with its last delivery.
+// A renewal's publish tells the observer before the Next that sends it returns, so an observer that
+// heard nothing after each Next that handed on a queued message proves no renewal went out while
+// those were queued. The Next after them sends the renewal, which the observer is told of and the
+// tap of the consumer's pull subject sees next. The pull's stall runs on a fake clock nothing
+// moves, so only the server can end the first request.
+func TestAPullRenewsOnlyAfterTheDeliveriesQueuedBeforeItsRequestEnded(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		stored  int
+		expires time.Duration
+		ended   []string
+	}{
+		{name: "the request expired", stored: 2, expires: time.Second, ended: []string{pullStatusExpired}},
+		{name: "the request's batch was delivered", stored: sessionPullBatch, expires: time.Hour},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			owner, consumers := sessionConsumersOnStream(t)
+			const session = "ses_pull_renewal_order"
+			agent := contracts.LegacyAgentSubject(session)
+			if _, err := consumers.Ensure(context.Background(), session, []string{agent}, 0); err != nil {
+				t.Fatalf("ensure: %v", err)
+			}
+			name, _ := SessionConsumerName(session)
+			tap := tapRequests(t, consumerAPI("MSG.NEXT", name))
+			consumers.pullExpires, consumers.pullHeartbeat = row.expires, 400*time.Millisecond
+			consumers.pullClock = clocktest.New(time.Now())
+			observer := newRecordingObserver()
+			consumers.SetPullObserver(observer)
+			stored := make([]uint64, row.stored)
+			for i := range stored {
+				stored[i] = publishStored(t, owner, agent, fmt.Sprintf("queued %d", i))
+			}
+
+			pull, err := consumers.Pull(context.Background(), session)
+			if err != nil {
+				t.Fatalf("pull %s: %v", session, err)
+			}
+			t.Cleanup(pull.Stop)
+			first := PullRequest{Consumer: name, Inbox: pull.inbox, Ordinal: 1, Kind: PullRequestFirst}
+			for _, before := range []bool{true, false} {
+				if call := observer.next(t, "the observer to hear the first request"); call.request != first || call.before != before || call.err != nil {
+					t.Fatalf("the observer heard %+v (before %t), %v; want %+v (before %t) published", call.request, call.before, call.err, first, before)
+				}
+			}
+			requireRequest(t, tap.next(t, "the server to be sent the first request"), first)
+			want := append(slices.Repeat([]string{"message"}, row.stored), row.ended...)
+			testwait.Until(t, fmt.Sprintf("the pull to hold the %d messages, then %v", row.stored, row.ended), func() (string, bool) {
+				pull.mu.Lock()
+				defer pull.mu.Unlock()
+				held := make([]string, len(pull.queue))
+				for i, msg := range pull.queue {
+					held[i] = "message"
+					if status, _ := pullStatus(msg); status != "" {
+						held[i] = status
+					}
+				}
+				return fmt.Sprintf("%d answers, the last %s", len(held), strings.Join(held[max(0, len(held)-3):], ", ")), slices.Equal(held, want)
+			})
+
+			for i, seq := range stored {
+				if msg := next(t, pull); msg.StreamSeq != seq {
+					t.Fatalf("Next %d handed on sequence %d, want %d", i+1, msg.StreamSeq, seq)
+				}
+				select {
+				case call := <-observer.calls:
+					t.Fatalf("once Next had handed on %d of the %d messages queued before the first request ended, the observer heard %+v (before %t): a request went out while the rest were queued",
+						i+1, len(stored), call.request, call.before)
+				default:
+				}
+			}
+
+			// The batch stays unacked: the consumers' ack wait outlasts the test binary's deadline
+			// (sessionConsumersOnStream, pastTheDeadline), so the renewal cannot be handed it again.
+			renewalCtx, cancelRenewal := context.WithCancel(context.Background())
+			defer cancelRenewal()
+			answered := make(chan nextAnswer, 1)
+			go func() {
+				msg, err := pull.Next(renewalCtx)
+				answered <- nextAnswer{msg, err}
+			}()
+			renewal := PullRequest{Consumer: name, Inbox: pull.inbox, Ordinal: 2, Kind: PullRequestRenewal}
+			for _, before := range []bool{true, false} {
+				if call := observer.next(t, "the observer to hear the renewal"); call.request != renewal || call.before != before || call.err != nil {
+					t.Fatalf("the observer heard %+v (before %t), %v; want %+v (before %t) published", call.request, call.before, call.err, renewal, before)
+				}
+			}
+			requireRequest(t, tap.next(t, "the server to be sent the renewal"), renewal)
+			cancelRenewal()
+			if got := testwait.Receive(t, "the Next that sent the renewal to end with its context", answered); !errors.Is(got.err, context.Canceled) {
+				t.Fatalf("the Next that sent the renewal answered sequence %d, %v; want %v, nothing stored after the renewal", got.msg.StreamSeq, got.err, context.Canceled)
+			}
+		})
 	}
 }
 

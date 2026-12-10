@@ -65,12 +65,12 @@ type relayHeldAtRegistered struct {
 	done  bool
 }
 
-func (r *relayHeldAtRegistered) registered(sessionID string, epochChanged bool, heard uint64) {
+func (r *relayHeldAtRegistered) registered(sessionID string, epochChanged bool, heard uint64, floor relayConsumerFloor) {
 	if !r.done {
 		r.done = true
 		r.first(sessionID)
 	}
-	r.sessionRelay.registered(sessionID, epochChanged, heard)
+	r.sessionRelay.registered(sessionID, epochChanged, heard, floor)
 }
 
 // A registration whose previous entry names consumer delivery on another machine id sets the
