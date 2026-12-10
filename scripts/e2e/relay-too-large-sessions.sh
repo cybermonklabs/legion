@@ -217,7 +217,7 @@ mset() {
   jq --argjson path "$1" --argjson value "$2" 'setpath($path; $value)' "$manifest" >"$manifest.tmp" &&
     mv -f -- "$manifest.tmp" "$manifest"
 }
-mpath() { jq -nc '$ARGS.positional' --args "$@"; }
+mpath() { jq -nc '$ARGS.positional' --args -- "$@"; }
 sha256_of() {
   local sum
   sum=$(sha256sum <"$1") || return 1
@@ -249,7 +249,7 @@ jq -n --arg started "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg out "$out" --arg vari
       inject_bytes: $inject_bytes, nats_msg_id_limit: $msg_id_limit, ladder_step: $ladder_step,
       calibration_letters: $calibration_letters}
   }' >"$manifest"
-mset '["command"]' "$(jq -nc --arg cwd "$PWD" '{driver: $ARGS.positional, cwd: $cwd}' --args "${driver_argv[@]}")"
+mset '["command"]' "$(jq -nc --arg cwd "$PWD" '{driver: $ARGS.positional, cwd: $cwd}' --args -- "${driver_argv[@]}")"
 
 # ---- teardown ---------------------------------------------------------------------------------
 serve_pid=""
@@ -314,7 +314,7 @@ mset '["tools"]' "$(jq -nc --arg module "$natscli_module" --arg version "$nats_v
   --arg sizes_sha "$(sha256_of "$sizes_bin")" --arg cwd "packages/envoy" \
   '{natscli: {install: ("go install " + $module), version_output: $version, binary: "bin/nats", sha256: $nats_sha},
     sizes_helper: {source: $source, source_sha256: $source_sha, binary: "bin/relay-capture-sizes", sha256: $sizes_sha,
-      build: {cwd: $cwd, command: $ARGS.positional, overlay: "build/sizes-overlay.json"}}}' --args "${sizes_build[@]}")"
+      build: {cwd: $cwd, command: $ARGS.positional, overlay: "build/sizes-overlay.json"}}}' --args -- "${sizes_build[@]}")"
 note "natscli: $nats_version; sizes helper built from lib/relay-capture-sizes.go"
 
 # ---- the stack --------------------------------------------------------------------------------
@@ -323,7 +323,7 @@ harness_argv=(bash "$repo_root/scripts/e2e/envoy-session-delivery.sh" --serve)
 [[ -z "$build_from" ]] || harness_argv+=(--build-from "$build_from")
 [[ -z "$plugins_from" ]] || harness_argv+=(--plugins-from "$plugins_from")
 mset '["command","harness"]' "$(jq -nc --arg evidence "$stack" \
-  '{argv: $ARGS.positional, env: {SESSION_DELIVERY_EVIDENCE_DIR: $evidence}, stdout_and_stderr: "serve.stdout"}' --args "${harness_argv[@]}")"
+  '{argv: $ARGS.positional, env: {SESSION_DELIVERY_EVIDENCE_DIR: $evidence}, stdout_and_stderr: "serve.stdout"}' --args -- "${harness_argv[@]}")"
 SESSION_DELIVERY_EVIDENCE_DIR="$stack" "${harness_argv[@]}" >"$out/serve.stdout" 2>&1 &
 serve_pid=$!
 mset '["harness"]' "$(jq -nc --argjson pid "$serve_pid" '{pid: $pid, stop: "SIGTERM, then wait"}')"
@@ -432,7 +432,7 @@ holders_json() {
     [[ -n "$pid" ]] || continue
     args=()
     process_args "$pid" args || args=()
-    jq -nc --argjson pid "$pid" '{pid: $pid, cmdline: $ARGS.positional}' --args "${args[@]}"
+    jq -nc --argjson pid "$pid" '{pid: $pid, cmdline: $ARGS.positional}' --args -- "${args[@]}"
   done <<<"$holders" | jq -sc .
 }
 
@@ -466,7 +466,7 @@ http_call() {
     '{method: (if $body == "" then "GET" else "POST" end), url: $url, request: (if $body == "" then null else $body end),
       answer: {headers: ($name + ".headers"), body: ($name + ".body"), status_file: ($name + ".status"),
         curl_stderr: ($name + ".curl.err"), status: $status},
-      command: $ARGS.positional}' --args "${call[@]}")
+      command: $ARGS.positional}' --args -- "${call[@]}")
 }
 http_call discovery/listener-shared-healthz "$listener_url/healthz"
 listener_ready=$http_record
@@ -529,7 +529,7 @@ natsd=$(jq -nc --argjson client "$nats_holders" --argjson monitor "$monitor_hold
   '{client_holders: $client, monitor_holders: $monitor, expected_args: $ARGS.positional}
    | .one_process = (($client | length) == 1 and ($monitor | length) == 1 and $client[0].pid == $monitor[0].pid)
    | .launch_cmdline = (if .one_process then $client[0].cmdline else null end)
-   | .launch_matches = (.one_process and (.launch_cmdline[1:] == $ARGS.positional))' --args "${natsd_expected_args[@]}")
+   | .launch_matches = (.one_process and (.launch_cmdline[1:] == $ARGS.positional))' --args -- "${natsd_expected_args[@]}")
 jq -e '.launch_matches' <<<"$natsd" >/dev/null ||
   fail "natsd's ports $nats_port and $monitor_port are not both held by one process run as <natsd> ${natsd_expected_args[*]}: $natsd"
 http_call discovery/natsd-healthz "$nats_monitor/healthz"
@@ -616,7 +616,7 @@ consumer_read() {
   jq -e --arg c "${consumer[$1]}" --arg s "$stream" '.name == $c and .stream_name == $s' "$out/$1/$2.json" >/dev/null ||
     fail "$1/$2.json is no consumer info of $stream ${consumer[$1]}"
   mset "$(mpath clients "$1" consumer "$2")" "$(jq -nc --arg json "$1/$2.json" --arg err "$1/$2.stderr" \
-    '{json: $json, stderr: $err, command: $ARGS.positional}' --args "${nats_argv[@]}" "${args[@]}")"
+    '{json: $json, stderr: $err, command: $ARGS.positional}' --args -- "${nats_argv[@]}" "${args[@]}")"
 }
 stored_seq="" stored_data_bytes="" stored_header_bytes=""
 # stored_read LABEL NAME: the stream's last message on LABEL's agent subject (`nats stream get
@@ -640,7 +640,7 @@ stored_read() {
     --arg hdrs "$label/$name.hdrs" --argjson seq "$stored_seq" --argjson data "$stored_data_bytes" \
     --argjson headers "$stored_header_bytes" --arg sha "$(sha256_of "$out/build/$label-$name.data")" \
     '{json: $json, stderr: $err, hdrs_decoded: $hdrs, seq: $seq, data_bytes: $data, data_sha256: $sha, header_bytes: $headers,
-      command: $ARGS.positional}' --args "${nats_argv[@]}" "${args[@]}")"
+      command: $ARGS.positional}' --args -- "${nats_argv[@]}" "${args[@]}")"
 }
 # The run's first and last word on the stack: it is up whenever the run reads from it.
 harness_up() {
@@ -729,7 +729,7 @@ for label in "${labels[@]}"; do
   mset "$(mpath clients "$label" inject command)" "$(jq -nc --arg stdin "inputs/inject-$label.json" \
     --arg stdout "$label/stored-publish.stdout" --arg stderr "$label/stored-publish.stderr" \
     '{argv: $ARGS.positional, stdin: $stdin, stdout: $stdout, stderr: $stderr}' \
-    --args "${nats_argv[@]}" "${pub_args[@]}")"
+    --args -- "${nats_argv[@]}" "${pub_args[@]}")"
   pub_status=0
   natscli "${pub_args[@]}" <"$out/inputs/inject-$label.json" >"$out/$label/stored-publish.stdout" \
     2>"$out/$label/stored-publish.stderr" || pub_status=$?
