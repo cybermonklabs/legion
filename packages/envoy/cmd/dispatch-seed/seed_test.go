@@ -1480,7 +1480,7 @@ func assertIssueUpdatesEndInTheRow(t *testing.T, database *store.Store) {
 func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	report, err := graphcensus.StoreCensus(ctx, databaseURLOf(t, database), false, docs.ReturnDeclined)
+	report, err := graphcensus.StoreCensus(ctx, databaseURLOf(t, database), false, docs.ReturnDeclined, docs.BlockIndexOwedBound)
 	if err != nil {
 		t.Fatalf("take the store census: %v", err)
 	}

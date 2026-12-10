@@ -48,6 +48,12 @@ import (
 // reconciliation's. The 8,000-item list pays nothing instead of 347 ms.
 const deferBlockIndexBlocks = 2000
 
+// BlockIndexDeferredMessage is the message of the line a write logs where it leaves a version's
+// blocks to the block-index reconciliation (IndexDocumentReferences), naming the document
+// (`artifact`), the version, how many blocks the version holds (`blocks`) and the bound it applied
+// (`bound`).
+const BlockIndexDeferredMessage = "dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request"
+
 // IndexDocumentReferences indexes version's markdown, which the calling transaction has just
 // stored as the document's version (indexDocument): its references, each mention's excerpt and
 // its blocks, all from the rendering of the tree that transaction wrote: an upload's replacement,
@@ -93,7 +99,7 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 	// their rows, in the transaction that accepts it, whatever the size of its document
 	// (indexDeferredVersion).
 	if held := len(rendered.offsets); rendered.tree != nil && held > s.blockIndexBound {
-		s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request",
+		s.log().Info(BlockIndexDeferredMessage,
 			"artifact", artifactID, "version", version, "blocks", held, "bound", s.blockIndexBound)
 		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered)
 	}
@@ -106,12 +112,17 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 // its decisions, readings and ask blocks through the typed-node pass on its own
 // (refs.PlanDecisionNodes), which plans those nodes, their values and their ties' rows from
 // rendered, the tree the write left, against what the block index holds (heldBlockIndex), and
-// writes them through write. The targets those ties moved are counted with the references'. What
-// the pass states, the removals a person's own write of this transaction made of answered asks'
-// blocks among it (removalsOf), is answered for the caller's event, as the block index's is. The
-// version takes this build's own index mark first (queueDocumentIndexOwed), as indexDocument's
-// unrendered one does, so a version the release before indexes first during a roll is drained by
-// this build once the roll ends.
+// writes them through write. The same pass states the node of each requirement, check and plan
+// task of the version, and of each block their placement climbs through, with its in_document,
+// its part_of and its pointer tuples, and states gone each such block the version removed
+// (refs.AuthoredVersion): it writes no document_blocks, document_block_texts or block_refs row,
+// so the document stays owed its whole block index. The targets those ties moved are counted with
+// the references'. What the pass states, the removals a person's own write of this transaction
+// made of answered asks' blocks among it (removalsOf), is answered for the caller's event, as the
+// block index's is. The version takes this build's own index mark first (queueDocumentIndexOwed),
+// as indexDocument's unrendered one does, so a version the release before indexes first during a
+// roll is drained by this build once the roll ends. A test hook may leave one step of the authored
+// pass out of this one write (takeDeferredWriteFault).
 func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -121,7 +132,8 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, rendered.tree, blockPointers(blocks, rendered.tree),
+	pointers := blockPointers(blocks, rendered.tree)
+	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, rendered.tree, pointers,
 		typedSources(ctx, tx, artifactID, rendered.tree, nil))
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -130,7 +142,12 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	decisions, err := refs.PlanDecisionNodes(ctx, tx, index, artifactID, version, versionAt, facts, removalsOf(ctx, artifactID))
+	omit, dropped := s.hooks.takeDeferredWriteFault(s.logger, artifactID)
+	authored := &refs.AuthoredVersion{Record: record, Blocks: blocks, Pointers: pointers, Omit: omit}
+	if dropped {
+		authored = nil
+	}
+	decisions, err := refs.PlanDecisionNodes(ctx, tx, index, artifactID, version, versionAt, facts, removalsOf(ctx, artifactID), authored)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}

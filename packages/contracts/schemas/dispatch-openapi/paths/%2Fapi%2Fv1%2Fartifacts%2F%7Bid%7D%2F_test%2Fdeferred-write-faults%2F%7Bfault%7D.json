@@ -1,0 +1,50 @@
+{
+  "put": {
+    "description": "Test hook: leave one step of the typed-node pass out of the document's next write on this process that leaves its blocks to the block-index reconciliation (drop-authored-pass, omit-ancestors, keep-removed, keep-gone-pointers), which takes the fault; or, with reconcile-stray-serves, have this process's next block-index pass of the document also state a serves from its first paragraph to its first requirement, with its block_refs row.",
+    "operationId": "putApiV1ArtifactsByIdTestDeferredWriteFaultsByFault",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "fault",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "204": {
+        "description": "No Content"
+      }
+    },
+    "x-auth": "any",
+    "x-test-hook": true,
+    "x-write-scope": "project"
+  }
+}

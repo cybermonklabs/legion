@@ -207,6 +207,7 @@ var testHookNames = []string{
 	"PUT /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
 	"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
 	"DELETE /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
+	"PUT /api/v1/artifacts/{id}/_test/deferred-write-faults/{fault}",
 	"POST /api/v1/writes/_test/slow",
 	"POST /api/v1/settings/new-issue/_test",
 	"GET /api/v1/messages/_test/queued",

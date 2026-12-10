@@ -107,17 +107,17 @@ func storeOnlyKind(t *testing.T, report *StoreReport, name string) StoreOnlyRepo
 	return StoreOnlyReport{}
 }
 
-// The census leaves out documents that still owe their block index: a
-// moved_to whose far end is a block of such a document, which holds no row yet for a block its
-// latest version holds, is counted apart and is no unresolved far end. The agreeing store's
-// document owes its index, since its version was written with no block index, and a moved_to into
-// a block of it no row holds reads left_out=1, unresolved=0, and passes. Once the document's block
+// The census leaves out documents that still owe their block index: a moved_to whose far end is
+// a block of such a document, which holds no row yet for a block its latest version holds, is
+// counted apart and is no unresolved far end. The agreeing store's document, left owing its index
+// as a version written with no block index leaves it (owingAgreeingStore), and a moved_to into a
+// block of it no row holds reads left_out=1, unresolved=0, and passes. Once the document's block
 // index stands at that version, the same far end is a block no row holds of a document that owes
 // nothing, which reads unresolved=1, and the census refuses.
 func TestTheCensusLeavesOutAMovedToIntoADocumentThatOwesItsBlockIndex(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
-	seeded := seedAgreeingStore(t, database)
+	seeded := owingAgreeingStore(t, database)
 	var owed bool
 	if err := database.Pool.QueryRow(ctx, `
 		select version is null from document_block_versions where artifact_id = $1::uuid
@@ -429,16 +429,17 @@ func typedBlock(t *testing.T, database *store.Store, document preStoreDocument, 
 // document_blocks rows of their blocks and the block_refs rows they hold stay until the
 // block-index reconciliation deletes them (api's
 // TestADecisionADeferredVersionRemovesIsGoneBeforeTheBlockIndexRuns builds that state through the
-// server). Over the agreeing store, whose document owes its block index, a decision and the
-// reading inside it are stated gone with every row of theirs standing - both blocks' rows, the
-// reading's parent, the decision's decided_by and its mention of the issue - and the census reads
-// zero differences: those rows are owed their deletion. Once the document's block index stands at
-// its version, the same rows name gone nodes of a document that owes nothing, and the census
-// refuses, naming each under the gone cause in its kind.
+// server). Over the agreeing store, its document left owing its block index (owingAgreeingStore),
+// a decision and the reading inside it are stated gone with every row of theirs standing - both
+// blocks' rows, the reading's parent, the decision's decided_by and its mention of the issue - and
+// the census reads zero differences: those rows are owed their deletion, and those of the block
+// kinds are left out with every difference of a document that owes its index. Once the
+// document's block index stands at its version, the same rows name gone nodes of a document that
+// owes nothing, and the census refuses, naming each under the gone cause in its kind.
 func TestTheCensusOwesTheRowsOfADecisionADeferredVersionRemoved(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
-	seeded := seedAgreeingStore(t, database)
+	seeded := owingAgreeingStore(t, database)
 	decision, reading := seeded.document.refKey+"#d1", seeded.document.refKey+"#g1"
 	typedBlock(t, database, seeded.document, decision, refs.DecisionSupertag, graphstore.StateGone)
 	typedBlock(t, database, seeded.document, reading, refs.ReadingSupertag, graphstore.StateGone)

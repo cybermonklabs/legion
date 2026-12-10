@@ -39,7 +39,7 @@ func TestTheAskCopyCensusCountsCopiesBeforeTheWaitingTypeMigration(t *testing.T)
 	`); err != nil {
 		t.Fatalf("write a source ask and its copy over the pre-migration schema: %v", err)
 	}
-	report, err := StoreCensus(ctx, database.Pool.Config().ConnString(), true, declining())
+	report, err := StoreCensus(ctx, database.Pool.Config().ConnString(), true, declining(), censusOwedBound)
 	if err != nil {
 		t.Fatalf("take the sizing census: %v", err)
 	}

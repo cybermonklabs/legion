@@ -220,22 +220,24 @@ type nodelessBlock struct {
 // for each block whose row the pass writes, each block the version deleted and each block whose
 // row names no node, each tagged as version.Typed says (TypedFacts.supertag), with the
 // typed-node pass's own nodes of the version (TypedFacts.indexedFacts) and the nodes the caller
-// writes beside the pass (version.Beside) after them. Where the store's statement of the
-// document is stale it reads that statement (heldDocumentBlocks) and answers it, for the link
-// step to compare the version's pairs with (unheldLinks), and it answers nil elsewhere. Beside the
-// nodes it plans the retraction of the copied_from each block the version no longer holds states
-// (heldCopiedFrom). It answers the typed-node pass's own tuples of the version too, which
-// PlanBlocks appends after the links. now is the transaction's now(), the time a row the pass
-// inserts is dated by.
+// writes beside the pass (version.Beside) after them. Where readsStatement holds - the store's
+// statement of the document is stale, or the document still owes its block index (PlanBlocks) -
+// it reads memberships and links (heldDocumentBlocks) and placed decisions and readings
+// (placedTypedNodes). Their combined block ids determine what the version no longer holds
+// (goneSinceStated); it answers the membership links for comparison with the version's pairs
+// (unheldLinks, unassertedLinks), or the zero statement elsewhere. Beside the nodes it plans the
+// retractions at each block the version no longer holds (goneRetractions). It also answers the
+// typed-node pass's own tuples of the version, which PlanBlocks appends after the links.
+// now is the transaction's now(), the time a row the pass inserts is dated by.
 func (b *BlockIndexing) planBlockNodes(
 	ctx context.Context,
 	q store.Queryer,
-	stale bool,
+	readsStatement bool,
 	nodes []model.ArtifactBlock,
 	texts blockTexts,
 	version VersionBlocks,
 	now time.Time,
-) (map[string][]heldLink, []graphstore.Tuple, error) {
+) (heldStatement, []graphstore.Tuple, error) {
 	refKey, versionAt := b.refKey, b.versionAt
 	record, typed, writer := version.Record, version.Typed, version.Record.Writer
 	// The nodes this pass states are the blocks whose document_blocks row it writes - the new,
@@ -261,18 +263,28 @@ func (b *BlockIndexing) planBlockNodes(
 		}
 		blockNodes = append(blockNodes, blockNode(blockNodeAddress(refKey, id), record, versionAt, graphstore.StateLive, typed.supertag(id, b.types[position]), true))
 	}
-	// Where the store's statement of the document is stale, a block another release's version
-	// dropped has no row left for deleted to name, and its node stands: the store's own
-	// statement of the document names it (goneSinceStated), and it is stated gone by the rule
-	// below. Every address the store holds is inside the bound, since a block past it is no node.
-	var statement map[string][]heldLink
+	// Where the pass reads the store's statement, heldDocumentBlocks names the document's
+	// members and their links, and placedTypedNodes names its decisions and readings, including
+	// those a deferred write placed through part_of alone. A block either read names that the
+	// version no longer holds may have no row for deleted to name. goneSinceStated takes both
+	// reads and subtracts the version from them once. Every stored address fits the store's bound.
+	// Such a pass also reads each kept row's node (keptRows), which a deferred write may have
+	// stated gone or under another supertag without changing its row.
+	var statement heldStatement
 	var sinceStated []string
-	if stale {
+	var kept []int
+	if readsStatement {
 		var err error
-		if statement, err = heldDocumentBlocks(ctx, q, refKey); err != nil {
-			return nil, nil, err
+		if statement.links, err = heldDocumentBlocks(ctx, q, refKey); err != nil {
+			return heldStatement{}, nil, err
 		}
-		sinceStated = goneSinceStated(statement, nodes, b.deleted)
+		statement.read = true
+		placed, err := placedTypedNodes(ctx, q, b.artifactID, refKey)
+		if err != nil {
+			return heldStatement{}, nil, err
+		}
+		sinceStated = goneSinceStated(statement.links, placed, nodes, b.deleted)
+		kept = b.keptRows(nodes, texts)
 	}
 	// A block the version no longer holds has its node stated gone, whatever state it held: a
 	// restating write that says gone is written gone, and keeps only the visibility. The tuple
@@ -282,35 +294,57 @@ func (b *BlockIndexing) planBlockNodes(
 	// the supertag it holds, which no version holding the block is left to say. A deleted block
 	// is none of the version's blocks, so blockFits answered nothing of it, and its address is
 	// measured here, once. A block this version dropped is one it changed (blockNode's changed);
-	// one another release's version dropped is not.
+	// one the store's statement names is not.
 	gone := b.deleted
 	if len(sinceStated) > 0 {
 		gone = slices.Concat(b.deleted, sinceStated)
 	}
-	supertags, err := heldSupertags(ctx, q, refKey, gone)
-	if err != nil {
-		return nil, nil, err
+	read := gone
+	if len(kept) > 0 {
+		read = make([]string, 0, len(gone)+len(kept))
+		read = append(read, gone...)
+		for _, position := range kept {
+			read = append(read, nodes[position].ID)
+		}
 	}
-	goneNodes := make([]string, 0, len(gone))
+	held, err := heldSupertags(ctx, q, refKey, read)
+	if err != nil {
+		return heldStatement{}, nil, err
+	}
 	for position, id := range gone {
 		if !blockIDFits(refKey, id) {
 			continue
 		}
-		supertag, known := supertags[id]
-		if !known {
-			supertag = BlockSupertag
+		supertag := BlockSupertag
+		if state, known := held[id]; known {
+			supertag = state.supertag
 		}
-		goneNodes = append(goneNodes, blockNodeAddress(refKey, id))
 		blockNodes = append(blockNodes, blockNode(blockNodeAddress(refKey, id), record, versionAt, graphstore.StateGone, supertag, position < len(b.deleted)))
 	}
-	// A block the version no longer holds is no copy of an ask either, so the copied_from its node
-	// states (docs' claimCopies) is retracted at this version's time and by its writer, as the
-	// tuple of a link the version drops is (planBlockRefs). The settlement that claims copies reads
-	// which blocks hold one through the document's rows, and this write deletes the dropped block's
-	// row, so no later write would end the relation.
-	copies, err := heldCopiedFrom(ctx, q, refKey, gone)
-	if err != nil {
-		return nil, nil, err
+	// A block of the version whose row the pass keeps, and whose node the store holds gone or
+	// under another supertag than the version gives it, is stated live under that supertag, as an
+	// indexing of each version in its own write would have left it; one whose row the pass writes
+	// is stated above. It is no block this version changed, as the rows read it: it is not marked
+	// (blockNode). A kept block whose node the store holds gone is revived, and the link step
+	// asserts again each link of its surviving rows that the store does not assert now.
+	if len(kept) > 0 {
+		statement.revived = map[string]struct{}{}
+		for _, position := range kept {
+			block := nodes[position]
+			state, known := held[block.ID]
+			if !known {
+				continue
+			}
+			if state.state == graphstore.StateGone {
+				statement.revived[block.ID] = struct{}{}
+			}
+			if _, written := texts.changed[block.ID]; written {
+				continue
+			}
+			if supertag := typed.supertag(block.ID, block.Type); state.state == graphstore.StateGone || state.supertag != supertag {
+				blockNodes = append(blockNodes, blockNode(blockNodeAddress(refKey, block.ID), record, versionAt, graphstore.StateLive, supertag, false))
+			}
+		}
 	}
 	// A row written before this release names no node: migration 20261109022248 added the
 	// columns and filled none of them, and the backfill has not reached the document or has
@@ -350,14 +384,6 @@ func (b *BlockIndexing) planBlockNodes(
 	// legacy_source_seq: no legacy row states a node's visibility or its state.
 	b.stated = graphstore.PlanUncaused(append(indexed, unwritten(version.Beside.Nodes, indexed)...), nil)
 	b.stated.Tuples = append(b.stated.Tuples, memberships...)
-	// The pointer tuples at the blocks it states gone go with them (retractGonePointers): read
-	// here, in the plan, and appended beside the facts that node write states, under the same
-	// cause, in the same write phase as the node write that states each block gone.
-	retracted, err := retractGonePointers(ctx, q, goneNodes, versionAt, writer)
-	if err != nil {
-		return nil, nil, fmt.Errorf("retract the pointers at the blocks version %d of %s no longer holds: %w", b.version, b.artifactID, err)
-	}
-	b.stated.Tuples = append(b.stated.Tuples, retracted...)
 	// A block whose row the insert writes afresh joins the document there; one whose row was
 	// already there - a block whose text alone changed - keeps that row and the membership it
 	// already states.
@@ -367,15 +393,41 @@ func (b *BlockIndexing) planBlockNodes(
 		}
 		b.stated.Tuples = append(b.stated.Tuples, membership(blockNodeAddress(refKey, id), refKey, now, writer))
 	}
-	for _, id := range gone {
-		for _, ask := range copies[id] {
-			b.stated.Tuples = append(b.stated.Tuples, graphstore.UncausedTuple{Tuple: graphstore.Tuple{
-				FromKind: BlockNodeKind, FromID: blockNodeAddress(refKey, id), Kind: graphstore.TupleCopiedFrom,
-				ToKind: graphstore.KindAsk, ToID: ask, At: versionAt, Who: writer, Asserted: false,
-			}})
+	// The retractions at the blocks it states gone go with them (goneRetractions): read here, in
+	// the plan, and appended beside the facts that node write states, under the same cause, in
+	// the same write phase as the node write that states each block gone. This write deletes each
+	// such block's row, so no later write would end those relations.
+	retracted, err := goneRetractions(ctx, q, refKey, gone, versionAt, writer)
+	if err != nil {
+		return heldStatement{}, nil, fmt.Errorf("state the removal of the blocks version %d of %s no longer holds: %w", b.version, b.artifactID, err)
+	}
+	b.stated.Tuples = append(b.stated.Tuples, retracted...)
+	return statement, typedTuples, nil
+}
+
+// keptRows is the position among nodes, the version's unique blocks, of each block whose row the
+// index holds naming its node and the pass keeps (texts): a row it leaves as it stands and a row
+// whose text alone it changes, but no row it inserts and no row that names no node yet. Their
+// nodes are what a pass that reads the store's statement of the document compares with the
+// version (planBlockNodes).
+func (b *BlockIndexing) keptRows(nodes []model.ArtifactBlock, texts blockTexts) []int {
+	written := make(map[string]struct{}, len(b.ids)+len(texts.nodeless))
+	for position, id := range b.ids {
+		if texts.written[position].inserted {
+			written[id] = struct{}{}
 		}
 	}
-	return statement, typedTuples, nil
+	for _, block := range texts.nodeless {
+		written[block.id] = struct{}{}
+	}
+	kept := make([]int, 0, len(nodes))
+	for position, block := range nodes {
+		if _, inserted := written[block.ID]; inserted || texts.held[block.ID].node == "" {
+			continue
+		}
+		kept = append(kept, position)
+	}
+	return kept
 }
 
 // blockFarEnd is one far end a block's part_of points at now.
@@ -887,6 +939,21 @@ func PlaceBlocks(refKey string, blocks []model.ArtifactBlock) (nodes []model.Art
 	fits, _ := blockFits(refKey, nodes)
 	placed, parents = placeBlocks(nodes, fits)
 	return nodes, placed, parents
+}
+
+// ParentPositions is a placement of count unique blocks (PlaceBlocks' and placeBlocks' placed and
+// parents) as one parent for each position: beside each block, the position of the block that
+// holds it, and -1 for one the document holds and for one placed nowhere, a block whose address is
+// no key of the store. Every reader that climbs a block's placement reads it here.
+func ParentPositions(count int, placed, parents []int) []int {
+	parentAt := make([]int, count)
+	for position := range parentAt {
+		parentAt[position] = -1
+	}
+	for at, position := range placed {
+		parentAt[position] = parents[at]
+	}
+	return parentAt
 }
 
 // placeBlocks is PlaceBlocks over a version's unique blocks and whether each one's address fits

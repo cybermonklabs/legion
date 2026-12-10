@@ -950,7 +950,7 @@ func (p *memoryServer) holdBlockIndexLease() (func() error, error) {
 // for a lease that timed out, the lease's own failure with the server's output first.
 func reportMemoryWindowError(t *testing.T, name string, err error) {
 	t.Helper()
-	var timeout *blockIndexLeaseTimeout
+	var timeout *loopLeaseTimeout
 	if errors.As(err, &timeout) {
 		t.Errorf("the block-index pass held the %q lease for more than %s, so this window could not be measured with the pass held off:\n%s",
 			docs.BlockIndexLease, blockIndexLeaseWait, timeout.output)

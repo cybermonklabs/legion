@@ -1,0 +1,69 @@
+kind: Added
+body: |-
+  The write that accepts a document version of more than 2,000 blocks now writes the node of
+  each requirement, check and plan task the version holds in its own transaction, beside the
+  decisions, readings and asks it already wrote there, each with its `in_document`, its `part_of`,
+  placed as a pass over the whole version places it, and its pointer tuples, `serves` among them.
+  Each block its placement climbs through, such as a list inside a callout, is written the same
+  way, so every `part_of` names a node the store holds. A requirement, check or plan task the
+  version removed is stated gone in the same write, keeping its `in_document` and `part_of`, with
+  its pointer tuples, and a risk's `prevented_by` into it, retracted. A decision a later such
+  version retypes to a requirement, check or plan task takes its `in_document` there, so a later
+  removal finds it. The write writes no `document_blocks`, `document_block_texts` or `block_refs`
+  row: those stay the block index's, and a document with none is still a first indexing to a
+  release before this one, so this change needs no release order and no rollback floor.
+
+  The next pass that indexes a document still owing its block index - the reconciliation, or the
+  next version's own write through the edit route, a settlement or an upload of 2,000 blocks or
+  fewer - reads what the store states of the document, as it reads a document another release
+  indexed, and corrects it against the version: a block the store holds present that the version
+  does not hold is stated gone, a block whose row the pass keeps and whose node the store holds
+  gone or under another supertag is stated live again, a link whose row survives and that the
+  store does not assert is asserted again, and a link the store asserts that the version does not
+  write is retracted. So a check removed, a block restored or a `serves` moved back by a version
+  indexed in its own request before the reconciliation stands as the version holds it.
+  This includes untied deferred decisions nested in a blockquote, list or other container:
+  current `part_of` into a member block names them. From each decision the read follows current
+  `part_of` to its decisions and readings, through nested decisions at every depth, even when
+  none of those typed nodes has a block row, tie row or `in_document` of its own.
+  A later version that removes them states each removed node gone.
+
+  Until a pass indexes such a document, the store census leaves out each difference of the
+  `block` and `block_ref` kinds in a document that still owes its block index, and counts them: a
+  `census: store kind=<kind> left_out_while_owed=<n>` line for each of the two kinds, and a
+  `census: store documents_owing_block_index=<n> differences_left_out=<n> owed_past_bound=<n> bound_seconds=<n>`
+  line before the summary line. Neither count refuses the census; once the document is indexed,
+  the census reads each of its blocks again. A debt that stays unpaid past a bound is
+  itself a difference: a document the census leaves a difference out of, whose uninterrupted debt
+  is older than twenty of the reconciliation's intervals (ten minutes, `docs.BlockIndexOwedBound`,
+  which deployed callers of `graphcensus.StoreCensus` pass), prints as a
+  `census: store owed_past_bound difference at document <id>` line with its owed age, and refuses
+  the census. The age runs from the earlier of the document's mark (`store_owed_at`) and its first
+  markdown version above the newest version it was indexed at.
+  A retired document's standing debt marks excuse no difference in the census: its real `block`
+  and `block_ref` differences are reported in both directions, never left out or counted as owed
+  or overdue debt.
+
+  The block backfill's mark of a document it writes block nodes of
+  (`graphcensus.BlockBatchMarkStatement`) now keeps the time a mark the document already holds
+  carries, as every other mark of a debt does, instead of dating it again; its rule is kept or
+  raised as before. The documents it marks are the same, so the marking rule stays 1.
+
+  Two test hooks, mounted only with `DISPATCH_TEST_HOOKS=1`, let
+  `TestADeferredVersionWritesItsTypedNodesInItsOwnCommit` and the two-build
+  `TestAnEarlierBuildDatesADeferredVersionsPairsAsAFirstIndexing` in `cmd/dispatch` check this.
+  The live-write pause (`/api/v1/artifacts/{id}/_test/live-write-pauses/{point}`) takes two more
+  points, `before-own-read` and `before-commit`: released from the first, a write reads its typed
+  blocks' nodes, tuples and rows inside its own transaction and logs them with that transaction's
+  id on a `dispatch: test hook read a parked write's typed blocks in its own transaction` line,
+  then parks at the second before it commits.
+  `PUT /api/v1/artifacts/{id}/_test/deferred-write-faults/{fault}` leaves one step of the pass out
+  of the document's next such write (`drop-authored-pass`, `omit-ancestors`, `keep-removed`,
+  `keep-gone-pointers`), or, with `reconcile-stray-serves`, has the process's next block-index
+  pass of the document state a `serves` from its first paragraph to its first requirement with its
+  `block_refs` row; it answers `409 FAULT_ARMED` when the write or the pass the fault reaches
+  holds one already, and `400 FAULT_INPUT` for another fault. A server without the test hooks
+  has neither.
+time: 2026-12-07T11:18:42Z
+custom:
+    Issue: pr7796

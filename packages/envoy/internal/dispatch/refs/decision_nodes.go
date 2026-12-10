@@ -446,8 +446,9 @@ func namedAskRows(ctx context.Context, q store.Queryer, artifactID string, block
 }
 
 // DecisionIndexing is the typed-node pass over a version whose blocks its write leaves to the
-// block-index reconciliation (PlanDecisionNodes): planned in the write's read phase, against what
-// the document's block index holds, and written by Queue in its write phase.
+// block-index reconciliation (PlanDecisionNodes), with the requirements, checks and plan tasks
+// the same write states beside it (AuthoredVersion): planned in the write's read phase, against
+// what the document's block index holds, and written by Queue in its write phase.
 type DecisionIndexing struct {
 	artifactID string
 	version    int
@@ -484,7 +485,11 @@ type DecisionIndexing struct {
 // its pairs hold these same ties, so it moves none of them
 // (TestTheReconcilerMovesNoRowTheTypedPassWrote). Bare facts, of a version holding no typed block,
 // state the nodes it no longer holds as one and drop the rows of those kinds the index holds.
-func PlanDecisionNodes(ctx context.Context, q store.Queryer, index BlockIndex, artifactID string, version int, versionAt time.Time, facts TypedFacts, beside graphstore.Uncaused) (DecisionIndexing, error) {
+//
+// authored, where it is not nil, is the version the write accepts, whose requirements, checks and
+// plan tasks, and the blocks their placement climbs through, the pass states too, in its one node
+// write and among its facts (planAuthoredNodes, planAuthoredTuples), with no row of their own.
+func PlanDecisionNodes(ctx context.Context, q store.Queryer, index BlockIndex, artifactID string, version int, versionAt time.Time, facts TypedFacts, beside graphstore.Uncaused, authored *AuthoredVersion) (DecisionIndexing, error) {
 	plan := DecisionIndexing{artifactID: artifactID, version: version, held: index}
 	var nodes []graphstore.Node
 	var tuples []graphstore.Tuple
@@ -518,9 +523,24 @@ func PlanDecisionNodes(ctx context.Context, q store.Queryer, index BlockIndex, a
 		}
 		nodes = unheld
 	}
+	var pass authoredPass
+	if authored != nil {
+		var err error
+		if pass, err = planAuthoredNodes(ctx, q, versionAt, facts, *authored); err != nil {
+			return DecisionIndexing{}, err
+		}
+		// A block the version retyped from a decision to a requirement is a node unheldTypedNodes
+		// restates with the supertag block already; the store takes each node once a write.
+		nodes = append(nodes, unwritten(pass.nodes, nodes)...)
+	}
 	plan.stated = graphstore.PlanUncaused(append(nodes, unwritten(beside.Nodes, nodes)...), tuples)
 	if facts.read || facts.bare {
 		if err := plan.planTies(ctx, q, index, facts, versionAt); err != nil {
+			return DecisionIndexing{}, err
+		}
+	}
+	if authored != nil {
+		if err := plan.planAuthoredTuples(ctx, q, pass, versionAt, *authored); err != nil {
 			return DecisionIndexing{}, err
 		}
 	}
@@ -604,32 +624,37 @@ func (d DecisionIndexing) Queue(batch *store.WriteBatch) error {
 	return nil
 }
 
-// unheldTypedNodes is the node of each decision and reading the store holds present in document
-// artifactID, at any state but gone (the spec's R12: a proposed, settled or overtaken
-// node is as present as a live one), that the version's blocks no longer hold as one, written at
-// versionAt: stated gone, with the supertag it holds, where the version holds no block of its id,
-// and restated with the supertag block where it holds the block under another type, as
-// PlanBlocks writes the node of a retyped block, which keeps the state it holds (blockNode).
-// supertags is each block the version holds as a decision or a reading (TypedFacts.supertags),
-// whose node the typed-node pass writes itself.
+// placedTypedNodes is each decision and reading the store holds present in document artifactID,
+// by block id, with its current supertag. Every state but gone counts as present.
 //
-// It reads only what the store places in the document, each by its own key: the decisions and
-// readings its document_blocks rows hold, the block nodes whose current part_of is the document's
-// own node (graph_tuples_as_of_in) and those its block_refs rows name, which is where the typed-node
-// pass above the deferral bound places them; and the readings whose current part_of is one of
-// those decisions or an ask whose block the document holds. A node outside the document - the
-// reading of a copy of one of its asks on another document - is no node of it. The read is the
-// plan's, in its write's read phase.
-func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, document IndexedVersion, versionAt time.Time, blocks []model.ArtifactBlock, supertags map[string]string) ([]graphstore.Node, error) {
-	refKey := document.RefKey
+// Candidates come through document_blocks and block_refs rows, current part_of into the
+// document, and current part_of into a block whose current in_document names this document.
+// The last read reaches deferred decisions nested in ordinary containers with no tie row or
+// membership of their own. From each present decision the read then follows current part_of
+// down to the decisions and readings it holds, and on through each decision it reaches, at any
+// depth: a decision directly inside a decision has no membership either, since the deferred
+// write's climb stops at a decision. That descent keeps to this document's addresses. Readings
+// also come through current part_of into an ask whose block this document holds. Each incoming
+// tuple read is keyed by its holder, and each candidate probes graph_nodes by its primary key.
+// The document's address prefix keeps a reading of a copied ask on another document out of this
+// document's candidates.
+func placedTypedNodes(ctx context.Context, q store.Queryer, artifactID, refKey string) (map[string]string, error) {
 	rows, err := q.Query(ctx, `
-		with candidates as (
+		with recursive candidates as (
 			select d.node_address as id from document_blocks d
 			where d.artifact_id = $1::uuid and d.node_kind = $3 and d.type = any($4::text[])
 			union
 			select part.from_id from (`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
 		`t.to_kind = 'artifact' and t.to_id = $2 and t.kind = '`+graphstore.TuplePartOf+`'`)+`) part
 			where part.asserted and part.from_kind = $3
+			union
+			select part.from_id from (`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
+		`t.to_kind = 'artifact' and t.to_id = $2 and t.kind = '`+TupleInDocument+`'`)+`) member
+			cross join lateral (`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
+		`t.to_kind = $3 and t.to_id = member.from_id and t.kind = '`+graphstore.TuplePartOf+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`) part
+			where member.asserted and member.from_kind = $3
+			  and left(member.from_id, length($2) + 1) = $2 || '#'
+			  and part.asserted and part.from_kind = $3
 			union
 			select r.node_address from block_refs r where r.artifact_id = $1::uuid and r.node_kind = $3
 		),
@@ -641,62 +666,86 @@ func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, d
 				offset 0
 			) node
 		),
-		holders as (
-			select $3::text as kind, id from typed where supertag = $6
-			union all
-			select $7::text, q.id::text from asks q where q.block_artifact_id = $1::uuid
+		placed (id, supertag) as (
+			select id, supertag from typed where left(id, length($2) + 1) = $2 || '#'
+			union
+			select node.id, node.supertag from placed p
+			cross join lateral (`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
+		`t.to_kind = $3 and t.to_id = p.id and t.kind = '`+graphstore.TuplePartOf+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`) part
+			cross join lateral (
+				select g.id, g.supertag from graph_nodes g
+				where g.kind = $3 and g.id = part.from_id and g.state <> $5 and g.supertag = any($4::text[])
+				offset 0
+			) node
+			where p.supertag = $6 and part.asserted and part.from_kind = $3
+			  and left(part.from_id, length($2) + 1) = $2 || '#'
 		)
-		select id, supertag from typed
+		select id, supertag from placed
 		union
-		select node.id, node.supertag from holders h
+		select node.id, node.supertag from asks q
 		cross join lateral (`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
-		`t.to_kind = h.kind and t.to_id = h.id and t.kind = '`+graphstore.TuplePartOf+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`) part
+		`t.to_kind = $7 and t.to_id = q.id::text and t.kind = '`+graphstore.TuplePartOf+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`) part
 		cross join lateral (
 			select g.id, g.supertag from graph_nodes g
 			where g.kind = $3 and g.id = part.from_id and g.state <> $5 and g.supertag = $8
 			offset 0
 		) node
-		where part.asserted and part.from_kind = $3
+		where q.block_artifact_id = $1::uuid and part.asserted and part.from_kind = $3
 	`, artifactID, refKey, BlockNodeKind, []string{DecisionSupertag, ReadingSupertag}, graphstore.StateGone,
 		DecisionSupertag, graphstore.KindAsk, ReadingSupertag)
 	if err != nil {
 		return nil, fmt.Errorf("read the decisions and readings the store places in %s: %w", refKey, err)
 	}
 	held := map[string]string{}
+	prefix := refKey + "#"
 	for rows.Next() {
 		var address, supertag string
 		if err := rows.Scan(&address, &supertag); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("scan a decision or a reading the store places in %s: %w", refKey, err)
 		}
-		if strings.HasPrefix(address, refKey+"#") {
-			held[address] = supertag
+		if id, ours := strings.CutPrefix(address, prefix); ours {
+			held[id] = supertag
 		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the decisions and readings the store places in %s: %w", refKey, err)
 	}
+	return held, nil
+}
+
+// unheldTypedNodes is the node of each decision and reading the store places in the document
+// (placedTypedNodes) that the version's blocks no longer hold as one, written at versionAt:
+// gone with its stored supertag where the version holds no block of its id, or restated with
+// the supertag block where it holds the block under another type, keeping its state
+// (blockNode). supertags names the decisions and readings the typed-node pass writes itself.
+func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, document IndexedVersion, versionAt time.Time, blocks []model.ArtifactBlock, supertags map[string]string) ([]graphstore.Node, error) {
+	refKey := document.RefKey
+	held, err := placedTypedNodes(ctx, q, artifactID, refKey)
+	if err != nil {
+		return nil, err
+	}
 	if len(held) == 0 {
 		return nil, nil
 	}
-	present := make(map[string]string, len(blocks))
+	present := make(map[string]struct{}, len(blocks))
 	for _, block := range blocks {
 		if blockIDFits(refKey, block.ID) {
-			present[blockNodeAddress(refKey, block.ID)] = block.ID
+			present[block.ID] = struct{}{}
 		}
 	}
 	// The block index marks the blocks a version dropped or whose words it moved changed
 	// (blockNode's changed); this pass states only what the store placed here and the version no
 	// longer holds as a decision or a reading, so it marks none.
 	var nodes []graphstore.Node
-	for _, address := range slices.Sorted(maps.Keys(held)) {
-		id, holds := present[address]
+	for _, id := range slices.Sorted(maps.Keys(held)) {
+		_, holds := present[id]
 		switch {
 		case !holds:
-			nodes = append(nodes, blockNode(address, document, versionAt, graphstore.StateGone, held[address], false))
+			nodes = append(nodes, blockNode(blockNodeAddress(refKey, id), document, versionAt, graphstore.StateGone, held[id], false))
 		case supertags[id] == "":
-			nodes = append(nodes, blockNode(address, document, versionAt, graphstore.StateLive, BlockSupertag, false))
+			nodes = append(nodes, blockNode(blockNodeAddress(refKey, id), document, versionAt, graphstore.StateLive, BlockSupertag, false))
 		}
 	}
 	return nodes, nil
