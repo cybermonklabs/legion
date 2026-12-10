@@ -5,6 +5,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { moveTheBox } from "../doc/readers-place";
+import { insertTextCommand } from "./textarea-edit";
 
 boundBlockNesting();
 
@@ -263,7 +264,7 @@ export function listTabEdit(text: string, caret: number, outdent: boolean) {
   return { end, map, replacement, start };
 }
 
-/** Runs after reference-picker keys. The browser owns both the edit and its undo history. */
+/** Runs after reference-picker keys. The native edit reaches the box's history as one step. */
 export function textareaListKey(
   event: KeyboardEvent | ReactKeyboardEvent<HTMLTextAreaElement>,
   field: HTMLTextAreaElement
@@ -300,9 +301,9 @@ export function textareaListKey(
     event.stopPropagation();
     return true;
   }
-  // Selecting a range separates consecutive native commands into individual undo steps.
+  // The browser edits this source range; the reader's selection then follows the source mapping.
   field.setSelectionRange(edit.start, edit.end);
-  const inserted = field.ownerDocument.execCommand("insertText", false, edit.replacement);
+  const inserted = insertTextCommand(field.ownerDocument, edit.replacement);
   if (inserted) {
     field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd), selectionDirection);
     moveTheBox(field, scrollTop - field.scrollTop);
