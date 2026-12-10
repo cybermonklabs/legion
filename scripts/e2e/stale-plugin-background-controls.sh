@@ -28,13 +28,15 @@
 # lib/stale-plugin-control-<arm>.patch, a unified diff of the repository in `git diff`'s form, which
 # the main script applies with `git apply` to its `git archive` of HEAD (`--control-patch <file>`).
 # Each changed block of a patch is marked by a comment that opens `// Control arm <arm>:`. The
-# inputs check refuses the run with exit 2, before anything is built, where a patch changes a path
-# outside packages/daemon/, since the fixed side's plugins are packed from the checkout and such a
-# hunk would never reach the run, and where a patch does not apply cleanly to HEAD's tree
-# (`git apply --cached --check` over an index of HEAD of this run's own), naming the patch: HEAD
-# has moved the code the patch changes, so the patch is made again (edit that code in a checkout
-# of HEAD, then `git diff -- packages/daemon > scripts/e2e/lib/stale-plugin-control-<arm>.patch`,
-# a diff of the daemon alone, which leaves the patch it writes out of itself).
+# inputs check refuses the run with exit 2, before anything is built, naming the patch and why:
+# where a patch breaks the rule lib/stale-plugin-control-patch.sh's control_patch_paths holds it to
+# (a diff of files under packages/daemon/ alone, renaming and copying none, since the fixed side's
+# plugins are packed from the checkout and a hunk anywhere else would never reach the run), and
+# where it does not apply cleanly to HEAD's tree (`git apply --cached --check` over an index of
+# HEAD of this run's own): HEAD has moved the code the patch changes, so the patch is made again
+# (edit that code in a checkout of HEAD, then
+# `git diff -- packages/daemon > scripts/e2e/lib/stale-plugin-control-<arm>.patch`, a diff of the
+# daemon alone, which leaves the patch it writes out of itself).
 #
 # Each arm's run reads the driver's checks.txt (main/checks.txt in the arm's evidence directory),
 # each line `check <name>: pass|fail|void <detail>`, against the order the driver runs its checks
@@ -99,6 +101,8 @@ entry_name='^contract_([0-9]{14})_([a-z0-9]+(-[a-z0-9]+)*)[.]go$'
 
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/stale-plugin-control-patch.sh
+. "$root/scripts/e2e/lib/stale-plugin-control-patch.sh"
 
 evidence_dir=${STALE_PLUGIN_BACKGROUND_CONTROLS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-stale-plugin-background-controls-evidence.XXXXXXXX")}
 mkdir -p "$evidence_dir"
@@ -148,11 +152,7 @@ for row in "${arms[@]}"; do
   [ "$arm" != unfixed ] || continue
   patch=$root/scripts/e2e/lib/stale-plugin-control-$arm.patch
   [ -f "$patch" ] || fail "the arm $arm has no control patch $patch"
-  paths=$(git -C "$root" apply --numstat "$patch" | awk '{print $3}') && [ -n "$paths" ] ||
-    refuse "the control patch $patch is no patch git apply reads, or changes no file"
-  outside=$(grep -v '^packages/daemon/' <<<"$paths" || true)
-  [ -z "$outside" ] ||
-    refuse "the control patch $patch changes $(paste -sd ' ' <<<"$outside"), outside packages/daemon/: the fixed side's plugins are packed from the checkout, so such a hunk would never reach the run"
+  paths=$(control_patch_paths "$patch") || refuse "the control patch $patch $paths"
   applied=$(GIT_INDEX_FILE=$setup_dir/head.index git -C "$root" apply --cached --check "$patch" 2>&1) ||
     refuse "the control patch $patch does not apply cleanly to the tree of HEAD: $applied"
   note "$arm: $(paste -sd ' ' <<<"$paths")"

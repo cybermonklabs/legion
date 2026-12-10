@@ -247,6 +247,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [lib/live-rig.sh](docs/lib/live-rig.md)
 
+## [lib/stale-plugin-control-patch.sh](docs/lib/stale-plugin-control-patch.md)
+
 ## [lib/h2-settings.ts](docs/lib/h2-settings.md)
 
 ## [lib/dispatch-live-events.ts](docs/lib/dispatch-live-events.md)

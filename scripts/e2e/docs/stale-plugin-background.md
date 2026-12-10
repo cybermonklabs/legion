@@ -113,8 +113,8 @@ The sweep's own claim read and every store write keep the tree's code.
 ## For the control arms
 
 [`stale-plugin-background-controls.sh`](./stale-plugin-background-controls.md#stale-plugin-background-controlssh) makes the main run once per arm, each with `--part main`, `--old-commit <merge base> --old-tree <dir>`, `STALE_PLUGIN_BACKGROUND_DRIVER`, and one of two flags for its fixed side.
-`--control-patch <file.patch>` builds the fixed side from a `git archive` of `HEAD` with that patch applied by `git apply`: a unified diff of the repository, in `git diff`'s form, of files under `packages/daemon/` alone.
-A patch that changes any other path is refused with exit 2, naming the paths, since the fixed side's plugins are packed from the checkout and such a hunk would never reach the run; so is a patch that does not apply cleanly to that tree, naming the patch and git's words.
+`--control-patch <file.patch>` builds the fixed side from a `git archive` of `HEAD` with that patch applied by `git apply`: a unified diff of the repository, in `git diff`'s form, of files under `packages/daemon/` alone, renaming and copying none.
+A patch that breaks that rule is refused with exit 2, naming why ([`lib/stale-plugin-control-patch.sh`](./lib/stale-plugin-control-patch.md#libstale-plugin-control-patchsh)), since the fixed side's plugins are packed from the checkout and a hunk anywhere else would never reach the run; so is a patch that does not apply cleanly to that tree, naming the patch and git's words.
 The patch is applied to the archive's files with `GIT_CEILING_DIRECTORIES` at the tree's parent, so git finds no repository above the tree, where `git apply` would skip every path outside the directory it runs in and still succeed.
 `--fixed-tree <dir>` builds and packs a prepared tree as the fixed side, with `HEAD`'s stamp, which numbers `HEAD`'s contract entries, so the tree must hold those entries.
 `--old-tree <dir>` names a tree of `--old-commit`'s commit, which it needs, built and packed as the old side in the same way, so a caller that makes several runs builds that tree once and each run finds Go's build cache and `node_modules` there.

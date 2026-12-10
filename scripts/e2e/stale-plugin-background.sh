@@ -76,17 +76,18 @@
 # --control-patch <file.patch>, --fixed-tree <dir>, --old-tree <dir> and
 # STALE_PLUGIN_BACKGROUND_DRIVER are scripts/e2e/stale-plugin-background-controls.sh's.
 # --control-patch and --fixed-tree each need --part main. The control patch is a unified diff of
-# the repository, in `git diff`'s form, of files under packages/daemon/ alone: the fixed side's
-# plugins are packed from the checkout, not from the patched tree, so a patch that changes any
-# other path is refused with exit 2, naming the paths. The fixed side is then built from a
-# `git archive` of HEAD with the patch applied by `git apply`, and a patch that does not apply
-# cleanly to that tree is refused with exit 2, naming the patch and git's words. --fixed-tree names
-# a tree prepared as the fixed side, built with HEAD's stamp, which numbers HEAD's contract entries,
-# so the tree must hold those entries; it is built and packed as it stands, and the build writes
-# into it: out/, assets/, the narrowed .github/go-release-targets.json and, where the tree has
-# none, node_modules. --old-tree names a tree of --old-commit's commit, which --old-tree needs,
-# built and packed as the old side in the same way, so a caller that makes several runs builds
-# that tree once and each run finds Go's build cache and node_modules there.
+# the repository, in `git diff`'s form, of files under packages/daemon/ alone, renaming and copying
+# none: the fixed side's plugins are packed from the checkout, not from the patched tree, so a
+# patch that breaks that rule (lib/stale-plugin-control-patch.sh's control_patch_paths) is refused
+# with exit 2, naming why. The fixed side is then built from a `git archive` of HEAD with the patch
+# applied by `git apply`, and a patch that does not apply cleanly to that tree is refused with exit
+# 2, naming the patch and git's words. --fixed-tree names a tree prepared as the fixed side, built
+# with HEAD's stamp, which numbers HEAD's contract entries, so the tree must hold those entries; it
+# is built and packed as it stands, and the build writes into it: out/, assets/, the narrowed
+# .github/go-release-targets.json and, where the tree has none, node_modules. --old-tree names a
+# tree of --old-commit's commit, which --old-tree needs, built and packed as the old side in the
+# same way, so a caller that makes several runs builds that tree once and each run finds Go's build
+# cache and node_modules there.
 #
 # Preflight. The two contracts differ; each side's `legion version --contracts` first line,
 # `contract <n>`, names the <n> its profile's pi-legion manifest declares as
@@ -113,6 +114,10 @@ setup_refuse() {
   echo "FAIL setup: $*" >&2
   exit 2
 }
+# lib/stale-plugin-control-patch.sh holds control_patch_paths, the rule a control patch is held to,
+# which the argument check below reads of --control-patch. It needs nothing of this file's.
+# shellcheck source-path=SCRIPTDIR source=lib/stale-plugin-control-patch.sh
+. "$root/scripts/e2e/lib/stale-plugin-control-patch.sh"
 while [ $# -gt 0 ]; do
   case "$1" in
     --old-commit | --old-release | --fixed-release | --control-patch | --fixed-tree | --old-tree | --part)
@@ -151,10 +156,7 @@ if [ -n "$control_patch$fixed_tree" ]; then
 fi
 control_paths=''
 if [ -n "$control_patch" ]; then
-  control_paths=$(git -C "$root" apply --numstat "$control_patch" | awk '{print $3}') &&
-    [ -n "$control_paths" ] || setup_refuse "--control-patch $control_patch is no patch git apply reads, or changes no file"
-  outside=$(grep -v '^packages/daemon/' <<<"$control_paths" || true)
-  [ -z "$outside" ] || setup_refuse "--control-patch $control_patch changes $(paste -sd ' ' <<<"$outside"), outside packages/daemon/: the fixed side's plugins are packed from the checkout, so such a hunk would never reach the run"
+  control_paths=$(control_patch_paths "$control_patch") || setup_refuse "--control-patch $control_patch $control_paths"
 fi
 [ -z "$old_tree" ] || [ -n "$old_commit" ] || setup_refuse "--old-tree names the tree of the old side's commit, which --old-commit names: give both"
 if [ -n "$handed_driver" ]; then
