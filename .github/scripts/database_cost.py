@@ -4483,6 +4483,17 @@ class Document:
             "fixtures. A migration is every migration a test binary applies, whoever calls it; one that a Dispatch "
             "or daemon process started by a test runs is that process's, and is in the test's time only.",
             "",
+            "The migrate span of migrateWithThisTree (packages/envoy/internal/dispatch/store/storetest) times its "
+            "store's open and close as well as the migrations, so the migration seconds of its callers hold both. "
+            "A store open that fails ends that span as failed, and the span reads as that migration's failure: "
+            "it opens no lifetime and requests no checkpoint. In templateLadder.build "
+            "(packages/envoy/internal/dispatch/store), the statement that turns JIT off on the new database "
+            "and the statement that closes it to connections run inside its create span's window and are not recorded "
+            "as statements of their own. Neither requests a checkpoint, so no count changes, and only that span's "
+            "statement list is shorter. When makeTemplate (packages/envoy/internal/cipher/store/storetest) "
+            "fails to build its template, its create span ends after the reads that report the failure, "
+            "so the time of a failed build includes them.",
+            "",
             "A background clone (the columns background clones and background clone s) is a clone a template's "
             "stock made before a test asked for it (packages/daemon/internal/testpg/testdb): a create with no test, "
             "off every test's path, as a background drop is. The test that takes it waits a take, whose seconds are "
