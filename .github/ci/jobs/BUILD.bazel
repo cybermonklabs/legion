@@ -710,6 +710,7 @@ job_steps_test(
         ":bazel_test_direct",
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-dispatch-two-builds.yaml",
+        "//.github/scripts:dispatch-browser-connections.sh",
         "//.github/scripts:fetch-main-history.sh",
         "//.github/scripts:go-tagged-tests.sh",
         "//packages/envoy:go.mod",

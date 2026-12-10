@@ -8,6 +8,7 @@ import { cpSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import {
+  type CapturedIdentity,
   capturedIdentity,
   caseSchema,
   compareCapturedReport,
@@ -29,13 +30,6 @@ const recordSchema = rawSchema.extend({
     .transform((cases) => cases ?? []),
 });
 const snapshotSchema = selectionSchema.extend({ tested_tree: z.string() });
-
-/** The captured run's head, tested merge tree and base, as `capturedIdentity` reads them. */
-interface CapturedIdentity {
-  head: string;
-  tree: string;
-  base: string;
-}
 
 export async function runGenuineCases(rig: TargetRig, captured: CapturedIdentity): Promise<void> {
   const capture = join(rig.work, "genuine-envoy-client");

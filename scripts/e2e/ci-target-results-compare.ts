@@ -122,7 +122,13 @@ interface CapturedInvocation {
   summaries: z.infer<typeof summarySchema>[];
 }
 
-export function capturedIdentity(directory: string): { head: string; tree: string; base: string } {
+/** The captured run's head, tested merge tree and base, as `capturedIdentity` reads them. */
+export interface CapturedIdentity {
+  head: string;
+  tree: string;
+  base: string;
+}
+export function capturedIdentity(directory: string): CapturedIdentity {
   const sha = z.string().regex(/^[0-9a-f]{40}$/);
   const event = z
     .object({ sha, pull_request: z.object({ base_sha: sha }) })

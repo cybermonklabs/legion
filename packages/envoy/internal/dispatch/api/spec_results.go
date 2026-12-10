@@ -169,6 +169,17 @@ const actionsResultWorkflow = ".github/workflows/ci.yaml"
 // ci.yaml (checkrunjob.CICall) starts the name of each check run of the run.
 const actionsReviewWorkflow = ".github/workflows/large-pr-lanes.yaml"
 
+// actionsEntry is the workflow file a run of event, one of actionsResultEvents, enters through
+// for its results to be written: large-pr-lanes.yaml on pull_request_review, and ci.yaml on each
+// other event. verifyActionsRun holds a GitHub Actions token's workflow_ref to it, and
+// verifyBrokerReportRun a broker run attempt's entry.
+func actionsEntry(event string) string {
+	if event == "pull_request_review" {
+		return actionsReviewWorkflow
+	}
+	return actionsResultWorkflow
+}
+
 // recordActionsTokenResult judges and writes input, the result a CI job's own GitHub Actions token
 // of run wrote (R5 of INFRA-6586's spec). The checks run in this order, each refusal its own code:
 //
@@ -302,9 +313,9 @@ func (s *server) verifyActionsRun(ctx context.Context, project string, token mod
 			token.EventName)
 	}
 	review := token.EventName == "pull_request_review"
-	entry, notEntry := actionsResultWorkflow, apicode.WorkflowNotCI
+	entry, notEntry := actionsEntry(token.EventName), apicode.WorkflowNotCI
 	if review {
-		entry, notEntry = actionsReviewWorkflow, apicode.WorkflowNotLargePRLanes
+		notEntry = apicode.WorkflowNotLargePRLanes
 	}
 	caller, isCaller := oauthwire.WorkflowPath(token.WorkflowRef, token.Repository, token.Ref)
 	workflow, isWorkflow := oauthwire.WorkflowPath(token.JobWorkflowRef, token.Repository, token.Ref)

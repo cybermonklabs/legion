@@ -178,12 +178,7 @@ func TestEveryBazelTestInvocationReportsTargets(t *testing.T) {
 		}
 		checked[key] = true
 		workflow := "cybermonklabs/legion/" + entry + "@refs/heads/main"
-		command := exec.Command("bash", "-c", plan)
-		command.Dir = root
-		command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TMPDIR=" + t.TempDir(),
-			"REPORT=", "OUTCOMES=", "BAZEL_RESULTS=not-readable", "BAZEL_SELECTION=", "UNIT=checks", "CONFIG=", "STEP_TIMEOUT_MINUTES=5",
-			"GITHUB_REPOSITORY=cybermonklabs/legion", "GITHUB_EVENT_NAME=" + event, "GITHUB_WORKFLOW_REF=" + workflow}
-		output, err := command.CombinedOutput()
+		output, err := runPlanner(t, root, plan, "not-readable", "checks", event, workflow)
 		if admitted {
 			if err == nil || !strings.Contains(string(output), "::error") || strings.Contains(string(output), "::notice") {
 				t.Errorf("%s should reach report validation, not be silently unsent: %v %s", key, err, output)
@@ -349,12 +344,7 @@ func TestEveryBazelTestInvocationReportsTargets(t *testing.T) {
 					// Where two members did produce results, the value names them, and the planner
 					// refuses it on an admitted event with an error that prints it.
 					both := fmt.Sprintf("both %s and %s ran", members[at][0], members[at][1])
-					command := exec.Command("bash", "-c", plan)
-					command.Dir = root
-					command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TMPDIR=" + t.TempDir(),
-						"REPORT=", "OUTCOMES=", "BAZEL_RESULTS=" + both, "BAZEL_SELECTION=", "UNIT=" + report.With["unit"], "CONFIG=", "STEP_TIMEOUT_MINUTES=5",
-						"GITHUB_REPOSITORY=cybermonklabs/legion", "GITHUB_EVENT_NAME=pull_request", "GITHUB_WORKFLOW_REF=cybermonklabs/legion/.github/workflows/ci.yaml@refs/heads/main"}
-					output, err := command.CombinedOutput()
+					output, err := runPlanner(t, root, plan, both, report.With["unit"], "pull_request", "cybermonklabs/legion/.github/workflows/ci.yaml@refs/heads/main")
 					if err == nil || !strings.Contains(string(output), "::error") || !strings.Contains(string(output), both) {
 						t.Errorf("%s:%s report %q: the planner does not refuse %q by name: %v %s", path, job, report.Name, both, err, output)
 					}
@@ -403,6 +393,19 @@ func TestEveryBazelTestInvocationReportsTargets(t *testing.T) {
 		t.Fatalf("incomplete inventory: %d common invocations and %d direct invocations", common, direct)
 	}
 	t.Logf("inventory associated %d common and %d direct invocations with one report each", common, direct)
+}
+
+// runPlanner runs the report action's plan step through bash in root, with the planner's
+// environment for a bazel-results report of results and unit on event from the workflow ref
+// workflow, and answers its combined output.
+func runPlanner(t *testing.T, root, plan, results, unit, event, workflow string) ([]byte, error) {
+	t.Helper()
+	command := exec.Command("bash", "-c", plan)
+	command.Dir = root
+	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TMPDIR=" + t.TempDir(),
+		"REPORT=", "OUTCOMES=", "BAZEL_RESULTS=" + results, "BAZEL_SELECTION=", "UNIT=" + unit, "CONFIG=", "STEP_TIMEOUT_MINUTES=5",
+		"GITHUB_REPOSITORY=cybermonklabs/legion", "GITHUB_EVENT_NAME=" + event, "GITHUB_WORKFLOW_REF=" + workflow}
+	return command.CombinedOutput()
 }
 
 // readsResults finds each producer whose results output a report's bazel-results reads.
@@ -464,8 +467,9 @@ func exclusiveOn(first, second string) (string, bool) {
 		}
 		return parsed
 	}
-	for _, a := range terms(first) {
-		for _, b := range terms(second) {
+	firstTerms, secondTerms := terms(first), terms(second)
+	for _, a := range firstTerms {
+		for _, b := range secondTerms {
 			if a[0] == b[0] && (a[1] != b[1] && a[2] == b[2] || a[1] == "==" && b[1] == "==" && a[2] != b[2]) {
 				return a[0], true
 			}
@@ -498,11 +502,7 @@ func TestUnadmittedTargetProducersSendNothingAndNameTheirIdentity(t *testing.T) 
 	} {
 		t.Run(row.event+":"+row.entry, func(t *testing.T) {
 			workflow := "cybermonklabs/legion/" + row.entry + "@refs/heads/main"
-			command := exec.Command("bash", "-c", plan)
-			command.Dir = root
-			command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TMPDIR=" + t.TempDir(), "REPORT=", "OUTCOMES=", "BAZEL_RESULTS=not-readable", "BAZEL_SELECTION=", "UNIT=checks", "CONFIG=",
-				"GITHUB_REPOSITORY=cybermonklabs/legion", "GITHUB_EVENT_NAME=" + row.event, "GITHUB_WORKFLOW_REF=" + workflow}
-			output, err := command.CombinedOutput()
+			output, err := runPlanner(t, root, plan, "not-readable", "checks", row.event, workflow)
 			if err != nil {
 				t.Fatalf("unadmitted producer failed instead of making no report: %v %s", err, output)
 			}

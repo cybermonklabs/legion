@@ -41,16 +41,17 @@ description: >-
   tailnet. With `bazel-results` or `bazel-selection` it reads no spec file and lists no check:
   it takes only a run of ci.yaml on pull_request, merge_group or schedule, or of
   large-pr-lanes.yaml on pull_request_review, prints the event and workflow of any other run as
-  a notice and stops, and otherwise installs Go and builds ci-report. `bazel-results` also needs
-  the calling step's own timeout-minutes in STEP_TIMEOUT_MINUTES, which check-workflow-files.sh
-  holds equal to it: that bound covers the whole step, Go, the build, Bun, the join and the
-  writes, and ci-report's total deadline (--deadline) is that many minutes from this action's
-  first step less 15 s, so a slow send ends with ci-report's line naming the deadline before
-  the runner cuts the step. Each of these stops writes
+  a notice and stops, and otherwise installs Go and builds ci-report. Each of these stops writes
   nothing and succeeds. Otherwise it installs Bun and the
   workspace and tries to join the tailnet as tag:dispatch-results, with the federated identity of
   the run's event. A failed join prints a notice and still runs ci-report against config's url,
   with the same --caller-workflow, whose dispatch command presents the token as its bearer.
+  `bazel-results` also needs the calling step's own timeout-minutes in STEP_TIMEOUT_MINUTES, which
+  check-workflow-files.sh holds equal to it: that bound covers the whole step, Go, the build, Bun,
+  the join and the writes, and ci-report's total deadline (--deadline) is that many minutes from
+  this action's first step less 15 s, so a slow send ends with ci-report's line naming the
+  deadline before the runner cuts the step. A `bazel-results` call without a positive whole
+  STEP_TIMEOUT_MINUTES fails the step.
   It logs one JSON line per check or Bazel report and annotates failed writes after trying them all.
   Spec-check lines go to $RUNNER_TEMP/dispatch-results.jsonl; Bazel target lines go to
   bazel-results/dispatch-results.jsonl, and selection lines to $RUNNER_TEMP/dispatch-selection-results.jsonl.

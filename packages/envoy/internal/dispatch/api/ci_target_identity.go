@@ -30,7 +30,7 @@ func (s *server) verifyBrokerReportRun(ctx context.Context, project, commit stri
 	if err != nil {
 		return verifiedRun{}, githubReadRefusal(err, "the verified workflow run attempt", "which establishes its entry workflow and event", apicode.WorkflowNotShown, apicode.WorkflowUnreadable)
 	}
-	if runContext.Event != run.EventName || !ciTargetProducer(runContext.Path, runContext.Event) {
+	if runContext.Event != run.EventName || runContext.Path != actionsEntry(run.EventName) {
 		return verifiedRun{}, errorf(apicode.WorkflowNotCI, "this verified run entered through an unadmitted workflow/event pair; no target report was stored")
 	}
 	checkRun, err := s.specReads.CheckRun(ctx, reader, run.CheckRun)
@@ -66,16 +66,6 @@ func (s *server) verifyBrokerReportRun(ctx context.Context, project, commit stri
 		return verifiedRun{}, errorf(apicode.CheckRunNotTheRuns, "the check-run head is not the verified run's tested tree")
 	}
 	return verifiedRun{reader: reader, run: run, checkRun: checkRun, entry: runContext.Path, entrySHA: run.SHA}, nil
-}
-
-// ciTargetProducer is exactly the four admitted workflow/event pairs, to which
-// verifyBrokerReportRun holds a broker run attempt's entry and event, as verifyActionsRun holds a
-// GitHub Actions token's run. An inventoried producer outside them remains explicitly unreported.
-func ciTargetProducer(entry, event string) bool {
-	if entry == actionsResultWorkflow {
-		return event == "pull_request" || event == "merge_group" || event == "schedule"
-	}
-	return entry == actionsReviewWorkflow && event == "pull_request_review"
 }
 
 // header is the reporting identity of a report from verified's run, whose check run job makes:

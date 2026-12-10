@@ -1044,8 +1044,8 @@ func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) 
 	if !docs.CarriesCICheck(check.Attributes) {
 		return nil
 	}
-	violation, err := docs.CICheckRuleIn(ctx, q, check.ArtifactID, check.BlockID, check.Attributes)
-	if err != nil || violation.Rule != "" {
+	rule, err := docs.CICheckRuleIn(ctx, q, check.ArtifactID, check.BlockID, check.Attributes)
+	if err != nil || rule != "" {
 		return err
 	}
 	if check.Attributes.CITarget != "" {

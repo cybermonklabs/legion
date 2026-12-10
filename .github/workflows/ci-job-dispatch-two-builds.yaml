@@ -301,8 +301,8 @@ jobs:
           filter=$(.github/scripts/go-tagged-tests.sh twobuild packages/envoy/cmd/dispatch)
           echo "filter=$filter" >> "$GITHUB_OUTPUT"
       - name: Two-build tests of the Dispatch server
-        id: two-builds-go
         if: inputs.dispatch_two_builds_go == 'true'
+        id: two-builds-go
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
@@ -343,11 +343,7 @@ jobs:
         id: connections
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
         timeout-minutes: 2
-        run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
-          echo "connections=$connections" >> "$GITHUB_OUTPUT"
-        working-directory: packages/envoy
+        run: .github/scripts/dispatch-browser-connections.sh
       # The Chromium the install step above put under the runner's HOME, which the test reads with
       # --test_env=HOME, as dispatch-browser.yaml's multiprocess and embedder steps do.
       # --local_test_jobs=1 runs the two browser targets sequentially,

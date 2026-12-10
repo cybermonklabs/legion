@@ -116,9 +116,10 @@ func carriesCIRepo(check CheckAttributes) bool {
 	return check.CIRepo != ""
 }
 
-// CICheckViolation is the first rule a check proved by CI breaks and the selector attribute
-// responsible for it (ci_check, ci_target, ci_test or ci_config) with that attribute's value as
-// the rules read it. The zero value, with no Rule, breaks no rule.
+// CICheckViolation is the first rule a check proved by CI breaks and the attribute responsible
+// for it, with that attribute's value as the rules read it: a selector (ci_check, ci_target,
+// ci_test or ci_config) from CICheckRule, or ci_repo, which ErrInvalidCICheck also names. The zero
+// value, with no Rule, breaks no rule.
 type CICheckViolation struct {
 	Attribute string
 	Value     string
@@ -184,18 +185,17 @@ func ciRepoRule(check CheckAttributes) string {
 }
 
 // CICheckRuleIn checks the selectors and other attributes with CICheckRule,
-// then whether blockID of artifactID already holds a recorded result, which
-// names the check's ownership selector. The database read occurs only after
-// every attribute rule succeeds.
-func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID string, check CheckAttributes) (CICheckViolation, error) {
+// then whether blockID of artifactID already holds a recorded result.
+// The database read occurs only after every attribute rule succeeds.
+func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID string, check CheckAttributes) (string, error) {
 	if violation := CICheckRule(check); violation.Rule != "" {
-		return violation, nil
+		return violation.Rule, nil
 	}
 	recorded, err := ciCheckRecorded(ctx, q, artifactID, blockID)
 	if err != nil || !recorded {
-		return CICheckViolation{}, err
+		return "", err
 	}
-	return ciOwnerViolation(check, ciCheckRuleRecorded), nil
+	return ciCheckRuleRecorded, nil
 }
 
 // ciCheckRecorded reports whether blockID of artifactID holds a manual result.
@@ -213,10 +213,8 @@ func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID s
 // or repository attribute. It names the block, responsible selector or ci_repo,
 // its value and the rule, so the caller can repair it without a schema change.
 type ErrInvalidCICheck struct {
-	BlockID   string
-	Attribute string
-	Value     string
-	Rule      string
+	BlockID string
+	CICheckViolation
 }
 
 func (e *ErrInvalidCICheck) Error() string {
@@ -322,10 +320,10 @@ func introducedCIChecks(tree, prior *pmdoc.Node) []introducedCICheck {
 func refuseCICheckText(introduced []introducedCICheck) error {
 	for _, block := range introduced {
 		if violation := CICheckRule(block.check); violation.Rule != "" {
-			return &ErrInvalidCICheck{BlockID: block.blockID, Attribute: violation.Attribute, Value: violation.Value, Rule: violation.Rule}
+			return &ErrInvalidCICheck{BlockID: block.blockID, CICheckViolation: violation}
 		}
 		if rule := ciRepoRule(block.check); rule != "" {
-			return &ErrInvalidCICheck{BlockID: block.blockID, Attribute: "ci_repo", Value: block.check.CIRepo, Rule: rule}
+			return &ErrInvalidCICheck{BlockID: block.blockID, CICheckViolation: CICheckViolation{Attribute: "ci_repo", Value: block.check.CIRepo, Rule: rule}}
 		}
 	}
 	return nil
@@ -344,8 +342,7 @@ func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, intr
 			return err
 		}
 		if recorded {
-			violation := ciOwnerViolation(block.check, ciCheckRuleRecorded)
-			return &ErrInvalidCICheck{BlockID: block.blockID, Attribute: violation.Attribute, Value: violation.Value, Rule: violation.Rule}
+			return &ErrInvalidCICheck{BlockID: block.blockID, CICheckViolation: ciOwnerViolation(block.check, ciCheckRuleRecorded)}
 		}
 	}
 	return nil
@@ -370,11 +367,10 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 		check := CheckAttributesOfBlock(block)
 		var rule string
 		if carriesCISelector(check) {
-			violation, err := CICheckRuleIn(ctx, tx, artifactID, block.BlockID, check)
-			if err != nil {
+			var err error
+			if rule, err = CICheckRuleIn(ctx, tx, artifactID, block.BlockID, check); err != nil {
 				return err
 			}
-			rule = violation.Rule
 		}
 		repair := deleteJudgedCICheck
 		if rule == "" {
