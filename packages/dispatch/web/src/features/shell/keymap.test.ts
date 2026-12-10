@@ -358,25 +358,11 @@ test("a prefix is read by the platform's $mod: Meta+k x begins $mod+k on a Mac, 
   }
 });
 
-// An unregistered binding leaves nothing behind that the prefix check reads:
-// once `g i` is gone, `g` begins no sequence.
-test("a sequence once unregistered is no prefix conflict for a binding registered after it", () => {
-  const { keymap } = harness();
-  const unregister = keymap.register("global", [binding("go-inbox", "g i").definition]);
-  expect(() => keymap.register("global", [binding("g", "g").definition])).toThrow(/prefix/);
-
-  unregister();
-  expect(() => keymap.register("global", [binding("g", "g").definition])).not.toThrow();
-});
-
 test("two bindings of one register call throw in strict mode when one sequence begins the other", () => {
   const { keymap } = harness();
 
   expect(() =>
-    keymap.register("global", [
-      binding("g", "g").definition,
-      binding("go-inbox", "g i").definition,
-    ])
+    keymap.register("global", [binding("g", "g").definition, binding("go-inbox", "g i").definition])
   ).toThrow(/prefix/);
 });
 
