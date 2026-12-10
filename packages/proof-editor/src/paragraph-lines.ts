@@ -40,7 +40,8 @@
  * `paragraphLineRefusal` converts the paragraph's offsets with the view's `at`, the containers are
  * built from the ancestors' offsets converted the same way, and the line offsets the judges take,
  * and the offset `paragraphLineRefusal` gives, count into the view's text. They read the judged
- * lines and the enclosing containers' opening lines, not a document prefix.
+ * lines and the enclosing containers' prefixes on their opening lines, not a document prefix and
+ * not the rest of an opening line.
  */
 
 import type { LineFeedText } from "./line-feeds.js";
@@ -72,10 +73,11 @@ function nextColumn(char: string, column: number): number {
   return char === "\t" ? column + 4 - (column % 4) : column + 1;
 }
 
-/** The cursor after the spaces and tabs at `from`, stopping before the line ending. */
-function pastIndent(text: string, from: Cursor, end: number): Cursor {
+/** The cursor after the spaces and tabs at `from`. An LF is neither, so the scan stops before the
+ *  line ending and reads only the indentation. */
+function pastIndent(text: string, from: Cursor): Cursor {
   let { offset, column } = from;
-  while (offset < end && (text[offset] === " " || text[offset] === "\t")) {
+  while (offset < text.length && (text[offset] === " " || text[offset] === "\t")) {
     column = nextColumn(text[offset], column);
     offset++;
   }
@@ -105,17 +107,14 @@ function atOffset(text: string, from: Cursor, target: number): Cursor {
   return { offset, column };
 }
 
-/** Strip matching containers in order. A missing prefix ends the stripping: the rest of a lazy
- *  continuation is offered to block parsers at that container's parent, not its innermost child. */
-function pastContainers(
-  text: string,
-  line: number,
-  end: number,
-  containers: readonly Container[]
-): Cursor {
+/** Strip matching containers in order from the line that starts at `line`. A missing prefix ends
+ *  the stripping: the rest of a lazy continuation is offered to block parsers at that container's
+ *  parent, not its innermost child. It reads only the containers' prefixes and the spaces and tabs
+ *  before them, so it stops before the line's text and its LF. */
+function pastContainers(text: string, line: number, containers: readonly Container[]): Cursor {
   let cursor: Cursor = { offset: line, column: 0 };
   for (const container of containers) {
-    const indent = pastIndent(text, cursor, end);
+    const indent = pastIndent(text, cursor);
     const width = indent.column - cursor.column;
     switch (container.type) {
       case "quote":
@@ -171,25 +170,42 @@ function paragraphLineEnd(
 
 /** A list item's content starts after its marker and one to four columns of spacing. A marker
  *  ending its line, or followed by five or more columns, contributes only one spacing column.
- *  mdast's listItem starts at the marker, so its preceding indentation belongs to the width too. */
-function listContent(text: string, marker: Cursor, end: number): Cursor {
+ *  mdast's listItem starts at the marker, so its preceding indentation belongs to the width too.
+ *  It reads the marker and the spaces and tabs after it, which an LF ends, and none of the
+ *  content. */
+function listContent(text: string, marker: Cursor): Cursor {
   let offset = marker.offset + 1;
   if (/[0-9]/.test(text[marker.offset])) {
-    while (offset < end && /[0-9]/.test(text[offset])) offset++;
+    while (offset < text.length && /[0-9]/.test(text[offset])) offset++;
     offset++; // The ordered marker's `.` or `)`.
   }
   const afterMarker = { offset, column: marker.column + offset - marker.offset };
-  const indent = pastIndent(text, afterMarker, end);
+  const indent = pastIndent(text, afterMarker);
   const width = indent.column - afterMarker.column;
-  const blank = indent.offset === end;
+  // The marker ends its line when the spaces and tabs after it reach the text's end or an LF.
+  const blank = indent.offset === text.length || text[indent.offset] === "\n";
   if (blank || width > 4) {
     return takeIndent(text, afterMarker, 1);
   }
   return indent;
 }
 
+/** Whether no LF stands in `text` from `from` through `target`: whether `target` is on the line
+ *  that holds `from`, before its LF. The scan reads from `from` to `target`, or to the LF where
+ *  one comes first, never the rest of the line. */
+function onLine(text: string, from: number, target: number): boolean {
+  let offset = from;
+  while (offset <= target && offset < text.length && text[offset] !== "\n") offset++;
+  return offset > target;
+}
+
 /** The containers `ancestors` open around a paragraph, outermost first, each with the prefix Go's
- *  block parser strips from a line inside it. The ancestors' positions are the tree's own offsets. */
+ *  block parser strips from a line inside it. The ancestors' positions are the tree's own offsets.
+ *  Each scan reads only a container's prefix on its opening line: back to the line's start, past
+ *  the outer containers' prefixes and the indentation to a list item's or typed block's marker,
+ *  past a list item's marker and spacing, and through a footnote definition's label and spacing.
+ *  The scans stop before the opening line's text, so a long opening line costs nothing for each
+ *  paragraph inside the container. */
 function containersOf(source: LineFeedText, ancestors: readonly MarkdownContainer[]): Container[] {
   const { text } = source;
   const containers: Container[] = [];
@@ -208,7 +224,7 @@ function containersOf(source: LineFeedText, ancestors: readonly MarkdownContaine
         const childStart = node.children?.[0]?.position?.start?.offset;
         const childOffset = childStart === undefined ? undefined : source.at(childStart);
         const content =
-          childOffset !== undefined && childOffset < lineEnd(text, offset)
+          childOffset !== undefined && onLine(text, offset, childOffset)
             ? atOffset(text, { offset: line, column: 0 }, childOffset)
             : undefined;
         containers.push({ type: "indent", line, width: 4, content });
@@ -217,11 +233,10 @@ function containersOf(source: LineFeedText, ancestors: readonly MarkdownContaine
       case "listItem":
       case "containerDirective": {
         const line = lineStart(text, offset);
-        const end = lineEnd(text, offset);
-        const parent = pastContainers(text, line, end, containers);
+        const parent = pastContainers(text, line, containers);
         const marker = atOffset(text, parent, offset);
         if (node.type === "listItem") {
-          const content = listContent(text, marker, end);
+          const content = listContent(text, marker);
           containers.push({
             type: "indent",
             line,
@@ -310,8 +325,8 @@ function laterLineJudge(
   const containers = containersOf(source, ancestors);
   return (line) => {
     const lineFeed = lineEnd(text, line);
-    const cursor = pastContainers(text, line, lineFeed, containers);
-    const indent = pastIndent(text, cursor, lineFeed);
+    const cursor = pastContainers(text, line, containers);
+    const indent = pastIndent(text, cursor);
     // Four or more columns in, the line is indented code to the block parser, which leaves it.
     if (indent.column - cursor.column < 4) {
       const reason = judges.blockParser(text.slice(indent.offset, lineFeed));
