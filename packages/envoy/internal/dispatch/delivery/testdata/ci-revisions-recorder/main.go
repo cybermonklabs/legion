@@ -1,7 +1,7 @@
-// Command ci-revisions-recorder records the fixture of intake's CI evidence revisions that
-// cmd/dispatch's TestCIParityOnTheServer replays, ci-revisions.jsonl beside this directory: it
-// pulls the messages a durable on the revisions stream holds and writes one JSON line for each, in
-// the order the durable delivers them,
+// Command ci-revisions-recorder records a fixture of intake's CI evidence revisions,
+// ci-revisions.jsonl beside this directory, for a running-server test of the CI revisions reader
+// to publish again: it pulls the messages a durable on the revisions stream holds and writes one
+// JSON line for each, in the order the durable delivers them,
 //
 //	{"subject":"<the message's subject>","data":"<the standard base64 of its payload>"}
 //
@@ -55,7 +55,7 @@ func main() {
 	flags.SetOutput(os.Stderr)
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), "usage: go run ./internal/dispatch/delivery/testdata/ci-revisions-recorder --server <URL> [flags]")
-		fmt.Fprintln(flags.Output(), "Pulls a durable on intake's CI evidence revisions stream into TestCIParityOnTheServer's fixture,")
+		fmt.Fprintln(flags.Output(), "Pulls a durable on intake's CI evidence revisions stream into a fixture of its revisions,")
 		fmt.Fprintln(flags.Output(), `one line {"subject":…,"data":<base64 of the payload>} a message, acknowledging each once written.`)
 		flags.PrintDefaults()
 	}
