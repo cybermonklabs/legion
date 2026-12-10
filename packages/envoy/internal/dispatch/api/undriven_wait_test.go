@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -63,7 +64,7 @@ func oneConnectionServer(t *testing.T, deps Deps) (*server, uint32) {
 	callStore, pid := oneConnectionStore(t, deps)
 	deps.Store = callStore
 	served := register(http.NewServeMux(), t.Context(), deps)
-	t.Cleanup(served.waitBackground)
+	testcleanup.Add(t, served.waitBackground)
 	return served, pid
 }
 
@@ -190,19 +191,16 @@ func TestUndrivenDeliverySettleWaitsOutsideItsTransaction(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	var released sync.Once
 	releaseListener := func() { released.Do(func() { close(release) }) }
 	defer releaseListener()
 	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, settle: time.Hour})
 	issue := createInteractionIssue(t, handler, "LOCK", "Held delivery settle", "A spec.\n")
 	callHandler, pid := oneConnectionHandler(t, deps)
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- dispatchRequest(t, callHandler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-			"body": "Did this ship?", "target": "session:s1", "delivery": "btw",
-		}, "alice")
-	}()
+	answered := startJSONRequest(t, t.Context(), callHandler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+		"body": "Did this ship?", "target": "session:s1", "delivery": "btw",
+	})
 	testwait.Receive(t, "the message to reach its listener before settling", entered)
 	answer, samples := storetest.HoldPastTries(t, database, pid, storetest.HeldOwner(store.IssueOwner(issue.Key), store.OwnerHoldStatement), func() *httptest.ResponseRecorder {
 		releaseListener()

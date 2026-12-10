@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -76,7 +77,7 @@ func readyProjectBlockAsk(t *testing.T) projectBlockAsk {
 	callDeps := deps
 	callDeps.Store = callStore
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), callDeps).Wait)
+	testcleanup.Add(t, Register(mux, t.Context(), callDeps).Wait)
 	return projectBlockAsk{
 		database: database, ask: ask, key: docs.ProjectCopiesKey(project),
 		call: mux, callPool: callStore.Pool, pid: pid,

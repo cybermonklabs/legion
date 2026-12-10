@@ -386,20 +386,23 @@ func TestWindowRepairWorksBesideAnOldBuildRecountAndAnotherPass(t *testing.T) {
 			oldRuns++
 		}
 	}
-	ended := make(chan error, 2)
+	// The pass whose repairs call runOldCountsStatement, which can fail the test, runs on the test's
+	// own goroutine; the other pass runs beside it, both let go together.
+	ended := make(chan error, 1)
 	var start sync.WaitGroup
 	start.Add(2)
-	for _, pass := range []CountsDeps{counts, quietCounts(database)} {
-		go func() {
-			start.Done()
-			start.Wait()
-			ended <- pass.recount(ctx)
-		}()
+	go func() {
+		start.Done()
+		start.Wait()
+		ended <- quietCounts(database).recount(ctx)
+	}()
+	start.Done()
+	start.Wait()
+	if err := counts.recount(ctx); err != nil {
+		t.Fatal(err)
 	}
-	for range 2 {
-		if err := testwait.Receive(t, "both recount passes", ended); err != nil {
-			t.Fatal(err)
-		}
+	if err := testwait.Receive(t, "the other recount pass", ended); err != nil {
+		t.Fatal(err)
 	}
 	if oldRuns != 3 {
 		t.Fatalf("old recount ran %d times, want three", oldRuns)

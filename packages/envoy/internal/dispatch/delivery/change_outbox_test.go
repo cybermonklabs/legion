@@ -828,14 +828,31 @@ func TestASessionGroupWriteAndAPreviousBuildGroupWriteTakeTurnsOnTheGroupsLock(t
 	if stored.Name != names[1] || !slices.Equal(stored.Sessions, []string{"outbox-s2"}) {
 		t.Errorf("the group is %+v, want %s, renamed by the previous build's write, holding outbox-s2 from this build's update", stored, names[1])
 	}
+	// Each writer logs on its own path: the previous build's write inserts its change into the log
+	// directly, under the change log's lock, and this build's update into the outbox. Both are read
+	// before any drain, so a writer that stopped logging fails here whatever the other wrote: this
+	// build's update alone logs two changes (one membership deleted, one inserted).
+	var direct, pending int
+	if err := pool.QueryRow(ctx, `
+		select (select count(*) from delivery_changes where kind = $1 and seq > $2),
+		       (select count(*) from delivery_changes_pending where kind = $1)`, ChangeKindSessionGroup, before).Scan(&direct, &pending); err != nil {
+		t.Fatalf("count the session_group changes before the drain: %v", err)
+	}
+	if direct < 1 {
+		t.Errorf("the previous build's group write logged no session_group change into delivery_changes directly")
+	}
+	if pending < 1 {
+		t.Errorf("this build's group update left no session_group change in the outbox")
+	}
 	groupChanges := 0
 	for _, change := range changesAfter(t, ctx, pool, before) {
 		if change.Kind == ChangeKindSessionGroup {
 			groupChanges++
 		}
 	}
-	if groupChanges < 2 {
-		t.Errorf("the two group writes logged %d session_group changes, want at least one each", groupChanges)
+	if groupChanges != direct+pending {
+		t.Errorf("after the drain the log holds %d session_group changes after seq %d, want the previous build's %d and this build's %d drained from the outbox",
+			groupChanges, before, direct, pending)
 	}
 }
 
@@ -1103,7 +1120,7 @@ func TestEveryTakerOfTheChangeLogLockIsListed(t *testing.T) {
 			}
 			ast.Inspect(fn.Body, func(node ast.Node) bool {
 				id, ok := node.(*ast.Ident)
-				if ok && (id.Name == "queueLockChanges" || id.Name == "lockChangesStatement" || id.Name == "ChangeLogKey") {
+				if ok && (id.Name == "lockChangesStatement" || id.Name == "ChangeLogKey") {
 					check(fmt.Sprintf("Go %s:%s -> %s", path, fn.Name.Name, id.Name))
 				}
 				return true

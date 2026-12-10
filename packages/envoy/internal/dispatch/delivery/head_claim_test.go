@@ -122,6 +122,10 @@ func TestCancellingAHeadClaimProbeLeavesNoClaimOrBackend(t *testing.T) {
 // successive conflicts, rolls back, and the effect eventually commits exactly one claim.
 func TestAHeadClaimProbeBoundsSuccessiveOlderWriters(t *testing.T) {
 	// Not parallel: it checks the 2.25 s HeldWaitTransactionBound over two holds of 1.2 s.
+	const each = 1200 * time.Millisecond
+	if store.SessionLockTry <= each {
+		t.Fatal("the older-writer hold must be shorter than one probe")
+	}
 	database := storetest.Open(t)
 	pool, ctx := database.Pool, t.Context()
 	const delivery = "successive-head-claim-writers"
@@ -152,14 +156,14 @@ func TestAHeadClaimProbeBoundsSuccessiveOlderWriters(t *testing.T) {
 		}
 		return queued, queued
 	})
-	time.Sleep(1200 * time.Millisecond)
+	time.Sleep(each)
 	if err := h.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := testwait.Receive(t, "the second older claim writer", granted); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(1200 * time.Millisecond)
+	time.Sleep(each)
 	if err := w1.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -174,8 +178,5 @@ func TestAHeadClaimProbeBoundsSuccessiveOlderWriters(t *testing.T) {
 	var claims int
 	if err := pool.QueryRow(ctx, `select count(*) from applied_deliveries where delivery_id = $1`, delivery).Scan(&claims); err != nil || claims != 1 {
 		t.Fatalf("claims after successive older writers = %d, error %v; want one", claims, err)
-	}
-	if store.SessionLockTry <= 1200*time.Millisecond {
-		t.Fatal("the older-writer hold must be shorter than one probe")
 	}
 }

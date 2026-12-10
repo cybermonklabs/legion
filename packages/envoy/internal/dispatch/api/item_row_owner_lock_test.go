@@ -1,9 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -83,10 +85,11 @@ type lockedItemWrite struct {
 	// outcome. Such an invocation is a refusal control, not successful-contention write proof.
 	refused func() bool
 	// server, send and answered are a route row's own request, set by routeWrite alone: send
-	// runs the request on the handler it is given, answered fails the test unless what it
-	// answered is the write the row means, and server is the handler of the fixture the row
-	// seeded on. call is send on the row's one-connection handler; the xid window table
-	// (route_xid_window_test.go) runs send on server under a marked context instead.
+	// serves the request the row built on the test's goroutine (keptRequest) on the handler it
+	// is given, answered fails the test unless what it answered is the write the row means, and
+	// server is the handler of the fixture the row seeded on. call is send on the row's
+	// one-connection handler; the xid window table (route_xid_window_test.go) runs send on server
+	// under a marked context instead.
 	server   http.Handler
 	send     func(handler http.Handler) *httptest.ResponseRecorder
 	answered func(t *testing.T, answer *httptest.ResponseRecorder)
@@ -198,7 +201,7 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the issue message route",
 		file:     "internal/dispatch/api/messages.go",
-		function: "createStoredMessage",
+		function: "storeMessage",
 		ready:    readyIssueMessage,
 	},
 	{
@@ -216,7 +219,7 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the anchor-block backfill",
 		file:     "internal/dispatch/docs/anchor_blocks.go",
-		function: "backfillAnchorBlock",
+		function: "backfillAnchorBlockOnce",
 		ready:    readyAnchorBlockBackfill,
 	},
 }
@@ -382,8 +385,10 @@ func newItemRowFixture(t *testing.T, options testServerOptions, title, spec stri
 
 // routeWrite readies a route of this package as a row's write: the request goes through a handler
 // on a store with one connection of its own, so the backend the wait watches is the request's.
-// send runs on the test's other goroutine and hands its answer to wrote, which runs on the test's
-// own once the lock has been given back.
+// send builds the request and runs it on the handler it is given; it runs once here, on the test's
+// own goroutine (recordRouteRequest), and the row serves the request it built on the test's other
+// goroutine, where nothing can fail the test, and hands the answer to wrote, which runs on the
+// test's own once the lock has been given back.
 func (f itemRowFixture) routeWrite(
 	t *testing.T,
 	writes string,
@@ -392,7 +397,7 @@ func (f itemRowFixture) routeWrite(
 ) lockedItemWrite {
 	t.Helper()
 	handler, pid := oneConnectionHandler(t, f.deps)
-	return f.routeWriteOn(handler, pid, writes, send, wrote)
+	return f.routeWriteOn(t, handler, pid, writes, send, wrote)
 }
 
 // routeWriteAndDocs is routeWrite for a route whose transaction runs under
@@ -407,17 +412,20 @@ func (f itemRowFixture) routeWriteAndDocs(
 ) lockedItemWrite {
 	t.Helper()
 	handler, _, pid := oneConnectionHandlerAndDocs(t, f.deps)
-	return f.routeWriteOn(handler, pid, writes, send, wrote)
+	return f.routeWriteOn(t, handler, pid, writes, send, wrote)
 }
 
 // routeWriteOn is the row routeWrite readies on handler, whose one connection's backend is pid.
 func (f itemRowFixture) routeWriteOn(
+	t *testing.T,
 	handler http.Handler,
 	pid uint32,
 	writes string,
 	send func(handler http.Handler) *httptest.ResponseRecorder,
 	wrote func(t *testing.T, answer *httptest.ResponseRecorder),
 ) lockedItemWrite {
+	t.Helper()
+	request := recordRouteRequest(t, f.handler, send)
 	var answer *httptest.ResponseRecorder
 	return lockedItemWrite{
 		database: f.database,
@@ -425,15 +433,62 @@ func (f itemRowFixture) routeWriteOn(
 		pid:      pid,
 		writes:   writes,
 		call: func() string {
-			answer = send(handler)
+			answer = request.serve(handler)
 			return fmt.Sprintf("status=%d body=%s", answer.Code, answer.Body.String())
 		},
 		wrote:    func(t *testing.T) { wrote(t, answer) },
 		refused:  func() bool { return answer != nil && answer.Code >= http.StatusBadRequest },
 		server:   f.handler,
-		send:     send,
+		send:     request.serve,
 		answered: wrote,
 	}
+}
+
+// keptRequest is the one write a route row's send builds, kept with its body so that it can be
+// served later, on another goroutine.
+type keptRequest struct {
+	request *http.Request
+	body    []byte
+}
+
+// recordRouteRequest runs send on the test's goroutine, where whatever builds the request may fail
+// the test, against a handler that keeps the one write send makes unserved. A read send makes
+// first (a GET, such as the role-holder read recordResult makes before its write) is served on
+// server, the fixture's own handler. It fails t unless send made exactly one write.
+func recordRouteRequest(t *testing.T, server http.Handler, send func(handler http.Handler) *httptest.ResponseRecorder) keptRequest {
+	t.Helper()
+	var kept []keptRequest
+	var failure error
+	send(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			server.ServeHTTP(w, r)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil && failure == nil {
+			failure = err
+		}
+		kept = append(kept, keptRequest{request: r, body: body})
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	if failure != nil {
+		t.Fatalf("read the body of the row's request: %v", failure)
+	}
+	if len(kept) != 1 {
+		t.Fatalf("the row's send made %d writes, want the one write the held lock delays", len(kept))
+	}
+	return kept[0]
+}
+
+// serve serves the kept request on handler and answers its response. It fails no test, so the
+// goroutine a hold runs the write on may call it, once or more.
+func (r keptRequest) serve(handler http.Handler) *httptest.ResponseRecorder {
+	request := r.request.Clone(r.request.Context())
+	request.Body = io.NopCloser(bytes.NewReader(r.body))
+	request.ContentLength = int64(len(r.body))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
 }
 
 // readyCommentCreate drives POST /api/v1/issues/{key}/comments, which inserts the comment row

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // holdDocumentRoom takes the room lock of document artifactID in a transaction of the test's own,
@@ -25,7 +26,7 @@ func holdDocumentRoom(t *testing.T, database *store.Store, artifactID string) {
 	if err != nil {
 		t.Fatalf("begin the room's holder: %v", err)
 	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
 	key := store.RoomKey(artifactID)
 	if _, err := holder.Exec(ctx, key.Xact, key.Args...); err != nil {
 		t.Fatalf("hold the document's room: %v", err)

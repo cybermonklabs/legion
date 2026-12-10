@@ -89,8 +89,13 @@ func queueRoomHolders(t *testing.T, database *store.Store, room string) (*storet
 			}
 			granted <- nil
 			time.Sleep(reservedRoomHolderSpan)
+			// This runs on a goroutine of the group, where a failure of the test must not be
+			// raised: a wait that gives up is reported and the holder rolls back.
 			if index == len(holders)-1 {
-				testwait.Receive(t, "the queue's write witness to be ready", letLastGo)
+				if _, err := testwait.ReceiveInHelper("queueRoomHolders", "the queue's write witness to be ready", letLastGo); err != nil {
+					t.Errorf("room holder %d: %v", index+1, err)
+					return
+				}
 			}
 			if err := tx.Commit(ctx); err != nil {
 				t.Errorf("commit room holder %d: %v", index+1, err)
@@ -133,7 +138,9 @@ func writeBehindRoomQueue[T any](t *testing.T, database *store.Store, room strin
 
 // sampleRoomTries samples, every 50 ms until stop runs, how long each transaction of database's
 // backends but the test's own has been open while it runs a session-level room lock's try, and
-// answers the longest and whether it saw one.
+// answers the longest and whether it saw one; a read that fails fails the test at stop. The
+// sampler ends once, at stop or at the test's end, whichever comes first, so a test that fails
+// before it stops leaves none running.
 func sampleRoomTries(t *testing.T, database *store.Store) (stop func() (time.Duration, bool)) {
 	t.Helper()
 	conn := connectApartFrom(t, database)
@@ -141,6 +148,7 @@ func sampleRoomTries(t *testing.T, database *store.Store) (stop func() (time.Dur
 	type sampled struct {
 		longest time.Duration
 		saw     bool
+		err     error
 	}
 	ended := make(chan sampled, 1)
 	go func() {
@@ -149,10 +157,14 @@ func sampleRoomTries(t *testing.T, database *store.Store) (stop func() (time.Dur
 		defer ticker.Stop()
 		for {
 			var age *time.Duration
-			if err := conn.QueryRow(context.Background(), `
+			err := conn.QueryRow(context.Background(), `
 				select max(clock_timestamp() - xact_start) from pg_stat_activity
 				where datname = current_database() and application_name <> $1
-				  and query like '%pg_advisory_lock(hashtext%'`, reservationTestApplication).Scan(&age); err == nil && age != nil {
+				  and query like '%pg_advisory_lock(hashtext%'`, reservationTestApplication).Scan(&age)
+			switch {
+			case err != nil && samples.err == nil:
+				samples.err = fmt.Errorf("sample the room tries: %w", err)
+			case err == nil && age != nil:
 				samples.saw = true
 				samples.longest = max(samples.longest, *age)
 			}
@@ -164,21 +176,33 @@ func sampleRoomTries(t *testing.T, database *store.Store) (stop func() (time.Dur
 			}
 		}
 	}()
+	var once sync.Once
+	var seen sampled
+	finish := func() {
+		once.Do(func() {
+			close(quit)
+			seen = testwait.Receive(t, "the sampler to stop", ended)
+		})
+	}
+	testcleanup.Add(t, finish)
 	return func() (time.Duration, bool) {
-		close(quit)
-		samples := testwait.Receive(t, "the sampler to stop", ended)
-		return samples.longest, samples.saw
+		t.Helper()
+		finish()
+		if seen.err != nil {
+			t.Fatal(seen.err)
+		}
+		return seen.longest, seen.saw
 	}
 }
 
-// joinedTransactionAge is how long tx has been open, read off its backend's xact_start.
-func joinedTransactionAge(t *testing.T, ctx context.Context, tx pgx.Tx) time.Duration {
-	t.Helper()
+// joinedTransactionAge is how long tx has been open, read off its backend's xact_start. It fails
+// no test, so the call a goroutine of the test runs may read it.
+func joinedTransactionAge(ctx context.Context, tx pgx.Tx) (time.Duration, error) {
 	var age time.Duration
 	if err := tx.QueryRow(ctx, `select clock_timestamp() - xact_start from pg_stat_activity where pid = pg_backend_pid()`).Scan(&age); err != nil {
-		t.Fatalf("read the transaction's age: %v", err)
+		return 0, fmt.Errorf("read the transaction's age: %w", err)
 	}
-	return age
+	return age, nil
 }
 
 // reservedEdit is a live edit of artifactID, the document of issue DOC-1, the way the API's live
@@ -202,9 +226,9 @@ func reservedEdit(ctx context.Context, service *Service, artifactID string, ops 
 	if _, err := service.ApplyOps(joined, artifactID, ops, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
 		return 0, err
 	}
-	var age time.Duration
-	if err := tx.QueryRow(ctx, `select clock_timestamp() - xact_start from pg_stat_activity where pid = pg_backend_pid()`).Scan(&age); err != nil {
-		return 0, fmt.Errorf("read the transaction's age: %w", err)
+	age, err := joinedTransactionAge(ctx, tx)
+	if err != nil {
+		return 0, err
 	}
 	return age, ledger.Commit(ctx)
 }
@@ -290,7 +314,10 @@ func TestALiveEditBehindQueuedRoomHoldersInsideItsTransactionKeepsItOpen(t *test
 		if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
 			return result{err: err}
 		}
-		age := joinedTransactionAge(t, ctx, tx)
+		age, err := joinedTransactionAge(ctx, tx)
+		if err != nil {
+			return result{err: err}
+		}
 		joined, ledger := service.Join(ctx, tx)
 		defer ledger.Discard()
 		if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Beta"}},
@@ -403,10 +430,12 @@ func TestAReservationEndsItsSlotOnceWhicheverWayItsTransactionEnds(t *testing.T)
 
 	t.Run("released before any write took it", func(t *testing.T) {
 		reservation := service.ReserveLiveWrite(artifactID)
+		defer reservation.Release()
 		tx, err := database.Pool.BeginHolding(ctx, pgx.TxOptions{}, append([]store.HoldStep{store.HoldOwners(store.IssueOwner("DOC-1"))}, stepsOf(t)(reservation.Steps(ctx))...)...)
 		if err != nil {
 			t.Fatalf("begin holding: %v", err)
 		}
+		defer tx.Rollback(ctx)
 		if holder(t) == nil {
 			t.Fatalf("the reservation holds no writer slot")
 		}

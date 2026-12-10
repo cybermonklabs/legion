@@ -1208,7 +1208,7 @@ func TestACloseAndAReopenOfAnIssueWithAColdDocumentWriteItsAskStatesInOneAttempt
 	counted := &statusAskStateWrites{}
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		service = docs.New(docs.Deps{Store: database, Settle: time.Hour})
-		t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 		counted.API = service
 		return counted
 	})

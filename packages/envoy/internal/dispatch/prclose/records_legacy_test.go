@@ -2,12 +2,10 @@ package prclose
 
 import (
 	"context"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A close's record beside an earlier build (protocol 0), whose writer holds the issue's row from
@@ -23,19 +21,9 @@ func TestACloseRecordBesideAnEarlierBuildWaitsForTheIssuesRowOutsideItsTransacti
 	r := newRulesRig(t)
 	key := r.seedClose(1, "done", r.now)
 	registerEarlierBuild(t, r.pool)
-	closing, release := make(chan struct{}, 1), make(chan struct{})
-	var released sync.Once
-	releaseClose := func() { released.Do(func() { close(release) }) }
+	closing, releaseClose := r.pauseClose()
 	defer releaseClose()
-	r.github.mu.Lock()
-	r.github.beforeClose = func() {
-		closing <- struct{}{}
-		<-release
-	}
-	r.github.mu.Unlock()
-	passed := make(chan error, 1)
-	go func() { passed <- r.closePass() }()
-	testwait.Receive(t, "the pass to send the pull request's close", closing)
+	passed := r.startClosePass(t, closing)
 	database := &store.Store{Pool: r.pool}
 	held := storetest.HeldOwnerRow(t, database, store.IssueOwner(key), issueRowWait)
 	err, samples := storetest.HoldPastTries(t, database, 0, held, func() error {

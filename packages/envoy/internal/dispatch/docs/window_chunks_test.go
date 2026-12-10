@@ -419,6 +419,7 @@ func TestAnItemWindowWriteOfManyChangedEmbeddedWindowsCommitsInBoundedTransactio
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer tx.Rollback(ctx)
 			if written, err := refs.WriteItemWindows(ctx, tx, kind, id); err != nil || !written {
 				t.Fatalf("single-statement item write = %t, %v", written, err)
 			}

@@ -78,8 +78,13 @@ func queueOwnerHolders(t *testing.T, database *store.Store, owner store.Owner) (
 			}
 			granted <- nil
 			time.Sleep(heldOwnerHolderSpan)
+			// This runs on a goroutine of the group, where a failure of the test must not be
+			// raised: a wait that gives up is reported and the holder rolls back.
 			if index == len(holders)-1 {
-				testwait.Receive(t, "the queue's write witness to be ready", letLastGo)
+				if _, err := testwait.ReceiveInHelper("queueOwnerHolders", "the queue's write witness to be ready", letLastGo); err != nil {
+					t.Errorf("owner holder %d: %v", index+1, err)
+					return
+				}
 			}
 			if err := tx.Commit(ctx); err != nil {
 				t.Errorf("commit owner holder %d: %v", index+1, err)
@@ -106,14 +111,17 @@ func queueOwnerHolders(t *testing.T, database *store.Store, owner store.Owner) (
 }
 
 // backendTransactions is what sampleBackendTransactions saw of one backend: the longest a try of a
-// hold (a statement of owner_lock_hold) had its implicit transaction open, and the longest any
-// other transaction of the backend was open.
+// hold (a statement of owner_lock_hold) had its implicit transaction open, the longest any other
+// transaction of the backend was open, and the first read that failed.
 type backendTransactions struct {
 	longestTry, longestTransaction time.Duration
 	sawTry                         bool
+	err                            error
 }
 
-// sampleBackendTransactions samples backend pid of database every 50 ms until stop runs.
+// sampleBackendTransactions samples backend pid of database every 50 ms until stop runs; a read
+// that fails fails the test at stop. The sampler ends once, at stop or at the test's end,
+// whichever comes first, so a test that fails before it stops leaves none running.
 func sampleBackendTransactions(t *testing.T, database *store.Store, pid uint32) (stop func() backendTransactions) {
 	t.Helper()
 	conn := connectHeldOwnerTest(t, database)
@@ -126,15 +134,17 @@ func sampleBackendTransactions(t *testing.T, database *store.Store, pid uint32) 
 		for {
 			var age *time.Duration
 			var try bool
-			if err := conn.QueryRow(context.Background(), `
+			err := conn.QueryRow(context.Background(), `
 				select clock_timestamp() - xact_start, query like '%owner_lock_hold%' and state = 'active'
-				from pg_stat_activity where pid = $1`, pid).Scan(&age, &try); err == nil && age != nil {
-				if try {
-					samples.sawTry = true
-					samples.longestTry = max(samples.longestTry, *age)
-				} else {
-					samples.longestTransaction = max(samples.longestTransaction, *age)
-				}
+				from pg_stat_activity where pid = $1`, pid).Scan(&age, &try)
+			switch {
+			case err != nil && samples.err == nil:
+				samples.err = fmt.Errorf("sample backend %d: %w", pid, err)
+			case err == nil && age != nil && try:
+				samples.sawTry = true
+				samples.longestTry = max(samples.longestTry, *age)
+			case err == nil && age != nil:
+				samples.longestTransaction = max(samples.longestTransaction, *age)
 			}
 			select {
 			case <-quit:
@@ -144,9 +154,22 @@ func sampleBackendTransactions(t *testing.T, database *store.Store, pid uint32) 
 			}
 		}
 	}()
+	var once sync.Once
+	var seen backendTransactions
+	finish := func() {
+		once.Do(func() {
+			close(quit)
+			seen = testwait.Receive(t, "the sampler to stop", ended)
+		})
+	}
+	testcleanup.Add(t, finish)
 	return func() backendTransactions {
-		close(quit)
-		return testwait.Receive(t, "the sampler to stop", ended)
+		t.Helper()
+		finish()
+		if seen.err != nil {
+			t.Fatal(seen.err)
+		}
+		return seen
 	}
 }
 
@@ -165,11 +188,8 @@ func TestACommentBehindQueuedOwnerHoldersWaitsOutsideItsTransaction(t *testing.T
 	owner := store.IssueOwner(issue.Key)
 	witness, release := queueOwnerHolders(t, database, owner)
 	started := time.Now()
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- dispatchRequest(t, commentHandler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
-			map[string]any{"body": "Behind the queue."}, "alice")
-	}()
+	answered := startJSONRequest(t, t.Context(), commentHandler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+		map[string]any{"body": "Behind the queue."})
 	testwait.Until(t, "the comment's own waiting request to be sampled", func() (bool, bool) {
 		select {
 		case answer := <-answered:

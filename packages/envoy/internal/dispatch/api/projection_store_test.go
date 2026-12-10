@@ -513,7 +513,7 @@ type runtimeTableSite struct {
 var runtimeTableSites = map[string]runtimeTableSite{
 	// The one-time pin of a legacy quote anchor's block, over asks and then comments
 	// (BackfillAnchorBlocks): the anchor's block_id key alone, which keeps its artifact.
-	"packages/envoy/internal/dispatch/docs/anchor_blocks.go#docs.*Service.backfillAnchorBlock: update table": {
+	"packages/envoy/internal/dispatch/docs/anchor_blocks.go#docs.*Service.backfillAnchorBlockOnce: update table": {
 		tables: []string{"comments"}, sets: []string{"the anchor's block_id key"},
 	},
 	// A version's refresh of the anchors on its document, over asks and comments: the anchor's

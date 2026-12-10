@@ -65,8 +65,7 @@ func TestPriorityNodeReadinessBoundsSequentialTupleAndTransactionWaits(t *testin
 	if err := testwait.Receive(t, "the readiness statement to finish", answered); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("sequential node locks: %d samples over %v; longest transaction %v", samples.Samples, samples.Span, samples.Longest)
-	if samples.Samples == 0 || samples.Longest >= storetest.HeldWaitTransactionBound {
-		t.Fatalf("sequential node waits kept a transaction for %v in %d samples, want below %v", samples.Longest, samples.Samples, storetest.HeldWaitTransactionBound)
-	}
+	// RequireOutside logs the samples and fails on a failed read of the sampler, on fewer than two
+	// samples of the readiness waiting across a whole try, and on a transaction as old as the bound.
+	samples.RequireOutside(t, "")
 }

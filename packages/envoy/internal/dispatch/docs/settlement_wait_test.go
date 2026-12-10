@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -153,7 +154,7 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 // moves, so the budget never ends the settlement, and a settlement that waited for the lock would
 // keep Shutdown from returning until the test's context ends, which fails the test through
 // docstest.Shutdown's give-up or through Shutdown's error.
-func TestShutdownsSettlementLockWaitIsOneStatement(t *testing.T) {
+func TestShutdownsSettlementTriesTheHeldLockWithoutWaiting(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -260,7 +261,8 @@ func (s documentLockSamples) require(t *testing.T, span time.Duration) {
 // sampleDocumentLockWaits reads pg_locks every 10 ms on a connection of its own, from its call until
 // the stop it answers, for a request of room's document lock (lockDocumentRoom's
 // pg_advisory_xact_lock(hashtext(room)), and the session form of that lock) that is not granted,
-// which is a request that waits, whichever backend made it.
+// which is a request that waits, whichever backend made it. The sampler ends once, at stop or at
+// the test's end, whichever comes first, so a test that fails before it stops leaves none running.
 func sampleDocumentLockWaits(t *testing.T, database *store.Store, room string) (stop func() documentLockSamples) {
 	t.Helper()
 	conn, err := pgx.ConnectConfig(context.Background(), database.Pool.Config().ConnConfig.Copy())
@@ -304,9 +306,18 @@ func sampleDocumentLockWaits(t *testing.T, database *store.Store, room string) (
 			}
 		}
 	}()
+	var once sync.Once
+	var seen documentLockSamples
+	finish := func() {
+		once.Do(func() {
+			close(stopped)
+			seen = testwait.Receive(t, "the document lock sampler to finish", ended)
+		})
+	}
+	testcleanup.Add(t, finish)
 	return func() documentLockSamples {
-		close(stopped)
-		return testwait.Receive(t, "the document lock sampler to finish", ended)
+		finish()
+		return seen
 	}
 }
 

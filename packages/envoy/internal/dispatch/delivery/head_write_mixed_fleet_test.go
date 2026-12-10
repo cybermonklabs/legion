@@ -108,14 +108,19 @@ func registerEarlierBuild(t *testing.T, pool *store.Pool) {
 }
 
 // namedSamples is what sampleNamed saw of the backends named one name: the longest any of their
-// transactions was open, and whether any of them waited behind another backend.
+// transactions was open, whether any of them waited behind another backend, and the first read
+// that failed.
 type namedSamples struct {
 	longest          time.Duration
 	waited           bool
 	waiting, writing []string
+	err              error
 }
 
-// sampleNamed samples the backends named name every 50 ms until stop runs.
+// sampleNamed samples the backends named name every 50 ms until stop runs; a read that fails fails
+// the test at stop, since a gap in the samples could hide the transaction they bound. The sampler
+// ends once, at stop or at the test's end, whichever comes first, so a test that fails before it
+// stops leaves none running.
 func sampleNamed(t *testing.T, pool *store.Pool, name string) (stop func() namedSamples) {
 	t.Helper()
 	quit, ended, ready := make(chan struct{}), make(chan namedSamples, 1), make(chan struct{})
@@ -135,20 +140,24 @@ func sampleNamed(t *testing.T, pool *store.Pool, name string) (stop func() named
 				         (where l.granted and l.locktype = 'relation' and l.mode = 'RowExclusiveLock'
 				          and l.relation = 'pull_request_heads'::regclass), '{}')
 				from pg_stat_activity a left join pg_locks l on l.pid = a.pid
-				where a.datname = current_database() and a.application_name = $1`, name).Scan(&age, &waiting, &waits, &writes); err == nil {
-				if age != nil {
-					seen.longest = max(seen.longest, *age)
+				where a.datname = current_database() and a.application_name = $1`, name).Scan(&age, &waiting, &waits, &writes); err != nil {
+				if seen.err == nil {
+					seen.err = fmt.Errorf("sample the backends named %s: %w", name, err)
 				}
-				seen.waited = seen.waited || waiting
-				for _, id := range waits {
-					if !slices.Contains(seen.waiting, id) {
-						seen.waiting = append(seen.waiting, id)
-					}
+				return
+			}
+			if age != nil {
+				seen.longest = max(seen.longest, *age)
+			}
+			seen.waited = seen.waited || waiting
+			for _, id := range waits {
+				if !slices.Contains(seen.waiting, id) {
+					seen.waiting = append(seen.waiting, id)
 				}
-				for _, id := range writes {
-					if !slices.Contains(seen.writing, id) {
-						seen.writing = append(seen.writing, id)
-					}
+			}
+			for _, id := range writes {
+				if !slices.Contains(seen.writing, id) {
+					seen.writing = append(seen.writing, id)
 				}
 			}
 		}
@@ -166,9 +175,22 @@ func sampleNamed(t *testing.T, pool *store.Pool, name string) (stop func() named
 		}
 	}()
 	<-ready
+	var once sync.Once
+	var samples namedSamples
+	finish := func() {
+		once.Do(func() {
+			close(quit)
+			samples = testwait.Receive(t, "the named sampler to stop", ended)
+		})
+	}
+	t.Cleanup(finish)
 	return func() namedSamples {
-		close(quit)
-		return <-ended
+		t.Helper()
+		finish()
+		if samples.err != nil {
+			t.Fatal(samples.err)
+		}
+		return samples
 	}
 }
 
@@ -459,7 +481,6 @@ func TestAHeadWriteBesideAnOldHeadWriterWaitingOnAnOwnerFormsNoCycle(t *testing.
 // a writer of either build holds it, until release.
 type ownerHolder struct {
 	tx      pgx.Tx
-	pid     uint32
 	granted chan error
 }
 
@@ -468,7 +489,7 @@ type ownerHolder struct {
 func queueOwnerHolder(t *testing.T, pool *store.Pool, owner store.Owner) *ownerHolder {
 	t.Helper()
 	tx, pid := beginOn(t, pool)
-	holder := &ownerHolder{tx: tx, pid: pid, granted: make(chan error, 1)}
+	holder := &ownerHolder{tx: tx, granted: make(chan error, 1)}
 	go func() { holder.granted <- store.LockOwner(context.Background(), tx, owner) }()
 	testwait.Until(t, fmt.Sprintf("owner holder %d to hold or queue", pid), func() (bool, bool) {
 		var waitsOrHolds bool

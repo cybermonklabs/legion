@@ -2,7 +2,7 @@ package api
 
 import (
 	"context"
-	"net/http/httptest"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -80,22 +81,25 @@ func TestACreateRunsItsNearCopyGateOnceAcrossBusyRankRounds(t *testing.T) {
 		return id
 	}
 
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- createIssueRequest(t, handler, map[string]any{
-			"project": project, "title": "A create that meets its rank lock held twice", "spec": "A spec.\n",
-		})
-	}()
+	answered := createIssueOnTheSide(t, handler, map[string]any{
+		"project": project, "title": "A create that meets its rank lock held twice", "spec": "A spec.\n",
+	})
 	for round := 1; round <= rounds; round++ {
-		select {
-		case <-trace.reached:
-		case response := <-answered:
-			t.Fatalf("the create answered %d %s before its rank try %d", response.Code, response.Body.String(), round)
-		}
+		testwait.Until(t, fmt.Sprintf("the create's rank try %d to reach the trace", round), func() (struct{}, bool) {
+			select {
+			case <-trace.reached:
+				return struct{}{}, true
+			case response := <-answered:
+				t.Fatalf("the create answered %d %s before its rank try %d", response.Code, response.Body.String(), round)
+			default:
+			}
+			return struct{}{}, false
+		})
 		holder, err := database.Pool.Begin(context.Background())
 		if err != nil {
 			t.Fatal(err)
 		}
+		testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
 		if _, err := holder.Exec(context.Background(), rank.Xact, rank.Args...); err != nil {
 			t.Fatalf("take %s for round %d: %v", rank.What, round, err)
 		}

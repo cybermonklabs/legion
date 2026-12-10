@@ -1089,7 +1089,7 @@
   - TestShutdownSettlesARoomWithAnEditorConnectedBeforeClosingIt  # 0.7 s
   - TestShutdownSettlesTheDocumentAColdWriteLeftOwing  # 1.0 s
   - TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands  # 0.8 s
-  - TestShutdownsSettlementLockWaitIsOneStatement  # 1.6 s
+  - TestShutdownsSettlementTriesTheHeldLockWithoutWaiting  # 1.6 s
   - TestSnapshotVersionDoesNotAttributeUnchangedDocument  # 0.8 s
   - TestSnapshotVersionWritesNoVersionForAnotherRenderersMarkdownOfUnchangedContent  # 0.8 s
   - TestStoredHistoryIsNeverTorn  # 74.9 s

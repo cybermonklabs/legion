@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -90,7 +91,7 @@ func TestTheUploadPrefixWaitsStayOutsideTheirTransactions(t *testing.T) {
 			callDeps := deps
 			callDeps.Store = callStore
 			mux := http.NewServeMux()
-			t.Cleanup(Register(mux, t.Context(), callDeps).Wait)
+			testcleanup.Add(t, Register(mux, t.Context(), callDeps).Wait)
 			holder, err := database.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)

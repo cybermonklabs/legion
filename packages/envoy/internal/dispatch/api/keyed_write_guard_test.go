@@ -75,6 +75,16 @@ var keyedWriteGuardStops = map[string]string{
 	// hands it to Then; and a raw pool or connection outside BeginHolding, api's beginHolding
 	// included, is still refused.
 	"store.Pool.BeginHolding": "opens a transaction of the shared pool that takes ctx's commit step, after lock waits that write no row",
+	// The owner row wait a held attempt's retry makes once that attempt's transaction has ended
+	// (store.RetryHeld, through HoldRowsBusy.Wait and Pool.WaitForOwnerRows): one batch per try,
+	// its own implicit transaction, of lock_timeout and statement_timeout set local, the hold's
+	// application_name set local where it names one, and the row's lock - the owner's key selected
+	// `for no key update` or `for share`, one of a level's row locks (ownerLockLevel.rowLocks),
+	// which the try's end gives back. None of it writes a row. rowWaitProblems holds the function
+	// to that: its one statement is that SendBatch, every statement it queues reads as no write or
+	// is the row's statement, and package store sets that only from a level's row locks, each of
+	// which reads as no write.
+	"store.waitForOwnerRow": "waits for an owner row in a batch of set_config and a row lock, which writes no row",
 	// The pool itself: its statement methods are what the guard looks for at their call sites.
 	"store.Pool.Exec": "", "store.Pool.Query": "", "store.Pool.QueryRow": "", "store.Pool.SendBatch": "",
 	"store.Pool.CopyFrom": "", "store.Pool.Begin": "", "store.Pool.BeginTx": "", "store.Pool.begin": "",
@@ -211,10 +221,10 @@ func TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks(t *testing.T) {
 
 // TestTheKeyedWriteGuardSeesWhatItGuards holds the guard to what it must see, so it cannot pass by
 // seeing nothing: every keyed write route of the table, the writes behind the comment and send
-// routes, the held begin and a check a handler hands a hold step, the bare reads those handlers do
-// make, the statement a caller names for a function that takes its SQL as a parameter, the work a
-// handler hands a Go method or starts with a go statement, and a select of a SQL function that
-// writes.
+// routes, the held begin and a check a handler hands a hold step, the held retry's owner row wait
+// and the batch it stops at, the bare reads those handlers do make, the statement a caller names
+// for a function that takes its SQL as a parameter, the work a handler hands a Go method or starts
+// with a go statement, and a select of a SQL function that writes.
 func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 	t.Parallel()
 	guard := newKeyedWriteGuard(t)
@@ -242,10 +252,16 @@ func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 		// (store.HoldStep.Then) it follows from the call that hands it to Then: a live document
 		// write's flush of the other rooms and its writer slot.
 		"api.server.beginHolding", "docs.LiveWriteReservation.flushAndReserve",
+		// The held retry's owner row wait outside its transaction (store.RetryHeld), whose one
+		// batch the walk stops at, holding it to what the stop names (rowWaitProblems).
+		"store.waitForOwnerRows",
 	} {
 		if !guard.reaches(function) {
 			t.Errorf("the guard does not follow a keyed handler to %s", function)
 		}
+	}
+	for _, problem := range guard.rowWaitProblems() {
+		t.Error(problem)
 	}
 	if guard.poolStatements["api.server.messageDeliveryRoute"] == 0 {
 		t.Errorf("the guard sees no bare pool statement in api.server.messageDeliveryRoute, which reads through one: %v",
@@ -627,6 +643,16 @@ func readOnly(call *ast.CallExpr) bool {
 // poolMethod is the receiver type and the method call names, when it is a method of one of
 // poolStatementReceivers.
 func (g *keyedWriteGuard) poolMethod(call *ast.CallExpr) (receiver, method string) {
+	receiver, method = g.receiverMethod(call)
+	if !poolStatementReceivers[receiver] {
+		return "", ""
+	}
+	return receiver, method
+}
+
+// receiverMethod is the receiver type, by its package path and name (qualifiedType), and the
+// method call names, when call is a call of a method of a named type.
+func (g *keyedWriteGuard) receiverMethod(call *ast.CallExpr) (receiver, method string) {
 	selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
 	if !ok {
 		return "", ""
@@ -639,17 +665,167 @@ func (g *keyedWriteGuard) poolMethod(call *ast.CallExpr) (receiver, method strin
 	if !ok || fn.Signature().Recv() == nil {
 		return "", ""
 	}
-	recv := fn.Signature().Recv().Type()
-	if pointer, isPointer := recv.(*types.Pointer); isPointer {
-		recv = pointer.Elem()
+	receiver = qualifiedType(fn.Signature().Recv().Type())
+	if receiver == "" {
+		return "", ""
 	}
-	named, ok := recv.(*types.Named)
+	return receiver, fn.Name()
+}
+
+// qualifiedType is the package path and name of the named type t is or points at, and empty for
+// any other type.
+func qualifiedType(t types.Type) string {
+	if pointer, isPointer := t.(*types.Pointer); isPointer {
+		t = pointer.Elem()
+	}
+	named, ok := t.(*types.Named)
 	if !ok || named.Obj().Pkg() == nil {
-		return "", ""
+		return ""
 	}
-	name := named.Obj().Pkg().Path() + "." + named.Obj().Name()
-	if !poolStatementReceivers[name] {
-		return "", ""
+	return named.Obj().Pkg().Path() + "." + named.Obj().Name()
+}
+
+// The types the owner row wait's statements are read through (rowWaitProblems).
+const (
+	pgxBatch            = "github.com/jackc/pgx/v5.Batch"
+	storeOwnerRowLock   = "github.com/sjawhar/envoy/internal/dispatch/store.ownerRowLock"
+	storeOwnerLockLevel = "github.com/sjawhar/envoy/internal/dispatch/store.ownerLockLevel"
+)
+
+// rowWaitProblems holds the stop at store.waitForOwnerRow (keyedWriteGuardStops) to its reason:
+// the function's one bare pool statement is a SendBatch, and every statement it queues on a batch
+// is SQL the guard reads as no write, or the row's own statement (ownerRowLock.statement). Package
+// store gives that field only a level's row lock (ownerLockLevel.rowLocks) or another row's
+// statement, in a keyed literal and never by assignment, and gives a level its row locks only in
+// its literal, each SQL the guard reads as no write. Each problem names where the reason breaks.
+func (g *keyedWriteGuard) rowWaitProblems() []string {
+	const stop = "store.waitForOwnerRow"
+	wait := g.graph.named[stop]
+	if wait == nil {
+		return []string{"the guard finds no function " + stop + ", which keyedWriteGuardStops names"}
 	}
-	return name, fn.Name()
+	var problems []string
+	noWrite := func(expression ast.Expr, pkg string) bool {
+		text, known := literalText(expression, pkg, g.graph.constants)
+		return known && !g.writes(sqlWhitespace.ReplaceAllString(strings.ToLower(text), " "))
+	}
+	sends, rows := 0, 0
+	for _, call := range ownCalls(wait) {
+		at := g.graph.line(wait.source, call)
+		if receiver, method := g.poolMethod(call); receiver != "" {
+			sends++
+			if method != "SendBatch" {
+				problems = append(problems, fmt.Sprintf("%s: %s makes a bare %s.%s, which the stop does not name", at, stop, receiver, method))
+			}
+			continue
+		}
+		if receiver, method := g.receiverMethod(call); receiver != pgxBatch || method != "Queue" || len(call.Args) == 0 {
+			continue
+		}
+		switch {
+		case g.rowStatement(call.Args[0]):
+			rows++
+		case !noWrite(call.Args[0], wait.pkg):
+			problems = append(problems, fmt.Sprintf("%s: %s queues a statement the guard cannot read as no write, and it is not the row's statement", at, stop))
+		}
+	}
+	if sends != 1 || rows != 1 {
+		problems = append(problems, fmt.Sprintf("%s makes %d bare pool statements and queues the row's statement %d times, want the one SendBatch of one row lock the stop names", stop, sends, rows))
+	}
+	rowLocks := 0
+	for _, source := range g.graph.sources {
+		pkg := source.file.Name.Name
+		ast.Inspect(source.file, func(node ast.Node) bool {
+			switch node := node.(type) {
+			case *ast.CompositeLit:
+				kind := g.literalType(node)
+				if kind != storeOwnerRowLock && kind != storeOwnerLockLevel {
+					return true
+				}
+				for _, element := range node.Elts {
+					pair, keyed := element.(*ast.KeyValueExpr)
+					if !keyed {
+						problems = append(problems, fmt.Sprintf("%s: a literal of %s sets its fields by position", g.graph.line(source, node), kind))
+						break
+					}
+					switch key, _ := pair.Key.(*ast.Ident); {
+					case key == nil:
+					case kind == storeOwnerRowLock && key.Name == "statement":
+						if index, ok := ast.Unparen(pair.Value).(*ast.IndexExpr); !g.rowStatement(pair.Value) && (!ok || !g.levelRowLocks(index.X)) {
+							problems = append(problems, fmt.Sprintf("%s: a row's statement is set from neither a level's row lock nor another row's statement", g.graph.line(source, pair)))
+						}
+					case kind == storeOwnerLockLevel && key.Name == "rowLocks":
+						locks, ok := ast.Unparen(pair.Value).(*ast.CompositeLit)
+						if !ok {
+							problems = append(problems, fmt.Sprintf("%s: a level's row locks are no literal the guard reads", g.graph.line(source, pair)))
+							break
+						}
+						for _, lock := range locks.Elts {
+							rowLocks++
+							if entry, ok := lock.(*ast.KeyValueExpr); !ok || !noWrite(entry.Value, pkg) {
+								problems = append(problems, fmt.Sprintf("%s: a level's row lock the guard cannot read as no write", g.graph.line(source, lock)))
+							}
+						}
+					}
+				}
+			case *ast.AssignStmt:
+				for _, target := range node.Lhs {
+					target = ast.Unparen(target)
+					if index, ok := target.(*ast.IndexExpr); ok {
+						target = ast.Unparen(index.X)
+					}
+					if g.rowStatement(target) || g.levelRowLocks(target) {
+						problems = append(problems, fmt.Sprintf("%s: a row's statement or a level's row locks are assigned outside their literal", g.graph.line(source, node)))
+					}
+				}
+			}
+			return true
+		})
+	}
+	if rowLocks == 0 {
+		problems = append(problems, "the guard reads no level's row locks (ownerLockLevel.rowLocks) in the module")
+	}
+	return problems
+}
+
+// literalType is the package path and name of the named type a composite literal spells, read off
+// its type expression (the graph records no type of an expression, only what each name refers
+// to); empty for a literal whose type is elided or not a named type.
+func (g *keyedWriteGuard) literalType(literal *ast.CompositeLit) string {
+	var name *ast.Ident
+	switch spelled := ast.Unparen(literal.Type).(type) {
+	case *ast.Ident:
+		name = spelled
+	case *ast.SelectorExpr:
+		name = spelled.Sel
+	default:
+		return ""
+	}
+	object, ok := g.graph.info.Uses[name].(*types.TypeName)
+	if !ok {
+		return ""
+	}
+	return qualifiedType(object.Type())
+}
+
+// rowStatement reports whether expression is a row's statement (store's ownerRowLock.statement).
+func (g *keyedWriteGuard) rowStatement(expression ast.Expr) bool {
+	return g.field(expression, storeOwnerRowLock, "statement")
+}
+
+// levelRowLocks reports whether expression is a level's row locks (store's
+// ownerLockLevel.rowLocks).
+func (g *keyedWriteGuard) levelRowLocks(expression ast.Expr) bool {
+	return g.field(expression, storeOwnerLockLevel, "rowLocks")
+}
+
+// field reports whether expression selects the field name of the struct type owner (its package
+// path and name), read through the selection the type checker recorded.
+func (g *keyedWriteGuard) field(expression ast.Expr, owner, name string) bool {
+	selector, ok := ast.Unparen(expression).(*ast.SelectorExpr)
+	if !ok || selector.Sel.Name != name {
+		return false
+	}
+	selection, ok := g.graph.info.Selections[selector]
+	return ok && selection.Kind() == types.FieldVal && qualifiedType(selection.Recv()) == owner
 }

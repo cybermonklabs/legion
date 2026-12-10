@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -36,7 +37,7 @@ import (
 // count starts answers no count, and leaves no spool either.
 func TestTheListingAtACutCountsItsSpecsOnceTheirReadHasEnded(t *testing.T) {
 	// Not parallel: it writes the package variables cutSpecsBufferLimit and beforeTaskCountAtTheCut, and points TMPDIR at its spools (t.Setenv).
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		cutSpecsBufferLimit = 0
 		beforeTaskCountAtTheCut = nil
 	})
@@ -110,7 +111,7 @@ func TestTheListingAtACutCountsItsSpecsOnceTheirReadHasEnded(t *testing.T) {
 		handler.ServeHTTP(response, request)
 		reached <- response
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		release()
 		testwait.Receive(t, "the held listing at the cut to end", ended)
 	})

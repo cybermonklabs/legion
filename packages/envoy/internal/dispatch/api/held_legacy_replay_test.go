@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -103,9 +104,12 @@ func TestARouteBesideAnEarlierBuildRunsAgainOnceTheBusyRowIsFree(t *testing.T) {
 		fixture := earlierBuildRoute(t).issue(t, "A keyed handoff")
 		handler, pid := oneConnectionHandler(t, fixture.deps)
 		key := "held-handoff-" + uuid.NewString()
-		send := func() *httptest.ResponseRecorder {
+		// The request is built here, on the test's goroutine (recordRouteRequest); the hold serves
+		// it on its other goroutine, where nothing can fail the test.
+		request := recordRouteRequest(t, fixture.handler, func(handler http.Handler) *httptest.ResponseRecorder {
 			return keyedHandoff(t, handler, fixture.issueKey, key)
-		}
+		})
+		send := func() *httptest.ResponseRecorder { return request.serve(handler) }
 		lock := heldEarlierBuildRow(t, fixture.database, store.IssueOwner(fixture.issueKey))
 		answer, samples := storetest.HoldPastTries(t, fixture.database, pid, lock, send)
 		samples.RequireOutside(t, lock.Statement)
@@ -167,7 +171,12 @@ func TestARouteCancelledWhileItWaitsForABusyRowLeavesNothingBehind(t *testing.T)
 	requestCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- designGatesUnder(t, requestCtx, handler, fixture.issueKey, gates) }()
+	request := designGatesRequest(t, requestCtx, fixture.issueKey, gates)
+	go func() {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		answered <- response
+	}()
 	if waiting := storetest.WaitForStatementBehind(t, fixture.database, holder, statement); waiting != pid {
 		t.Fatalf("backend %d waits for the row, want the request's own %d", waiting, pid)
 	}
@@ -176,10 +185,12 @@ func TestARouteCancelledWhileItWaitsForABusyRowLeavesNothingBehind(t *testing.T)
 	if answer.Code < http.StatusBadRequest {
 		t.Fatalf("the cancelled request answered status=%d body=%s, want its context's end", answer.Code, answer.Body.String())
 	}
+	// Read through the pool, a fresh view of pg_stat_activity on each read: the holder's
+	// transaction would freeze the view at its first read for the rest of the wait.
 	testwait.Until(t, "nothing of the cancelled request to remain", func() (string, bool) {
 		var waiting, advisory int
 		var open bool
-		if err := holder.QueryRow(ctx, `
+		if err := fixture.database.Pool.QueryRow(ctx, `
 			select (select count(*) from pg_stat_activity where datname = current_database() and cardinality(pg_blocking_pids(pid)) > 0),
 			       (select count(*) from pg_locks where pid = $1 and locktype = 'advisory'),
 			       exists (select from pg_stat_activity where pid = $1 and xact_start is not null)`, pid).Scan(&waiting, &advisory, &open); err != nil {
@@ -205,30 +216,24 @@ func TestARouteCancelledWhileItWaitsForABusyRowLeavesNothingBehind(t *testing.T)
 // designGatesUnder publishes body as issueKey's design gates, a session's request, under ctx.
 func designGatesUnder(t *testing.T, ctx context.Context, handler http.Handler, issueKey string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return agentRequestUnder(t, ctx, handler, http.MethodPut, "/api/v1/issues/"+issueKey+"/design-gates", body)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, designGatesRequest(t, ctx, issueKey, body))
+	return response
 }
 
-// agentRequestUnder is agentRequest under ctx, with the agent's token.
-func agentRequestUnder(t *testing.T, ctx context.Context, handler http.Handler, method, target string, body any) *httptest.ResponseRecorder {
+// designGatesRequest is the request designGatesUnder serves, with the agent's token. It fails t for
+// a body it cannot encode, so a test that serves it on a goroutine of its own builds it on the
+// test's goroutine.
+func designGatesRequest(t *testing.T, ctx context.Context, issueKey string, body any) *http.Request {
 	t.Helper()
 	data, err := json.Marshal(body)
 	if err != nil {
 		t.Fatalf("encode the request's body: %v", err)
 	}
-	request := httptest.NewRequestWithContext(ctx, method, target, bytes.NewReader(data))
+	request := httptest.NewRequestWithContext(ctx, http.MethodPut, "/api/v1/issues/"+issueKey+"/design-gates", bytes.NewReader(data))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer agent-token")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	return response
-}
-
-// personRequestUnder is dispatchRequest under ctx, from login.
-func personRequestUnder(t *testing.T, ctx context.Context, handler http.Handler, method, target string, body any, login string) *httptest.ResponseRecorder {
-	t.Helper()
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, newDispatchRequest(t, method, target, body, login).WithContext(ctx))
-	return response
+	return request
 }
 
 // The attempts that retry themselves beside an earlier build (store.RetryHeld), because a busy
@@ -294,10 +299,10 @@ func heldSettleListener(t *testing.T) (url string, entered <-chan struct{}, rele
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	var once sync.Once
 	release = func() { once.Do(func() { close(released) }) }
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	return listener.URL, arrived, release
 }
 
@@ -308,12 +313,9 @@ func testEarlierBuildDeliverySettle(t *testing.T) {
 	url, entered, release := heldSettleListener(t)
 	fixture := routeFixture{options: testServerOptions{envoyURL: url, settle: time.Hour, store: earlierBuildStore(t)}}.issue(t, "A settle behind an earlier build")
 	callHandler, pid := oneConnectionHandler(t, fixture.deps)
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- dispatchRequest(t, callHandler, http.MethodPost, "/api/v1/issues/"+fixture.issueKey+"/messages", map[string]any{
-			"body": "Did this ship?", "target": "session:s1", "delivery": "btw",
-		}, "alice")
-	}()
+	answered := startJSONRequest(t, t.Context(), callHandler, http.MethodPost, "/api/v1/issues/"+fixture.issueKey+"/messages", map[string]any{
+		"body": "Did this ship?", "target": "session:s1", "delivery": "btw",
+	})
 	testwait.Receive(t, "the message to reach its listener before settling", entered)
 	lock := heldEarlierBuildRow(t, fixture.database, store.IssueOwner(fixture.issueKey))
 	answer, samples := storetest.HoldPastTries(t, fixture.database, pid, lock, func() *httptest.ResponseRecorder {
@@ -348,12 +350,9 @@ func testEarlierBuildDeliverySettleOutlivingItsClient(t *testing.T) {
 	callHandler, pid := oneConnectionHandler(t, fixture.deps)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- personRequestUnder(t, ctx, callHandler, http.MethodPost, "/api/v1/issues/"+fixture.issueKey+"/messages", map[string]any{
-			"body": "Did this ship?", "target": "session:s1", "delivery": "btw",
-		}, "alice")
-	}()
+	answered := startJSONRequest(t, ctx, callHandler, http.MethodPost, "/api/v1/issues/"+fixture.issueKey+"/messages", map[string]any{
+		"body": "Did this ship?", "target": "session:s1", "delivery": "btw",
+	})
 	testwait.Receive(t, "the message to reach its listener before settling", entered)
 	settled := leaveWhileTheRowIsHeld(t, fixture.database, store.IssueOwner(fixture.issueKey), pid, cancel, release, answered)
 	message := decodeBody[model.Message](t, settled)
@@ -421,10 +420,15 @@ func testEarlierBuildMessageRetryOutlivingItsClient(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	answered := make(chan *httptest.ResponseRecorder, 1)
+	// The retry's request is built here, on the test's goroutine, where building one can fail the
+	// test; the retry serves it on a goroutine of its own once the row is held.
+	request := newDispatchRequest(t, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries",
+		map[string]any{"delivery": "btw"}, "alice").WithContext(ctx)
 	retry := func() {
 		go func() {
-			answered <- personRequestUnder(t, ctx, callHandler, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries",
-				map[string]any{"delivery": "btw"}, "alice")
+			response := httptest.NewRecorder()
+			callHandler.ServeHTTP(response, request)
+			answered <- response
 		}()
 	}
 	leaveWhileTheRowIsHeld(t, fixture.database, store.IssueOwner(fixture.issueKey), pid, cancel, retry, answered)
@@ -550,7 +554,7 @@ func testEarlierBuildStatusChangeFinish(t *testing.T, leave bool) {
 	callDeps.Store = callStore
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), callDeps)
-	t.Cleanup(served.waitBackground)
+	testcleanup.Add(t, served.waitBackground)
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	var released sync.Once
 	let := func() { released.Do(func() { close(release) }) }
@@ -564,11 +568,8 @@ func testEarlierBuildStatusChangeFinish(t *testing.T, leave bool) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- personRequestUnder(t, ctx, mux, http.MethodPost, "/api/v1/issues/"+root.Key+"/status-change",
-			map[string]any{"status": "backlog", "include_children": true}, "alice")
-	}()
+	answered := startJSONRequest(t, ctx, mux, http.MethodPost, "/api/v1/issues/"+root.Key+"/status-change",
+		map[string]any{"status": "backlog", "include_children": true})
 	select {
 	case <-entered:
 	case early := <-answered:
@@ -690,7 +691,7 @@ func oneConnectionServerAndDocs(t *testing.T, deps Deps) (*server, uint32) {
 	t.Helper()
 	callDeps, pid := oneConnectionProcess(t, deps)
 	served := register(http.NewServeMux(), t.Context(), callDeps)
-	t.Cleanup(served.waitBackground)
+	testcleanup.Add(t, served.waitBackground)
 	return served, pid
 }
 

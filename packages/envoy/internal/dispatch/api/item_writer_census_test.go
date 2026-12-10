@@ -134,7 +134,7 @@ var itemRowWriters = map[string]map[string]string{
 			"(replyMessage's lockIssue); a direct message has no owner and needs none",
 	},
 	"internal/dispatch/api/messages.go": {
-		"createStoredMessage": "the issue's owner lock where the message names an issue " +
+		"storeMessage": "the issue's owner lock where the message names an issue " +
 			"(lockIssue); a direct message has no owner and needs none",
 	},
 	"internal/dispatch/api/post_history.go": {
@@ -157,7 +157,7 @@ var itemRowWriters = map[string]map[string]string{
 			"batch (cmd/dispatch-seed's writeDeliveries, store.LockOwners)",
 	},
 	"internal/dispatch/docs/anchor_blocks.go": {
-		"backfillAnchorBlock": "the row's owner lock, taken in the row's own transaction before " +
+		"backfillAnchorBlockOnce": "the row's owner lock, taken in the row's own transaction before " +
 			"the row is read (refs.LockItemOwner)",
 	},
 	"internal/dispatch/docs/anchor_refresh.go": {

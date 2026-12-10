@@ -269,15 +269,6 @@ func (l LockTransactions) RequireSeparate(t testing.TB) {
 	}
 }
 
-// RequireSeparateRead logs what the read witness saw and fails t unless SeparateRead is nil.
-func (l LockTransactions) RequireSeparateRead(t testing.TB) {
-	t.Helper()
-	t.Logf("%s", l)
-	if err := l.SeparateRead(); err != nil {
-		t.Error(err)
-	}
-}
-
 // pidLocks is what the witness's samples saw of one backend: the key its waiting lock requests
 // waited on, the virtualtransactions of those requests, and those of its held-back writes whose
 // transaction held that key (writing) or held it not (other). For a read witness it also keeps those
@@ -317,6 +308,9 @@ type writeWitness struct {
 	span         time.Duration
 	stop         chan struct{}
 	ended        chan struct{}
+	// stopping stops the sampler once, whichever of end and the test's cleanup comes first
+	// (stopSampling).
+	stopping sync.Once
 }
 
 // witnessRead is one sample: each lock request that waits of a backend other than the sampler's,
@@ -383,7 +377,20 @@ func startWriteWitness(t testing.TB, database *store.Store, holders ...uint32) *
 			}
 		}
 	}()
+	// A test that fails before it ends the witness leaves no sampler running past its end: the
+	// cleanup, registered after the connections' own, stops it before they close.
+	testcleanup.Add(t, func() { w.stopSampling(t) })
 	return w
+}
+
+// stopSampling stops the sampler after one last sample and waits for it, once: end calls it, and
+// so does the test's cleanup.
+func (w *writeWitness) stopSampling(t testing.TB) {
+	t.Helper()
+	w.stopping.Do(func() {
+		close(w.stop)
+		testwait.Receive(t, "the write witness's sampler to stop", w.ended)
+	})
 }
 
 func (w *writeWitness) read(conn *pgx.Conn) {
@@ -663,8 +670,7 @@ func letReadsThrough(ctx context.Context, blocker pgx.Tx, reads string) error {
 // access could be witnessed, where there is one, and lock's annotations (ReadingOnly, Refusing).
 func (w *writeWitness) end(t testing.TB, pid uint32, problem string, lock HeldWaitLock) *LockTransactions {
 	t.Helper()
-	close(w.stop)
-	testwait.Receive(t, "the write witness's sampler to stop", w.ended)
+	w.stopSampling(t)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.err != nil && problem == "" {
@@ -833,59 +839,13 @@ func NamedHoldConnections(t testing.TB, database *store.Store, application strin
 
 // sampleNamedHeldWait is SampleHeldWait for every backend of database whose application_name is
 // application, read every 50 ms on a connection of its own: each one's transaction age, and the
-// statement of each that waits on an advisory lock. It follows a call whose pool closes a
-// connection and opens another between two tries, as one whose context ends a try does.
+// statement each that waits on an advisory lock waited in (HeldWaitSamples.read). It follows a
+// call whose pool closes a connection and opens another between two tries, as one whose context
+// ends a try does.
 func sampleNamedHeldWait(t testing.TB, database *store.Store, application string) func() HeldWaitSamples {
 	t.Helper()
-	conn := heldWaitConnection(t, database)
-	stop, ended := make(chan struct{}), make(chan HeldWaitSamples, 1)
-	go func() {
-		started := time.Now()
-		samples := HeldWaitSamples{statements: make(map[string]bool)}
-		tick := time.NewTicker(50 * time.Millisecond)
-		defer tick.Stop()
-		for {
-			rows, err := conn.Query(context.Background(), `
-				select query, clock_timestamp() - xact_start, `+lockwaittest.WaitingOn("advisory")+`
-				from pg_stat_activity where datname = current_database() and application_name = $1`, application)
-			if err == nil {
-				samples.Samples++
-				for rows.Next() {
-					var query string
-					var age *time.Duration
-					var waiting bool
-					if err = rows.Scan(&query, &age, &waiting); err != nil {
-						break
-					}
-					if age != nil {
-						samples.Longest = max(samples.Longest, *age)
-					}
-					if waiting {
-						samples.Waiting++
-						samples.statements[query] = true
-					}
-				}
-				rows.Close()
-				if err == nil {
-					err = rows.Err()
-				}
-			}
-			if err != nil && samples.err == nil {
-				samples.err = fmt.Errorf("sample the backends named %s: %w", application, err)
-			}
-			select {
-			case <-stop:
-				samples.Span = time.Since(started)
-				ended <- samples
-				return
-			case <-tick.C:
-			}
-		}
-	}()
-	return func() HeldWaitSamples {
-		close(stop)
-		return testwait.Receive(t, "the named held-wait sampler to finish", ended)
-	}
+	return sampleHeldWaiters(t, heldWaitConnection(t, database), "the backends named "+application,
+		"application_name = $1", application, lockwaittest.WaitingOn("advisory"), false)
 }
 
 // queuedNamed waits until a backend named application queues behind holder, whatever it runs, and

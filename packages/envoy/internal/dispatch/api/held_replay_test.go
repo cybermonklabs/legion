@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -45,7 +46,7 @@ func newHeldReplayRig(t *testing.T) *heldReplayRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
 	if _, err := holder.Exec(context.Background(), rowWaitStatements[store.OwnerIssue], []string{issue.Key}); err != nil {
 		t.Fatalf("hold the issue's row as an earlier build's writer does: %v", err)
 	}
@@ -210,9 +211,9 @@ type heldCensusRow struct {
 // tries its rows before it commits anything, which
 // TestEveryHeldRouteOfTheCensusTriesItsRowsBeforeItCommits keeps true.
 var heldReplaySeams = map[string]string{
-	"PATCH /api/v1/issues/{key} naming a repository (patchIssue, prepareWithdrawal)": "the close's ask sweep after the commit (sweepClosedIssueAsks), whose error is logged and never answered; it does not retry itself yet (issue_ask_lifecycle.go, Projection's)",
-	"POST /api/v1/comments/{id}/deliveries (claimCommentDeliveryAttempt)":                "the settle after the claim's commit and the send (settleDeliveryAttempt)",
-	"POST /api/v1/messages/{id}/deliveries (recordPendingMessageDelivery)":               "the settle after the claim's commit and the send (settleDeliveryAttempt)",
+	"PATCH /api/v1/issues/{key} naming a repository (patchIssue, prepareWithdrawal)":      "the close's ask sweep after the commit (sweepClosedIssueAsks), whose error is logged and never answered; it does not retry itself yet (issue_ask_lifecycle.go, Projection's)",
+	"POST /api/v1/comments/{id}/deliveries (claimCommentDeliveryAttempt)":                 "the settle after the claim's commit and the send (settleDeliveryAttempt)",
+	"POST /api/v1/messages/{id}/deliveries (recordPendingMessageDelivery)":                "the settle after the claim's commit and the send (settleDeliveryAttempt)",
 	"POST /api/v1/agents/{session_id}/messages (createAgentMessage, createStoredMessage)": "the claim and the settle after the message's commit (deliverMessageResuming, settleDeliveryAttempt)",
 	"the issue message route":                         "the claim and the settle after the message's commit (deliverMessageResuming, settleDeliveryAttempt)",
 	"POST /api/v1/broadcasts (writeBroadcast)":        "each recipient's claim and settle after the broadcast's commit (deliverMessageResuming, settleDeliveryAttempt)",
@@ -222,7 +223,7 @@ var heldReplaySeams = map[string]string{
 // heldCensusNotDriven are the census's routes no row drives, by route, with why and what covers
 // them instead.
 var heldCensusNotDriven = map[string]string{
-	"POST /api/v2/agents/{session_id}/interrupts (createAgentInterrupt)": "needs the agent stream relay; its held attempt comes after the stop request and retries itself (recordWithdrawals, TestEverySeamBesideAnEarlierBuildWaitsForTheBusyRowOutsideItsTransaction/D)",
+	"POST /api/v2/agents/{session_id}/interrupts (createAgentInterrupt)":                                      "needs the agent stream relay; its held attempt comes after the stop request and retries itself (recordWithdrawals, TestEverySeamBesideAnEarlierBuildWaitsForTheBusyRowOutsideItsTransaction/D)",
 	"DELETE /api/v1/issues/{key}/subscribers/{session_id} and its v2 and document twins (unsubscribeSession)": "needs a listener holding the session's interest; its second held attempt comes after a commit and the listener's Unsubscribe and retries itself (completeSubscriptionRemoval, .../E)",
 }
 
@@ -309,13 +310,24 @@ func readyCensusStatusChange(t *testing.T) lockedItemWrite {
 // meet the commit guard and answer 500 where it answers 200 today, so every route of the census
 // must try each of its rows before it commits anything, but the routes heldReplaySeams names, whose
 // later attempts retry themselves. A route that commits first and is not named there fails, and so
-// does a route named there by a name no row drives.
+// does a route named there by a name no row drives, and a census in which no route made a held row
+// try at all, which judged nothing.
 func TestEveryHeldRouteOfTheCensusTriesItsRowsBeforeItCommits(t *testing.T) {
 	// Not parallel: heldCensusServer is the package's, and a parallel test's server would read it.
 	driven := map[string]bool{}
-	for _, row := range heldReplayCensus() {
+	census := heldReplayCensus()
+	ran, tried := 0, 0
+	for _, row := range census {
 		driven[row.route] = true
-		t.Run(row.route, func(t *testing.T) { heldCensusRun(t, row) })
+		t.Run(row.route, func(t *testing.T) {
+			ran++
+			if heldCensusRun(t, row) > 0 {
+				tried++
+			}
+		})
+	}
+	if ran == len(census) && tried == 0 {
+		t.Errorf("no route of the census's %d made a held row try beside an earlier build, so the census judged none of them", ran)
 	}
 	for route := range heldReplaySeams {
 		if !driven[route] {
@@ -327,8 +339,9 @@ func TestEveryHeldRouteOfTheCensusTriesItsRowsBeforeItCommits(t *testing.T) {
 	}
 }
 
-// heldCensusRun drives row beside an earlier build and judges what its request traced.
-func heldCensusRun(t *testing.T, row heldCensusRow) {
+// heldCensusRun drives row beside an earlier build, judges what its request traced, and answers
+// how many held row tries the request made.
+func heldCensusRun(t *testing.T, row heldCensusRow) int {
 	t.Helper()
 	tracer := &heldAttemptTracer{}
 	heldCensusServer = func(t testing.TB, options *testServerOptions) {
@@ -350,17 +363,18 @@ func heldCensusRun(t *testing.T, row heldCensusRow) {
 	t.Logf("%s answered %s: %d statements, %d held row tries, first commit %q", row.route, answer, len(statements), verdict.tries, verdict.commit)
 	if verdict.tries == 0 {
 		t.Logf("%s made no held row try beside an earlier build: no busy reaches it", row.route)
-		return
+		return 0
 	}
 	if len(verdict.after) == 0 {
-		return
+		return verdict.tries
 	}
 	if seam, named := heldReplaySeams[row.route]; named {
 		t.Logf("%s tries %d rows after its commit %q; they retry themselves: %s", row.route, len(verdict.after), verdict.commit, seam)
-		return
+		return verdict.tries
 	}
 	t.Errorf("%s committed %q and then tried rows %q: a busy there would reach the request's replay after its commit and be answered 500. Give that attempt a retry of its own (store.RetryHeld) and name the route in heldReplaySeams",
 		row.route, verdict.commit, verdict.after)
+	return verdict.tries
 }
 
 // heldAttemptTracer records, while it records, every statement one backend runs under a request's

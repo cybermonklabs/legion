@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -415,10 +415,11 @@ type HeldWaitSamples struct {
 // Check reports an old transaction, a missing wait, or a wait on the wrong statement. The bound
 // is SessionLockTry + 250 ms: a healthy hold ends each implicit transaction within its 2 s lock
 // try; the margin allows the server and sampler to run around that boundary. An in-BEGIN wait
-// instead grows for the holder's whole lifetime. Where the samples carry a write witness
-// (Transactions), it also reports a write that ran in one of the virtualtransactions the waiter
-// waited in, or a witness that saw no wait or no write (LockTransactions.Separate); for the read
-// witness (HeldWaitLock.ReadingOnly) a read in one of them, a missing read or any write
+// instead grows for the holder's whole lifetime. Where statement is given, the samples must name
+// the statement the waiter waited in at least once, and name no other. Where the samples carry a
+// write witness (Transactions), it also reports a write that ran in one of the virtualtransactions
+// the waiter waited in, or a witness that saw no wait or no write (LockTransactions.Separate); for
+// the read witness (HeldWaitLock.ReadingOnly) a read in one of them, a missing read or any write
 // (SeparateRead); and for a refused call (HeldWaitLock.Refusing) any write (WroteNothing). Check
 // returns its error so a negative control can require that the same check rejects such a waiter.
 func (s HeldWaitSamples) Check(statement string) error {
@@ -432,6 +433,9 @@ func (s HeldWaitSamples) Check(statement string) error {
 		return fmt.Errorf("saw %d waiting samples (%d total) across %v, want at least two across a full %v try", s.Waiting, s.Samples, s.Span, store.SessionLockTry)
 	}
 	if statement != "" {
+		if len(s.statements) == 0 {
+			return fmt.Errorf("no sample of %d waiting named the statement the waiter waited in, want hold statement %q", s.Waiting, statement)
+		}
 		for query := range s.statements {
 			if query != statement {
 				return fmt.Errorf("waiter ran %q while queued, want hold statement %q", query, statement)
@@ -482,11 +486,24 @@ func heldWaitConnection(t testing.TB, database *store.Store) *pgx.Conn {
 // SampleHeldWait samples pid every 50 ms on a separate autocommit connection, so every
 // pg_stat_activity reading is fresh even while the holder keeps its transaction open.
 // Every transaction age is checked, not just ages while a particular statement is running, and a
-// sample counts as waiting, with its statement, where pid waits for a lock of any kind: an advisory
-// key, a table, or a row.
+// sample counts as waiting, with the statement it waited in (HeldWaitSamples.read), where pid waits
+// for a lock of any kind: an advisory key, a table, or a row. A sample that finds no row of pid is
+// a failed read.
 func SampleHeldWait(t testing.TB, database *store.Store, pid uint32) func() HeldWaitSamples {
 	t.Helper()
-	conn := heldWaitConnection(t, database)
+	return sampleHeldWaiters(t, heldWaitConnection(t, database), fmt.Sprintf("waiter %d", pid), "pid = $1", pid, lockwaittest.Waiting, true)
+}
+
+// sampleHeldWaiters samples, every 50 ms on conn until the stop it answers runs, the backends of
+// conn's database for which match, a condition on a row of pg_stat_activity with argument as its
+// $1, holds (HeldWaitSamples.read): each one's transaction age, and the statement each that waits
+// on a lock (waiting, a lockwaittest condition) waited in. Where one is set, a sample that finds no
+// such backend is a failed read. who names the backends in a failure. The sampler ends once, at
+// stop or at the test's end, whichever comes first, so a test that fails before it stops leaves
+// none running; stop fails t where a read failed, so a caller that reads the samples without
+// Check is told too.
+func sampleHeldWaiters(t testing.TB, conn *pgx.Conn, who, match string, argument any, waiting string, one bool) func() HeldWaitSamples {
+	t.Helper()
 	stop, ended := make(chan struct{}), make(chan HeldWaitSamples, 1)
 	go func() {
 		started := time.Now()
@@ -494,31 +511,8 @@ func SampleHeldWait(t testing.TB, database *store.Store, pid uint32) func() Held
 		tick := time.NewTicker(50 * time.Millisecond)
 		defer tick.Stop()
 		for {
-			var query string
-			var age *time.Duration
-			var waiting bool
-			err := conn.QueryRow(context.Background(), `
-				select query, clock_timestamp() - xact_start, `+lockwaittest.Waiting+`
-				from pg_stat_activity where datname = current_database() and pid = $1`, pid).Scan(&query, &age, &waiting)
-			if err != nil && samples.err == nil {
-				samples.err = fmt.Errorf("sample waiter %d: %w", pid, err)
-			}
-			if err == nil {
-				samples.Samples++
-				if age != nil {
-					samples.Longest = max(samples.Longest, *age)
-				}
-				if waiting {
-					samples.Waiting++
-					// The row's query is pg_stat_activity's snapshot, read before the pg_locks lookup
-					// in the same statement, so a sample that lands as a lock try begins can pair the
-					// try's own set_config (its lock_timeout or statement_timeout, sent ahead of the
-					// hold statement in one batch) with the hold statement's wait. A set_config call
-					// takes and waits for no lock, so it names no statement the waiter waited in.
-					if !strings.HasPrefix(query, "select set_config(") {
-						samples.statements[query] = true
-					}
-				}
+			if err := samples.read(conn, match, argument, waiting, one); err != nil && samples.err == nil {
+				samples.err = fmt.Errorf("sample %s: %w", who, err)
 			}
 			select {
 			case <-stop:
@@ -529,10 +523,93 @@ func SampleHeldWait(t testing.TB, database *store.Store, pid uint32) func() Held
 			}
 		}
 	}()
-	return func() HeldWaitSamples {
-		close(stop)
-		return testwait.Receive(t, "the held-wait sampler to finish", ended)
+	var once sync.Once
+	var seen HeldWaitSamples
+	finish := func() {
+		once.Do(func() {
+			close(stop)
+			seen = testwait.Receive(t, "the held-wait sampler of "+who+" to finish", ended)
+		})
 	}
+	testcleanup.Add(t, finish)
+	return func() HeldWaitSamples {
+		t.Helper()
+		finish()
+		if seen.err != nil {
+			t.Error(seen.err)
+		}
+		return seen
+	}
+}
+
+// read takes one sample into s, on conn, of the backends of conn's database for which match holds
+// with argument as its $1: each one's transaction age, and whether it waits on a lock (waiting).
+// The rows are pg_stat_activity's snapshot, taken before the statement reads pg_locks, so a
+// backend that began its waiting statement between the two shows the statement before it, such as
+// a lock try's set_config sent ahead of its hold statement in one batch, or any statement a
+// transaction ran before the one that waits. So a waiting backend's statement is recorded only
+// where a second read, a fresh snapshot of its own taken after that read of pg_locks, shows the
+// backend still running the same statement from the same start: the statement the wait was in. A
+// waiting backend that moved on between the two reads counts as waiting and names no statement.
+// With one set, a read that finds no backend is a failure.
+func (s *HeldWaitSamples) read(conn *pgx.Conn, match string, argument any, waiting string, one bool) error {
+	type running struct {
+		query string
+		start *time.Time
+	}
+	ctx := context.Background()
+	rows, err := conn.Query(ctx, `
+		select pid, query, query_start, clock_timestamp() - xact_start, `+waiting+`
+		from pg_stat_activity where datname = current_database() and `+match, argument)
+	if err != nil {
+		return err
+	}
+	found, waited := 0, map[uint32]running{}
+	for rows.Next() {
+		var pid uint32
+		var at running
+		var age *time.Duration
+		var waits bool
+		if err := rows.Scan(&pid, &at.query, &at.start, &age, &waits); err != nil {
+			rows.Close()
+			return err
+		}
+		found++
+		if age != nil {
+			s.Longest = max(s.Longest, *age)
+		}
+		if waits {
+			s.Waiting++
+			waited[pid] = at
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if one && found == 0 {
+		return pgx.ErrNoRows
+	}
+	s.Samples++
+	if len(waited) == 0 {
+		return nil
+	}
+	rows, err = conn.Query(ctx, `
+		select pid, query, query_start from pg_stat_activity where datname = current_database() and `+match, argument)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var pid uint32
+		var now running
+		if err := rows.Scan(&pid, &now.query, &now.start); err != nil {
+			rows.Close()
+			return err
+		}
+		if then, ok := waited[pid]; ok && then.query == now.query && then.start != nil && now.start != nil && then.start.Equal(*now.start) {
+			s.statements[now.query] = true
+		}
+	}
+	return rows.Err()
 }
 
 // HoldPastTries holds lock on its own connection, starts call on another goroutine, observes

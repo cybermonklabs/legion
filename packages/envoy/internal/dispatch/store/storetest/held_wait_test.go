@@ -48,9 +48,6 @@ func TestHeldWaitCheckRejectsALockWaitInsideItsTransaction(t *testing.T) {
 	if samples.Longest <= 5*time.Second {
 		t.Fatalf("oldest transaction = %v, want over 5s", samples.Longest)
 	}
-	if samples.Transactions == nil {
-		t.Fatal("the negative control's samples carry no write witness")
-	}
 	if err := samples.Transactions.Shared(); err != nil {
 		t.Fatalf("the negative control's write witness = %s: %v; want its wait and its write in one virtualtransaction", samples.Transactions, err)
 	}
@@ -405,8 +402,8 @@ func TestAReadWitnessTellsTheReadsTransactionFromItsWait(t *testing.T) {
 			if witnessed.PID != pid {
 				t.Fatalf("the witness followed backend %d, want the call's %d", witnessed.PID, pid)
 			}
-			if table := readWitnessSites[row.call.site].table; witnessed.Reads != table || !strings.Contains(witnessed.ReadQuery, "from "+table) {
-				t.Fatalf("the witness recorded the read of %s as %q, want the call's SELECT of %s", witnessed.Reads, witnessed.ReadQuery, table)
+			if table := readWitnessSites[row.call.site].table; !strings.Contains(witnessed.ReadQuery, "from "+table) {
+				t.Fatalf("the witness recorded the held-back read running %q, want the call's SELECT of %s", witnessed.ReadQuery, table)
 			}
 			separate := witnessed.SeparateRead()
 			switch {
@@ -417,9 +414,6 @@ func TestAReadWitnessTellsTheReadsTransactionFromItsWait(t *testing.T) {
 			}
 			if shared := witnessed.SharedRead(); (shared == nil) != row.call.inside {
 				t.Fatalf("SharedRead = %v for a call that waited inside its transaction %t", shared, row.call.inside)
-			}
-			if row.refusal == "" && !witnessed.ReadEnded {
-				t.Fatalf("the witness did not follow the reading transaction %v to its end", witnessed.Reading)
 			}
 			if err := witnessed.Separate(); err == nil || !strings.Contains(err.Error(), "no write proof") {
 				t.Fatalf("Separate = %v for a read witness's run, want it refused as no write proof", err)
@@ -445,8 +439,8 @@ func TestHeldWaitCheckAcceptsAReadWitnessedOutsideItsWait(t *testing.T) {
 	if got != nil {
 		t.Fatal(got)
 	}
-	if samples.Transactions == nil || samples.Transactions.Reads != "doc_updates" {
-		t.Fatalf("the held read's samples carry %+v, want its read witness", samples.Transactions)
+	if read := samples.Transactions.ReadQuery; !strings.Contains(read, "from doc_updates") {
+		t.Fatalf("the held read's witness recorded the held-back read running %q, want its SELECT of doc_updates", read)
 	}
 }
 

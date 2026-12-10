@@ -310,13 +310,13 @@ func testHeldAskCatchUp(t *testing.T) {
 }
 
 // readyHeldIssueRestore is an issue whose decisions document the decisions step's third phase
-// restores and retires (RestoreAndConvert, restoreIssue), which takes the issue's owner first.
+// restores and retires (RestoreAndConvert, restoreIssue), which takes the issue's owner first. What
+// it writes is read from the database: the decisions document's retirement row.
 func readyHeldIssueRestore(t *testing.T) heldDocumentRun {
 	t.Helper()
 	issue, decisions, _, _ := newConversionIssue(t)
 	step := NewDecisionStep(issue.database, "", nil)
 	step.UseDocuments(issue.service)
-	retired := false
 	return heldDocumentRun{
 		database: issue.database,
 		owner:    store.IssueOwner(issue.key),
@@ -332,10 +332,17 @@ func readyHeldIssueRestore(t *testing.T) heldDocumentRun {
 			case !pass.Done[0].Retired:
 				return fmt.Errorf("the restore of %s retired no decisions document %s: %+v", issue.key, decisions, pass.Done[0])
 			}
-			retired = true
 			return nil
 		},
-		wrote: func(*testing.T) bool { return retired },
+		wrote: func(t *testing.T) bool {
+			t.Helper()
+			var retired bool
+			if err := issue.database.Pool.QueryRow(context.Background(),
+				`select exists (select 1 from artifact_retirements where artifact_id = $1)`, decisions).Scan(&retired); err != nil {
+				t.Fatalf("read whether the decisions document %s is retired: %v", decisions, err)
+			}
+			return retired
+		},
 	}
 }
 

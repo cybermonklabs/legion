@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // The tests of this file drive the change log's outbox for the delivery intake's own kinds
@@ -75,7 +76,9 @@ type writerSamples struct {
 }
 
 // sampleWriters samples every 50 ms, on a connection of its own, the backends of pool's database
-// named application, and answers the function that stops it and answers what it saw.
+// named application, and answers the function that stops it and answers what it saw; a read that
+// fails fails the test there. The sampler ends once, at that stop or at the test's end, whichever
+// comes first, so a test that fails before it stops leaves none running.
 func sampleWriters(t *testing.T, pool *store.Pool, application string) func() writerSamples {
 	t.Helper()
 	conn, err := pgx.ConnectConfig(context.Background(), pool.Config().ConnConfig)
@@ -93,11 +96,11 @@ func sampleWriters(t *testing.T, pool *store.Pool, application string) func() wr
 			var waiting int
 			err := conn.QueryRow(context.Background(), `
 				select coalesce(max(clock_timestamp() - xact_start), interval '0'),
-				       count(*) filter (where wait_event_type = 'Lock' and wait_event = 'advisory')
+				       count(*) filter (where `+lockwaittest.WaitingOn("advisory")+`)
 				from pg_stat_activity where datname = current_database() and application_name = $1`, application).Scan(&longest, &waiting)
 			switch {
 			case err != nil && seen.err == nil:
-				seen.err = err
+				seen.err = fmt.Errorf("sample the backends named %s: %w", application, err)
 			case err == nil:
 				seen.samples++
 				seen.longest = max(seen.longest, longest)
@@ -113,9 +116,22 @@ func sampleWriters(t *testing.T, pool *store.Pool, application string) func() wr
 			}
 		}
 	}()
+	var once sync.Once
+	var samples writerSamples
+	finish := func() {
+		once.Do(func() {
+			close(stop)
+			samples = testwait.Receive(t, "the named sampler to stop", ended)
+		})
+	}
+	t.Cleanup(finish)
 	return func() writerSamples {
-		close(stop)
-		return testwait.Receive(t, "the named sampler to stop", ended)
+		t.Helper()
+		finish()
+		if samples.err != nil {
+			t.Fatal(samples.err)
+		}
+		return samples
 	}
 }
 

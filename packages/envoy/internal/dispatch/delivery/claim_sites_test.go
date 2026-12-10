@@ -240,16 +240,21 @@ func claimSiteClaims(t *testing.T, pool *store.Pool, delivery, effect string) in
 }
 
 // claimSiteSamples is what claimSiteSampler saw of the backends named one name: the longest any of
-// their transactions was open, whether any of them waited behind another backend, and each
-// virtualtransaction of theirs with a lock request that waited, once, as pid/backend_start/vxid.
+// their transactions was open, whether any of them waited behind another backend, each
+// virtualtransaction of theirs with a lock request that waited, once, as pid/backend_start/vxid,
+// and the first read that failed.
 type claimSiteSamples struct {
 	longest time.Duration
 	waited  bool
 	waits   []string
 	samples int
+	err     error
 }
 
-// claimSiteSampler samples the backends named name every 50 ms on pool until stop runs.
+// claimSiteSampler samples the backends named name every 50 ms on pool until stop runs; a read that
+// fails fails the test at stop, since a gap in the samples could hide the transaction they bound.
+// The sampler ends once, at stop or at the test's end, whichever comes first, so a test that fails
+// before it stops leaves none running.
 func claimSiteSampler(t *testing.T, pool *store.Pool, name string) (stop func() claimSiteSamples) {
 	t.Helper()
 	quit, ended, ready := make(chan struct{}), make(chan claimSiteSamples, 1), make(chan struct{})
@@ -268,6 +273,9 @@ func claimSiteSampler(t *testing.T, pool *store.Pool, name string) (stop func() 
 				         filter (where l.pid is not null and not l.granted), '{}')
 				from pg_stat_activity a left join pg_locks l on l.pid = a.pid
 				where a.datname = current_database() and a.application_name = $1`, name).Scan(&age, &waiting, &waits); err != nil {
+				if seen.err == nil {
+					seen.err = fmt.Errorf("sample the backends named %s: %w", name, err)
+				}
 				return
 			}
 			seen.samples++
@@ -295,9 +303,22 @@ func claimSiteSampler(t *testing.T, pool *store.Pool, name string) (stop func() 
 		}
 	}()
 	<-ready
+	var once sync.Once
+	var samples claimSiteSamples
+	finish := func() {
+		once.Do(func() {
+			close(quit)
+			samples = testwait.Receive(t, "the claim site's sampler to stop", ended)
+		})
+	}
+	t.Cleanup(finish)
 	return func() claimSiteSamples {
-		close(quit)
-		return testwait.Receive(t, "the claim site's sampler to stop", ended)
+		t.Helper()
+		finish()
+		if samples.err != nil {
+			t.Fatal(samples.err)
+		}
+		return samples
 	}
 }
 
@@ -650,7 +671,7 @@ func claimCycles() []claimCycle {
 		{
 			site: sites["RecordProductionDeploys"], lock: "the deploy program lock",
 			olderWaits: func(ctx context.Context, tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`, "acme/widgets", "delivery")
+				_, err := tx.Exec(ctx, beforeDeployProgramLock, "acme/widgets", "delivery")
 				return err
 			},
 		},
@@ -663,8 +684,7 @@ func claimCycles() []claimCycle {
 		{
 			site: sites["UpsertPullRequestHead/attribution"], lock: "the head link read's lock",
 			olderWaits: func(ctx context.Context, tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)) from (values ($2::bigint)) pr(number)`,
-					"acme/widgets", 4106)
+				_, err := tx.Exec(ctx, beforeLockHeadLinkRead, "acme/widgets", 4106)
 				return err
 			},
 		},

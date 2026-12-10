@@ -145,19 +145,9 @@ func TestACloseRecordWaitsForItsIssuesOwnerLockOutsideItsTransaction(t *testing.
 	// Not parallel: checks storetest.HeldWaitTransactionBound over the 5.5 s HeldWaitSpan.
 	r := newRulesRig(t)
 	key := r.seedClose(1, "done", r.now)
-	closing, release := make(chan struct{}, 1), make(chan struct{})
-	var released sync.Once
-	releaseClose := func() { released.Do(func() { close(release) }) }
+	closing, releaseClose := r.pauseClose()
 	defer releaseClose()
-	r.github.mu.Lock()
-	r.github.beforeClose = func() {
-		closing <- struct{}{}
-		<-release
-	}
-	r.github.mu.Unlock()
-	passed := make(chan error, 1)
-	go func() { passed <- r.closePass() }()
-	testwait.Receive(t, "the pass to send the pull request's close", closing)
+	passed := r.startClosePass(t, closing)
 	held := storetest.HeldOwner(store.IssueOwner(key), store.OwnerHoldStatement)
 	err, samples := storetest.HoldPastTries(t, &store.Store{Pool: r.pool}, 0, held, func() error {
 		releaseClose()
@@ -169,4 +159,29 @@ func TestACloseRecordWaitsForItsIssuesOwnerLockOutsideItsTransaction(t *testing.
 	}
 	r.assertGitHubState(1, "closed")
 	r.assertCloseCounts(1, key, 1, 1, 1)
+}
+
+// pauseClose has the fake hold each PATCH that closes a pull request until release runs, telling
+// closing as the PATCH arrives. release lets it go, once, however often it is called.
+func (r *rulesRig) pauseClose() (closing <-chan struct{}, release func()) {
+	arrived, let := make(chan struct{}, 1), make(chan struct{})
+	var released sync.Once
+	release = func() { released.Do(func() { close(let) }) }
+	r.github.mu.Lock()
+	r.github.beforeClose = func() {
+		arrived <- struct{}{}
+		<-let
+	}
+	r.github.mu.Unlock()
+	return arrived, release
+}
+
+// startClosePass runs a close pass on a goroutine of its own, whose answer comes on passed, and
+// waits for its PATCH closing the pull request to arrive on closing (pauseClose).
+func (r *rulesRig) startClosePass(t *testing.T, closing <-chan struct{}) (passed <-chan error) {
+	t.Helper()
+	answered := make(chan error, 1)
+	go func() { answered <- r.closePass() }()
+	testwait.Receive(t, "the pass to send the pull request's close", closing)
+	return answered
 }

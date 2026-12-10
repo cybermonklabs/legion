@@ -843,11 +843,10 @@ func TestAMoveGivesWayToAnEarlierPatchHoldingItsRowOutsideItsTransaction(t *test
 	stop := storetest.SampleHeldWait(t, database, pid)
 	time.Sleep(storetest.HeldWaitSpan)
 	samples := stop()
-	t.Logf("the move waited %v; its oldest transaction %v over %d samples", samples.Span, samples.Longest, samples.Samples)
-	if samples.Samples == 0 || samples.Longest >= storetest.HeldWaitTransactionBound {
-		t.Fatalf("the move's oldest transaction was %v over %d samples, want under %v: it waited for the row inside its transaction",
-			samples.Longest, samples.Samples, storetest.HeldWaitTransactionBound)
-	}
+	// RequireOutside fails on a failed read of the sampler, on fewer than two samples of the move
+	// waiting across a whole try, and on a transaction as old as the bound: a move that waited for
+	// the row inside its transaction.
+	samples.RequireOutside(t, "")
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -972,7 +971,7 @@ func heldWaitHandler(t *testing.T, deps Deps) (http.Handler, *store.Store, uint3
 	callDeps := deps
 	callDeps.Store = callStore
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), callDeps).Wait)
+	testcleanup.Add(t, Register(mux, t.Context(), callDeps).Wait)
 	return mux, callStore, pid
 }
 

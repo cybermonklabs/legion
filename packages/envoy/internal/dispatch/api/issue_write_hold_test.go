@@ -93,7 +93,9 @@ func TestAnOwnerWriteWhoseRowWaitIsCancelledLeavesNothingBehind(t *testing.T) {
 		{
 			name: "patch/blocked-by", method: http.MethodPatch,
 			path: func(fixture itemRowFixture) string { return "/api/v1/issues/" + fixture.issueKey },
-			body: func(_ itemRowFixture, blocker string) map[string]any { return map[string]any{"blocked_by": []string{blocker}} },
+			body: func(_ itemRowFixture, blocker string) map[string]any {
+				return map[string]any{"blocked_by": []string{blocker}}
+			},
 			wrote: func(t *testing.T, fixture itemRowFixture, blocker string) bool {
 				blockers := readTestIssue(t, fixture.handler, fixture.issueKey).BlockedBy
 				return len(blockers) == 1 && blockers[0] == blocker
@@ -112,7 +114,9 @@ func TestAnOwnerWriteWhoseRowWaitIsCancelledLeavesNothingBehind(t *testing.T) {
 		{
 			name: "project-patch/v2", method: http.MethodPatch, owner: store.ProjectOwner("LOCK"),
 			path: func(itemRowFixture) string { return "/api/v2/projects/LOCK" },
-			body: func(itemRowFixture, string) map[string]any { return map[string]any{"default_repository": "acme/widgets"} },
+			body: func(itemRowFixture, string) map[string]any {
+				return map[string]any{"default_repository": "acme/widgets"}
+			},
 			wrote: func(t *testing.T, fixture itemRowFixture, _ string) bool {
 				return fixture.rowCount(t, `select count(*) from projects where key = $1 and default_repo = 'acme/widgets'`, "LOCK") == 1
 			},

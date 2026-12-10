@@ -1092,7 +1092,7 @@ GROUPS = [
         "TestShutdownSettlesARoomWithAnEditorConnectedBeforeClosingIt",
         "TestShutdownSettlesTheDocumentAColdWriteLeftOwing",
         "TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands",
-        "TestShutdownsSettlementLockWaitIsOneStatement",
+        "TestShutdownsSettlementTriesTheHeldLockWithoutWaiting",
         "TestSnapshotVersionDoesNotAttributeUnchangedDocument",
         "TestSnapshotVersionWritesNoVersionForAnotherRenderersMarkdownOfUnchangedContent",
         "TestStoredHistoryIsNeverTorn",

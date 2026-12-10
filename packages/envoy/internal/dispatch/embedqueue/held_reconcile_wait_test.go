@@ -213,7 +213,10 @@ func TestAReconcileThatWaitedForATableWritesInAnotherTransaction(t *testing.T) {
 // reconciliation waits, outside its transaction, behind another session's counts lock and behind
 // another session's ACCESS EXCLUSIVE lock on one of its tables: the recount answers the
 // cancellation, its pool holds no acquired connection, and no session but the holder's holds or
-// waits for a lock of the counts or of the reconciliation's tables.
+// waits for a lock of the counts or of the reconciliation's tables. A recount whose one-second lock
+// budget passes before the cancel lands ends with a lock timeout instead, which says nothing of a
+// cancellation; the next attempt, on a database and a holder of its own, cancels sooner after its
+// wait, as the fold's twin does (TestAFoldCancelledWhileItWaitsForTheCountsLockLeavesNoLockOrConnection).
 func TestAReconcileCancelledWhileItWaitsLeavesNoLockOrConnection(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -232,20 +235,38 @@ func TestAReconcileCancelledWhileItWaitsLeavesNoLockOrConnection(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			database := storetest.Open(t)
-			holder, atLastPart := row.take(t, database)
-			deps, _ := reconcilingDeps(t, database, atLastPart)
-			waiting, cancel := context.WithCancel(ctx)
-			defer cancel()
-			ended := make(chan error, 1)
-			go func() { ended <- reconcile(waiting, deps) }()
-			// The holder's connection is the pass's until the hold is taken, and then the test's.
-			if err := testwait.Receive(t, "the holder to take its lock", holder.held); err != nil {
-				t.Fatalf("hold %s: %v", row.name, err)
+			// attempt runs one recount on a database of its own, cancels it once its reconciliation
+			// waits, and answers the database, the holder and the deps it ran on, and what the
+			// recount answered.
+			attempt := func() (*store.Store, *tableHolder, CountsDeps, error) {
+				database := storetest.Open(t)
+				holder, atLastPart := row.take(t, database)
+				deps, _ := reconcilingDeps(t, database, atLastPart)
+				waiting, cancel := context.WithCancel(ctx)
+				defer cancel()
+				ended := make(chan error, 1)
+				go func() { ended <- reconcile(waiting, deps) }()
+				// The holder's connection is the pass's until the hold is taken, and then the test's.
+				if err := testwait.Receive(t, "the holder to take its lock", holder.held); err != nil {
+					t.Fatalf("hold %s: %v", row.name, err)
+				}
+				storetest.WaitForLockWaiters(t, holder.tx, 1)
+				cancel()
+				return database, holder, deps, testwait.Receive(t, "the cancelled recount to answer", ended)
 			}
-			storetest.WaitForLockWaiters(t, holder.tx, 1)
-			cancel()
-			if err := testwait.Receive(t, "the cancelled recount to answer", ended); !errors.Is(err, context.Canceled) && !pgconn.Timeout(err) {
+			var database *store.Store
+			var holder *tableHolder
+			var deps CountsDeps
+			var err error
+			for try := 1; ; try++ {
+				database, holder, deps, err = attempt()
+				var pgErr *pgconn.PgError
+				if !errors.As(err, &pgErr) || pgErr.Code != "55P03" || try == 5 {
+					break
+				}
+				t.Logf("attempt %d ended at its lock budget before the cancel: %v", try, err)
+			}
+			if !errors.Is(err, context.Canceled) && !pgconn.Timeout(err) {
 				t.Fatalf("the cancelled recount answered %v, want its cancellation", err)
 			}
 			testwait.Until(t, "the recount's pool to hold no acquired connection after the cancel (the count last read)", func() (int32, bool) {

@@ -46,10 +46,12 @@ var ownerRowTables = []string{"issues", "artifacts", "projects"}
 // them, each named as a statement's locatedStatement names where it is: a function, or a
 // package-level value. They are the events' lockEventOwner, which takes the row `for no key
 // update` when the transaction appends, under the owner's advisory lock it takes first; the
-// store's three owner lock levels, the package-level variables ownerLockExclusive,
+// store's four owner lock levels, the package-level variables ownerLockExclusive,
 // ownerLockShared and ownerLockTry, whose row locks are the statements the owner lock runs right
 // after its advisory lock, before the read it guards, while its fleet read answers that a process
-// of an earlier build is live (store.lockOwnerRows); and an issue create's `for share` of its
+// of an earlier build is live (store.lockOwnerRows), and ownerLockSharedTry, whose `for share skip
+// locked` a held transaction's owner call runs the same way on the rows of the owners it holds
+// shared, trying them without waiting (store.tryOwnerRows); and an issue create's `for share` of its
 // parent's row (createIssueFrom, the create both versions run). That one runs only with the
 // parent-status rule on, in the create's write phase, after the update of the project's
 // next_number gave the transaction its id, as the statement just before `insert into issues`. It
@@ -60,7 +62,7 @@ var ownerRowTables = []string{"issues", "artifacts", "projects"}
 var ownerRowLockSites = map[string][]string{
 	"internal/dispatch/api/issue_create.go": {"createIssueFrom"},
 	"internal/dispatch/events/broker.go":    {"lockEventOwner"},
-	"internal/dispatch/store/ownerlock.go":  {"ownerLockExclusive", "ownerLockShared", "ownerLockTry"},
+	"internal/dispatch/store/ownerlock.go":  {"ownerLockExclusive", "ownerLockShared", "ownerLockTry", "ownerLockSharedTry"},
 }
 
 var (
@@ -159,7 +161,7 @@ func TestNoForUpdateOnOwnerTables(t *testing.T) {
 			strings.Join(ownerLockTables, ", "), strings.Join(forUpdates, "\n\t"))
 	}
 	if len(rowLocks) > 0 {
-		t.Errorf("a row lock on %s is refused outside the owner lock's own owner-row locks (events.lockEventOwner; store.ownerLockExclusive, ownerLockShared and ownerLockTry, the owner lock levels):\n\t%s\n"+
+		t.Errorf("a row lock on %s is refused outside the owner lock's own owner-row locks (events.lockEventOwner; store.ownerLockExclusive, ownerLockShared, ownerLockTry and ownerLockSharedTry, the owner lock levels):\n\t%s\n"+
 			"Take the owner's advisory lock (store.LockOwner, LockOwners, LockOwnersShared or TryLockOwners) "+
 			"and read the row plainly in the statement after it.",
 			strings.Join(ownerRowTables, ", "), strings.Join(rowLocks, "\n\t"))

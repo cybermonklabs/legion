@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -126,7 +127,7 @@ func TestACommentMarkAnchorPreparesItsColdDocumentOutsideTheTransaction(t *testi
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		held = &heldColdReadStore{VersionedStore: docs.NewPgVersioned(database), entered: make(chan struct{}), release: make(chan struct{})}
 		service = docs.New(docs.Deps{Store: database, Persistence: held, Settle: time.Hour})
-		t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 		return service
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Cold mark", "The quick brown fox")
@@ -217,7 +218,7 @@ func closedMarkIssue(t *testing.T, persisting func(*store.Store) docs.VersionedS
 			Store: database, Persistence: persisting(database), Settle: time.Hour, MarkWait: markWait,
 			Identity: headerIdentity(database),
 		})
-		t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 		return service
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Closed mark", "The quick brown fox")
