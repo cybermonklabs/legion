@@ -1,4 +1,4 @@
-import type { Page, Request } from "@playwright/test";
+import type { Page, Request, Response } from "@playwright/test";
 
 import { attributeActGets, installScheduledReadTracker } from "./act-read-attribution";
 import {
@@ -87,6 +87,9 @@ export interface FirstLoadAct {
   readonly unboundedTiming?: boolean;
   prepare(page: Page, sharedSeed?: FirstLoadSeed): Promise<ActStart>;
 }
+
+/** How long past its due time a catch-up timer of the history may take to run. */
+const CATCH_UP_TIMER_MARGIN_MS = 5_000;
 
 /** Calls to p declare Element Timing, never a fallback chosen from missing entries. */
 const p = (selector: string, text: string, reads: readonly string[]): ActPaint => ({
@@ -837,6 +840,17 @@ function replyAct(place: "conversation" | "history" | "threads"): FirstLoadAct {
           let source: string;
           if (place === "history") {
             const opening = watchApiRequests(page);
+            const stepsPath = `/api/v1/issues/${seed.key}/steps`;
+            const bodiesPath = `/api/v1/issues/${seed.key}/handoffs/bodies`;
+            const stepsAnswers: number[] = [];
+            const bodies: number[] = [];
+            const answered = (response: Response) => {
+              if (response.request().method() !== "GET") return;
+              const { pathname } = new URL(response.url());
+              if (pathname === stepsPath) stepsAnswers.push(response.status());
+              if (pathname === bodiesPath) bodies.push(response.status());
+            };
+            page.on("response", answered);
             await page.locator(detailControl).click();
             await expect(historyItem(page, seed.pinnedMessage)).toContainText(
               FIRST_LOAD_WORDS.pinnedMessage
@@ -844,17 +858,67 @@ function replyAct(place: "conversation" | "history" | "threads"): FirstLoadAct {
             await expect
               .poll(() => opening.requests.some(({ path }) => path.endsWith("/steps")))
               .toBe(true);
-            await expectLoadSettled(opening);
             const control = historyItem(page, seed.pinnedMessage).getByRole("button", {
               exact: true,
               name: "Reply",
             });
-            // A real click first scrolls this entry into view. Do that prerequisite before the
-            // no-read boundary, so handoffs newly near the drawer can load their bodies here.
+            // A real click first scrolls this entry into view. Do that before the one load
+            // settle, so the handoff bodies it brings near the drawer are read, answered and
+            // settled with the opening's own reads, before the no-read boundary.
             await control.scrollIntoViewIfNeeded();
             await expect(control).toBeInViewport();
             await nextFrames(page);
+            // Establish the independent schedule before the boundary: the catch-up group Details
+            // registered sends its own 2 s steps read, and that read answers, inside readiness.
+            // The window then holds the group's 5 s read, and the boundary never races the 2 s.
+            const twoSecondRead = () =>
+              page.evaluate((steps) => {
+                const snapshot = window.__dispatchScheduledReads?.read();
+                if (snapshot === undefined)
+                  throw new Error("Scheduled read tracker was not installed");
+                const timers = new Map(snapshot.timers.map((timer) => [timer.id, timer]));
+                const intact = snapshot.groups.filter(
+                  (group) =>
+                    group.producer === "history-catch-up" &&
+                    group.timerIds.every((id) => timers.get(id)?.clearedAt === null)
+                );
+                const timer = timers.get(intact[0]?.timerIds[0] ?? -1);
+                if (intact.length !== 1 || timer?.delayMs !== 2_000)
+                  throw new Error(`Readiness found ${intact.length} live catch-up groups, not one`);
+                const reads = snapshot.fetches.filter(
+                  (fetch) => fetch.method === "GET" && fetch.path === steps
+                );
+                const sent = reads.some((fetch) => fetch.timerId === timer.id);
+                return {
+                  dueInMs: timer.scheduledAt + timer.delayMs - performance.now(),
+                  readsOnceSent: sent ? reads.length : 0,
+                };
+              }, stepsPath);
+            const boundMs =
+              Math.ceil(Math.max(0, (await twoSecondRead()).dueInMs)) + CATCH_UP_TIMER_MARGIN_MS;
+            await expect
+              .poll(
+                async () => {
+                  const { readsOnceSent } = await twoSecondRead();
+                  return readsOnceSent > 0 && stepsAnswers.length >= readsOnceSent;
+                },
+                {
+                  message: `The catch-up's 2 s steps read was not sent and answered within ${boundMs} ms`,
+                  intervals: [100],
+                  timeout: boundMs,
+                }
+              )
+              .toBe(true);
             await expectLoadSettled(opening);
+            page.off("response", answered);
+            expect(
+              bodies.length > 0 && bodies.every((status) => status === 200),
+              `The scroll's handoffs/bodies read did not answer inside readiness: ${JSON.stringify(bodies)}`
+            ).toBe(true);
+            expect(
+              stepsAnswers.every((status) => status === 200),
+              `A steps read did not answer 200 inside readiness: ${JSON.stringify(stepsAnswers)}`
+            ).toBe(true);
             input = `[data-history-item="${seed.pinnedMessage}"] button`;
             press = () => control.click();
             source = FIRST_LOAD_WORDS.pinnedMessage;
