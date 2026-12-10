@@ -279,14 +279,17 @@ func stepRoleSQL(key, generation, roleFilter string) string {
 // RunRoleSQL is the role a run's step runs as, over row, the SQL name of its step_starts row: the
 // role the run stores (step_starts.role), which the statement that inserts the run writes from the
 // plan rows in force at its start and no write changes after (record.Postgres.StartRun, by the
-// database function step_run_role of store migration 20261207052831, the one statement of the rule
-// record.PlaceRole states): the merger for a merge, the implementer for a retro, the issue's own
-// architect for a step of the key owner (the owner's acceptance, record.OwnerClaim), the role of the
-// plan step at the run's place otherwise, and on the task default of a generation with no plan rows
-// the role of its place on today's line. A later version of the plan that puts another role at the
-// run's place, or takes its step off the line, so leaves the run the role it ran as: the claim
-// cannot give it, since the agent of a key on a step of one role can run a step of another. It is
-// the empty string for a run no plan step named when that migration filled it.
+// database function step_run_role of store migration 20261207052831, as migration 20261208192307
+// restates it, the one statement of the rule record.PlaceRole states): the merger for a merge; for
+// a retro the role of the task's last step of the type implementation, the issue's own architect
+// where that step is the key owner's, the implementer on a generation with no plan and the
+// architect on a plan with no implementation step; the issue's own architect for a step of the key
+// owner (record.OwnerClaim); the role of the plan step at the run's place otherwise; and on the
+// task default of a generation with no plan rows the role of its place on today's line. A later
+// version of the plan that puts another role at the run's place, or takes its step off the line,
+// so leaves the run the role it ran as: the claim cannot give it, since the agent of a key on a
+// step of one role can run a step of another. It is the empty string for a run no plan step named
+// when migration 20261207052831 filled it.
 //
 // Every reader of that role embeds this text: the record's run reads (record.Run.Role), its
 // rowRunEntry entry read, the run phase and standing reads (RunPhase, stepStandsSQL), the step role

@@ -155,10 +155,13 @@ func releaseBackstop(cfg config.Config) time.Duration {
 // pod is live then (store.IssueHasLiveRoleTx, decision 6) — and its role's open resume closed
 // (store.CloseRoleOpenResumeTx); and either the launch it is owed — a held wake of the pause
 // (store.PodRecords.TakePodWake with pods.WakePause, which cancels the role's backstop where the woken claim is its worker, store.OwnsBackstop)
-// with its start row (workflow.PauseWakeRow) — or, owed none as the worker of one of the issue's
-// steps that take work (workflow.OpenWorkers), its backstop, where it gets one by the rule a
-// release's backstop reads (getsBackstop, handed the issue with its running steps,
-// dispatch://INFRA-2746 R1). That rule reads the run and the entry the worker serves from the
+// with its start row (workflow.PauseWakeRow) — or, owed none, its backstop: for the owner, the
+// issue's own architect (record.OwnerClaim), where it works the place the issue stands at, a step,
+// an acceptance or a retro of its own (ownerWorksPlaceTx, the rule the release's arm reads too),
+// whatever run its claim served last; for the worker of one of the issue's steps that take work
+// (workflow.OpenWorkers), where it gets one by the rule a release's backstop reads (getsBackstop,
+// handed the issue with its running steps, dispatch://INFRA-2746 R1). That rule reads the run and
+// the entry the worker serves from the
 // whole claim, as the owed answer reads them (supervise.Claim.ServingAt), so the stop reads no run
 // of its own and asks it whatever run the claim was left serving: a fresh claim whose first task
 // of the issue's run is not yet delivered serves that task's run and owes its phase. A worker that
@@ -293,23 +296,13 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 		if issue, err = p.records.Issue(ctx, tx, c.Issue); err != nil {
 			return made, pauseStopRefused(err)
 		}
-		if !owed && issue != nil && p.backstop > 0 && slices.Contains(workflow.OpenWorkers(*issue), c.Role) {
-			// The role's one backstop belongs to the claim that works its step (store.OwnsBackstop,
-			// the one rule the release's arm and the backstop's cancel read too), so the stop arms it
-			// only for that worker: a second claim of the role takes the role's one row before the
-			// worker otherwise, and the worker waits with no backstop.
-			worker, err := roleWorkerTx(ctx, tx, p.records, p.token, c.Issue, c.Role)
+		if !owed && issue != nil && p.backstop > 0 {
+			gets, err := p.stopGetsBackstop(ctx, tx, *issue, c)
 			if err != nil {
 				return made, err
 			}
-			if store.OwnsBackstop(c.Token, worker) {
-				_, gets, err := getsBackstop(ctx, p.records, tx, *issue, issue.Phase, c)
-				if err != nil {
-					return made, err
-				}
-				if gets {
-					rec.Backstop = &store.PodWakeBackstop{Project: p.token, Issue: c.Issue, Role: c.Role, ArmedAt: at, DueAt: at.Add(p.backstop)}
-				}
+			if gets {
+				rec.Backstop = &store.PodWakeBackstop{Project: p.token, Issue: c.Issue, Role: c.Role, ArmedAt: at, DueAt: at.Add(p.backstop)}
 			}
 		}
 	}
@@ -364,6 +357,29 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 		made.released = id
 	}
 	return made, nil
+}
+
+// stopGetsBackstop says whether c, a claim of issue that a pause's stop suspended and that is owed
+// no launch, gets a backstop (stopTx), read in tx: the owner, issue's own architect
+// (record.OwnerClaim), where it works the place the issue stands at (ownerWorksPlaceTx), whatever
+// run its claim served last; the worker of one of the issue's steps that take work
+// (workflow.OpenWorkers) where it gets one by the release's rule (getsBackstop) and is the claim
+// that works its role's step (store.OwnsBackstop, the one rule the release's arm and the backstop's
+// cancel read too: a second claim of the role would take the role's one row before the worker,
+// which would then wait with no backstop); no other claim.
+func (p *projectPause) stopGetsBackstop(ctx context.Context, tx pgx.Tx, issue record.Issue, c supervise.Claim) (bool, error) {
+	if owner, err := record.OwnerClaim(issue); err == nil && c.Token == owner {
+		return ownerWorksPlaceTx(ctx, tx, p.records, issue, owner)
+	}
+	if !slices.Contains(workflow.OpenWorkers(issue), c.Role) {
+		return false, nil
+	}
+	worker, err := roleWorkerTx(ctx, tx, p.records, p.token, c.Issue, c.Role)
+	if err != nil || !store.OwnsBackstop(c.Token, worker) {
+		return false, err
+	}
+	_, gets, err := getsBackstop(ctx, p.records, tx, issue, issue.Phase, c)
+	return gets, err
 }
 
 // pauseStopRefused types err as the stop's own records refused in Go (supervise.RulePauseStop)

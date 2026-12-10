@@ -41,16 +41,18 @@ func ownerStepWaitRefusal(s TaskScope, pr *record.PullRequest) *intake.Refusal {
 // ownersReviewedCommit is the commit an end of the owner's review step on s records as its reviewed
 // commit, or a refusal that records nothing. It first refuses an end while the owner's own merge
 // forward holds the step (ownerStepWaitRefusal). A place with no step, or a step of another type,
-// returns no review commit. An explicit commit is kept as named unless the record's landed merge
-// forward, or one of its earlier landings, replaced that head (replacedOwnerHead).
+// returns no review commit. The record's merge forward has landed where landingOf answers a head:
+// the landing a synchronize read, or the head the pull request merged at past the head asked. An
+// explicit commit is kept as named unless that landing, or one of the record's earlier landings,
+// replaced that head (replacedOwnerHead).
 //
 // A direct sign_off or request_backward_move that names no commit reads the nearest earlier
 // step's HandoffCommit on the same task, never an explicit caller's evidence. Where the caller's
 // recorded contract requires a commit (required), a landing or no such earlier commit refuses the
-// call OWNER_COMMIT_REQUIRED: only the caller knows which head it read. An older caller is taken
-// as before; after a landing its omitted commit records the pull request's current head. The
-// sign-off (signOff, after every hold of the acceptance) and both direct moves read this before
-// recording the review.
+// call OWNER_COMMIT_REQUIRED, naming the landed head where there is one: only the caller knows
+// which head it read. An older caller is taken as before; after a landing its omitted commit
+// records the pull request's current head. The sign-off (signOff, after every hold of the
+// acceptance) and both direct moves read this before recording the review.
 func (e *Engine) ownersReviewedCommit(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, commit string, direct, required bool) (string, *intake.Refusal, error) {
 	if refusal := ownerStepWaitRefusal(s, pr); refusal != nil {
 		return "", refusal, nil
@@ -59,7 +61,11 @@ func (e *Engine) ownersReviewedCommit(ctx context.Context, tx pgx.Tx, s TaskScop
 	if !found || step.Type != plan.TypeReview {
 		return "", nil, nil
 	}
-	landed := pr != nil && pr.MergeForward != nil && pr.MergeForward.Landed != ""
+	landing := ""
+	if pr != nil && pr.MergeForward != nil {
+		landing = landingOf(pr.MergeForward.Head, pr)
+	}
+	landed := landing != ""
 	if landed && commit != "" {
 		m := pr.MergeForward
 		for _, old := range m.Earlier {
@@ -68,7 +74,7 @@ func (e *Engine) ownersReviewedCommit(ctx context.Context, tx pgx.Tx, s TaskScop
 			}
 		}
 		if m.Head == commit {
-			return "", replacedOwnerHead(m.Head, m.Landed), nil
+			return "", replacedOwnerHead(m.Head, landing), nil
 		}
 	}
 	if commit == "" && direct {
@@ -78,7 +84,11 @@ func (e *Engine) ownersReviewedCommit(ctx context.Context, tx pgx.Tx, s TaskScop
 		}
 		commit = ownersReadCommit(s.walk, rows, s.walk.Place.Position)
 		if required && (landed || commit == "") {
-			return "", &intake.Refusal{Status: 409, Code: "OWNER_COMMIT_REQUIRED", Message: "name commit, the full SHA you actually reviewed, or report with complete_step; nothing was recorded"}, nil
+			message := "name commit, the full SHA you actually reviewed, or report with complete_step; nothing was recorded"
+			if landed {
+				message = "the forward merge landed at " + landing + "; " + message
+			}
+			return "", &intake.Refusal{Status: 409, Code: "OWNER_COMMIT_REQUIRED", Message: message}, nil
 		}
 		if landed && !required {
 			commit = pr.HeadSHA

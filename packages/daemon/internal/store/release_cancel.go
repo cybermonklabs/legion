@@ -404,11 +404,12 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 // ReleaseCancelPause is what a cancel made while the project is paused needs beside the store
 // (decision 12 of dispatch://INFRA-3759): the moment the stops it records, the pod's hold and a
 // backstop's due time are stamped with (At, the caller's clock), the backstop the stop of the
-// issue's open steps' workers arms (the idle release's backstop_minutes; zero arms none, as
-// where the deployment releases no pod), the claim of the worker of each of an issue's steps that
-// take work, read in the cancel's transaction (OpenWorkers: the role of each such step, the
-// workflow's workflow.OpenRoleSteps, and the claim of the open run of that step,
-// workflow.StepWorker), and whether such a worker gets a backstop (GetsBackstop), neither of which
+// claims that work the issue's place arms (the idle release's backstop_minutes; zero arms none, as
+// where the deployment releases no pod), those claims, read in the cancel's transaction
+// (OpenWorkers: the claim of the worker of each of an issue's steps that take work, the role of
+// each such step, the workflow's workflow.OpenRoleSteps, and the claim of the open run of that
+// step, workflow.StepWorker; and the owner, the issue's own architect, where it works the place
+// the issue stands at), and whether such a claim gets a backstop (GetsBackstop), neither of which
 // the store restates.
 // At is required of every cancel, since whether the project is paused is read inside the cancel's
 // own transaction; a cancel made while the project runs reads nothing else of it. For the same
@@ -417,18 +418,18 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 // (checkBackstopRules): the release stays marked and no stop, hold or backstop is recorded. Such a
 // cancel would otherwise arm no backstop for a worker that gets one, in silence.
 //
-// GetsBackstop answers, through tx, whether c, a released claim of the worker of one of its issue's
-// steps that take work, gets a backstop while the issue stands at at: the rule a release's backstop
-// reads (internal/daemon's
-// getsBackstop, record.PhaseOwed), which reads the workflow's record of the claim's role and which
-// this package cannot import (IdleRecords says why). That rule reads the run and the entry c
-// serves from the whole claim, as the owed answer reads them (supervise.Claim.ServingAt), so the
-// cancel reads no run of its own and asks it whatever run the claim was left serving: a fresh
-// claim whose first task of the issue's run is not yet delivered serves that task's run and owes
-// its phase. A worker that owes its phase nothing gets no backstop (dispatch://INFRA-2746 R1),
-// since a backstop would wake it to do nothing, but for the two kinds of claim that rule keeps,
-// each holding a task of the issue's run and phase that no turn has confirmed, which waits for
-// the claim to come back: internal/daemon's getsBackstop is their one statement.
+// GetsBackstop answers, through tx, whether c, a released claim OpenWorkers named, gets a backstop
+// while the issue stands at at: the owner always, and a worker of one of its issue's steps that
+// take work by the rule a release's backstop reads (internal/daemon's getsBackstop,
+// record.PhaseOwed), which reads the workflow's record of the claim's role and which this package
+// cannot import (IdleRecords says why). That rule reads the run and the entry c serves from the
+// whole claim, as the owed answer reads them (supervise.Claim.ServingAt), so the cancel reads no
+// run of its own and asks it whatever run the claim was left serving: a fresh claim whose first
+// task of the issue's run is not yet delivered serves that task's run and owes its phase. A worker
+// that owes its phase nothing gets no backstop (dispatch://INFRA-2746 R1), since a backstop would
+// wake it to do nothing, but for the two kinds of claim that rule keeps, each holding a task of the
+// issue's run and phase that no turn has confirmed, which waits for the claim to come back:
+// internal/daemon's getsBackstop is their one statement.
 //
 // WakeTask is the workflow's rule for the task of a wake the cancel keeps (workflow.PausedWakeTask):
 // it answers, from the wake kind and the detail the wake's start carries

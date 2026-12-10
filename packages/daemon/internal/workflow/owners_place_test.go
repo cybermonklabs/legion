@@ -91,6 +91,47 @@ func TestACatchUpNamesOnlyTheChildrenWhoseAcceptanceIsTheOwners(t *testing.T) {
 	}
 }
 
+// The architect's catch-up names what is its own to do by the rule of the owner's place: an
+// acceptance whose agent is the owner waits for its acceptance, and any other step of the key owner
+// of its own issue's task, at any phase, is named with its step and the report that ends it
+// (complete_step). An acceptance a fresh agent of acceptance does is named for neither: the owner is
+// not told to sign off another agent's step. Neither is a step another agent does, though a later
+// step of the task is the owner's.
+//
+// The control is the catch-up that reads the phase alone: it tells the owner to sign off the fresh
+// agent's step, and names the owner's implementer step nowhere.
+func TestACatchUpNamesTheOwnersOwnStepWhereverItStands(t *testing.T) {
+	t.Parallel()
+	const waiting, ownStep = "waiting for your acceptance, which no worker gives: ", "your own step "
+	for _, tc := range []struct {
+		name     string
+		at       phase.Phase
+		place    int
+		words    []string
+		awaiting bool
+		ownStep  bool
+	}{
+		{"the fresh agent's acceptance", phase.Accepting, 3, []string{"implementer", "reviewer", "acceptance"}, false, false},
+		{"the owner's acceptance", phase.Accepting, 3, []string{"implementer", "reviewer", "acceptance:owner"}, true, false},
+		{"the owner's implementer step", phase.Implementing, 1, []string{"implementer:owner", "reviewer"}, false, true},
+		{"another agent's implementer step", phase.Implementing, 1, []string{"implementer", "reviewer:owner"}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			root := stepRoot(t, pool, tc.at)
+			seedStepsAt(t, pool, root.Key, root.Generation, tc.place, nil, tc.words...)
+			reason := ownerCatchUpReason(t, pool, root.Key)
+			if awaits := strings.Contains(reason, waiting+root.Key); awaits != tc.awaiting {
+				t.Fatalf("the catch-up reads %q; it names %s waiting for the owner's acceptance: %t, want %t", reason, root.Key, awaits, tc.awaiting)
+			}
+			if named := strings.Contains(reason, ownStep+"1 of task a is running"); named != tc.ownStep {
+				t.Fatalf("the catch-up reads %q; it names the owner's own step 1: %t, want %t", reason, named, tc.ownStep)
+			}
+		})
+	}
+}
+
 func TestTheSilenceRuleFindsAFreshAcceptanceAgentNothingPrompted(t *testing.T) {
 	t.Parallel()
 	fresh := aSilentImplementer()

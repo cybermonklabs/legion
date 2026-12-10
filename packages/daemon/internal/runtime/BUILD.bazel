@@ -46,6 +46,7 @@ go_test(
         "runtime_test.go",
         "secretfiles_test.go",
         "secretname_test.go",
+        "slot_role_test.go",
         "spawnspec_test.go",
         "spendattrs_test.go",
         "systemprompt_test.go",

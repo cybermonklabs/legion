@@ -223,7 +223,7 @@ func (e slotWriteBackDropped) Error() string {
 func (r *outbox) slotCredential(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
 	err := r.writeBack(ctx, row.Issue, payload)
 	if err != nil && ctx.Err() == nil && row.Attempts+1 >= slotWriteBackAttempts {
-		r.log.Error(slotWriteBackDroppedLine, "issue", row.Issue, "row", row.ID, "error", err)
+		r.log.Error(slotWriteBackDroppedLine, "issue", row.Issue, "claim", payload.Claim, "row", row.ID, "error", err)
 		return slotWriteBackDropped{attempts: row.Attempts + 1, err: err}
 	}
 	return err

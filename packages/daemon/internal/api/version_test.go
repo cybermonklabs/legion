@@ -69,7 +69,8 @@ func TestFailureCausesGolden(t *testing.T) {
 // rows holds below the entry (answers.go's claimRoles, wakeRoles and pauseStopRoles). The band of
 // that contract serves such a caller the claims of a role of that domain alone, whatever roles
 // the deployment defines (shaping.go's withoutDeploymentRoleClaims): a claim of each role of the
-// row's domain is kept in each of the three lists, and a claim of a role of the deployment is
+// row's domain is kept in each of the three lists, and a claim of a role of the deployment, and of
+// the role acceptance (the fresh agent of a step `acceptance` with no key, outside the six too), is
 // dropped from each.
 func TestEveryRoleAnOlderReaderIsServedIsOneItsEnumerationNames(t *testing.T) {
 	lists := []string{"strandedClaims", "wakesWaiting", "paused.waitsOn"}
@@ -84,13 +85,13 @@ func TestEveryRoleAnOlderReaderIsServedIsOneItsEnumerationNames(t *testing.T) {
 		}
 	}
 	state := State{Paused: &PausedView{}}
-	for _, role := range append(slices.Clone(domains["strandedClaims"]), "checker") {
+	for _, role := range append(slices.Clone(domains["strandedClaims"]), "checker", claim.RoleAcceptance) {
 		state.StrandedClaims = append(state.StrandedClaims, StrandedClaim{Issue: "LEGION-208", Role: role, State: "failed"})
 	}
-	for _, role := range append(slices.Clone(domains["wakesWaiting"]), "checker") {
+	for _, role := range append(slices.Clone(domains["wakesWaiting"]), "checker", claim.RoleAcceptance) {
 		state.WakesWaiting = append(state.WakesWaiting, WakeWaiting{Issue: "LEGION-208", Role: role, Kind: "launch"})
 	}
-	for _, role := range append(slices.Clone(domains["paused.waitsOn"]), "checker") {
+	for _, role := range append(slices.Clone(domains["paused.waitsOn"]), "checker", claim.RoleAcceptance) {
 		state.Paused.WaitsOn = append(state.Paused.WaitsOn, PauseStopView{Issue: "LEGION-208", Role: role})
 	}
 	served, moved := withoutDeploymentRoleClaims(state)

@@ -79,11 +79,19 @@ type issueFixture struct {
 	generation  uint64
 	label       bool
 }
+
+// planFixture is one plan of issue at generation, at version. earlier, where set, is the steps of
+// the version before it, written first, given a minute before it: a plan replaced before its first
+// step, whose later version's agents are named over the earlier version's rows (record.NameAgents),
+// as register_plan names a later version's. A later version keeps where each task of the version
+// before stands (record.Store.PutPlan), so the earlier version's task is written at the state and
+// the place the fixture names.
 type planFixture struct {
 	issue         string
 	generation    uint64
 	version       int
 	source, steps string
+	earlier       string
 	state         record.TaskState
 	place         record.TaskPlace
 	givers        []string
@@ -182,25 +190,37 @@ func (r *refusedRig) putRecord(f issueFixture, tree string) {
 }
 func (r *refusedRig) plan(f planFixture) {
 	r.t.Helper()
-	words, err := plan.ParseSteps(f.steps)
-	if err != nil {
-		r.t.Fatal(err)
-	}
 	roles := plan.BuiltinRoles()
 	for _, role := range f.roles {
 		roles[role.Role] = plan.RoleDef{Name: role.Role, Type: role.Type}
 	}
 	task, block := "a", "The owner's task."
-	v := record.PlanVersion{Issue: f.issue, Generation: f.generation, Version: f.version, Source: f.source, GivenAt: givenAt(f.minute)}
-	if f.source == record.PlanSourceOwner {
-		v.ArtifactID, v.GivenBy = "plan-"+f.issue, architectOf(r.t, f.givers[len(f.givers)-1])
-	} else {
+	if f.source != record.PlanSourceOwner {
 		task, block = "default", "The project's default steps."
 	}
-	steps := make([]record.PlanStep, len(words))
-	for i, word := range words {
-		steps[i] = record.PlanStep{Issue: f.issue, Generation: f.generation, Task: task, Position: i + 1, Role: word.Role, Type: roles[word.Role].Type, AgentKey: word.Key}
+	version := func(n, minute int) record.PlanVersion {
+		v := record.PlanVersion{Issue: f.issue, Generation: f.generation, Version: n, Source: f.source, GivenAt: givenAt(minute)}
+		if f.source == record.PlanSourceOwner {
+			v.ArtifactID, v.GivenBy = "plan-"+f.issue, architectOf(r.t, f.givers[len(f.givers)-1])
+		}
+		return v
 	}
+	stepsOf := func(words string) []record.PlanStep {
+		parsed, err := plan.ParseSteps(words)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		steps := make([]record.PlanStep, len(parsed))
+		for i, word := range parsed {
+			steps[i] = record.PlanStep{Issue: f.issue, Generation: f.generation, Task: task, Position: i + 1, Role: word.Role, Type: roles[word.Role].Type, AgentKey: word.Key}
+		}
+		return steps
+	}
+	var earlier []record.PlanStep
+	if f.earlier != "" {
+		earlier = record.NameAgents(nil, nil, nil, stepsOf(f.earlier))
+	}
+	steps := record.NameAgents(earlier, nil, nil, stepsOf(f.steps))
 	t := record.PlanTask{Issue: f.issue, Generation: f.generation, Task: task, PlanVersion: f.version, BlockText: block, StepsByDefault: f.source == record.PlanSourceDefault, State: f.state, Place: f.place}
 	if f.state == record.TaskStopped {
 		t.StoppedReason = "its owner stopped it"
@@ -209,7 +229,14 @@ func (r *refusedRig) plan(f planFixture) {
 		if err := r.records.DeletePlan(ctx, tx, f.issue, f.generation); err != nil {
 			return err
 		}
-		if err := r.records.PutPlan(ctx, tx, v, []record.PlanTask{t}, record.NameAgents(nil, nil, nil, steps)); err != nil {
+		if earlier != nil {
+			first := t
+			first.PlanVersion = f.version - 1
+			if err := r.records.PutPlan(ctx, tx, version(f.version-1, f.minute-1), []record.PlanTask{first}, earlier); err != nil {
+				return err
+			}
+		}
+		if err := r.records.PutPlan(ctx, tx, version(f.version, f.minute), []record.PlanTask{t}, steps); err != nil {
 			return err
 		}
 		if len(f.roles) > 0 {

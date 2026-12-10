@@ -2,13 +2,16 @@ package store
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -536,5 +539,92 @@ func TestAWakeCancelsTheWokenRolesBackstopAlone(t *testing.T) {
 	}
 	if open, err := store.DuePodBackstops(ctx, "legion", at.Add(2*time.Hour)); err != nil || len(open) != 0 {
 		t.Fatalf("open backstops after the take-over = %+v, %v; want none", open, err)
+	}
+}
+
+// ReleasedOwnersWithNoBackstop selects an issue whose own architect, the owner, a release released
+// while it runs a step of its own: a run open under the owner's claim (step_starts.claim), such as
+// the acceptance of `acceptance:owner`, with no open backstop of the architect. An accepting issue
+// whose step is `acceptance` with no key is worked by a separate acceptance agent, whose claim holds
+// the open run, so its released architect gets no backstop; nor does an owner that already has an
+// open backstop, or an owner whose claim the release did not release.
+//
+// The fault it catches is a selector that reads every released architect of an accepting issue,
+// as the release before this one did: ACME-11's architect is then selected.
+func TestReleasedOwnersWithNoBackstopSelectsOnlyOwnersAcceptances(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := record.NewStore()
+	at := time.Now().UTC().Truncate(time.Millisecond)
+
+	// seedAccepting writes issueKey in accepting at the acceptance step of task a, the step
+	// `acceptance` with agentKey, its run open under the claim of runner, and the issue's architect
+	// claim in state, suspended by released where state is supervise.StateSuspended.
+	seedAccepting := func(issueKey, agentKey string, runner claim.Role, state supervise.ClaimState) {
+		t.Helper()
+		owner, err := claim.NewToken("legion", issueKey, claim.RoleArchitect)
+		if err != nil {
+			t.Fatalf("owner token for %s: %v", issueKey, err)
+		}
+		runs, err := claim.NewToken("legion", issueKey, runner)
+		if err != nil {
+			t.Fatalf("%s token for %s: %v", runner, issueKey, err)
+		}
+		inTx(t, st, func(tx pgx.Tx) error {
+			issue := record.Issue{Key: issueKey, Project: "LEGION", Tree: issueKey, Title: issueKey,
+				Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				Phase: phase.Accepting, Generation: 1, Status: "in_review", Rank: "U", LastDispatchSeq: 1}
+			if err := records.PutIssue(ctx, tx, issue); err != nil {
+				return err
+			}
+			v := record.PlanVersion{Issue: issueKey, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+				Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)}
+			task := record.PlanTask{Issue: issueKey, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Verify.", State: record.TaskWaiting}
+			steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
+				{Issue: issueKey, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
+				{Issue: issueKey, Generation: 1, Task: "a", Position: 2, Role: "acceptance", AgentKey: agentKey, Type: "review"},
+			})
+			if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
+				return err
+			}
+			id := storedTaskID(t, tx, records, issueKey, 1, "a")
+			place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+			if err := records.MoveTask(ctx, tx, id, place, record.TaskRunning); err != nil {
+				return err
+			}
+			_, err := records.StartRun(ctx, tx, id, place, record.RunStart{Claim: runs, StartedAt: at,
+				Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: ref.Task().String(), Step: ref.Position(), Kind: ref.Kind(), Role: string(claim.RoleAcceptance),
+						Type: "review", Agent: string(runs), Generation: ref.Generation(), StartedAt: &at}
+				}})
+			return err
+		})
+		c := supervise.Claim{Token: owner, Project: "legion", Tree: issueKey, Issue: issueKey,
+			Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, Session: "s-" + issueKey,
+			State: state, PluginContract: 47}
+		if state == supervise.StateSuspended {
+			c.SuspendedBy = supervise.SuspendedByReleased
+		}
+		if err := st.PutClaim(ctx, c); err != nil {
+			t.Fatalf("seed the architect of %s: %v", issueKey, err)
+		}
+	}
+
+	seedAccepting("ACME-10", "owner", claim.RoleArchitect, supervise.StateSuspended)
+	seedAccepting("ACME-11", "", claim.RoleAcceptance, supervise.StateSuspended)
+	seedAccepting("ACME-12", "owner", claim.RoleArchitect, supervise.StateSuspended)
+	if err := st.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: "ACME-12",
+		Role: claim.RoleArchitect, ArmedAt: at, DueAt: at.Add(time.Hour)}); err != nil {
+		t.Fatalf("arm the backstop of ACME-12's owner: %v", err)
+	}
+	seedAccepting("ACME-13", "owner", claim.RoleArchitect, supervise.StateWorking)
+
+	got, err := st.ReleasedOwnersWithNoBackstop(ctx, "legion")
+	if err != nil {
+		t.Fatalf("ReleasedOwnersWithNoBackstop: %v", err)
+	}
+	if want := []string{"ACME-10"}; !slices.Equal(got, want) {
+		t.Fatalf("ReleasedOwnersWithNoBackstop selected %v, want %v (the released owner running its own acceptance, with no backstop)", got, want)
 	}
 }

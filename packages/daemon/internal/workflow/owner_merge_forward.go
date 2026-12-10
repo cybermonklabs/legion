@@ -117,14 +117,20 @@ func (e *Engine) ownerMergeWritten(ctx context.Context, tx pgx.Tx, before *recor
 
 // ownerMergeIssueWritten is the issue's half of the owner's merge-forward writes, for a write of
 // after over the issue the record holds (putStanding): a write that leaves the issue's half of the
-// predicate as it found it (record.Issue.ActiveInWorkflow) reads nothing more. Otherwise, for the
-// pull request of each task of the issue (record.Store.TaskPullRequestRows), a write that ends an
-// ask of the owner (record.OwnerActsForMerge) writes the owner's slot back to its own App once, and
-// one that opens it again, a hold's retry or a stopped task's restart, asks the owner again
-// (askOwnerAgain). An issue whose key makes no claim token has no owner's slot.
+// predicate as it found it (record.Issue.ActiveInWorkflow) reads nothing more than the issue's
+// standing (record.Store.IssueStanding), one narrow read for each write of an issue. Otherwise it
+// reads the whole record, and for the pull request of each task of the issue
+// (record.Store.TaskPullRequestRows), a write that ends an ask of the owner
+// (record.OwnerActsForMerge) writes the owner's slot back to its own App once, and one that opens
+// it again, a hold's retry or a stopped task's restart, asks the owner again (askOwnerAgain). An
+// issue whose key makes no claim token has no owner's slot.
 func (e *Engine) ownerMergeIssueWritten(ctx context.Context, tx pgx.Tx, after record.Issue) error {
+	standing, err := e.store.IssueStanding(ctx, tx, after.Key)
+	if err != nil || standing == nil || standing.ActiveInWorkflow() == after.ActiveInWorkflow() {
+		return err
+	}
 	before, err := e.store.Issue(ctx, tx, after.Key)
-	if err != nil || before == nil || before.ActiveInWorkflow() == after.ActiveInWorkflow() {
+	if err != nil || before == nil {
 		return err
 	}
 	owner, err := record.OwnerClaim(after)
@@ -220,17 +226,14 @@ func replacedByMerge(head string, asked record.MergeForward) bool {
 }
 
 // ownerMergeEnded is work, a task of the owner's step at step on the pull request pr of issue key,
-// after the end of the merge forward pr holds, which that step waited for: where it landed, the
-// landed message naming the head it was asked of and the head it left (the head a merge of the pull
-// request left where the merge, not a push, ended it), and that the step reviews the new head and
-// names it; where it ended with no landing, as when the pull request closed unmerged, that the step
-// goes on at the head it waited at.
+// after the end of the merge forward pr holds, which that step waited for: where it landed
+// (landingOf), the landed message naming the head it was asked of and the head it left, and that
+// the step reviews the new head and names it; where it ended with no landing, as when the pull
+// request closed unmerged or merged at the head the step waited at, that the step goes on at the
+// head it waited at.
 func ownerMergeEnded(key string, step standing, pr record.PullRequest, work string) string {
 	asked := pr.MergeForward
-	head := asked.Landed
-	if head == "" && pr.State == record.PullRequestMerged && pr.HeadSHA != asked.Head {
-		head = pr.HeadSHA
-	}
+	head := landingOf(asked.Head, &pr)
 	if head == "" {
 		return fmt.Sprintf("The forward merge of %s onto %s ended without landing; pull request #%d is %s. Your step goes on at %s. %s",
 			asked.Base, asked.Head, pr.Number, pr.State, asked.Head, work)
@@ -238,4 +241,24 @@ func ownerMergeEnded(key string, step standing, pr record.PullRequest, work stri
 	message := record.MergeForwardMessage{Step: record.MergeForwardLanded, Head: asked.Head, Landed: head, Base: asked.Base,
 		Phase: step.at, PullRequest: pr.Number}
 	return message.Message(key, pr) + " Your step waited for this merge. Review the new head and name that commit when you report. " + work
+}
+
+// landingOf is the head the merge forward of head landed at as pr, its pull request's record, holds
+// it, "" for none and for no record: the landing the record's ask of head holds
+// (mergeForwardLanded); else, for a pull request that merged at a head other than head, the head it
+// merged at. The merge's push moved the pull request there, and its synchronize came after the
+// merge or never came: the merge records the head it names, and the synchronize handler drops a
+// merged record. It is the one rule of that head: the head the owner's step that waited is told to
+// go on at (ownerMergeEnded), the head an end of the owner's review step is judged at
+// (ownersReviewedCommit), and the head the completion fence names (mergedForwardRefusal).
+func landingOf(head string, pr *record.PullRequest) string {
+	switch {
+	case pr == nil:
+		return ""
+	case pr.MergeForward != nil && pr.MergeForward.Head == head && pr.MergeForward.Landed != "":
+		return pr.MergeForward.Landed
+	case pr.State == record.PullRequestMerged && pr.HeadSHA != "" && pr.HeadSHA != head:
+		return pr.HeadSHA
+	}
+	return ""
 }

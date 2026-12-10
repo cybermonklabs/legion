@@ -1530,9 +1530,12 @@ type entryBehind struct {
 // the role that runs the issue's step, which the state names (api.Issue.StepRole) and no phase
 // does, as record.Issue.ObservedStepRole records it; and at every other phase the role that works
 // it on today's line (record.TodaysRole), which is Legion's own step's role there whatever the
-// plan. An issue whose current phase names no role at all, a held one among them, carries neither
-// number and is never named for them: the projection writes them only where a role works the
-// issue's phase, and that is the role this reads back for the line.
+// plan. Where the state names the role of the claim that works the issue's place
+// (api.Issue.PlaceRole), that role is read: at a step the owner does it is the architect, whose own
+// claim the step's entry is not, so such an issue is named for nothing. An issue whose current
+// phase names no role at all, a held one among them, carries neither number and is never named for
+// them: the projection writes them only where a role works the issue's phase, and that is the role
+// this reads back for the line.
 func entriesBehind(issues map[string]api.Issue) []entryBehind {
 	var behind []entryBehind
 	for _, key := range slices.Sorted(maps.Keys(issues)) {
@@ -1543,6 +1546,9 @@ func entriesBehind(issues map[string]api.Issue) []entryBehind {
 			role = legionclaim.RoleArchitect
 		case phase.Step:
 			role = legionclaim.Role(issue.StepRole)
+		}
+		if issue.PlaceRole != "" {
+			role = legionclaim.Role(issue.PlaceRole)
 		}
 		if legionclaim.IsTreeRoot(key, issue.Tree) {
 			if len(issue.ArchitectStalls) == 0 {

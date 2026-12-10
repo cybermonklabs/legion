@@ -230,7 +230,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	run := servedRetroRun(c, grant.Claim, position.retro)
 	unratedAfterReport := run > 0 && req.PlanRating == nil && req.PlanReason == nil && retroReportRecorded(position.retro, run)
 	if run > 0 && !unratedAfterReport {
-		s.retroReport(w, r, grant, *issue, position.retro, run, record.StepRef{}, req)
+		s.retroReport(w, r, grant, *issue, position.retro, run, record.StepRef{}, req, AnswerHandoffComplete, HandoffCompleteResponse{})
 		return
 	}
 	// Only the checking role's claim serves a look, and a merger serves none, so in verifying a
@@ -1072,8 +1072,11 @@ func retroReportRecorded(retro *record.RunRetro, run uint64) bool {
 // No GitHub read is made and no status is written: the retro pushes nothing and moves the issue
 // nowhere. The event is the issue and the run, so the report sent again is answered
 // HANDOFF_ALREADY_RECORDED, and one the workflow refuses under the fact's lock (the retro ended in
-// between, or its agent is another claim) leaves the event unspent.
-func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue record.Issue, retro *record.RunRetro, run uint64, ownerRun record.StepRef, req HandoffCompleteRequest) {
+// between, or its agent is another claim) leaves the event unspent. A report taken is answered
+// with answer and response, the answer of the door the report came through: handoff_complete's for
+// a worker's report, and complete_step's for the owner's (completeStep).
+func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue record.Issue, retro *record.RunRetro, run uint64, ownerRun record.StepRef, req HandoffCompleteRequest,
+	answer AnswerID, response any) {
 	name := record.RetroName(issue, run)
 	if retro == nil || retro.Generation != run || (retro.EndedAt != nil && retro.EndedBy != record.RetroEndReport) {
 		s.writeFailure(w, r, http.StatusConflict, "RETRO_NOT_OPEN", retroNotOpen(grant.Issue, run, retro, name))
@@ -1135,7 +1138,7 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 		s.writeFailure(w, r, result.Refusal.Status, result.Refusal.Code, result.Refusal.Message)
 		return
 	}
-	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
+	s.writeAnswer(w, r, answer, http.StatusOK, response)
 }
 
 // retroNotOpen is why a report of the retro of no phase of key's run, called name

@@ -56,6 +56,7 @@ go_test(
         "model_omp_test.go",
         "observe_test.go",
         "operator_config_real_test.go",
+        "owner_slot_app_test.go",
         "owner_slot_credential_linux_test.go",
         "owner_slot_credential_test.go",
         "owner_slot_race_test.go",

@@ -1022,9 +1022,9 @@ func TestStopTaskRecordsTheOwnersStop(t *testing.T) {
 	}
 }
 
-// ownerKeyedSteps is a plan's steps that name role with the key owner, which this release does
-// not carry out for any role but acceptance: implementer role:owner, or role:owner reviewer for an
-// implementation role, so the key is the plan's cause.
+// ownerKeyedSteps is a plan's steps that name role with the key owner, on any role but acceptance:
+// implementer role:owner, or role:owner reviewer for an implementation role, so the plan's one step
+// of that family is the owner's.
 func ownerKeyedSteps(role string, typ plan.Type) string {
 	if typ == plan.TypeImplementation {
 		return role + ":owner reviewer"
@@ -1032,49 +1032,74 @@ func ownerKeyedSteps(role string, typ plan.Type) string {
 	return "implementer " + role + ":owner"
 }
 
-// Registration takes each supported one-task shape. A repeated role remains
-// refused until its prerequisite is available, and records no plan fact.
+// Each plan of one task of the families below is taken through register_plan, answered 200 and
+// recorded as its fact (intake.PlanGiven) with the steps it names, one plan for each family: (a) a
+// key owner on a role but acceptance, one row for each role the deployment gives a step but
+// acceptance, Legion's own (plan.BuiltinRoles) and the deployment's, checker and coder
+// (coderDeployment), built from the deployment itself so that a new role gets its row
+// (ownerKeyedSteps), and one row of prober, a role the plan defines, (b1) acceptance with no key,
+// (b2) acceptance with another key, (c) no step implementer, (d) a review step before any
+// implementer, (e) a step of the type implementation after the implementer, coder of the
+// deployment's and maker of the plan's, and (f) an acceptance with no step before it. A role a task
+// names at two steps is refused, and so is a plan of two tasks: each records nothing.
+//
+// The control: step checks that refuse these families (a plan.stepReasons, called where the plan's
+// steps are read), on a scratch copy, refuse each row with their reasons.
 func TestEachPlanOfOneTaskTheOwnerWritesIsTaken(t *testing.T) {
 	h, facts, statuses := planHarness(t)
+	deployment := coderDeployment()
+	h.handler = NewServer("127.0.0.1", 8437, Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject,
+		DispatchProject: testDispatchProject, OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil),
+		Pool: h.store.Pool(), Record: record.NewStore(), Handlers: []intake.Handler{facts}, Dispatch: statuses, Deployment: deployment}).Handler
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	// roleOf is the block of a role the plan defines, name, of the type typ.
+	roleOf := func(name string, typ plan.Type) dispatch.DocumentBlock {
+		return dispatch.DocumentBlock{ID: name, Type: plan.RoleBlockType, Attributes: map[string]string{"type": string(typ)}, Text: "# " + name + "\n\nDo the work."}
+	}
 	type family struct {
 		name, steps string
+		roles       []dispatch.DocumentBlock
 		taken       bool
 	}
-	roles := plan.BuiltinRoles()
-	names := make([]string, 0, len(roles))
-	for name := range roles {
+	names := make([]string, 0, len(deployment.Roles))
+	for name := range deployment.Roles {
 		names = append(names, name)
 	}
 	slices.Sort(names)
 	var families []family
 	for _, name := range names {
 		if name != "acceptance" {
-			families = append(families, family{name: "the key owner on " + name, steps: ownerKeyedSteps(name, roles[name].Type), taken: true})
+			families = append(families, family{name: "the key owner on " + name, steps: ownerKeyedSteps(name, deployment.Roles[name].Type), taken: true})
 		}
 	}
 	families = append(families,
+		family{name: "the key owner on a role the plan defines", steps: "implementer prober:owner", roles: []dispatch.DocumentBlock{roleOf("prober", plan.TypeTesting)}, taken: true},
 		family{name: "acceptance with no key", steps: "implementer reviewer acceptance", taken: true},
 		family{name: "acceptance with another key", steps: "implementer reviewer acceptance:x", taken: true},
 		family{name: "no step implementer", steps: "tester", taken: true},
 		family{name: "a review step before any implementer", steps: "reviewer implementer", taken: true},
+		family{name: "a role of the deployment of the type implementation after the implementer", steps: "implementer coder", taken: true},
+		family{name: "a role of the plan of the type implementation after the implementer", steps: "implementer maker",
+			roles: []dispatch.DocumentBlock{roleOf("maker", plan.TypeImplementation)}, taken: true},
 		family{name: "an acceptance with no step before it", steps: "acceptance", taken: true},
 		family{name: "a repeated role stays refused", steps: "reviewer implementer reviewer"},
 	)
+	// Dispatch shows the plan at its last version, the plan of two tasks below.
+	twoTasks := len(families) + 1
 	latest := statuses.approvals[planDoc]
-	latest.LatestVersion = len(families)
+	latest.LatestVersion = twoTasks
 	statuses.approvals[planDoc] = latest
 	for i, family := range families {
-		statuses.givePlan(planDoc, i+1, taskBlock("a", family.steps))
+		statuses.givePlan(planDoc, i+1, append(slices.Clone(family.roles), taskBlock("a", family.steps))...)
 	}
-	taken := 0
+	var takenFamilies []family
 	for i, family := range families {
 		answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, i+1)
 		if family.taken {
 			if answer.Code != http.StatusOK {
-				t.Fatalf("register %s (%s) = %d %s, want 200", family.name, family.steps, answer.Code, answer.Body)
+				t.Errorf("register %s (%s) = %d %s, want 200", family.name, family.steps, answer.Code, answer.Body)
 			}
-			taken++
+			takenFamilies = append(takenFamilies, family)
 			continue
 		}
 		if answer.Code != http.StatusConflict {
@@ -1089,8 +1114,31 @@ func TestEachPlanOfOneTaskTheOwnerWritesIsTaken(t *testing.T) {
 			t.Errorf("register %s (%s) is refused with %+v, want a reason that this release does not carry it out yet", family.name, family.steps, refusal)
 		}
 	}
-	if got := facts.recorded(); len(got) != taken {
-		t.Fatalf("registrations recorded %#v, want %d accepted plans and no refused plan", got, taken)
+	recorded := facts.recorded()
+	if len(recorded) != len(takenFamilies) {
+		t.Fatalf("the registrations recorded %d facts, want %d, one for each plan taken: %#v", len(recorded), len(takenFamilies), recorded)
+	}
+	for i, family := range takenFamilies {
+		want, err := plan.ParseSteps(family.steps)
+		if err != nil {
+			t.Fatalf("ParseSteps(%s): %v", family.steps, err)
+		}
+		given, ok := recorded[i].(intake.PlanGiven)
+		if !ok || given.Issue != "LEGION-208" || len(given.Plan.Tasks) != 1 || !reflect.DeepEqual(given.Plan.Tasks[0].Steps, want) {
+			t.Errorf("the fact of %s = %#v, want the plan given with the steps %s", family.name, recorded[i], family.steps)
+		}
+	}
+
+	// A plan of two tasks is still refused, and records nothing: by each of the three rules of a
+	// plan of more than one task (plan.Supported): its tasks, its tasks that no task needs, and its
+	// tasks that merge.
+	statuses.givePlan(planDoc, twoTasks, taskBlock("a", "tester"), taskBlock("b", "implementer:owner reviewer"))
+	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, twoTasks),
+		PlanReason{Reason: "the plan has 2 tasks (a, b), and this release runs one task for each issue. This release of Legion does not carry it out yet."},
+		PlanReason{Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. This release of Legion does not carry it out yet."},
+		PlanReason{Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue. This release of Legion does not carry it out yet."})
+	if got := facts.recorded(); len(got) != len(takenFamilies) {
+		t.Fatalf("the refused plan of two tasks recorded %d facts more, want none", len(got)-len(takenFamilies))
 	}
 }
 

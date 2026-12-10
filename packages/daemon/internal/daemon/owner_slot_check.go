@@ -169,15 +169,21 @@ func credentialCheckReason(slot claim.Agent, pod string) string {
 	return "an act of the owner in slot " + string(slot) + " waits for pod " + pod + ", built before " + launchersAnsweredCredentialCheck
 }
 
-// ownerCheckWaits is ownerCheckWaitsOn for s's runtime and supervisor at the clock of s's plan, the
-// wall clock where it has none; nil without a supervisor.
+// ownerCheckWaits is ownerCheckWaitsOn for s's runtime and supervisor at the clock of s's plan
+// (planNow); nil without a supervisor.
 func (s *supervision) ownerCheckWaits(issue, pod string) []ownerCheckWait {
 	if s.supervisor == nil {
 		return nil
 	}
-	now := time.Now()
+	return ownerCheckWaitsOn(s.runtime, s.supervisor, issue, pod, s.planNow())
+}
+
+// planNow is the time by the clock of s's plan, the wall clock where it has none: the clock every
+// reading of an owner's wait on its slot's launcher judges how fresh the wait is by (ownerCheckWaits,
+// and the drift groupDrift and bootIssuePodDrift add through ownerCheckDrift).
+func (s *supervision) planNow() time.Time {
 	if s.plan.clock != nil {
-		now = s.plan.clock.Now()
+		return s.plan.clock.Now()
 	}
-	return ownerCheckWaitsOn(s.runtime, s.supervisor, issue, pod, now)
+	return time.Now()
 }

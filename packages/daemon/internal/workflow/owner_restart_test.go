@@ -53,6 +53,22 @@ func controllerWorkerDied(t *testing.T, pool *pgxpool.Pool, key string) int {
 	}
 	return count
 }
+
+// controllerWorkerDiedReasons is the reason of each worker-died the controller's outbox holds for
+// key, oldest first.
+func controllerWorkerDiedReasons(t *testing.T, pool *pgxpool.Pool, key string) []string {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select payload->>'reason' from outbox where kind = $1 and issue = $2 and payload->>'kind' = 'worker-died' order by id`,
+		string(record.OutboxKindControllerNotice), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reasons, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reasons
+}
 func ownerReportsStep1(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	owner := claim.Token(treeRoleToken(t, key, claim.RoleArchitect))
@@ -69,8 +85,9 @@ func TestAChildsOwnArchitectThatFailsAtItsOwnStepIsStartedAgainAndToldTheStep(t 
 		if got, want := architectStartsOf(t, pool, child.Key), []record.SuperviseRequest{plainArchitectStart(child.Generation)}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("restart = %+v, want %+v", got, want)
 		}
-		if died := noticesOf(t, pool, child.Key, "worker-died"); len(died) != 1 || died[0].Reason == "" {
-			t.Fatalf("failure notices = %+v", died)
+		if died := noticesOf(t, pool, child.Key, "worker-died"); len(died) != 1 || !strings.Contains(died[0].Reason, "LEGION-209's own architect failed at its own step, which only it is told: the daemon starts it again now") ||
+			!strings.Contains(died[0].Reason, "stop its task with stop_task") {
+			t.Fatalf("failure notices = %+v, want one naming the owner's own step it failed at and how to stop it", died)
 		}
 		claimReady(t, pool, engine, child.Key, claim.RoleArchitect, 2)
 		if told := ownerSteps(t, pool, child.Key); len(told) != 1 || told[0].Role != claim.RoleImplementer {
@@ -88,8 +105,8 @@ func TestAChildsOwnArchitectThatFailsAtItsOwnStepIsStartedAgainAndToldTheStep(t 
 		if starts := architectStartsOf(t, pool, child.Key); len(starts) != 0 {
 			t.Fatalf("worker-step failure restarted owner: %+v", starts)
 		}
-		if died := noticesOf(t, pool, child.Key, "worker-died"); len(died) != 1 || died[0].Reason == "" {
-			t.Fatalf("failure notices = %+v", died)
+		if died := noticesOf(t, pool, child.Key, "worker-died"); len(died) != 1 || died[0].Reason == "" || strings.Contains(died[0].Reason, "failed at") {
+			t.Fatalf("failure notices = %+v, want one that names no step of the owner's, since none runs", died)
 		}
 	})
 }
@@ -116,7 +133,7 @@ func TestAnOwnerThatFailsAgainAtItsOwnStepIsStartedAgainEachTime(t *testing.T) {
 				}
 				if !rootOwner {
 					died := noticesOf(t, pool, issue.Key, "worker-died")
-					if len(died) != 1 || !strings.Contains(died[0].Reason, "the daemon starts it again now") {
+					if len(died) != 1 || !strings.Contains(died[0].Reason, "the daemon starts it again now") || !strings.Contains(died[0].Reason, "failed at its own step") {
 						t.Fatalf("failure %d told %+v", n, died)
 					}
 					if n == 1 {
@@ -131,8 +148,14 @@ func TestAnOwnerThatFailsAgainAtItsOwnStepIsStartedAgainEachTime(t *testing.T) {
 				if rootOwner {
 					wantCopies = n
 				}
-				if copies := controllerWorkerDied(t, pool, issue.Key); copies != wantCopies {
+				reasons := controllerWorkerDiedReasons(t, pool, issue.Key)
+				if copies := controllerWorkerDied(t, pool, issue.Key); copies != wantCopies || len(reasons) != wantCopies {
 					t.Fatalf("failure %d controller copies = %d, want %d", n, copies, wantCopies)
+				}
+				for _, reason := range reasons {
+					if !strings.Contains(reason, "It is the owner of LEGION-208's step at its own step, which only it is told") || !strings.Contains(reason, "ask whether to park LEGION-208") {
+						t.Fatalf("failure %d told the controller %q, want it to name the owner's own step and how to stop it", n, reason)
+					}
 				}
 				startsRan(t, pool, issue.Key)
 			}

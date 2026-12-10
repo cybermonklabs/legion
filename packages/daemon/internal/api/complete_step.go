@@ -72,10 +72,13 @@ func present[T any](value *T) string {
 // (Run.Kept), else the role the report's place is reported as (record.ReportRole), and the phase
 // that run's work runs as (Run.Phase); the pull request of that run's task (pr, nil while none is
 // recorded); and the retro after a close the record holds open (retro, nil for none), whose run is
-// the one that owes it, at that run's generation, never the issue's current one. valid says whether
-// run is the open run of the owner's own step that runs now (record.OwnerStepRuns over the task's
-// own standing): the generation's run of the task named, open, the owner's claim as the architect,
-// and, for a retro after a close, a retro whose agent is the owner.
+// the one that owes it, at that run's generation, never the issue's current one, or, on an issue
+// out of the workflow that holds none open, its newest retro after a close where that retro's own
+// report ended it (record.RetroEndReport). valid says whether run is the open run of the owner's
+// own step that runs now (record.OwnerStepRuns over the task's own standing): the generation's run
+// of the task named, open, the owner's claim as the architect, and, for a retro after a close, a
+// retro whose agent is the owner. The run of a retro its report ended is valid open or ended: the
+// first report was recorded, and the same report sent again is its same event (retroReport).
 type ownerPlace struct {
 	issue          record.Issue
 	treeGeneration uint64
@@ -93,8 +96,12 @@ type ownerPlace struct {
 // readOwnerPlace reads where the owner's report of the place named, of task, finds key
 // (ownerPlace), in one snapshot, nil for an issue the daemon does not record. A retro after a close
 // is read on the run that owes it, at that run's generation, even after a newer plan or generation
-// came (record.Store.RetroStepRun); every other place on the newest run of the place under task at
-// the issue's generation (record.Store.LatestRun), with the plan rows of that generation.
+// came (record.Store.RetroStepRun): the open one, else, on an issue out of the workflow, the newest
+// one, where its own report ended it, so that the same report sent again finds the retro it ended.
+// Every other place is read on the newest run of the place under task at the issue's generation
+// (record.Store.LatestRun), with the plan rows of that generation. A retro its report ended is
+// read only out of the workflow: an issue back in it reports the retro beside its merge, at its
+// own generation.
 func (s *server) readOwnerPlace(ctx context.Context, key, task string, named record.TaskPlace) (*ownerPlace, error) {
 	var at *ownerPlace
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
@@ -119,6 +126,15 @@ func (s *server) readOwnerPlace(ctx context.Context, key, task string, named rec
 			if place.retro, err = s.records.OpenRetroOfIssue(ctx, tx, key); err != nil {
 				return err
 			}
+			if place.retro == nil && !record.InWorkflow(*issue) {
+				newest, err := s.records.NewestRetroAfterClose(ctx, tx, key)
+				if err != nil {
+					return err
+				}
+				if newest != nil && newest.EndedAt != nil && newest.EndedBy == record.RetroEndReport {
+					place.retro = newest
+				}
+			}
 			if place.retro != nil {
 				generation = place.retro.Generation
 			}
@@ -140,7 +156,8 @@ func (s *server) readOwnerPlace(ctx context.Context, key, task string, named rec
 		if err != nil {
 			return err
 		}
-		place.valid = run.Ref.Generation() == generation && run.Mark == record.RunOpen &&
+		reported := place.retro != nil && place.retro.EndedAt != nil
+		place.valid = run.Ref.Generation() == generation && (run.Mark == record.RunOpen || reported) &&
 			run.Role == claim.RoleArchitect && run.Claim == owner
 		stored, err := s.records.Plan(ctx, tx, key, generation)
 		if err != nil {
@@ -202,16 +219,21 @@ func (s *server) readOwnerPlace(ctx context.Context, key, task string, named rec
 // (workflow's ownerReportRefusal). A `commit` of another shape than a head's is refused 400
 // INVALID_COMMIT, as sign_off and request_backward_move refuse one (namedCommit). The retro after
 // the close of an issue whose open retro is the owner's is reported as a retro after a close
-// reports (retroReport), on the run that owes it. Every other report is held to the rules of a
-// worker's completion of the same place: what it carries (stepReportRefusal), its returnTo, which
-// names a step before this one, the form of its rating, its handoff record where the run's phase
-// ends with one its role writes, read under the owner's session, and, for the implementer's step,
-// the pull request the implementer's completion reads (implementationPullRequestRead), which the
-// completion carries for the workflow to record in its own transaction. The owner's acceptance is
-// applied as the acts sign_off and request_backward_move apply: a pass as sign_off, judged as the
-// acceptance route judges it (acceptStatus), and a fail as a backward move to the step its returnTo
-// names, else the task's first step of the type implementation before it (record.ReturnTarget); a
-// fail that returns nowhere is the fail of the step itself. Every other report is the completion of
+// reports (retroReport), on the run that owes it. So is a report of the run of a retro after a
+// close whose own report ended it (readOwnerPlace), which is not refused OWNER_STEP_NOT_RUNNING
+// although the retro ended: the first report was recorded, and the same report sent again, as a
+// plugin sends it again when the answer to it was lost, is the same event of the issue and the run
+// (retroReport), answered HANDOFF_ALREADY_RECORDED with nothing recorded. Every
+// other report is held to the rules of a worker's completion of the same place: what it carries
+// (stepReportRefusal), its returnTo, which names a step before this one, the form of its rating,
+// its handoff record where the run's phase ends with one its role writes, read under the owner's
+// session, and, for the implementer's step, the pull request the implementer's completion reads
+// (implementationPullRequestRead), which the completion carries for the workflow to record in its
+// own transaction. The owner's acceptance is applied as the acts sign_off and
+// request_backward_move apply: a pass as sign_off, judged as the acceptance route judges it
+// (acceptStatus), and a fail as a backward move to the step its returnTo names, else the task's
+// first step of the type implementation before it (record.ReturnTarget); a fail that returns
+// nowhere is the fail of the step itself. Every other report is the completion of
 // the place's role under the owner's claim (intake.HandoffComplete with OwnerRun), under a key of
 // the report's own (ownerReportFactID), so the same report sent again is answered
 // HANDOFF_ALREADY_RECORDED. A run with no plan rows reports its task as "", the default steps'.
@@ -277,7 +299,7 @@ func (s *server) completeStep(w http.ResponseWriter, r *http.Request) {
 	}
 	completion := req.completion()
 	if at.retro != nil && at.retro.Agent == owner {
-		s.retroReport(w, r, grant, at.issue, at.retro, at.retro.Generation, at.run.Ref, completion)
+		s.retroReport(w, r, grant, at.issue, at.retro, at.retro.Generation, at.run.Ref, completion, AnswerEmptyObject, CompleteStepResponse{})
 		return
 	}
 	if refusal := stepReportRefusal(at.role, *req.Step == 0, true, taskOfNoImplementation(req.Task, at.steps), req.Verdict, req.Commit, req.Issue); refusal != nil {

@@ -583,9 +583,10 @@ type fenceChild struct {
 type fenceSetup struct {
 	children []fenceChild
 	// rootImplementer gives the root the implementer of the phase it stands in, holding the
-	// delivery it was given: an issue that holds an admission slot has a worker with the task of
-	// its phase, and admission's pass starts one again for a slot whose worker has none (admit's
-	// resumeSlottedWorkers). A reader that must see no launch of the root's own asks for it.
+	// delivery it was given: an issue that holds an admission slot at a phase a worker works has
+	// a worker with the task of its phase, and admission's pass starts one again for a slot whose
+	// worker has none (admit's resumeSlottedWorkers). A reader that must see no launch of the
+	// root's own asks for it.
 	rootImplementer bool
 }
 

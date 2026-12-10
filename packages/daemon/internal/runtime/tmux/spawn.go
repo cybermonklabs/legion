@@ -818,9 +818,12 @@ func (r *Runtime) writeGitHubCredential(spec runtime.SpawnSpec, credential launc
 	if _, err := ghconfig.WriteBundle(credential.root, bundle); err != nil {
 		return "", fmt.Errorf("spawn %s: write the github credential: %w", spec.Claim, err)
 	}
+	// The line names the role whose App the pane holds (credential.role, runtime.SlotRole): the
+	// step's while the architect does a step of its own or the retro of one. The claim's own role
+	// stands beside it, so the App it names reads as that role's.
 	written := bundle.Dirs[bundle.Default]
-	r.log.Info("tmux runtime: github credential written", "claim", spec.Claim, "role", spec.Role, "app", written.App,
-		"expiresAt", written.ExpiresAt, "dirs", bundle.DirNames())
+	r.log.Info("tmux runtime: github credential written", "claim", spec.Claim, "role", credential.role, "claimRole", spec.Role,
+		"app", written.App, "expiresAt", written.ExpiresAt, "dirs", bundle.DirNames())
 	return bundle.Default, nil
 }
 

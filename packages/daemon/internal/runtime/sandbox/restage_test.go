@@ -1084,7 +1084,9 @@ func TestAClaimMidLaunchWithAStaleStreamIsReported(t *testing.T) {
 
 // A first start in a running pod patches only its address record on the Sandbox and adds its
 // launch record to the slot's Secret. A later start of the same role writes only the patch.
-// When the credential is current, both launches leave the Secret's data unchanged.
+// When the credential is current, both launches leave the Secret's data unchanged. A start whose
+// slot must hold another App, such as the owner's while it does a step of another App's role
+// (runtime.SlotRole), writes that App into the Secret too (writeLaunchCredential).
 func TestAFirstStartWritesItsAddressAndLaunchRecordsAndALaterStartWritesOnlyItsAddress(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)

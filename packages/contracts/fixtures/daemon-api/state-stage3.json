@@ -72,6 +72,7 @@
       "key": "LEGION-208",
       "generation": 4,
       "phase": "reviewing",
+      "placeRole": "reviewer",
       "status": "needs_review",
       "tree": "LEGION-208",
       "treeRuns": true,

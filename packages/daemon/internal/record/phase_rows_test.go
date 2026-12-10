@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	. "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -124,6 +125,18 @@ func TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands(t *testing.T) {
 	}
 	if row, place, found := RoleRowAt(rows[3:], claim.RoleImplementer, "", step(2), nil, true, phase.Reviewing); !reflect.DeepEqual(row, rows[4]) || place != 0 || found != RowNow {
 		t.Fatalf("RoleRowAt with no plan rows = %+v at place %d, found %d; want the role's row of no step, %+v, at place 0, found %d", row, place, found, rows[4], RowNow)
+	}
+	// The retro stands after every step for the role of its agent (ReportRole): the role of the
+	// task's last step of the type implementation. In `coder checker`, coder of that type, the
+	// coder's row at the retro is its row of place 0, the row the retro's entry is raised on, and its
+	// step's row is read while the checker's step runs.
+	coded := []PlanStep{{Task: "t", Position: 1, Role: "coder", Type: plan.TypeImplementation}, {Task: "t", Position: 2, Role: "checker", Type: plan.TypeTesting}}
+	coderRows := []PhaseRow{{Role: "coder", StepTask: "t", StepPlace: 1, Entry: 1}, {Role: "coder", StepTask: "t", StepPlace: 0, Entry: 2}}
+	if got := PhaseRowAt(coderRows, "coder", "t", retro, coded, true, PhaseAt(Line(coded, true), retro, TaskRunning)); !reflect.DeepEqual(got, coderRows[1]) {
+		t.Fatalf("PhaseRowAt(coder, the retro of coder checker) = %+v, want the coder's row of the retro %+v", got, coderRows[1])
+	}
+	if got := PhaseRowAt(coderRows, "coder", "t", step(2), coded, true, PhaseAt(Line(coded, true), step(2), TaskRunning)); !reflect.DeepEqual(got, coderRows[0]) {
+		t.Fatalf("PhaseRowAt(coder, step 2 of coder checker) = %+v, want the coder's step row %+v", got, coderRows[0])
 	}
 }
 

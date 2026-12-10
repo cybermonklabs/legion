@@ -1546,9 +1546,14 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 			return intake.Result{Refusal: refusal, Unspent: true}, nil
 		}
 	}
+	// The route takes a reviewer's verdict only where it read no pull request record, before this
+	// fact's lock; a record written since means the review on GitHub decides the step (settleRound),
+	// so the verdict is refused on the record this transaction reads, naming the pull request.
 	if current && at == phase.Reviewing && !ownerReport(fact) && pr != nil && fact.Verdict != "" {
-		return intake.Result{Refusal: &intake.Refusal{Status: 400, Code: "VERDICT_ROLE_FORBIDDEN",
-			Message: "this review is decided on GitHub and reports no verdict; nothing was recorded"}, Unspent: true}, nil
+		return intake.Result{Refusal: &intake.Refusal{Status: 400, Code: "VERDICT_ROLE_FORBIDDEN", Message: fmt.Sprintf(
+			"%s has pull request %s#%d on record, so the review on GitHub decides its review step and the reviewer reports no verdict there; nothing was recorded. "+
+				"Submit your review of the pull request on GitHub, then complete again without a verdict",
+			issue.Key, pr.Repo, pr.Number)}, Unspent: true}, nil
 	}
 	var late *intake.Refusal
 	if !current {

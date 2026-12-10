@@ -3047,7 +3047,9 @@ func (s *supervision) bootReadingAtLaunch(ctx context.Context, issue string, gro
 // bootIssuePodDrift is the first reading since the boot of pod, the pod of round, made by the issue
 // where no claim's process can be asked: the drift the runtime states of the pod
 // (runtime.IssuePodDriftReader), with the drift the daemon decides itself, as the by-claim reading
-// adds it (groupDrift): a reason for each start of waiting, the starts that wait for the pod, of a
+// adds it (groupDrift): a reason for each owner's act that waits on the launcher of its slot, which
+// answers no credential check (ownerCheckDrift, of runtime.DriftCredentialCheck, which opens a round
+// and breaks nothing), a reason for each start of waiting, the starts that wait for the pod, of a
 // role the pod lacks or on a task's branch it cannot adopt (waitingStartDrift, of
 // runtime.DriftRoles, which a start waits on), each judged by the one read of the issue's plan
 // (readPodPlanRoles), a pod made below the workspace-merged-heads entry whose record names a merged
@@ -3073,6 +3075,7 @@ func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.Issu
 		return nil, err
 	}
 	reasons = reasons.Union(slotReasons...)
+	reasons = reasons.Union(ownerCheckDrift(s.runtime, s.supervisor, issue, pod, s.planNow())...)
 	plans := readPodPlanRoles(ctx, s.planRole, issue, waiting)
 	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting, plans)...)
 	merged, err := s.mergedHeadsDrift(ctx, issue, pod)
@@ -4505,11 +4508,7 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 		return podDrift{reading: podUnread}
 	}
 	reasons = reasons.Union(slotReasons...)
-	now := time.Now()
-	if s.plan.clock != nil {
-		now = s.plan.clock.Now()
-	}
-	reasons = reasons.Union(ownerCheckDrift(s.runtime, s.supervisor, issue, pod, now)...)
+	reasons = reasons.Union(ownerCheckDrift(s.runtime, s.supervisor, issue, pod, s.planNow())...)
 	plans := readPodPlanRoles(ctx, s.planRole, issue, waiting)
 	if err := plans.err(); err != nil && ctx.Err() == nil {
 		s.log.Warn("supervise: read whether this issue's plan defines the role of a start that waits on its pod; this sweep reads no reason of that start, opens no round over drift that does not break and ends no round found open at the boot, and the next sweep reads the plan again",

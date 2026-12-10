@@ -11,8 +11,8 @@ import (
 
 // Each agent of a version gets one name, the last part of its claim token: the steps of one key
 // share it, a step with no key gets the role it is on, and the owner gets none, since its claim is
-// the tree's architect. A later version keeps the name a key already has, and an agent beside it
-// that would take the same name gets a name of its own, `implementer-2`.
+// an architect's, the issue's own (OwnerClaim). A later version keeps the name a key already has,
+// and an agent beside it that would take the same name gets a name of its own, `implementer-2`.
 func TestNameAgentsGivesOneNameToEachAgentAndKeepsAKeysName(t *testing.T) {
 	steps := []PlanStep{
 		{Task: "t", Position: 1, Role: "implementer", AgentKey: "a"},
@@ -554,6 +554,34 @@ func TestTheClaimAStartRunsAPlannedStepOnIsTheTokenOfTheNameItsClaimRunsOn(t *te
 	// role's own claim, as a keyed agent of another role does, and the step's token is well-formed.
 	if got, err := StepRunClaim("legion", "LEGION-209", claim.RoleImplementer, PlanStep{Task: "t", Position: 1, Role: "implementer", Agent: "Implementer"}, true); err != nil || got != "legion-legion-legion-209-implementer" {
 		t.Errorf("the start's claim of a step named outside the agent grammar = %q, %v; want the role's own token, as an agent of no role", got, err)
+	}
+}
+
+// A step's claim is the issue's own architect's for a step of the key owner, the owner by rule
+// (OwnerClaim), whatever role the step's work is and whatever role the start names for it, since
+// its agent has no name on the issue; and the token of its agent's name on the issue otherwise.
+// The start of `tester:owner` names the tester as the role it enters and that of `acceptance:owner`
+// the acceptance, and each runs on LEGION-209's architect, as the start of the owner's step named
+// by the architect does.
+//
+// The control: StepRunClaim reading the owner's key only where the role named is the architect
+// gives `tester:owner` the tester's own token.
+func TestStepTokenIsTheOwnersForTheOwnerAndItsAgentsOtherwise(t *testing.T) {
+	for _, tc := range []struct {
+		role claim.Role
+		step PlanStep
+		want claim.Token
+	}{
+		{claim.RoleImplementer, PlanStep{Task: "t", Position: 1, Role: "implementer", AgentKey: "a", Agent: "implementer"}, "legion-legion-legion-209-implementer"},
+		{claim.RoleReviewer, PlanStep{Task: "t", Position: 2, Role: "reviewer", Agent: "reviewer"}, "legion-legion-legion-209-reviewer"},
+		{claim.RoleTester, PlanStep{Task: "t", Position: 3, Role: "tester", AgentKey: "owner"}, "legion-legion-legion-209-architect"},
+		{claim.RoleAcceptance, PlanStep{Task: "t", Position: 4, Role: "acceptance", AgentKey: "owner"}, "legion-legion-legion-209-architect"},
+		{claim.RoleArchitect, PlanStep{Task: "t", Position: 4, Role: "acceptance", AgentKey: "owner"}, "legion-legion-legion-209-architect"},
+	} {
+		got, err := StepRunClaim("legion", "LEGION-209", tc.role, tc.step, true)
+		if err != nil || got != tc.want {
+			t.Errorf("the claim of step %d, %s, entered as %s = %q, %v; want %q", tc.step.Position, tc.step.Role, tc.role, got, err, tc.want)
+		}
 	}
 }
 

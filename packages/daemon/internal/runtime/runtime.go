@@ -2,11 +2,14 @@
 // that actually runs it — a pane on the daemon's private tmux server today, a pod in a cluster
 // at Stage 4.
 //
-// The boundary carries process facts only: a runtime spawns, stops, and observes processes, and
-// says `Alive`, `Gone`, `NotRecordedProcess`, or `Uncertain` about them. What the agent inside
-// the process is doing — that it connected, acknowledged a prompt, started or ended a turn — is
-// the worker stream's to report, a peer source beside this one. Both reach the supervisor, which
-// is the only place the two kinds of fact meet.
+// The boundary carries process facts, and the gh credential of each slot: a runtime spawns, stops,
+// and observes processes, and says `Alive`, `Gone`, `NotRecordedProcess`, or `Uncertain` about
+// them, and it writes a slot's gh credential and says whether the slot holds it (SlotCredentials),
+// which the daemon asks of it for an act of an owner's: a step the owner does, of any role, its
+// retro, and a merge forward asked of it (ActsAs). What the agent inside the process is doing — that
+// it connected, acknowledged a prompt, started or ended a turn — is the worker stream's to report,
+// a peer source beside this one. Both reach the supervisor, which is the only place the two kinds
+// of fact meet.
 //
 // The connection contract (`Conn`, `Conns`) lives here rather than in the stream package so that
 // this package and its fake depend on methods rather than on the stream's structs; the stream's
@@ -270,9 +273,11 @@ var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a s
 // and a pod whose shim and launcher ignore a workspace read's merged heads where the
 // issue's record names one (DriftMergedHeads, which the daemon decides too: internal/daemon's
 // mergedHeadsDrift). The daemon opens an update round over a pod at once for such a kind, and for the
-// one kind a start waits on, a role the pod was built without whose start or claim waits for the
+// two kinds a start waits on: a role the pod was built without whose start or claim waits for the
 // pod, or the task-branch adoption it was built without, for which a start on a task's own branch
-// waits (DriftRoles, DriftKind.StartWaits): that kind drains, so its reason carries no mark. A round
+// waits (DriftRoles); and a slot of an owner whose launcher answers no credential check where an act
+// told to the owner waits for the pod (DriftCredentialCheck; internal/daemon's ownerCheckDrift)
+// (DriftKind.StartWaits). Those kinds drain, so their reasons carry no mark. A round
 // records its reasons as one string at its open (DriftReasons.String, RoundReasons,
 // supervise.Claim.UpdateReasons), with every marked reason
 // first, so the string opens on the mark exactly where one of its reasons does (Breaks). A round

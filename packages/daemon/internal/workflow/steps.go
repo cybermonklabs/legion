@@ -760,7 +760,11 @@ func endOfTransition(w Walk, trigger TriggerKind, from phase.Phase, to stepSite,
 // run still open at an earlier generation is another run's: a member held from merging and then
 // handed over at the linger's close stands at the generation its readmit raised, while the settle
 // that ends its old merge runs only at the fact's end, so the start goes on, and its own settle
-// (settleStart) ends that old run before it opens the new one. A member its plan holds starts no
+// (settleStart) ends that old run before it opens the new one. A step of the owner's own, the
+// default steps' acceptance:owner among them, is started as every start of an owner's step is
+// (startOwnersStep): no agent, and one owner-step of the step's run that carries the phase's resume
+// task, since the owner-step is the one way the owner is told its step, at a re-admission as at
+// every other start. A member its plan holds starts no
 // step (standingStep): its stopped task runs again only when a later version of the plan starts
 // the task at its first step, and a parent held for its children has started no retro. Each task is
 // read on its own scope (scopes).
@@ -774,7 +778,7 @@ func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Is
 		if !ok || s.run.Kind() != "" {
 			continue
 		}
-		if own, found := ownersStep(s); found && (own.at != phase.Accepting || s.walk.Version.Source == record.PlanSourceOwner) {
+		if own, found := ownersStep(s); found {
 			if err := e.startOwnersStep(ctx, tx, s, own, func(at Standing) string { return resumeText(s.issue, at) }, "", false); err != nil {
 				return err
 			}

@@ -184,6 +184,7 @@ go_test(
         "compact_test.go",
         "comparison_rows_test.go",
         "complete_step_original_rows_test.go",
+        "complete_step_retro_after_close_test.go",
         "complete_step_runs_test.go",
         "complete_step_test.go",
         "contract_20261125181047_p-0-bound_test.go",

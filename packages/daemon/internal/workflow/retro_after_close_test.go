@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -670,6 +671,28 @@ func closedInItsRetro(t *testing.T, newsQueued bool) {
 	}
 }
 
+// plannedReplaced seeds the rig's tree (seeded), writes task a's plan of the words first at version
+// 2 and then, before the run's first step, the plan of the words then at version 3, each version's
+// agents named as register_plan names a given version's over the rows of the version before it
+// (record.NameAgents), and starts the run of key through the admission's own start of its first
+// phase (StartFirstPhase). It answers key, its generation and version 3's steps as named.
+func (r *retroRig) plannedReplaced(t *testing.T, child bool, first, then []string) (string, uint64, []record.PlanStep) {
+	t.Helper()
+	key, generation := r.seeded(t, child)
+	roles := plan.BuiltinRoles()
+	earlier := record.NameAgents(nil, nil, nil, stepsOfWords(key, generation, roles, first))
+	seedPlanSteps(t, r.pool, key, generation, earlier)
+	named := record.NameAgents(earlier, nil, nil, stepsOfWords(key, generation, roles, then))
+	v := record.PlanVersion{Issue: key, Generation: generation, Version: 3, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
+	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 3, BlockText: "Build the widget.", State: record.TaskWaiting}
+	seedRecord(t, r.pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, named)
+	})
+	firstStep(t, r.pool, r.engine, key)
+	return key, generation, named
+}
+
 // Every way an issue reaches done today, each a row of the inventory of INFRA-5602's plan (R1 and
 // R3 are over the class of closes): a close of a run that started — by the issue's own first phase
 // or by the first phase of an issue beneath it — whose retro never started owes that run its retro,
@@ -1199,29 +1222,33 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 		)
 	}
 	rows = append(rows,
-		row{"r7 two agents of one role, implementer:x reviewer implementer:y, a child closed before its retro", func(t *testing.T) {
+		row{"r7 a second agent of one role, implementer:x reviewer replaced before its first step by implementer:z reviewer, a child closed before its retro", func(t *testing.T) {
 			r := newRetroRig(t)
-			// register_plan names the agents (seedNamedStepsPlan): x keeps the role's claim, and y,
-			// a second agent of the role, runs on its own numbered claim.
-			key, run := r.plannedNamed(t, true, "implementer:x", "reviewer", "implementer:y")
-			y, _ := placeWorkerClaim(t, r, key, run, retroOfTask)
-			if x, _ := placeWorkerClaim(t, r, key, run, stepPlace(1)); x == y {
-				t.Fatalf("x and y of %s are one claim %s: this case proves nothing", key, x)
+			// register_plan names the agents of each version over the rows of the one before
+			// (record.NameAgents): z finds the role's name held by x's key and takes the first
+			// numbered one, implementer-2, so the retro is owed to a claim that is not the role's own.
+			key, run, named := r.plannedReplaced(t, true, []string{"implementer:x", "reviewer"}, []string{"implementer:z", "reviewer"})
+			if named[0].Agent != claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber) {
+				t.Fatalf("z of %s is named %q, want %s: this case proves nothing", key, named[0].Agent, claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber))
+			}
+			z, _ := placeWorkerClaim(t, r, key, run, retroOfTask)
+			if plain := claim.Token(treeRoleToken(t, key, claim.RoleImplementer)); z == plain {
+				t.Fatalf("z of %s runs on the role's own claim %s: this case proves nothing", key, plain)
 			}
 			mark := r.mark(t)
 			r.closeOf(t, key)
 			start := assertOneRetroStart(t, r.pool, key, run, mark)
-			if start.Claim != y || start.Agent != "key:y" {
-				t.Fatalf("the start of %s's retro after its close names the claim %s, agent %s; want y's claim %s, the one the rule names", key,
-					start.Claim, start.Agent, y)
+			if start.Claim != z || start.Agent != "key:z" {
+				t.Fatalf("the start of %s's retro after its close names the claim %s, agent %s; want z's claim %s, the one the rule names", key,
+					start.Claim, start.Agent, z)
 			}
 			for _, request := range supervisesSince(t, r.pool, key, mark) {
-				if request.Claim == y && request.Op != "start" {
-					t.Fatalf("the close of %s queued %+v for y's claim, want it kept for the retro", key, request)
+				if request.Claim == z && request.Op != "start" {
+					t.Fatalf("the close of %s queued %+v for z's claim, want it kept for the retro", key, request)
 				}
 			}
-			if row, found := runRetroOf(t, r.pool, key, run); !found || !row.open() || row.agent != string(y) {
-				t.Fatalf("the run_retros row of %s run %d = %+v (found %t), want a retro after its close open by y's claim %s", key, run, row, found, y)
+			if row, found := runRetroOf(t, r.pool, key, run); !found || !row.open() || row.agent != string(z) {
+				t.Fatalf("the run_retros row of %s run %d = %+v (found %t), want a retro after its close open by z's claim %s", key, run, row, found, z)
 			}
 		}},
 		row{"a child closed at generation 4, its plan implementer tester registered and not started, while generation 3's plan tester owes its retro", func(t *testing.T) {

@@ -204,6 +204,28 @@ func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, er
 	return issue, nil
 }
 
+// IssueStanding is Store.IssueStanding: one read of the issue's key, project, phase, status and
+// hold, by its key, as the record with no other field set. The hold is held_from alone, the column
+// whose null is no hold (scanIssue), so the hold it answers carries no reason.
+func (s *Postgres) IssueStanding(ctx context.Context, tx pgx.Tx, key string) (*Issue, error) {
+	var issue Issue
+	var phaseValue string
+	var heldFrom *string
+	err := tx.QueryRow(ctx, "select key, project, phase, status, held_from from issues where key = $1", key).
+		Scan(&issue.Key, &issue.Project, &phaseValue, &issue.Status, &heldFrom)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the standing of issue %s: %w", key, err)
+	}
+	issue.Phase = phase.Phase(phaseValue)
+	if heldFrom != nil {
+		issue.Hold = &Hold{From: phase.Phase(*heldFrom)}
+	}
+	return &issue, nil
+}
+
 var issuesSQL = "select " + issueColumns + " from issues order by key"
 
 func (s *Postgres) Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error) {

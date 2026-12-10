@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -88,7 +89,7 @@ func TestTheTasksTheReleaseBeforeRefusesAreListedForItsProjectAlone(t *testing.T
 		{issue: "ACME-17", generation: 1, version: 1, source: owner, steps: "tester", state: record.TaskDone, place: none, givers: []string{"ACME-17"}, minute: 20},
 		{issue: "ACME-18", generation: 0, version: 1, source: owner, steps: "tester", state: record.TaskWaiting, place: none, givers: []string{"ACME-18"}, minute: 21},
 		{issue: "ACME-19", generation: 1, version: 1, source: owner, steps: "tester", state: record.TaskDone, place: none, givers: []string{"ACME-19"}, minute: 22},
-		{issue: "ACME-20", generation: 1, version: 1, source: owner, steps: "implementer:x reviewer:owner implementer:y", state: record.TaskDone, place: none, givers: []string{"ACME-20"}, minute: 23},
+		{issue: "ACME-20", generation: 1, version: 2, source: owner, earlier: "implementer:x reviewer:owner", steps: "implementer:z reviewer:owner", state: record.TaskDone, place: none, givers: []string{"ACME-20"}, minute: 23},
 		{issue: "ACME-34", generation: 1, version: 1, source: owner, steps: "implementer reviewer", state: record.TaskDone, place: none, givers: []string{"ACME-34"}, minute: 24},
 		{issue: "ACME-23", generation: 0, version: 1, source: owner, steps: "tester", state: record.TaskWaiting, place: none, givers: []string{"ACME-23"}, minute: 25},
 		{issue: "ACME-24", generation: 1, version: 1, source: owner, steps: "tester", state: record.TaskLeft, place: none, givers: []string{"ACME-24"}, minute: 26},
@@ -97,7 +98,7 @@ func TestTheTasksTheReleaseBeforeRefusesAreListedForItsProjectAlone(t *testing.T
 		{issue: "ACME-28", generation: 1, version: 1, source: owner, steps: "tester", state: record.TaskWaiting, place: none, givers: []string{"ACME-28"}, minute: 29},
 		{issue: "ACME-31", generation: 0, version: 1, source: owner, steps: "tester", state: record.TaskWaiting, place: none, givers: []string{"ACME-31"}, minute: 30},
 		{issue: "DEMO-1", generation: 1, version: 1, source: owner, steps: "tester", state: record.TaskRunning, place: at(1), givers: []string{"DEMO-1"}, minute: 31},
-		{issue: "DEMO-2", generation: 1, version: 1, source: owner, steps: "implementer:x reviewer:owner implementer:y", state: record.TaskDone, place: none, givers: []string{"DEMO-2"}, minute: 32},
+		{issue: "DEMO-2", generation: 1, version: 2, source: owner, earlier: "implementer:x reviewer:owner", steps: "implementer:z reviewer:owner", state: record.TaskDone, place: none, givers: []string{"DEMO-2"}, minute: 32},
 	} {
 		r.plan(f)
 	}
@@ -105,9 +106,17 @@ func TestTheTasksTheReleaseBeforeRefusesAreListedForItsProjectAlone(t *testing.T
 	r.group("ACME-13", "default")
 	r.group("ACME-14", "default")
 	r.openRetro("ACME-19", architectOf(t, "ACME-19"))
-	r.openRetro("ACME-20", r.agent("ACME-20", "y"))
+	// The later version names z over the earlier version's rows, where x's key holds the role's
+	// name, so z takes the first numbered name (record.NameAgents): the retro after the close is
+	// owed to that claim, not to the role's own.
+	for _, key := range []string{"ACME-20", "DEMO-2"} {
+		if z, want := r.agent(key, "z"), agentOf(t, key, claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)); z != want {
+			t.Fatalf("z of %s runs on %s, want %s", key, z, want)
+		}
+	}
+	r.openRetro("ACME-20", r.agent("ACME-20", "z"))
 	r.openRetro("ACME-34", r.agent("ACME-34", "implementer"))
-	r.openRetro("DEMO-2", r.agent("DEMO-2", "y"))
+	r.openRetro("DEMO-2", r.agent("DEMO-2", "z"))
 	r.write("queued handover", func(ctx context.Context, tx pgx.Tx) error {
 		row, err := record.NewOutboxRow("ACME-23", record.PersonHandoverStatusWrite("todo", "backlog"), time.Now())
 		if err != nil {
@@ -244,7 +253,7 @@ func TestTheTasksTheReleaseBeforeRefusesAreListedForItsProjectAlone(t *testing.T
 		t.Fatalf("moves still refused: %v", refused)
 	}
 	r.reportRetro("ACME-19", architectOf(t, "ACME-19"))
-	r.reportRetro("ACME-20", r.agent("ACME-20", "y"))
+	r.reportRetro("ACME-20", r.agent("ACME-20", "z"))
 	r.reportRetro("ACME-34", r.agent("ACME-34", "implementer"))
 	r.exec(`delete from outbox where kind='dispatch_status' and issue='ACME-23'`)
 	assertLines(t, "third check", sortedCheck(r.reads(), r.drainRead(in)), linesOf("ACME-18", "status"))
@@ -304,7 +313,7 @@ func TestTheTasksTheReleaseBeforeRefusesAreListedForItsProjectAlone(t *testing.T
 	}
 	empty := newRefusedRig(t)
 	empty.issue(issueFixture{key: "ACME-40", recorded: true, at: phase.Reviewing, status: workflow.PhaseStatus(phase.Reviewing), generation: 1, label: true})
-	empty.plan(planFixture{issue: "ACME-40", generation: 1, version: 1, source: owner, steps: "implementer:x reviewer implementer:y", state: record.TaskRunning, place: at(2), givers: []string{"ACME-40"}, minute: 40})
+	empty.plan(planFixture{issue: "ACME-40", generation: 1, version: 2, source: owner, earlier: "implementer:x reviewer", steps: "implementer:z reviewer", state: record.TaskRunning, place: at(2), givers: []string{"ACME-40"}, minute: 40})
 	if lines := empty.list(); len(lines) != 0 {
 		t.Fatalf("empty inventory lists %v", lines)
 	}

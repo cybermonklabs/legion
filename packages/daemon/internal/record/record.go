@@ -3397,6 +3397,12 @@ type Store interface {
 	// reads whether it published what it named before deciding to forget it or hand it over.
 	Processed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error)
 	Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error)
+	// IssueStanding is the issue's key, project, phase, status and hold (with no reason), and no
+	// other field, nil where the issue is not recorded: a read for a reader that judges only
+	// whether the issue is in the workflow and held by nothing (Issue.ActiveInWorkflow), as the
+	// workflow's half of the owner's merge-forward writes judges each write of an issue
+	// (ownerMergeIssueWritten).
+	IssueStanding(ctx context.Context, tx pgx.Tx, key string) (*Issue, error)
 	Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error)
 	// LiveIssues is every record of project that is not finished, by key: each not in phase done,
 	// each set back to todo, and each done one that still holds a slot. It is what admission and

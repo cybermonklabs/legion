@@ -658,14 +658,14 @@ func (r *outbox) logRefusedByOpenResume(issue string, role claim.Role, detail st
 
 // armBackstops arms the backstops of a release that completed: backstop_minutes from now, for the
 // worker of each of the pod's steps that take work (workflow.OpenWorkers, which reads the running
-// steps with the issue) while that worker gets one
-// (getsBackstop), and for the owner of an acceptance, the issue's own architect, while the issue
-// stands in accepting (armOwnerBackstop). Any other architect gets none — nothing of its own is
-// due, and a sub-architect woken for nothing would hold a pod open for the backstop period — and
-// neither does a held step or an issue with no step that takes work. Each row records now as its
-// arm time, the
-// instant its due time is computed from: the backstop of an issue the daemon records as waiting on
-// another issue is measured from it (workflow.WaitSilenceBound, fireDueBackstops).
+// steps with the issue) while that worker gets one (getsBackstop), and for the owner, the issue's
+// own architect, while it works the place the issue stands at: a step or an acceptance of its own,
+// its retro, or its retro after the issue's close (ownerWorksPlaceTx, armOwnerBackstop). Any other
+// architect gets none — nothing of its own is due, and a sub-architect woken for nothing would hold
+// a pod open for the backstop period — and neither does a held step or an issue with no step that
+// takes work. Each row records now as its arm time, the instant its due time is computed from: the
+// backstop of an issue the daemon records as waiting on another issue is measured from it
+// (workflow.WaitSilenceBound, fireDueBackstops).
 //
 // A worker that owes its phase nothing gets none either (dispatch://INFRA-2746 R1), but for the
 // two kinds of claim getsBackstop keeps, which it states. Such a worker is one whose completion of
@@ -717,12 +717,10 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 			if err != nil {
 				return err
 			}
-			if current != nil && current.Hold == nil && slices.Contains(current.RolesAt(record.StandsAt(*current)), claim.RoleArchitect) {
-				owns = true
-				return nil
+			if current == nil {
+				current = &record.Issue{Key: issue.Key}
 			}
-			open, err := r.records.OpenRetroOfIssue(ctx, tx, issue.Key)
-			owns = open != nil && open.Agent == owner
+			owns, err = ownerWorksPlaceTx(ctx, tx, r.records, *current, owner)
 			return err
 		}); err != nil {
 			return err
@@ -798,13 +796,14 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
 		"wake: the release of an issue's pod arms the backstop of an open step's worker")
 }
 
-// armOwnerBackstop arms the backstop of the owner of issue's acceptance, the issue's own
-// architect (record.OwnerClaim), where the release left its claim released: the owner's
-// acceptance waits on it, and nothing else wakes a released owner whose acceptance's notices
-// reached no turn. Its fire tells the owner the acceptance and wakes it only where the owner is
-// silent by the rule the periodic pass reads, and arms it again otherwise (workflow's
-// ownerBackstopFired), so an owner whose report explains its wait is not woken for nothing. A
-// claim with an open resume gets none, as a worker's does not.
+// armOwnerBackstop arms the backstop of the owner of issue, the issue's own architect
+// (record.OwnerClaim), at a place it works (ownerWorksPlaceTx: a step or an acceptance of its own,
+// its retro, or its retro after the issue's close), where the release left its claim released: that
+// step waits on the owner, and nothing else wakes a released owner whose step's notices reached no
+// turn. Its fire tells the owner its step and wakes it only where the owner is silent by the rule
+// the periodic pass reads, and arms it again otherwise (workflow's ownerBackstopFired), so an owner
+// whose report explains its wait is not woken for nothing. A claim with an open resume gets none, as
+// a worker's does not.
 func (r *outbox) armOwnerBackstop(ctx context.Context, issue record.Issue) error {
 	owner, err := record.OwnerClaim(issue)
 	if err != nil {
@@ -818,8 +817,24 @@ func (r *outbox) armOwnerBackstop(ctx context.Context, issue record.Issue) error
 		return nil
 	}
 	return r.armReleasedBackstop(ctx, issue.Key, claim.RoleArchitect, owner,
-		"wake: the release of an issue's pod arms no backstop: a wake is already bringing the owner of its acceptance back",
-		"wake: the release of an issue's pod arms the backstop of the owner of its acceptance")
+		"wake: the release of an issue's pod arms no backstop: a wake is already bringing back the owner, who works the place the issue stands at",
+		"wake: the release of an issue's pod arms the backstop of the owner, who works the place the issue stands at")
+}
+
+// ownerWorksPlaceTx says whether owner, issue's own architect (record.OwnerClaim), works the place
+// issue stands at, read in tx: a running step of the architect's at the place the issue stands,
+// held by nothing (record.Issue.RolesAt of record.StandsAt), or the issue's open retro after its
+// close, whose agent is the owner (record.Store.OpenRetroOfIssue). It is the one rule of the
+// owner's backstop, which the release of its pod (armBackstops), a pause's stop of its claim
+// (projectPause.stopTx) and a cancel of a release while the project is paused (pausedCancel) arm
+// where it holds, whatever run the owner's claim served last: an owner is told its steps by
+// notices, which no delivery of a run carries.
+func ownerWorksPlaceTx(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, owner claim.Token) (bool, error) {
+	if issue.Hold == nil && slices.Contains(issue.RolesAt(record.StandsAt(issue)), claim.RoleArchitect) {
+		return true, nil
+	}
+	open, err := records.OpenRetroOfIssue(ctx, tx, issue.Key)
+	return err == nil && open != nil && open.Agent == owner, err
 }
 
 // armReleasedBackstop arms the backstop of role on issue, due backstop_minutes after the outbox's

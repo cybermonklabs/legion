@@ -163,7 +163,7 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	if !claim.IsRole(role) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ROLE", fmt.Sprintf(
 			"role must be one of %s; the project's controller is none of them, and %s",
-			roleList(), op.invalidRole))
+			claimRoleList(), op.invalidRole))
 		return claimTarget{}, false
 	}
 	// The claim the body names is judged by its form here, with the body's other fields: that form
@@ -222,14 +222,28 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	return claimTarget{machine: m, token: token, issue: req.Issue, role: role, by: by, request: request}, true
 }
 
-// roleList is the roles a claim can be on as a refusal names them: Legion's six, in claim.Roles'
-// order, then ", or a role of this deployment", which stands for each role the deployment
-// defines, the role a claim of an issue's step is on. Those are the roles this door and the
-// operator's spawn route take (claim.IsRole); the list names none of the deployment's roles.
+// roleList is the roles the operator's spawn route takes as its refusal names them: Legion's six,
+// in claim.Roles' order, then ", or a role of this deployment", which stands for each role the
+// deployment defines, the role a claim of an issue's step is on. The list names none of the
+// deployment's roles.
 func roleList() string {
 	names := make([]string, 0, len(claim.Roles))
 	for _, role := range claim.Roles {
 		names = append(names, string(role))
 	}
+	return strings.Join(names, ", ") + ", or a role of this deployment"
+}
+
+// claimRoleList is the roles a claim can be on as the agent door's INVALID_ROLE names them (the
+// roles claim.IsRole takes): Legion's six, in claim.Roles' order, the role acceptance of the fresh
+// agent of a step `acceptance` with no key (claim.RoleAcceptance), then ", or a role of this
+// deployment", which stands for each role the deployment defines. The operator's spawn route
+// starts no claim of acceptance, so its refusal names the six alone (roleList).
+func claimRoleList() string {
+	names := make([]string, 0, len(claim.Roles)+1)
+	for _, role := range claim.Roles {
+		names = append(names, string(role))
+	}
+	names = append(names, string(claim.RoleAcceptance))
 	return strings.Join(names, ", ") + ", or a role of this deployment"
 }

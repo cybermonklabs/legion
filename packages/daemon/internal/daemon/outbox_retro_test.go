@@ -1831,3 +1831,54 @@ func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 		})
 	}
 }
+
+// The owner does the retro after the close of a run whose last step of the type implementation was
+// its own (`implementer:owner reviewer`), and an idle release suspended the owner's claim as
+// `released`. A cancel of that release (store.CancelIssueRelease, with the outbox's own resume,
+// releaseResume) queues the claim's resume with the retro's run (store's retroMarks), and the resume
+// names the architect, the role the owner's claim keeps through its retro: the cancel hands each
+// claim the role it stored (store.ReleaseWokenRow). Named by the retro phase alone, the implementer,
+// the resume would give the owner's claim the implementer's role when it runs.
+func TestACancelledReleasesResumeOfTheOwnersRetroKeepsTheArchitectsRole(t *testing.T) {
+	t.Parallel()
+	closed := retroClosedChild()
+	r := newRetroOutboxRig(t, []record.Issue{retroRunningTree(), closed})
+	_, owner := r.claimOfSession(closed, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByReleased, retroArchitectSession)
+	r.seedRetroPlan(closed, owner, "implementer:owner reviewer")
+	run := r.openRetroAfterClose(closed, owner)
+	// The release's mark names the claim it suspended by its token, as its stops record them on the
+	// base (store.ReleaseSuspendedClaim).
+	if _, err := r.pool.Exec(r.ctx, `insert into issue_releases
+		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, suspended, marked_at)
+		values ('legion', $1, $2, 18, 20, 22, 0, 'architect', $3, now())`, closed.Key, int64(closed.Generation), []string{string(owner)}); err != nil {
+		t.Fatalf("mark the release of %s: %v", closed.Key, err)
+	}
+
+	cancelled, err := r.st.CancelIssueRelease(r.ctx, "legion", closed.Key, r.runner.releaseResume(closed.Key, closed.Tree), record.OutOfWorkflow,
+		store.ReleaseCancelPause{At: time.Now()})
+	if err != nil || len(cancelled.Resumed) != 1 || cancelled.Resumed[0] != claim.RoleArchitect {
+		t.Fatalf("the cancel of %s's release = %+v, %v; want the owner's claim resumed in the architect's role", closed.Key, cancelled, err)
+	}
+	rows, err := r.pool.Query(r.ctx, `select payload from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, closed.Key)
+	if err != nil {
+		t.Fatalf("read the starts of %s: %v", closed.Key, err)
+	}
+	payloads, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+	if err != nil {
+		t.Fatalf("read the starts of %s: %v", closed.Key, err)
+	}
+	if len(payloads) != 1 {
+		t.Fatalf("the cancel queued %d starts of %s, want the one resume", len(payloads), closed.Key)
+	}
+	var start record.SuperviseRequest
+	if err := json.Unmarshal(payloads[0], &start); err != nil {
+		t.Fatalf("decode the cancel's resume %s: %v", payloads[0], err)
+	}
+	started, err := start.ClaimOf("legion", closed.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if start.Role != claim.RoleArchitect || started != owner || start.RetroRun != run {
+		t.Fatalf("the cancel's resume of the owner's claim = %+v, want a start of %s in the architect's role carrying the retro's run %d", start, owner, run)
+	}
+}

@@ -44,7 +44,7 @@ func TestOneRuleNamesWhoWorksEachPlaceOfATask(t *testing.T) {
 		{"owner step", "implementer:owner tester", []plan.Type{plan.TypeImplementation, plan.TypeTesting}, step(1), 1, "implementer", claim.RoleArchitect, "owner", ""},
 		{"fresh acceptance", "implementer acceptance", []plan.Type{plan.TypeImplementation, plan.TypeReview}, step(2), 2, "acceptance", "acceptance", "", "acceptance"},
 		{"implementer's retro", "implementer tester", []plan.Type{plan.TypeImplementation, plan.TypeTesting}, retro, 1, "implementer", "implementer", "", "implementer"},
-		{"last implementation retro", "implementer:x reviewer implementer:y", []plan.Type{plan.TypeImplementation, plan.TypeReview, plan.TypeImplementation}, retro, 3, "implementer", "implementer", "y", "implementer-2"},
+		{"last implementation retro", "implementer:x reviewer coder", []plan.Type{plan.TypeImplementation, plan.TypeReview, plan.TypeImplementation}, retro, 3, "coder", "coder", "", "coder"},
 		{"no implementation", "tester", []plan.Type{plan.TypeTesting}, retro, 0, "implementer", claim.RoleArchitect, "owner", ""},
 		{"owner implementation retro", "implementer:owner reviewer", []plan.Type{plan.TypeImplementation, plan.TypeReview}, retro, 1, "implementer", claim.RoleArchitect, "owner", ""},
 		{"last implementation is owner", "implementer reviewer implementer:owner", []plan.Type{plan.TypeImplementation, plan.TypeReview, plan.TypeImplementation}, retro, 3, "implementer", claim.RoleArchitect, "owner", ""},
@@ -144,6 +144,7 @@ func TestTheOwnersStepRunsOnlyWhereTheOwnerDoesThePlaceTheTaskRunsAt(t *testing.
 		{"no plan acceptance", phase.Accepting, nil, false, "", 5, TaskPlace{}, nil, true},
 		{"no plan wrong place", phase.Accepting, nil, false, "", 4, TaskPlace{}, nil, false},
 		{"no plan held acceptance", phase.Held, &Hold{From: phase.Accepting}, false, "", 5, TaskPlace{}, nil, false},
+		{"admitted, which the architect works as itself", phase.Admitted, nil, false, "", 5, TaskPlace{}, nil, false},
 		{"checker-only owner retro", phase.Retro, nil, true, TaskRunning, 0, ReportedPlace(0), checked, true},
 		{"merge", phase.Merging, nil, true, TaskRunning, 0, TaskPlace{Kind: PlaceMerge}, checked, false},
 	} {

@@ -276,8 +276,8 @@ func TestASlotSaysWhenItsFilesHoldTheCredential(t *testing.T) {
 // the act waiting on it opens (runtime.DriftCredentialCheck). A launcher whose hello names it is
 // sent the check, and its answer is the read's; SlotChecksCredential names the pod and that it checks.
 //
-// The control: credentialChecker that answers that a check is possible whatever the hello said
-// sends the first launcher a check.
+// The control: slotHoldsCredential's refusal of a session whose hello offered no check
+// (launcherSession.credentialCheck) taken out sends the first launcher a check.
 func TestASlotOfALauncherThatCannotCheckAwaitsThePodsUpdate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

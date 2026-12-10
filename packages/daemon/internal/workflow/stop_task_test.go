@@ -399,3 +399,54 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		}
 	})
 }
+
+// A stop before the issue's first step, while no plan rows stand at the issue's generation, names a
+// task of the plan that step would walk (record.ReadFirstPlan), as the first step takes it
+// (planFirstStep): on a run that is not a next change, the newest plan its owner gave, here the
+// plan given at generation 0, before the daemon recorded the issue, so its task a is stopped; on a
+// next change, which takes only a plan given for it, the project's default steps, so a stop of task a
+// is refused TASK_NOT_FOUND naming the task default, which a stop then takes.
+//
+// The control: the stop reading the newest plan an owner gave whatever the run
+// (record.OwnersNewestPlan, as before) takes the next change's stop of task a, which its first step
+// would never walk.
+func TestAStopBeforeTheFirstStepNamesATaskOfThePlanThatStepWouldWalk(t *testing.T) {
+	t.Parallel()
+	seed := func(t *testing.T, nextChange bool) (*pgxpool.Pool, *Engine, record.Issue) {
+		t.Helper()
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		if nextChange {
+			root.NextChange = root.Generation
+			seedIssue(t, pool, root)
+		}
+		seedStepsPlan(t, pool, root.Key, 0, "implementer", "reviewer")
+		var own int
+		if err := pool.QueryRow(t.Context(), `select count(*) from issue_plans where issue = $1 and generation = $2`, root.Key, int64(root.Generation)).Scan(&own); err != nil || own != 0 {
+			t.Fatalf("%s holds %d plans at its generation %d (%v), want none: this case proves nothing", root.Key, own, root.Generation, err)
+		}
+		return pool, engine, root
+	}
+	t.Run("a run that is not a next change stops a task of the plan its owner gave", func(t *testing.T) {
+		t.Parallel()
+		pool, engine, root := seed(t, false)
+		if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
+			t.Fatalf("the owner's stop of task a was refused: %+v", result.Refusal)
+		}
+		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != record.HoldTaskStopped {
+			t.Fatalf("%s stands in %s with hold %+v, want held for the stopped task", root.Key, issue.Phase, issue.Hold)
+		}
+	})
+	t.Run("a next change stops only the task default of the project's default steps", func(t *testing.T) {
+		t.Parallel()
+		pool, engine, root := seed(t, true)
+		apply := applyFacts(t, pool, engine)
+		if result := apply("stop a", ownersStop(t, root, "a")); !reflect.DeepEqual(result.Refusal, intake.TaskNotFound(root.Key, "a", []string{defaultTask})) {
+			t.Fatalf("the next change's stop of task a = %+v, want the refusal %+v", result.Refusal, intake.TaskNotFound(root.Key, "a", []string{defaultTask}))
+		}
+		if result := apply("stop default", ownersStop(t, root, defaultTask)); result.Refusal != nil {
+			t.Fatalf("the next change's stop of task default was refused: %+v", result.Refusal)
+		}
+	})
+}
