@@ -204,6 +204,7 @@ go_test(
         "block_index_writers_test.go",
         "block_path_visits_test.go",
         "block_pointer_links_test.go",
+        "carry_cost_test.go",
         "ci_check_test.go",
         "clock_seams_test.go",
         "closed_edit_source_gate_test.go",
