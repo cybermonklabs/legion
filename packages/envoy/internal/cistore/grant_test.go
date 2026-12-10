@@ -22,34 +22,26 @@ import (
 // and leaves a WARN from the row with record_unread, which this row fails.
 func TestTheHeldLineUnderTheWebhookListenersGrantNamesWhatHoldsTheHead(t *testing.T) {
 	storeSeed, storePublic := testnats.User(t)
-	adminSeed, adminPublic := testnats.User(t)
 	listener := natsgrant.WebhookListener("cistore-grant")
-	dispatch := natsgrant.Dispatch("cistore-grant-dispatch")
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: storePublic, Publish: listener.Publish, Subscribe: listener.Subscribe},
-		testnats.StaticUser{NKey: adminPublic, Publish: dispatch.Publish, Subscribe: dispatch.Subscribe},
 	), []string{"-js"}, false)
 
-	// Dispatch's user makes the bucket, as a hub's buckets are made before a listener starts. Each
-	// connect tries until the server answers, within the binary's deadline (testnats.AwaitConnectSeed).
-	admin, err := testnats.AwaitConnectSeed(t, uri, adminSeed)
-	if err != nil {
-		t.Fatalf("connect as Dispatch's user: %v", err)
-	}
-	t.Cleanup(admin.Close)
-	js, err := admin.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("Dispatch's user's JetStream: %v", err)
-	}
-	if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Storage: natsgo.FileStorage, TTL: time.Hour}); err != nil {
-		t.Fatalf("Dispatch's user makes the CI bucket: %v", err)
-	}
-
+	// The bucket is made before the store opens it, as a hub's buckets are made before a listener
+	// starts, by the listener's own user, whose grant holds the create. The connect tries until the
+	// server answers, within the binary's deadline (testnats.AwaitConnectSeed).
 	conn, err := testnats.AwaitConnectSeed(t, uri, storeSeed)
 	if err != nil {
 		t.Fatalf("connect as the webhook listener's user: %v", err)
 	}
 	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("the webhook listener's user's JetStream: %v", err)
+	}
+	if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Storage: natsgo.FileStorage, TTL: time.Hour}); err != nil {
+		t.Fatalf("the webhook listener's user makes the CI bucket: %v", err)
+	}
 	s, err := Open(t.Context(), conn, logging.New("test"), WithReplicas(1), WithTTL(time.Hour))
 	if err != nil {
 		t.Fatalf("open the CI store under the webhook listener's grant: %v", err)

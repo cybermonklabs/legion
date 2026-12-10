@@ -119,9 +119,9 @@ func listenerGrant(machineID string) Permissions {
 		jsAPI + "INFO",
 	}
 	// Each bucket named here is granted to every user built on this grant: the listener's own,
-	// the host user a host's sessions share (Host) and Dispatch's. What that lets a session on a
-	// host write, and where it is narrowed, is the README's to say
-	// (packages/envoy/infra/README.md, "Permission sets").
+	// the host user a host's sessions share (Host) and Dispatch's, which takes out the CI store's
+	// calls but its stream info (Dispatch). What that lets a session on a host write, and where it
+	// is narrowed, is the README's to say (packages/envoy/infra/README.md, "Permission sets").
 	for _, bucket := range bus.ListenerBuckets() {
 		publish = append(publish, KVWrite(bucket)...)
 	}
@@ -453,7 +453,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 }
 
 // KVWrite are the calls nats.go's KV makes on one bucket, in the order the grants list them:
-// listenerGrant lists them for each of bus.ListenerBuckets, Dispatch for the redelivery bucket.
+// listenerGrant lists them for each of bus.ListenerBuckets.
 // Beside them is the update of the bucket's stream: a start, and the program's keeper every 30
 // seconds after it, raises a bucket found with fewer copies than the deployment's replica count
 // (bus.ReplicasEnvVar) with a stream update (bus.EnsureKeyValue, bus.WithKeptBuckets). Without
@@ -652,10 +652,10 @@ const readRequestKeys = "ci.ask.*.*.*"
 //     while one intake answered and deleted is written over.
 //
 // Each answer comes on the sender's connection's inbox prefix, the reader's
-// (DispatchCIRevisionsInbox), which Dispatch's grant subscribes. Dispatch's grant holds the three
-// beside the CI store's KVWrite, which listenerGrant gives every user built on it for each bucket
-// of bus.ListenerBuckets and which reaches all three, the stream info in the same words: so a
-// narrowing of Dispatch's write of that bucket that keeps these keeps the read request.
+// (DispatchCIRevisionsInbox), which Dispatch's grant subscribes. Dispatch's grant holds these
+// three and no other call on the CI store: it takes out of the listener grant the CI store's
+// KVWrite, which listenerGrant gives every user built on it for each bucket of bus.ListenerBuckets,
+// but its stream info, which KVWrite names in the same words as the first call here.
 func ReadRequestCalls() []string {
 	stream := kvStream + cievidence.BucketName
 	keys := kvSubjects + cievidence.BucketName + "." + readRequestKeys
@@ -677,13 +677,26 @@ func ReadRequestCalls() []string {
 // reply any client gets, other listeners' durable push deliveries included; the filtered create on
 // delivery-events lets it create that durable on any filter, so it can read any retained
 // notification; and a consumer it creates can deliver any payload onto a session's frames, since
-// NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
-// acknowledgements of each durable Dispatch binds on the notification stream (DispatchDurables);
-// the info, pull and acknowledgements of its durable on intake's CI evidence revisions stream; the
-// read request's calls (ReadRequestCalls) the CI store's KVWrite does not already name in the same
-// words; the KV calls for its webhook-redelivery bucket; and every session's agent stream control
-// subject. Subscribe: the inbox prefix of the reader of those revisions (DispatchCIRevisionsInbox),
-// then every session's agent stream frames.
+// NATS checks no push consumer's deliver subject. Publish, in this order: the listener grant's
+// entries but the CI store's KVWrite (cievidence.BucketName), of which it keeps the bucket's stream
+// info alone, where the listener grant names it; the stream calls and acknowledgements of each
+// durable Dispatch binds on the notification stream (DispatchDurables); the info, pull and
+// acknowledgements of its durable on intake's CI evidence revisions stream; the read request's put
+// and direct get (ReadRequestCalls, whose stream info is the one kept); and every session's agent
+// stream control subject. Subscribe: the inbox prefix of the reader of those revisions
+// (DispatchCIRevisionsInbox), then every session's agent stream frames.
+//
+// Of the CI store the set holds the read request's three calls and no other: it writes and reads
+// no pull request's record, watches nothing of the bucket, and creates, changes and raises none of
+// its stream. The listener makes and keeps the store. The listener beside envoy-dispatch shares
+// this user and keeps each of bus.ListenerBuckets, so where it finds the CI store with fewer copies
+// than the deployment's count, the server refuses its keeper's raise and it logs that the keeper
+// could not raise the bucket at each pass, until a listener whose grant holds the raise raises it.
+// The set holds no subject of the webhook redelivery bucket (bus.WebhookRedeliveryBucket): the
+// server refuses envoy-dispatch's redelivery sweep the bucket's stream info, the first call of its
+// open (cmd/dispatch's webhookSweeper, redeliver.OpenState), so each sweep fails before it asks
+// GitHub anything; where the deployment's count (bus.ReplicasEnvVar) is above one, it refuses the
+// same read to its bus client's keeper at each pass (bus.WithKeptBuckets).
 //
 // The CI revisions durable is cievidence.DispatchDurable on cievidence.RevisionsStream, which
 // provisioning makes as the topology table declares it and internal/dispatch/delivery's
@@ -701,8 +714,8 @@ func ReadRequestCalls() []string {
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) taken off, so this
 // set still allows that lane: envoy-dispatch's outbox publishes every event there as this user. It
-// still denies GitHub's lane, which Dispatch never publishes: its redelivery sweep asks GitHub to
-// send a missed delivery to the webhook listener again. It also denies the listener's resume lane
+// still denies GitHub's lane, which Dispatch never publishes: the listener that receives GitHub's
+// webhook publishes every GitHub event (githubLane). It also denies the listener's resume lane
 // (resumeLane).
 //
 // It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
@@ -723,7 +736,11 @@ func ReadRequestCalls() []string {
 // has the deployment's grant and is outside this rule.
 func Dispatch(machineID string) Permissions {
 	listener := publishing(listenerGrant(machineID), dispatchLane)
-	publish := listener.Publish
+	readRequest := ReadRequestCalls()
+	ciStore := KVWrite(cievidence.BucketName)
+	publish := slices.DeleteFunc(listener.Publish, func(entry string) bool {
+		return slices.Contains(ciStore, entry) && !slices.Contains(readRequest, entry)
+	})
 	for _, durable := range DispatchDurables() {
 		publish = append(publish,
 			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
@@ -737,10 +754,9 @@ func Dispatch(machineID string) Permissions {
 		jsAPI+"CONSUMER.MSG.NEXT."+cievidence.RevisionsStream+"."+cievidence.DispatchDurable,
 		jsAck+cievidence.RevisionsStream+"."+cievidence.DispatchDurable+".>",
 	)
-	// The listener grant's KVWrite of the CI store already names its stream info, so union adds the
-	// read request's put and direct get alone.
-	publish = union(publish, ReadRequestCalls())
-	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
+	// The CI store's stream info is kept above, so union adds the read request's put and direct
+	// get alone.
+	publish = union(publish, readRequest)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
 	return Permissions{
 		Publish:     publish,

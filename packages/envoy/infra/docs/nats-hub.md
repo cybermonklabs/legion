@@ -173,10 +173,12 @@ It refuses:
   topology table declares it, and the reader binds it.
   The reader subscribes its own inbox prefix, `_INBOX_envoy._dispatch_ci_revisions.>`
   (`natsgrant.DispatchCIRevisionsInbox`), never `_INBOX.`, so a pull's answer reaches no session.
-  The set also names the calls of intake's read request on `envoy_ci_state`
+  Of `envoy_ci_state` the set holds the calls of intake's read request alone
   (`natsgrant.ReadRequestCalls()`): the bucket's stream info, the put of a request's key
-  `$KV.envoy_ci_state.ci.ask.*.*.*` and that key's direct get, which its writes of the bucket
-  already reach ([Permission sets](../README.md#permission-sets)).
+  `$KV.envoy_ci_state.ci.ask.*.*.*` and that key's direct get. It holds no subject of
+  `envoy_webhook_redelivery`, so the server refuses Dispatch's redelivery sweep the bucket's
+  stream info and the sweep asks GitHub nothing
+  ([Permission sets](../README.md#permission-sets)).
 - `daemon: true`: the dedicated user of one Legion daemon, granted `DaemonPermissions()` (see
   [Permission sets](../README.md#permission-sets)). Its seed belongs only to that daemon. The set
   holds no consumer delete, so the server refuses the delete each daemon start sends for the
@@ -202,17 +204,17 @@ rules type every NATS component takes, whatever its cloud, and `nkey` is named a
 `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`: a read-only read of one stored message at a time.
 It can create, change or delete nothing. `SessionPermissions` does not hold it, so no session
 reads the stream's stored messages itself; each takes its own from the consumer its listener
-relays. The same sets hold, for each key-value bucket
-they open, the update of the bucket's stream, `$JS.API.STREAM.UPDATE.KV_<bucket>`, beside its info
-and create: a start, and the program's keeper every 30 seconds after, raises a bucket with fewer
-copies than `ENVOY_NATS_REPLICAS` with that update. This hub is one server, which refuses a
-replica count above 1, so the programs that use it run with `ENVOY_NATS_REPLICAS` unset or 1 (the
-hub's own listener sets none), and at 1 neither sends a raise.
+relays. The same sets hold, for each key-value bucket they open (but `envoy_ci_state` in
+`DispatchPermissions`, below), the update of the bucket's stream, `$JS.API.STREAM.UPDATE.KV_<bucket>`,
+beside its info and create: a start, and the program's keeper every 30 seconds after, raises a
+bucket with fewer copies than `ENVOY_NATS_REPLICAS` with that update. This hub is one server, which
+refuses a replica count above 1, so the programs that use it run with `ENVOY_NATS_REPLICAS` unset
+or 1 (the hub's own listener sets none), and at 1 neither sends a raise.
 
 The buckets those sets grant are each one `bus.ListenerBuckets()` names, `envoy_interests`,
 `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, `legion_agents`, `envoy_ci_state` and
-`envoy_dpop_proofs`, with `envoy_webhook_redelivery` for `DispatchPermissions` alone.
-Each is granted to every one of these users, and
+`envoy_dpop_proofs`. Each is granted to every one of these users but `envoy_ci_state` to
+`DispatchPermissions`, which holds of it the read request's calls alone, and
 [Permission sets](../README.md#permission-sets) says what that lets a session on a host write.
 A listener whose user's grant does not yet carry `envoy_known_sessions` runs without that bucket
 until the grant reaches it ([Permission sets](../README.md#permission-sets)).

@@ -6,10 +6,11 @@ package main
 // owner's Reset, against what a deployment runs:
 //
 //   - nats-server at testnats.HubImage whose only users are the two edge replicas', each holding
-//     natsgrant.Edge for its machine id, and Dispatch's, holding natsgrant.Dispatch, which creates
-//     the stream and publishes each row's messages; there is no session user and no no_auth_user.
-//     These are the lists core.EdgePermissions and core.DispatchPermissions wrap
-//     (infra/core's TestEdgePermissionsAreTheEdgeGrant holds the first pair equal);
+//     natsgrant.Edge for its machine id, Dispatch's, holding natsgrant.Dispatch, which creates
+//     the stream and publishes each row's messages, and the user that makes the listener buckets,
+//     holding natsgrant.Listener (edgeLiveBucketMaker); there is no session user and no
+//     no_auth_user. The first two are the lists core.EdgePermissions and core.DispatchPermissions
+//     wrap (infra/core's TestEdgePermissionsAreTheEdgeGrant holds the first pair equal);
 //   - two envoy-listener processes in edge mode, serving the one project PRIV: replica A holds the
 //     session's registration, so its consumer and its relay, and replica B serves its relay socket;
 //   - broker tokens from the real broker (internal/cipher/ciphertest, BROKER_TEST_DATABASE_URL)

@@ -175,10 +175,12 @@ func TestClusteredNatsHubRendersTheVMHubsAuthorization(t *testing.T) {
 }
 
 // The users that run Envoy programs on the clustered hub hold the update of each bucket's stream
-// their program opens (INFRA-546): a start whose ENVOY_NATS_REPLICAS is above a bucket's copies
-// raises it with that update, which the hub would refuse without the grant. The tailnet listener
-// and a host user open the listener's four buckets, and Dispatch's user also its redelivery
-// bucket; the explicit-permissions user and the session user hold only what they name.
+// their program raises: a start whose ENVOY_NATS_REPLICAS is above a bucket's copies raises it
+// with that update, which the hub would refuse without the grant. The tailnet listener and a host
+// user open the listener's four buckets. Dispatch's user raises the interest, role and session
+// buckets and neither the CI store, of which it holds the read request's calls alone, nor the
+// redelivery bucket, of which it holds nothing; the explicit-permissions user and the session user
+// hold only what they name.
 func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
 	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
@@ -195,13 +197,18 @@ func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
 	raise := func(bucket string) string { return `"$JS.API.STREAM.UPDATE.KV_` + bucket + `"` }
 	listenerBuckets := []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.CIStateBucket}
 	for _, user := range []struct{ name, nkey string }{
-		{"the tailnet listener", keyListener}, {"the host user", keyA}, {"Dispatch's user", keyC},
+		{"the tailnet listener", keyListener}, {"the host user", keyA},
 	} {
 		for _, bucket := range listenerBuckets {
 			require.Contains(t, userLine(user.nkey), raise(bucket), "%s raises %s", user.name, bucket)
 		}
 	}
-	require.Contains(t, userLine(keyC), raise(bus.WebhookRedeliveryBucket), "Dispatch's user raises its redelivery bucket")
+	for _, bucket := range []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket} {
+		require.Contains(t, userLine(keyC), raise(bucket), "Dispatch's user raises %s", bucket)
+	}
+	for _, bucket := range []string{bus.CIStateBucket, bus.WebhookRedeliveryBucket} {
+		require.NotContains(t, userLine(keyC), raise(bucket), "Dispatch's user raises %s", bucket)
+	}
 	for _, nkey := range []string{keyB, keySessions} {
 		require.NotContains(t, userLine(nkey), "$JS.API.STREAM.UPDATE.KV_", "a user whose grant names no bucket raises none")
 	}

@@ -2009,9 +2009,12 @@ Manager, or the base64 of that PEM) turn on Dispatch's GitHub App: `DISPATCH_APP
 and key. The component never creates that Secret and the Deployment does not wait on it: GKE
 SecretSync creates it at run time from Secret Manager, so the pod starts once the Secret exists.
 The key is never parsed here; Dispatch checks it at boot (an RSA private key, PKCS#1 or PKCS#8).
-Setting the App also starts Dispatch's webhook redelivery sweep, which needs the NATS redelivery
-bucket the hub's Dispatch user is granted (`DispatchPermissions`): a pod whose NATS user lacks it
-exits at boot. With either group unset, nothing renders and the app's pod template is unchanged.
+Setting the App also starts Dispatch's webhook redelivery sweep, whose state is the NATS bucket
+`envoy_webhook_redelivery`. `DispatchPermissions` grants the hub's Dispatch user no subject of that
+bucket, so the server refuses each sweep the bucket's stream info, and the sweep logs
+`webhook redelivery sweep failed` at WARN and asks GitHub nothing
+([Permission sets](#permission-sets)). With either group unset, nothing renders and the app's pod
+template is unchanged.
 
 `verdictAppId` (plain, optional, with the App) is the id of the App that writes `legion-verdict`,
 rendered as `DISPATCH_VERDICT_APP_ID` after the App's three variables and only when given: Dispatch's
@@ -4991,7 +4994,8 @@ lists included. Below, `<m>` is the machine id as `bus.ListenerDurable` spells i
 
 `ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below
 but the session consumers' and the task bucket's is the base `HostPermissions` and
-`DispatchPermissions` are built from.
+`DispatchPermissions` are built from; `DispatchPermissions` keeps of `envoy_ci_state`'s entries
+the bucket's stream info alone (below).
 It publishes to:
 
 - every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream,
@@ -5508,20 +5512,22 @@ set holds no subject of the bucket: a hub grants the bucket's reads to its liste
 daemon code that writes the bucket brings the daemon's grant.
 
 `DispatchPermissions(machineID)` is the grant of Dispatch's one NATS user, shared by
-`envoy-dispatch` and the listener beside it. It adds to the base entries of
-`ListenerPermissions(machineID)`, the session consumers' and the task bucket's left out, the info,
-filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
-`legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
-on every Legion daemon's state lane); the info, pull and acknowledgements of its durable
+`envoy-dispatch` and the listener beside it. It is the base entries of
+`ListenerPermissions(machineID)`, with the session consumers' and the task bucket's left out and,
+of `envoy_ci_state`'s entries, every one but the bucket's stream info
+`$JS.API.STREAM.INFO.KV_envoy_ci_state`, the first of the calls of intake's read request (below);
+then the info, filtered create, delete
+and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and `legion-state-events`
+durables (`core.DispatchDurables()`; the last is the Legion state intake's, on every Legion
+daemon's state lane); the info, pull and acknowledgements of its durable
 `dispatch-ci-revisions` on intake's CI evidence revisions stream `ENVOY_CI_REVISIONS`
 (`$JS.API.CONSUMER.INFO.ENVOY_CI_REVISIONS.dispatch-ci-revisions`,
 `$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_REVISIONS.dispatch-ci-revisions` and
 `$JS.ACK.ENVOY_CI_REVISIONS.dispatch-ci-revisions.>`, which also carries a revision's `Nak`,
-`NakWithDelay` and `InProgress`); the calls of intake's read request
-(`natsgrant.ReadRequestCalls()`) that the base entries do not name in the same words, the put of a
-request's key `$KV.envoy_ci_state.ci.ask.*.*.*` and that key's direct get
-`$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.ci.ask.*.*.*`; the key-value calls for
-`envoy_webhook_redelivery`; publication of every session's agent-stream control subject;
+`NakWithDelay` and `InProgress`); the other two calls of intake's read request
+(`natsgrant.ReadRequestCalls()`), the put of a request's key `$KV.envoy_ci_state.ci.ask.*.*.*`
+and that key's direct get `$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.ci.ask.*.*.*`;
+publication of every session's agent-stream control subject;
 subscription to the inbox prefix of its reader of the CI revisions,
 `_INBOX_envoy._dispatch_ci_revisions.>` (`natsgrant.DispatchCIRevisionsInbox`, under the reply
 root `_INBOX_envoy`), and to every session's agent-stream frames; and publication and subscription
@@ -5531,8 +5537,8 @@ of `SessionPermissions`: it is a direct publish to a session's agent-stream fram
 session's relay subject, that is refused.
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, taken
 off, so it still publishes that lane: `envoy-dispatch` publishes every event there. It still
-denies GitHub's lane: Dispatch publishes nothing there, and its redelivery sweep asks GitHub to
-send a missed delivery to the webhook listener again. It also denies the listener's resume lane,
+denies GitHub's lane: Dispatch publishes nothing there, and the listener that receives GitHub's
+webhook publishes every GitHub event. It also denies the listener's resume lane,
 `notifications.envoy.resume.>`, which holds each session's resume record: the floor its consumer
 starts again at. Only a listener that holds the session consumers' calls writes a record
 (`bus.SessionConsumers`), and this set holds none of them, so no Dispatch path publishes there. A
@@ -5549,9 +5555,15 @@ that durable on any filter, so it can read any retained notification; and, since
 push consumer's deliver subject against a grant, a consumer it creates can deliver any payload onto
 a session's frames. Its `_INBOX.>` subscription, the base grant's, receives every reply any
 client on the server gets, other listeners' durable push deliveries included. The real
-`envoy-dispatch` runs under that grant against nats-server 2.10 and 2.15.1 in
+`envoy-dispatch` runs under that grant against nats-server 2.15.1 and the clustered hub's 2.15.3 in
 `core/dispatch_permissions_live_test.go`, which also checks Dispatch's own user is refused a
-publish to a session's frames.
+publish to a session's frames and a put in `envoy_webhook_redelivery`.
+
+The set holds no subject of `envoy_webhook_redelivery`, which Dispatch's redelivery sweep keeps its
+state in. The server refuses that sweep the bucket's stream info, the first call of the bucket's
+open, so each sweep logs `webhook redelivery sweep failed` at WARN and asks GitHub nothing; where
+`ENVOY_NATS_REPLICAS` is above 1, it refuses `envoy-dispatch`'s NATS keeper the same read every 30
+seconds.
 
 On `ENVOY_CI_REVISIONS` the set holds no consumer create, update or delete, no call on the stream
 itself and no stored-message or direct get of it: provisioning makes `dispatch-ci-revisions` as the
@@ -5565,12 +5577,22 @@ have the durable's revisions sent to a reply subject of its choosing. The read r
 the bucket's stream info, which opens Dispatch's handle of `envoy_ci_state`, the put of a request
 (`kvask.Ask`'s create), and the direct get that create makes of a key it found written, to tell a
 request that waits from one intake answered and deleted; a request's key has five tokens
-(`cievidence.AskKey`), so the put reaches no pull request's record, whose key has four. The base
-entries' writes of `envoy_ci_state` reach all three already; the set names them apart so that a
-narrowing of that write keeps them. `natsgrant`'s `TestDispatchsGrantBindsTheCIRevisionsDurable`
-runs the set on a server, binding, pulling and acknowledging the durable and refused each create,
-update and delete of a consumer and both gets on the stream, and
-`TestTheReadRequestCallsAreTheCallsAnAskMakes` runs `kvask.Ask` under the read request's calls alone.
+(`cievidence.AskKey`), so the put reaches no pull request's record, whose key has four. Those three
+are all the set holds of `envoy_ci_state`: it writes and reads no pull request's record, watches
+nothing of the bucket, and creates, updates and raises none of its stream; the listener makes and
+keeps the bucket. The listener beside `envoy-dispatch` shares this user and keeps each bucket of the
+base entries, so where it finds `envoy_ci_state` with fewer copies than `ENVOY_NATS_REPLICAS`, the
+server refuses its keeper's raise, and it logs `envoy nats keeper could not raise a bucket` at WARN
+at each 30-second pass until a listener whose grant holds the raise raises it.
+`natsgrant`'s `TestDispatchsGrantBindsTheCIRevisionsDurable` runs the set on a server, binding,
+pulling and acknowledging the durable and refused each create, update and delete of a consumer and
+both gets on the stream; `TestTheReadRequestCallsAreTheCallsAnAskMakes` runs `kvask.Ask` under the
+read request's calls alone; and
+`TestDispatchsGrantPutsOnlyReadRequestsInTheCIBucketAndNothingInTheRedeliveryBucket` holds the set
+to those calls of `envoy_ci_state` and to no subject of `envoy_webhook_redelivery`, and on a server
+asks a read and is refused a record's put, a consumer create and a put in the redelivery bucket.
+`core/dispatch_permissions_live_test.go`'s `TestDispatchAsksAReadUnderItsGrantOnARealServer` runs
+Dispatch's sender of the read request under the rendered set on both images.
 
 Six grants have no static set, since no hub renders a user for them: the auth service alone
 answers them, to the `BROKER_NATS_SERVICES` entries of kinds `operator`, `probe`, `jsread`,
