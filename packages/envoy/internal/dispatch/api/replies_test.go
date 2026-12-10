@@ -14,22 +14,23 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func getMyReplies(t *testing.T, handler http.Handler, login, query string) model.MyRepliesResponse {
+func getMyReplies(t *testing.T, handler http.Handler, login, query string) displaymodel.MyRepliesResponse {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/replies"+query, nil, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("list my replies%s: status=%d body=%s", query, response.Code, response.Body.String())
 	}
-	return decodeBody[model.MyRepliesResponse](t, response)
+	return decodeBody[displaymodel.MyRepliesResponse](t, response)
 }
 
 // replyRow is the row for threadID, failing the test when the page does not list it.
-func replyRow(t *testing.T, page model.MyRepliesResponse, threadID string) model.MyReplyRow {
+func replyRow(t *testing.T, page displaymodel.MyRepliesResponse, threadID string) displaymodel.MyReplyRow {
 	t.Helper()
 	for _, row := range page.Rows {
 		if row.ThreadID == threadID {
@@ -37,10 +38,10 @@ func replyRow(t *testing.T, page model.MyRepliesResponse, threadID string) model
 		}
 	}
 	t.Fatalf("thread %s is not on the page: %#v", threadID, page.Rows)
-	return model.MyReplyRow{}
+	return displaymodel.MyReplyRow{}
 }
 
-func listsThread(page model.MyRepliesResponse, threadID string) bool {
+func listsThread(page displaymodel.MyRepliesResponse, threadID string) bool {
 	for _, row := range page.Rows {
 		if row.ThreadID == threadID {
 			return true
@@ -320,7 +321,7 @@ func TestMyRepliesListsDocumentAndMessageThreads(t *testing.T) {
 	if own.Code != http.StatusOK {
 		t.Fatalf("Alice's own token reading her reply page: status=%d body=%s", own.Code, own.Body.String())
 	}
-	if read := decodeBody[model.MyRepliesResponse](t, own); read.Total != 3 {
+	if read := decodeBody[displaymodel.MyRepliesResponse](t, own); read.Total != 3 {
 		t.Fatalf("Alice's own token read %d threads, want her three", read.Total)
 	}
 }

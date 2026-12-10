@@ -1,10 +1,12 @@
 // packages/envoy/cmd/cipher/grant.go
 //
-// "agent-secrets grant list|revoke": the live grants of the operator's sessions and those the
-// operator approved, listed and ended under this machine's login (the broker's operator routes,
-// signed by the helper's sign-launcher op), as Dispatch's Live grants page lists and ends them.
-// Inside a session, grant revoke is the session's own revoke instead (cmdGrantRevoke). groupForms
-// (main.go) dispatches them.
+// "agent-secrets grant list|revoke": the operator's grants, listed and ended under this machine's
+// login (the broker's operator routes, signed by the helper's sign-launcher op), as Dispatch's Live
+// grants page lists and ends them. grant list prints each live grant whose recorded approver is the
+// operator or a group that lists the operator, and each live grant of a session that acts for the
+// operator now. grant revoke ends a grant by its id, as Revoke on that page does, whether or not
+// the list shows it. Inside a session, grant revoke is the session's own revoke instead
+// (cmdGrantRevoke). groupForms (main.go) dispatches them.
 package main
 
 import (
@@ -21,10 +23,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 )
 
-// cmdGrantList implements "grant list": every live grant of a session the operator runs, given
-// automatically or on anyone's approval, and every grant the operator approved on anyone's
-// session, newest first. --json prints the broker's answer verbatim, the body Dispatch's Live
-// grants page reads.
+// cmdGrantList implements "grant list": newest first, each live grant on any session whose recorded
+// approver is the operator (the model judge's approvals in the operator's stead included) or a group
+// that lists the operator, and each live grant of a session that acts for the operator now,
+// automatic or approved. Any other grant, such as one whose recorded approver is "anyone" or one
+// that records no approver, is listed only through that last relationship. --json prints the
+// broker's answer verbatim, the body Dispatch's Live grants page reads.
 func cmdGrantList(args []string, stdout, stderr io.Writer) int {
 	const form = "grant list"
 	flagArgs, positional := splitArgs(args, nil)
@@ -86,11 +90,11 @@ var grantColumns = []string{"GRANT_ID", "SECRETS", "GRANTED", "APPROVER", "DECID
 // address that carries a credential; the grant id, as every id the broker answers prints
 // (idWords), still whole there where it is a UUID the address does not hold.
 //
-// APPROVER and DECIDED_BY sit side by side because they differ for one kind of grant: one the
-// model judge approved, which records the record's own approver — the secret's owner, or anyone
-// for a shared secret — and the judge as its decider, "judge:<model id>". APPROVER alone read as
-// the owner's own approval of a request that owner never saw. An automatic grant nobody decided
-// prints "-" under both.
+// APPROVER and DECIDED_BY distinguish the recorded approver from whoever decided the request.
+// For a human group approval, APPROVER names the group and DECIDED_BY names the deciding member.
+// For a judged grant, APPROVER keeps the record's approver (the secret's owner, or anyone
+// for a shared secret), while DECIDED_BY names the judge as "judge:<model id>".
+// An automatic grant nobody decided prints "-" under both.
 func grantRow(base cipheraddr.Address, g OperatorGrant) []string {
 	session := g.Enrollment.Kind + "/" + g.Enrollment.RuntimeID
 	if g.Enrollment.Slot != nil {

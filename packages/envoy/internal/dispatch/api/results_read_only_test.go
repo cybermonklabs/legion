@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -1448,7 +1449,7 @@ func (p *parityPair) record(t *testing.T, issueKey, check, commit string) {
 func (p *parityPair) takenAsLinked(t *testing.T, index int) {
 	t.Helper()
 	p.each(func(stack *parityStack) {
-		repo := storedCommitRepo(t, stack.rig.database, model.CheckResult{ID: stack.ids[index]})
+		repo := storedCommitRepo(t, stack.rig.database, displaymodel.CheckResult{ID: stack.ids[index]})
 		if repo == nil || *repo != parityLinkedRepo {
 			t.Fatalf("result %d, on the stack of %s, stored commit_repo %v, want %s", index, stack.who, repo, parityLinkedRepo)
 		}
@@ -1722,7 +1723,7 @@ func (s *parityStack) summary(read issueResults) string {
 }
 
 // parityBases is what check compared with, each basis in short (parityBasisName).
-func parityBases(check model.CheckBlock) []string {
+func parityBases(check displaymodel.CheckBlock) []string {
 	bases := make([]string, 0, len(check.ComparedWith))
 	for _, basis := range check.ComparedWith {
 		bases = append(bases, parityBasisName(&basis))
