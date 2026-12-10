@@ -50,7 +50,8 @@ function drawnFallback(
 // The margin's code arrives after the shell's first paint (`MarginColumn.tsx`). Where the margin
 // will draw its desktop column, the frames before it hold the column's place at the width the
 // margin will draw it, so the page beside it has its final width from the first: the default, or
-// the reader's own clamped as the margin clamps it. The place is empty and read by no one.
+// the reader's own clamped as the margin clamps it. The place is empty, read by no one, and marked
+// pending, so a reader of the page's layout can tell it from the margin's own column.
 test("the fallback holds the desktop column's place at the width the margin draws it", () => {
   for (const [width, drawnWidth] of [
     [undefined, "384px"],
@@ -60,6 +61,7 @@ test("the fallback holds the desktop column's place at the width the margin draw
     const place = drawnFallback(DESKTOP_WIDTH, ISSUE_PATH, { width });
     expect(place, `a width of ${width}`).not.toBeNull();
     expect(place?.getAttribute("aria-hidden"), `a width of ${width}`).toBe("true");
+    expect(place?.getAttribute("data-margin-pending"), `a width of ${width}`).toBe("");
     expect(place?.getAttribute("class"), `a width of ${width}`).toBe(
       `hidden ${MARGIN_COLUMN_CLASS}`
     );

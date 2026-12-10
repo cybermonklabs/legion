@@ -46,7 +46,11 @@ const Margin = lazy(() => import("./Margin").then((module) => ({ default: module
  * box with nothing in it: the same class the margin's column carries, so the breakpoint that
  * places the column places this too, and the same width, which the margin's own rule reads from
  * the reader's preference the shell holds and clamps (`useMarginLayout.ts`). It is empty and
- * hidden from assistive technology, since there is nothing in it to read yet.
+ * hidden from assistive technology, since there is nothing in it to read yet. It carries
+ * `data-margin-pending` for as long as it stands, since nothing else tells this held, empty room
+ * from the margin's own column: the browser rows wait for no element to carry it before they
+ * read a page (`e2e/review-routes.ts`'s `waitForRouteSettled`), as a page read with the room held
+ * reads a column narrowed by a margin that is not drawn yet.
  *
  * It keeps room only where the margin keeps a column, which is the answer `Margin` draws its own
  * from: a route with a margin, not collapsed to its rail - the shell pads that rail's gutter
@@ -67,6 +71,7 @@ export function MarginColumnFallback(props: MarginProps): ReactNode {
         <div
           aria-hidden="true"
           className={`hidden ${MARGIN_COLUMN_CLASS}`}
+          data-margin-pending=""
           style={{ width: `${width}px` }}
         />
       ) : null}

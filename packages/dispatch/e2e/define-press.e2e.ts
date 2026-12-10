@@ -137,6 +137,21 @@ const READ_PLACES: readonly Place[] = [
         .getByRole("textbox", { name: "Document editor" });
       await expect(editor).toContainText(FIRST);
       await expect(editor).toHaveAttribute("contenteditable", "false");
+      // The reply's thread stands inside the document, in a slot of the editor's own DOM, and
+      // the pane marks it read once its newest message has been on the screen for a second
+      // (`useDwell`, `useMarkThreadRead`): the answer to that write draws the thread again
+      // without its unread mark. ProseMirror reads the page's selection on any change inside its
+      // DOM (its `DOMObserver` flushes on each mutation), so that redraw, landing between a
+      // row's gesture and its read of the selections, reads the selection a row holds back from
+      // ProseMirror. The rows act once the mark has landed.
+      await expect(
+        editor.locator("[data-inbox-thread-turn]"),
+        "the thread's two messages, drawn in the document"
+      ).toHaveCount(2);
+      await expect(
+        editor.locator("[data-inbox-thread-unread]"),
+        "the thread's unread mark, which the pane's read mark takes away"
+      ).toHaveCount(0);
       return editor;
     },
   },

@@ -852,19 +852,22 @@ test("a layout reading reports each breach once and fails where it must @pr", as
   // it would never settle. The replaced document here leaves two such reads: one sent before its
   // successor's navigation request, and one sent after it and before the successor commits. The
   // shown document's own read is held first, with no mark on the page; then, with no read in
-  // flight, the page's one element carries the mark. The wait must hold through each.
+  // flight, the page's one element carries the mark; then it carries the mark of the empty column
+  // the shell holds in the margin's place while the margin's code is fetched
+  // (`data-margin-pending`, `web/src/features/margin/MarginColumn.tsx`), which every page answered
+  // from routes or by a server waits on alike. The wait must hold through each.
   //
-  // The bound. The wait has no window, so each half's bound is the moment the row lets the read or
-  // the mark go: a wait that reads it returns after that moment, and one that ignored it would
-  // return in its second poll, which reads the number final again, about `HOLD_MS` before it.
+  // The bound. The wait has no window, so each part's bound is the moment the row lets the read or
+  // a mark go: a wait that reads it returns after that moment, and one that ignored it would
+  // return at once or in its second poll, about `HOLD_MS` before it.
   //
   // Run on every pull request, as every stubbed row is (`e2e/__tests__/pull-request-lane.test.ts`:
   // a stubbed row the pull-request lane does not schedule is a row whose cost was paid and whose
   // feedback was given away), as a step of this row, which is how the lane keeps its 350-row
-  // bound (`laneBudget`). A page held mid-reload, then its read held 1 s and
-  // the Inbox mark held 1 s, which is most of this row's time.
+  // bound (`laneBudget`). A page held mid-reload, then its read held 1 s, the Inbox mark held 1 s
+  // and the margin's mark held 1 s, which is most of this row's time.
   await step(
-    "the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox reads, and on no replaced one's",
+    "the settle wait of a page answered from routes waits on the Inbox mark, on the margin's pending mark and on the shown document's Inbox reads, and on no replaced one's",
     async (page) => {
       const origin = "http://layout-settle.test";
       const html = (read: string) =>
@@ -939,6 +942,20 @@ test("a layout reading reports each breach once and fails where it must @pr", as
       const settledOnMark = Date.now();
       await unmark;
       expect(settledOnMark).toBeGreaterThanOrEqual(unmarkedAt);
+
+      // The margin's held column, with nothing in flight and the Inbox number unmarked.
+      await marked.evaluate((element) => element.setAttribute("data-margin-pending", ""));
+      let marginDrawnAt = 0;
+      const drawMargin = (async () => {
+        // Held as the mark was, so a wait which ignored the column would settle well before it goes.
+        await page.waitForTimeout(HOLD_MS);
+        marginDrawnAt = Date.now();
+        await marked.evaluate((element) => element.removeAttribute("data-margin-pending"));
+      })();
+      await waitForRouteSettled(page, drawn, requests);
+      const settledOnMargin = Date.now();
+      await drawMargin;
+      expect(settledOnMargin).toBeGreaterThanOrEqual(marginDrawnAt);
     }
   );
 

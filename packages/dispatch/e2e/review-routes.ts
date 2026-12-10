@@ -704,9 +704,14 @@ export const phoneShotRoutes: readonly ReviewedRoute[] = reviewedRoutes.filter((
  *  (`web/src/features/refs/MarkdownBody.tsx`, `MarkdownPreview.tsx`). A body that long holds its
  *  own literal text until the answer lands, so a page read in between is a page of unformatted
  *  source, and it is cheap to rule out for every row at once rather than to argue per row about
- *  which bodies cross the threshold. And the shell's one Inbox number must be final, which every
- *  page draws and no row names; what tells a final number depends on what answers the page
- *  (below).
+ *  which bodies cross the threshold. No element may be left carrying `data-margin-pending`
+ *  either, the mark of the empty column the shell holds in the margin's place while the
+ *  margin's own code is still being fetched after the first paint
+ *  (`web/src/features/margin/MarginColumn.tsx`): the column is drawn empty, today's issue page
+ *  draws no sidebar until the margin takes it, and a layout reading counts only the margin's own
+ *  column as the margin's room, so a page read in between is a column narrowed by a margin that
+ *  is not drawn. And the shell's one Inbox number must be final, which every page draws and no
+ *  row names; what tells a final number depends on what answers the page (below).
  *
  *  Both layers wait on this, and for the same reason. The visual one would otherwise commit a
  *  baseline of a state that lasted a few hundred milliseconds and compare every later run
@@ -739,6 +744,7 @@ export async function waitForRouteSettled(
     await expect(locator).toBeVisible();
   }
   await expect(page.locator("[data-markdown-pending]")).toHaveCount(0);
+  await expect(page.locator("[data-margin-pending]")).toHaveCount(0);
   switch (requests.answers) {
     case "routes":
       await waitForInboxCountUnmarked(page, requests.inFlight);

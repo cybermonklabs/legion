@@ -658,8 +658,22 @@ export async function visitTablePlaces(
         // 11.3), not in the sidebar. The page draws each excerpt whole there, with no clamp and
         // no Show more (`refs/ReferencedBy.tsx`'s `Excerpt`, `whole`), so the panel holds the
         // whole table once it opens.
+        //
+        // The body above it is the Spec's document, whose editor is fetched and built after the
+        // page's first paint: when it lands, the document grows from nothing to its lines and
+        // moves the control down the page. A press in that moment puts its button down on the
+        // control and its button up on the document, which presses nothing, and the list never
+        // opens. The article carries `data-document-drawn="true"` once every block is built
+        // (`DOCUMENT_DRAWN_ATTRIBUTE`, `web/src/features/doc/ProofDocument.tsx`), so the control
+        // is pressed where it stays.
+        await expect(page.getByRole("article", { exact: true, name: "Document" })).toHaveAttribute(
+          "data-document-drawn",
+          "true"
+        );
         const foot = issueReferencedBy(page);
-        await foot.getByRole("button", { name: /^Referenced by/ }).click();
+        const control = foot.getByRole("button", { name: /^Referenced by/ });
+        await control.click();
+        await expect(control, "the press opened the list").toHaveAttribute("aria-expanded", "true");
         return foot.getByRole("region", { name: "Referenced by" });
       }),
       "resolved-ask": inbox(async () => {
