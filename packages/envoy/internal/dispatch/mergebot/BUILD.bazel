@@ -98,6 +98,7 @@ go_test(
         "staging_cooldown_test.go",
         "staging_export_test.go",
         "staging_fetch_token_test.go",
+        "staging_half_cooldown_test.go",
         "staging_half_obsolete_test.go",
         "staging_half_selection_test.go",
         "staging_head_intents_test.go",

@@ -9,9 +9,10 @@ import (
 var ErrStagingHalfSelectionBudget = errors.New("staging half selection reached its per-step limit")
 
 type StagingSelection struct {
-	Matched   bool
-	Members   []Member
-	ReadHeads []int
+	Matched     bool
+	Members     []Member
+	ReadHeads   []int
+	CoolingDown bool // only active cooldowns, not durable stored filters, empty this selection
 }
 
 // SelectStagingCandidates owns stored admission, exclusions, stack closure and
@@ -46,6 +47,9 @@ func SelectStagingCandidates(candidates []Member, group Group, excluded map[int]
 		kept = append(kept, m)
 	}
 	out.Members = EligibleAfterStagingHolds(kept, group.BaseSHA, holds)
+	if len(out.Members) == 0 && len(kept) > 0 {
+		out.CoolingDown = len(eligibleAfterStagingHolds(kept, group.BaseSHA, holds, false)) > 0
+	}
 	out.ReadHeads = slices.DeleteFunc(out.ReadHeads, func(number int) bool {
 		return !slices.ContainsFunc(out.Members, func(m Member) bool { return m.Number == number })
 	})
