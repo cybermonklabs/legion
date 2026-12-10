@@ -216,7 +216,7 @@ func TestALargeVersionOwesItsDocumentInOneRowAndItsPassWritesOnlyTheChangedRows(
 	}
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		for _, document := range []string{measured, rolled} {
-			writeVersion(t, tx, document, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, document, 1, first.excerpts) })
+			writeVersion(t, tx, document, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, document, 1, baseGrammar, first.excerpts) })
 		}
 	})
 	answersAlike := func(step string) map[string]string {
@@ -245,7 +245,7 @@ func TestALargeVersionOwesItsDocumentInOneRowAndItsPassWritesOnlyTheChangedRows(
 	}
 	blockIndexPass := func(tx pgx.Tx, document string, number int, cut cutText) int64 {
 		return writePhase(t, tx, fmt.Sprintf("record version %d of %s as the block-index pass does", number, document), func(b *store.WriteBatch) {
-			QueueRecordExcerpts(b, document, number, cut.excerpts)
+			QueueRecordExcerpts(b, document, number, baseGrammar, cut.excerpts)
 		})
 	}
 	for _, step := range []struct {

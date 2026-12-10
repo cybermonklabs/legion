@@ -207,7 +207,7 @@ func replaceDocumentVersion(t *testing.T, tx pgx.Tx, document string, number int
 		if excerpts == nil {
 			ClearExcerpts(b, document)
 		} else {
-			QueueRecordExcerpts(b, document, number, excerpts)
+			QueueRecordExcerpts(b, document, number, baseGrammar, excerpts)
 		}
 		return nil
 	}); err != nil {

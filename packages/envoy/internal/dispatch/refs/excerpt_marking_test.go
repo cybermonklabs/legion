@@ -402,8 +402,8 @@ func TestTheMarkingOwesWhatMainOwesAndReadsNoRefsScan(t *testing.T) {
 			if !slices.Equal(batch, []string{a.id}) || !slices.Equal(before, leftOwed) {
 				t.Fatalf("the marking took %v and then %v; want each document the first call left holding an owed row, %v, and then A, %s, alone", before, batch, leftOwed, a.id)
 			}
-			versionOf(ours, a, aText, QueueRecordExcerpts)
-			versionOf(ours, b, bText, QueueRecordExcerpts)
+			versionOf(ours, a, aText, queueRecordUnstamped)
+			versionOf(ours, b, bText, queueRecordUnstamped)
 		},
 	}), ours.Pool)
 	if err != nil || count != 1 {
@@ -447,7 +447,7 @@ func TestASecondOweWritesNoOwedRowAndStillWakes(t *testing.T) {
 	first := cutOf(citingParts(mentions, nil, "A paragraph that cites nothing."), "")
 	large := cutOf(largeParts(citingParts(mentions, nil, "A paragraph that cites nothing, edited."), 2001), "")
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-		writeVersion(t, tx, document, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, document, 1, first.excerpts) })
+		writeVersion(t, tx, document, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, document, 1, baseGrammar, first.excerpts) })
 	})
 	owe := func(number int) int64 {
 		t.Helper()

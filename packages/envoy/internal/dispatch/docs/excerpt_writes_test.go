@@ -1018,3 +1018,105 @@ func TestExcerptReconciliationOmitsCutsThatReadApartFromTheirVersion(t *testing.
 		t.Fatalf("the grammar difference was deferred at version %d with %d attempts, want no retry", version, attempts)
 	}
 }
+
+// A version write records each mention's cut in the grammar of the version's renderer stamp, which
+// replaceVersionRefs reads with the version's writer and hands to both halves of the record. Version
+// 1, stamped in the math grammar, records the cut of a block holding `$x$`; version 2, stamped in
+// the base grammar, stores the same bytes, and its write stamps the mention at version 2, so the
+// route serves the cut in the grammar version 2 reads it in rather than serving version 2's text
+// dollars as a formula. The control, a document whose cited block holds no `$`, reads alike in both
+// grammars, and its mention keeps version 1's stamp. Each version is indexed as the block-index pass
+// indexes it, from the document's live text (indexRenderedVersion).
+func TestAVersionWriteStampsAMentionAtItsVersionWhereTheTwoGrammarsReadTheCutApart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, service := blockIndexService(t)
+	core2 := refs.Target{Kind: "issue", ID: "CORE-2"}
+	stamp := func(t *testing.T, document string, version, renderer int) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `
+			update artifact_versions set renderer_version = $3 where artifact_id = $1 and number = $2
+		`, document, version, renderer); err != nil {
+			t.Fatalf("stamp version %d of %s: %v", version, document, err)
+		}
+	}
+	index := func(t *testing.T, document string, version int) {
+		t.Helper()
+		live, blocks, liveMath, err := service.TextWithBlocks(ctx, document)
+		if err != nil {
+			t.Fatalf("read the document: %v", err)
+		}
+		var versionAt time.Time
+		if err := database.Pool.QueryRow(ctx, `
+			select created_at from artifact_versions where artifact_id = $1 and number = $2
+		`, document, version).Scan(&versionAt); err != nil {
+			t.Fatalf("read version %d: %v", version, err)
+		}
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the index of version %d: %v", version, err)
+		}
+		defer tx.Rollback(ctx)
+		if _, _, err := service.indexRenderedVersion(ctx, tx, document, version, versionAt, live, blocks, versionTree(service.logger, document, live, liveMath, blocks), nil); err != nil {
+			t.Fatalf("index version %d: %v", version, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit the index of version %d: %v", version, err)
+		}
+	}
+	served := func(t *testing.T, document string) model.GraphExcerpt {
+		t.Helper()
+		stored, err := refs.StoredExcerpts(ctx, database.Pool, model.Actor{}, core2.Kind, core2.ID)
+		if err != nil {
+			t.Fatalf("read the stored excerpts of CORE-2: %v", err)
+		}
+		excerpt, held := stored[document]
+		if !held {
+			t.Fatalf("the route serves no excerpt of %s for CORE-2; want its cut", document)
+		}
+		return excerpt
+	}
+	for _, row := range []struct {
+		slug, markdown string
+		restamped      bool
+	}{
+		{"dollar-cut", "Costs $x$; see dispatch://CORE-2.\n", true},
+		{"plain-cut", "Costs x; see dispatch://CORE-2.\n", false},
+	} {
+		t.Run(row.slug, func(t *testing.T) {
+			document := createOwedDocument(t, database, service, "CORE-1", "", row.slug, row.markdown, "")
+			settle(t, database, document)
+			stamp(t, document, 1, pmdoc.MathRendererVersion)
+			index(t, document, 1)
+			if first := served(t, document); !first.TextMath {
+				t.Fatalf("version 1, stamped in the math grammar, serves %+v; want its cut in the math grammar", first)
+			}
+			live, _, _, err := service.TextWithBlocks(ctx, document)
+			if err != nil {
+				t.Fatalf("read the document: %v", err)
+			}
+			second := nextVersionRow(t, database, document, live)
+			stamp(t, document, second, pmdoc.RendererVersion)
+			index(t, document, second)
+			want := 1
+			if row.restamped {
+				want = second
+			}
+			stored := readStoredRefs(t, database, document)[core2]
+			excerpt := served(t, document)
+			version, text := 0, ""
+			if stored.ExcerptVersion != nil {
+				version = *stored.ExcerptVersion
+			}
+			if stored.ExcerptText != nil {
+				text = *stored.ExcerptText
+			}
+			if version != want || text != excerpt.Text {
+				t.Errorf("after version %d the mention of CORE-2 is stamped %d holding %q and serves %q; want it stamped at version %d", second, version, text, excerpt.Text, want)
+			}
+			if pmdoc.ReadsApart(excerpt.Text, excerpt.TextMath, false) {
+				t.Errorf("after version %d CORE-2 is served %q in the math grammar, which version %d, in the base grammar, reads otherwise", second, excerpt.Text, second)
+			}
+		})
+	}
+}

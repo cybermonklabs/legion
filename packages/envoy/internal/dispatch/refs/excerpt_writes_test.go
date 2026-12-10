@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -227,6 +228,12 @@ func largeParts(parts []part, blocks int) []part {
 	}
 	return large
 }
+
+// baseGrammar is the grammar of a version these tests write with no renderer stamp
+// (writeVersion, writeExcerptState, and the rows they insert themselves), which reads as the base
+// grammar (pmdoc.StampReadsMath): what a writer of such a version passes QueueRecordExcerpts and
+// ExcerptsMoved.
+const baseGrammar = false
 
 // writeVersion writes version number of document in tx as a version write does: the version's
 // row, then one write phase holding the reconciliation of its references with the mentions cut
@@ -449,7 +456,7 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 	// no block, keeps none.
 	second := cutOf(citingParts(2, map[int]string{2: "Paragraph 2, rewritten, cites dispatch://CORE-2."}, "A paragraph that cites nothing."), outside)
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-		writeVersion(t, tx, current, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, current, 1, first.excerpts) })
+		writeVersion(t, tx, current, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, current, 1, baseGrammar, first.excerpts) })
 	})
 	leaves := func(writer string, write func()) {
 		t.Helper()
@@ -460,7 +467,7 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 
 	leaves("QueueRecordExcerpts at a newer version", func() {
 		writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-			writeVersion(t, tx, current, 2, second, func(b *store.WriteBatch) { QueueRecordExcerpts(b, current, 2, second.excerpts) })
+			writeVersion(t, tx, current, 2, second, func(b *store.WriteBatch) { QueueRecordExcerpts(b, current, 2, baseGrammar, second.excerpts) })
 		})
 	})
 	// The version did write: the one row whose excerpt it moved holds its cut.
@@ -469,7 +476,7 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 	}
 	leaves("QueueRecordExcerpts at the version recorded", func() {
 		writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-			writePhase(t, tx, "record version 2 again", func(b *store.WriteBatch) { QueueRecordExcerpts(b, current, 2, second.excerpts) })
+			writePhase(t, tx, "record version 2 again", func(b *store.WriteBatch) { QueueRecordExcerpts(b, current, 2, baseGrammar, second.excerpts) })
 		})
 	})
 	leaves("RecordExcerpts at the latest version", func() {
@@ -490,7 +497,7 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 	large := cutOf(largeParts(citingParts(2, nil, "A paragraph that cites nothing."), 2001), outside)
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		owed, _ = createReferenceArtifact(t, tx, "", "CORE", "owed")
-		writeVersion(t, tx, owed, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, owed, 1, first.excerpts) })
+		writeVersion(t, tx, owed, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, owed, 1, baseGrammar, first.excerpts) })
 	})
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		writeVersion(t, tx, owed, 2, large, func(b *store.WriteBatch) { ClearExcerpts(b, owed) })
@@ -540,7 +547,7 @@ func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 		t.Fatalf("version 1 cuts %d excerpts, want one for each of its %d mentions", len(first.excerpts), mentions)
 	}
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-		writeVersion(t, tx, measured, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, measured, 1, first.excerpts) })
+		writeVersion(t, tx, measured, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, measured, 1, baseGrammar, first.excerpts) })
 		writeVersion(t, tx, twin, 1, first, func(b *store.WriteBatch) { mainQueueRecordExcerpts(b, twin, 1, first.excerpts) })
 	})
 
@@ -555,7 +562,7 @@ func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 	before := documentRows(t, database.Pool, measured)
 	var updates int64
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-		updates = writeVersion(t, tx, measured, 2, second, func(b *store.WriteBatch) { QueueRecordExcerpts(b, measured, 2, second.excerpts) })
+		updates = writeVersion(t, tx, measured, 2, second, func(b *store.WriteBatch) { QueueRecordExcerpts(b, measured, 2, baseGrammar, second.excerpts) })
 	})
 	if updates != 0 {
 		t.Fatalf("version 2, which changes no excerpt, updated %d rows of refs; want none, where main's statement updated all %d of the twin's", updates, mains)
@@ -568,7 +575,7 @@ func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 	third := cutOf(citingParts(mentions, rewritten, "A paragraph that cites nothing, edited."), "")
 	before = after
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-		updates = writeVersion(t, tx, measured, 3, third, func(b *store.WriteBatch) { QueueRecordExcerpts(b, measured, 3, third.excerpts) })
+		updates = writeVersion(t, tx, measured, 3, third, func(b *store.WriteBatch) { QueueRecordExcerpts(b, measured, 3, baseGrammar, third.excerpts) })
 	})
 	if updates != 1 {
 		t.Fatalf("version 3, which rewrites the block of CORE-7 alone, updated %d rows of refs; want 1", updates)
@@ -597,7 +604,7 @@ func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 	})
 	before = after
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-		updates = writePhase(t, tx, "record version 4", func(b *store.WriteBatch) { QueueRecordExcerpts(b, measured, 4, large.excerpts) })
+		updates = writePhase(t, tx, "record version 4", func(b *store.WriteBatch) { QueueRecordExcerpts(b, measured, 4, baseGrammar, large.excerpts) })
 	})
 	if updates != mentions {
 		t.Fatalf("the block-index pass at version 4 updated %d rows of refs; want each of its %d owed mentions once", updates, mentions)
@@ -608,7 +615,7 @@ func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 	})
 	before = after
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-		updates = writePhase(t, tx, "record version 4 again", func(b *store.WriteBatch) { QueueRecordExcerpts(b, measured, 4, large.excerpts) })
+		updates = writePhase(t, tx, "record version 4 again", func(b *store.WriteBatch) { QueueRecordExcerpts(b, measured, 4, baseGrammar, large.excerpts) })
 	})
 	if updates != 0 {
 		t.Fatalf("a replay of version 4 updated %d rows of refs; want none", updates)
@@ -812,7 +819,7 @@ func TestARowIsWrittenOnlyWhenItIsOwedOrItsExcerptChanges(t *testing.T) {
 			writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 				switch c.writer {
 				case queued:
-					updates = writePhase(t, tx, c.writer, func(b *store.WriteBatch) { QueueRecordExcerpts(b, document, c.version, excerpts) })
+					updates = writePhase(t, tx, c.writer, func(b *store.WriteBatch) { QueueRecordExcerpts(b, document, c.version, baseGrammar, excerpts) })
 				case reconciliation:
 					updates = refsUpdatesOf(t, tx, func() {
 						var err error
@@ -985,10 +992,10 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 						writeVersion2(t, tx, document)
 					}
 					var err error
-					if moved, err = ExcerptsMoved(ctx, tx, document, 2, []Target{core1}, candidate.excerpts); err != nil {
+					if moved, err = ExcerptsMoved(ctx, tx, document, 2, baseGrammar, []Target{core1}, candidate.excerpts); err != nil {
 						t.Fatalf("work out what version 2 moves: %v", err)
 					}
-					writePhase(t, tx, "record version 2", func(b *store.WriteBatch) { QueueRecordExcerpts(b, document, 2, candidate.excerpts) })
+					writePhase(t, tx, "record version 2", func(b *store.WriteBatch) { QueueRecordExcerpts(b, document, 2, baseGrammar, candidate.excerpts) })
 				})
 				servedAfter, isServed := served(t, document)
 				after := documentRows(t, database.Pool, document)["CORE-1"]
@@ -1021,7 +1028,7 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 			}
 			defer func() { _ = tx.Rollback(ctx) }()
 			writeVersion2(t, tx, document)
-			moved, err := ExcerptsMoved(ctx, tx, document, 2, []Target{core1}, cut)
+			moved, err := ExcerptsMoved(ctx, tx, document, 2, baseGrammar, []Target{core1}, cut)
 			if err != nil {
 				t.Fatalf("work out what version 2 moves: %v", err)
 			}
@@ -1034,7 +1041,7 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 				t.Fatalf("main's reconciliation recorded version 1 moving %v, %v; want CORE-1", mainMoved, err)
 			}
 			recorded := documentRows(t, database.Pool, document)["CORE-1"]
-			updates := writePhase(t, tx, "record version 2", func(b *store.WriteBatch) { QueueRecordExcerpts(b, document, 2, cut) })
+			updates := writePhase(t, tx, "record version 2", func(b *store.WriteBatch) { QueueRecordExcerpts(b, document, 2, baseGrammar, cut) })
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("commit version 2: %v", err)
 			}
@@ -1049,6 +1056,145 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 			}
 		})
 	}
+}
+
+// A mention row is served in the grammar of the version its stamp names (StoredExcerpts), so where
+// the version a record leaves the row stamped at and the version it records read in two grammars,
+// and the cut holds a `$`, equal bytes are not the recorded version's cut: the record stamps the row
+// at the version it records, and the answer of the record names the target. Each case records
+// version 1 of a document with its stamp, then version 2 with its stamp and the same cut, through
+// each recorder: a version write's two halves (ExcerptsMoved in the read phase, then
+// QueueRecordExcerpts) and the reconciliation's RecordExcerpts. The reverse order restamps too, and
+// so does an unstamped version, which reads as the base grammar. The controls leave the row at
+// version 1 and name no move: a cut holding no `$` across the two grammars, and a cut holding a `$`
+// under one grammar twice. Whatever the case, the route then serves the cut in a grammar that reads
+// it as version 2 reads it.
+//
+// The reconciliation of a document it cannot read records no excerpt (nil excerpts): a row that
+// held a cut is written by its changed bytes, as in one grammar, and a row stored with none holds
+// no `$` and keeps its stamp, so that branch never reaches the grammar test.
+func TestARecordStampsARowAtItsVersionWhereTheTwoVersionsReadTheCutApart(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) { createReferenceProject(t, tx, "CORE") })
+	core1, core2 := Target{Kind: "issue", ID: "CORE-1"}, Target{Kind: "issue", ID: "CORE-2"}
+	mathStamp, baseStamp := new(pmdoc.MathRendererVersion), new(pmdoc.RendererVersion)
+	const versionWrite, reconciliation = "the version write", "the reconciliation"
+	served := func(t *testing.T, target Target, document string) (model.GraphExcerpt, bool) {
+		t.Helper()
+		stored, err := StoredExcerpts(ctx, database.Pool, model.Actor{}, target.Kind, target.ID)
+		if err != nil {
+			t.Fatalf("read the stored excerpts of %s: %v", target.ID, err)
+		}
+		excerpt, ok := stored[document]
+		return excerpt, ok
+	}
+	writeStampedVersion := func(t *testing.T, tx pgx.Tx, document string, number int, stamp *int) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, `
+			insert into artifact_versions (artifact_id, number, markdown, authors, renderer_version) values ($1, $2, $3, '[]', $4)
+		`, document, number, fmt.Sprintf("version %d", number), stamp); err != nil {
+			t.Fatalf("write version %d of %s: %v", number, document, err)
+		}
+	}
+	// record writes version number of document stamped stamp and records cut on it through
+	// recorder, and answers the targets the recorder names as moved.
+	record := func(t *testing.T, recorder, document string, number int, stamp *int, cut map[Target]model.GraphExcerpt) []Target {
+		t.Helper()
+		var moved []Target
+		writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
+			writeStampedVersion(t, tx, document, number, stamp)
+			var err error
+			switch recorder {
+			case versionWrite:
+				math := pmdoc.StampReadsMath(stamp)
+				if moved, err = ExcerptsMoved(ctx, tx, document, number, math, []Target{core1}, cut); err != nil {
+					t.Fatalf("work out what version %d moves: %v", number, err)
+				}
+				writePhase(t, tx, fmt.Sprintf("record version %d", number), func(b *store.WriteBatch) {
+					QueueRecordExcerpts(b, document, number, math, cut)
+				})
+			case reconciliation:
+				if moved, err = RecordExcerpts(ctx, tx, document, number, cut); err != nil {
+					t.Fatalf("record version %d: %v", number, err)
+				}
+			}
+		})
+		return moved
+	}
+
+	const dollars, plain = "Costs $x$; see dispatch://CORE-1", "Costs x; see dispatch://CORE-1"
+	cases := []struct {
+		name          string
+		first, second *int
+		text          string
+		restamped     bool
+	}{
+		{"a math version then a base version of a cut holding a dollar", mathStamp, baseStamp, dollars, true},
+		{"a base version then a math version of a cut holding a dollar", baseStamp, mathStamp, dollars, true},
+		{"an unstamped version then a math version of a cut holding a dollar", nil, mathStamp, dollars, true},
+		{"a math version then a base version of a cut holding no dollar", mathStamp, baseStamp, plain, false},
+		{"two math versions of a cut holding a dollar", mathStamp, mathStamp, dollars, false},
+		{"two base versions of a cut holding a dollar", baseStamp, baseStamp, dollars, false},
+	}
+	for index, c := range cases {
+		for _, recorder := range []string{versionWrite, reconciliation} {
+			t.Run(recorder+", "+c.name, func(t *testing.T) {
+				document := writeState(t, database, fmt.Sprintf("grammar-%d-%t", index, recorder == versionWrite),
+					excerptState{rows: []excerptRow{{"CORE-1", stampedExcerpt{}}}})
+				cut := map[Target]model.GraphExcerpt{core1: {BlockID: "b1", Text: c.text}}
+				if moved := record(t, recorder, document, 1, c.first, cut); !slices.Equal(moved, []Target{core1}) {
+					t.Fatalf("%s of version 1 named %v as moved; want the owed mention of CORE-1", recorder, moved)
+				}
+				before, _ := served(t, core1, document)
+				moved := record(t, recorder, document, 2, c.second, cut)
+				wantVersion := 1
+				if c.restamped {
+					wantVersion = 2
+				}
+				if got, want := documentRows(t, database.Pool, document)["CORE-1"].excerpt, stamped(wantVersion, cut[core1]); got != want {
+					t.Errorf("after version 2 the mention of CORE-1 holds %+v; want %+v", got, want)
+				}
+				after, ok := served(t, core1, document)
+				if !ok || after.BlockID != "b1" || after.Text != c.text {
+					t.Fatalf("after version 2 CORE-1 is served %+v (%t); want block b1: %q", after, ok, c.text)
+				}
+				if pmdoc.ReadsApart(after.Text, after.TextMath, pmdoc.StampReadsMath(c.second)) {
+					t.Errorf("after version 2 CORE-1 is served %q in the math grammar %t, which version 2 reads otherwise", after.Text, after.TextMath)
+				}
+				if want := pmdoc.StampReadsMath(c.first); before.TextMath != want {
+					t.Errorf("after version 1 CORE-1 is served in the math grammar %t; want %t", before.TextMath, want)
+				}
+				if named := slices.Equal(moved, []Target{core1}); named != c.restamped || (!named && len(moved) > 0) {
+					t.Errorf("%s of version 2 named %v as moved; want CORE-1 %t", recorder, moved, c.restamped)
+				}
+			})
+		}
+	}
+
+	t.Run("the reconciliation of a document it cannot read", func(t *testing.T) {
+		document := writeState(t, database, "grammar-unread", excerptState{rows: []excerptRow{
+			{"CORE-1", stampedExcerpt{version: 1, block: "b1", text: dollars}},
+			{"CORE-2", stampedExcerpt{version: 1}},
+		}})
+		writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) { writeStampedVersion(t, tx, document, 1, mathStamp) })
+		if moved := record(t, reconciliation, document, 2, baseStamp, nil); !slices.Equal(moved, []Target{core1}) {
+			t.Errorf("the reconciliation of version 2 with no excerpt named %v as moved; want CORE-1, which no longer serves its cut", moved)
+		}
+		rows := documentRows(t, database.Pool, document)
+		if got, want := rows["CORE-1"].excerpt, (stampedExcerpt{version: 2}); got != want {
+			t.Errorf("after version 2 the mention of CORE-1 holds %+v; want %+v, no excerpt at version 2", got, want)
+		}
+		if got, want := rows["CORE-2"].excerpt, (stampedExcerpt{version: 1}); got != want {
+			t.Errorf("after version 2 the mention of CORE-2 holds %+v; want %+v, left as it was", got, want)
+		}
+		for _, target := range []Target{core1, core2} {
+			if excerpt, ok := served(t, target, document); ok {
+				t.Errorf("after version 2 %s is served %+v; want the document's name", target.ID, excerpt)
+			}
+		}
+	})
 }
 
 // The freshness of a document's excerpts is one row of reference_excerpt_freshness, at the version
@@ -1077,7 +1223,7 @@ func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 	second := cutOf(citingParts(3, map[int]string{2: "Paragraph 2, rewritten, cites dispatch://CORE-2."}, "A paragraph that cites nothing."), "")
 	for _, document := range []string{checked, removed, kept} {
 		writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-			writeVersion(t, tx, document, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, document, 1, first.excerpts) })
+			writeVersion(t, tx, document, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, document, 1, baseGrammar, first.excerpts) })
 		})
 		requireFreshness(t, database.Pool, "version 1", document, 1)
 	}
@@ -1099,17 +1245,17 @@ func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 		want  int
 	}{
 		{"a rendered version 2", func(tx pgx.Tx) {
-			writeVersion(t, tx, checked, 2, second, func(b *store.WriteBatch) { QueueRecordExcerpts(b, checked, 2, second.excerpts) })
+			writeVersion(t, tx, checked, 2, second, func(b *store.WriteBatch) { QueueRecordExcerpts(b, checked, 2, baseGrammar, second.excerpts) })
 		}, 2},
 		{"a replay of version 2", func(tx pgx.Tx) {
-			writePhase(t, tx, "record version 2 again", func(b *store.WriteBatch) { QueueRecordExcerpts(b, checked, 2, second.excerpts) })
+			writePhase(t, tx, "record version 2 again", func(b *store.WriteBatch) { QueueRecordExcerpts(b, checked, 2, baseGrammar, second.excerpts) })
 		}, 2},
 		{"the reconciliation's record of version 2", record(2), 2},
 		{"a version 3 too large to cut", func(tx pgx.Tx) {
 			writeVersion(t, tx, checked, 3, second, func(b *store.WriteBatch) { ClearExcerpts(b, checked) })
 		}, 2},
 		{"the block-index pass at version 3", func(tx pgx.Tx) {
-			writePhase(t, tx, "record version 3", func(b *store.WriteBatch) { QueueRecordExcerpts(b, checked, 3, second.excerpts) })
+			writePhase(t, tx, "record version 3", func(b *store.WriteBatch) { QueueRecordExcerpts(b, checked, 3, baseGrammar, second.excerpts) })
 		}, 3},
 		{"a version 4 written with no record", func(tx pgx.Tx) {
 			if _, err := tx.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 4, $2, '[]')`, checked, second.markdown); err != nil {

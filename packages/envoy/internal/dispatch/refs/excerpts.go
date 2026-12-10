@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -73,9 +74,14 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 //  2. It writes each row that is owed (excerpt_version null): the block and the text excerpts
 //     holds for the target, null where it holds none, stamped version.
 //  3. Where the document's freshness is missing or below version, it also writes, the same way,
-//     each row stamped below version whose block and text differ from excerpts'.
+//     each row stamped below version whose block and text differ from excerpts', and each whose
+//     cut is excerpts' where the version it is stamped at and version read in two grammars and
+//     the cut holds a `$` (cutReadsApart): the route serves a row's text in the grammar of the
+//     version its stamp names (StoredExcerpts), and those bytes may read in it as another text
+//     than version's.
 //  4. It writes no column of any other row. A row stamped below version whose cut is unchanged
-//     holds version's cut already. A row stamped at version or above keeps what that version's
+//     and reads alike in its version's grammar and version's holds version's cut already, as
+//     version reads it. A row stamped at version or above keeps what that version's
 //     write stored: a re-index of a version already indexed - the block index of a document owed
 //     one, the forms drain (docs.Service.drainFormsDocument) - reads the same text and the same
 //     blocks, and the excerpt that version's write stored was cut as the block's own row was
@@ -90,8 +96,16 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 //
 // So the pass that records a version too large to cut, or an unrendered one, which owed its
 // document in one row and wrote none of its mention rows (OweExcerpts), writes each mention row
-// once where its cut changed or it is owed, and leaves every other row as it was: the version
-// moved no freshness, so rule 3 applies, and every row is stamped below version.
+// once where its cut changed, where it reads apart in the two versions' grammars, or where it is
+// owed, and leaves every other row as it was: the version moved no freshness, so rule 3 applies,
+// and every row is stamped below version.
+//
+// The grammar of version is the one its row's renderer stamp reads in (pmdoc.StampReadsMath),
+// which the statement reads through artifact_versions' (artifact_id, number) key, as rule 1 reads
+// that table, rather than taking it from its caller: the version's row is stored whenever this
+// runs, since the reconciliation records a version it listed from that table, and the
+// reconciliation's branch for a document it cannot read, which records no excerpt, reads no stamp.
+// A version no row holds reads as the base grammar, as StoredExcerpts reads a row stamped at it.
 //
 // Each row keeps the contract of the release before this one, which reads and writes the same
 // rows during a roll and after a rollback: a null excerpt_version is owed, and a set one, s, says
@@ -139,7 +153,8 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 // It returns the targets whose excerpt the route answers differently after the write, in kind and
 // id order: the route serves a row's stored block and text only once its version is set and its
 // text is not null (StoredExcerpts), and the document's name otherwise, so a row moves when what it
-// served before differs from what it serves now. It judges what a row served before by the row's
+// served before differs from what it serves now: its block, its text, or the grammar it serves a
+// text holding a `$` in. It judges what a row served before by the row's
 // own stamp, so for a document owed whole, whose rows the route answered with the document's name
 // until this record, it names only the rows it writes, as though their stored excerpts had been
 // served; the reconciliation, its one caller in the server, appends no event and names what it
@@ -158,11 +173,15 @@ func RecordExcerpts(ctx context.Context, q store.Queryer, fromID string, version
 // QueueRecordExcerpts queues, on a write phase's batch, the record rule's writes (RecordExcerpts'
 // rules 2 to 6) for the document fromID's version, without the targets they move, which the writer
 // worked out in its read phase (ExcerptsMoved): each owed row written, each row stamped below
-// version whose cut differs written where the document's freshness is missing or below version,
-// no other row written, the freshness moved to version, and the document's owed row deleted where
-// version is at or above it. It reads no version (rule 1), so its caller must record the
-// document's latest version, and no other recorder of this build may write the document before the
-// caller commits; a reconciliation of the previous build needs no lock against it
+// version whose cut differs, or reads apart in its version's grammar and math's (cutReadsApart),
+// written where the document's freshness is missing or below version, no other row written, the
+// freshness moved to version, and the document's owed row deleted where version is at or above
+// it. math is the grammar of version's renderer stamp (pmdoc.StampReadsMath of the
+// renderer_version its row stores), which rule 3 compares each row's grammar with: its caller
+// passes it, since that row can be queued on the same batch, and passes ExcerptsMoved the same
+// value. It reads no version (rule 1), so its caller must record the document's latest version,
+// and no other recorder of this build may write the document before the caller commits; a
+// reconciliation of the previous build needs no lock against it
 // (RecordExcerpts). A version write, the block-index pass and the forms drain meet both under the
 // document owner's lock, which every recorder of this build but the seed takes before it writes a
 // document that exists: a version write numbers its version under it; the block-index pass, which
@@ -173,9 +192,9 @@ func RecordExcerpts(ctx context.Context, q store.Queryer, fromID string, version
 // the database alone, filling an empty one that no server serves while it runs (cmd/dispatch-seed).
 // Its statement reads the mention rows and the freshness as they stand when it runs, after the
 // reconciliation of the references queued before it.
-func QueueRecordExcerpts(b *store.WriteBatch, fromID string, version int, excerpts map[Target]model.GraphExcerpt) {
+func QueueRecordExcerpts(b *store.WriteBatch, fromID string, version int, math bool, excerpts map[Target]model.GraphExcerpt) {
 	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
-	b.Queue("record reference excerpts of "+fromID, queueRecordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts)
+	b.Queue("record reference excerpts of "+fromID, queueRecordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts, math)
 }
 
 // unnestedExcerpts is e, the excerpts $3 to $6 hold as the four parallel arrays ExcerptColumns
@@ -186,6 +205,32 @@ const unnestedExcerpts = `with e(kind, id, block_id, text) as (select * from unn
 // $1 is missing or below the version $2, read through reference_excerpt_freshness's key. Both
 // recorders' statements and ExcerptsMoved read it.
 const freshnessBelowVersion = `not exists (select 1 from reference_excerpt_freshness f where f.artifact_id = $1::text::uuid and f.version >= $2)`
+
+// stampReadsMath is pmdoc.StampReadsMath in SQL: whether a version stamped with the
+// renderer_version the SQL expression stamp names reads in the math grammar, at or above
+// pmdoc.MathRendererVersion, the boundary written from that constant; a null stamp reads as the
+// base grammar.
+func stampReadsMath(stamp string) string {
+	return `coalesce(` + stamp + ` >= ` + strconv.Itoa(pmdoc.MathRendererVersion) + `, false)`
+}
+
+// versionReadsMath is whether the version of the document $1 whose number the SQL expression
+// number names reads in the math grammar (stampReadsMath), its renderer_version read through
+// artifact_versions' (artifact_id, number) key, as StoredExcerpts reads the grammar of a row's
+// excerpt_version: a version no row holds reads as the base grammar.
+func versionReadsMath(number string) string {
+	return stampReadsMath(`(select v.renderer_version from artifact_versions v where v.artifact_id = $1::text::uuid and v.number = ` + number + `)`)
+}
+
+// cutReadsApart is the record rule's grammar test (RecordExcerpts' rule 3) in SQL: whether the
+// text the SQL expression text names, read in the grammar the SQL expression math names and in the
+// one otherMath names, may be two texts, where it holds a `$` and the two grammars differ. It is
+// pmdoc.ReadsApart, which ExcerptsMoved applies to the rows it reads, so the two hold one rule. A
+// null text holds no `$`. The `$` is tested first, so a grammar math or otherMath reads from a
+// version's row (versionReadsMath) is read only for a text that holds one.
+func cutReadsApart(text, math, otherMath string) string {
+	return `(coalesce(strpos(` + text + `, '$') > 0, false) and ` + math + ` <> ` + otherMath + `)`
+}
 
 // raiseFreshness ends an insert into reference_excerpt_freshness, aliased f, of a document's
 // version: a row of a lower version is moved to it, and one at that version or above is left as
@@ -213,19 +258,24 @@ func documentHoldsMention(id string) string {
 
 // recordRuleWrites is the record rule's writes (RecordExcerpts), the tail of both recorders'
 // statements, which open with e, the excerpts as $3 to $6 unnest them, and document, one row
-// holding recorded (rule 1 passes: the latest version of the document $1 is not above $2) and
-// unchecked (rule 3 applies: its freshness is missing or below $2). cut is each mention row with
-// the target's cut, null where e holds none, and what the row serves now. written's guard is in
-// the update's own condition, so a row another transaction wrote meanwhile is judged as it
-// stands once its lock is granted; every other part of the statement reads the one snapshot, so
-// the freshness rule 3 reads is the one before rule 5's write. settled is rule 6, the delete of
-// the document's owed row (OweExcerpts) through its key where $2 is at or above the version it
-// owes. The statement answers the targets whose served answer the write moved.
-const recordRuleWrites = `
+// holding recorded (rule 1 passes: the latest version of the document $1 is not above $2),
+// unchecked (rule 3 applies: its freshness is missing or below $2) and math (the grammar $2's
+// renderer stamp reads in, which each statement's document supplies). cut is each mention row with
+// the target's cut, null where e holds none, and what the row serves now: its block, its text and
+// the version whose grammar its text is served in. written's guard is in the update's own
+// condition, so a row another transaction wrote meanwhile is judged as it stands once its lock is
+// granted, its grammar read from the version it is stamped at then; every other part of the
+// statement reads the one snapshot, so the freshness rule 3 reads is the one before rule 5's
+// write. settled is rule 6, the delete of the document's owed row (OweExcerpts) through its key
+// where $2 is at or above the version it owes. The statement answers the targets whose served
+// answer the write moved: a written row whose block or text moved, or whose text, unchanged, reads
+// apart in the grammar it was served in and $2's (cutReadsApart).
+var recordRuleWrites = `
 	cut as (
 		select r.to_kind, r.to_id, e.block_id, e.text,
 		       case when r.excerpt_version is not null then r.excerpt_text end as served_text,
-		       case when r.excerpt_version is not null and r.excerpt_text is not null then coalesce(r.excerpt_block_id, '') end as served_block
+		       case when r.excerpt_version is not null and r.excerpt_text is not null then coalesce(r.excerpt_block_id, '') end as served_block,
+		       r.excerpt_version as served_version
 		from refs r left join e on e.kind = r.to_kind and e.id = r.to_id
 		where r.from_kind = 'artifact' and r.from_id = $1::text and (select recorded from document)
 	),
@@ -236,8 +286,9 @@ const recordRuleWrites = `
 		where r.from_kind = 'artifact' and r.from_id = $1::text and r.to_kind = c.to_kind and r.to_id = c.to_id
 		  and (r.excerpt_version is null
 		       or (r.excerpt_version < $2 and (select unchecked from document)
-		           and (r.excerpt_block_id, r.excerpt_text) is distinct from (c.block_id, c.text)))
-		returning r.to_kind, r.to_id, c.served_block, c.served_text, r.excerpt_text as text_after,
+		           and ((r.excerpt_block_id, r.excerpt_text) is distinct from (c.block_id, c.text)
+		                or ` + cutReadsApart("c.text", versionReadsMath("r.excerpt_version"), "(select math from document)") + `)))
+		returning r.to_kind, r.to_id, c.served_block, c.served_text, c.served_version, r.excerpt_text as text_after,
 		          case when r.excerpt_text is not null then coalesce(r.excerpt_block_id, '') end as block_after
 	),
 	checked as (
@@ -251,24 +302,29 @@ const recordRuleWrites = `
 	)
 	select w.to_kind, w.to_id from written w
 	where (w.served_block, w.served_text) is distinct from (w.block_after, w.text_after)
+	   or ` + cutReadsApart("w.served_text", versionReadsMath("w.served_version"), "(select math from document)") + `
 	order by w.to_kind, w.to_id`
 
 // recordExcerptsStatement is RecordExcerpts' statement: the record rule with rule 1, which reads
-// the document's latest version through artifact_versions' (artifact_id, number) key.
-const recordExcerptsStatement = `
+// the document's latest version through artifact_versions' (artifact_id, number) key, and the
+// grammar of the version $2 from its row, read through the same key.
+var recordExcerptsStatement = `
 	` + unnestedExcerpts + `,
 	document as (
 		select (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = $1::text::uuid) <= $2 as recorded,
-		       ` + freshnessBelowVersion + ` as unchecked
+		       ` + freshnessBelowVersion + ` as unchecked,
+		       ` + versionReadsMath("$2") + ` as math
 	),` + recordRuleWrites
 
 // queueRecordExcerptsStatement is QueueRecordExcerpts' statement: the record rule's rules 2 to 6,
-// whose callers record the latest version by construction.
-const queueRecordExcerptsStatement = `
+// whose callers record the latest version by construction, with the grammar of the version $2
+// that its caller binds as $7.
+var queueRecordExcerptsStatement = `
 	` + unnestedExcerpts + `,
 	document as (
 		select true as recorded,
-		       ` + freshnessBelowVersion + ` as unchecked
+		       ` + freshnessBelowVersion + ` as unchecked,
+		       $7::boolean as math
 	),` + recordRuleWrites
 
 // ExcerptsMoved is the targets whose served answer the record of the document fromID's version
@@ -278,15 +334,18 @@ const queueRecordExcerptsStatement = `
 // serves an excerpt after it as well. held is the targets the document cites once that
 // reconciliation is written (Replacement.Held), so a new edge, which holds no excerpt yet, is
 // judged as an owed row. It reads, in one statement, the excerpts q holds on the document's edges,
-// whether the document's freshness (reference_excerpt_freshness) is missing or below version, and
-// whether the document is owed whole (documentOwedWhole), and applies the record rule's rules 2 to
-// 4 to them: a row owed, or stamped below version where the freshness is missing or below it,
-// serves excerpts' cut after the write, whether the record writes it or finds it holding that cut
-// already, and every other row serves what it holds now. A document owed whole serves no row
-// before the write (StoredExcerpts), and the record ends that state (rule 6), so each of its rows
-// that serves an excerpt after the write moves, the rows the record leaves among them. It names
-// each target whose served answer after the write differs from the one the rows it read serve, and
-// writes nothing.
+// each with the renderer stamp of the version it is stamped at, whether the document's freshness
+// (reference_excerpt_freshness) is missing or below version, and whether the document is owed
+// whole (documentOwedWhole), and applies the record rule's rules 2 to 4 to them: a row owed, or
+// stamped below version where the freshness is missing or below it, serves excerpts' cut after the
+// write in math, the grammar of version's renderer stamp, which its caller passes
+// QueueRecordExcerpts too, whether the record writes it or finds it holding a cut that reads alike
+// in its own grammar and math already, and every other row serves what it holds now. A document
+// owed whole serves no row before the write (StoredExcerpts), and the record ends that state (rule
+// 6), so each of its rows that serves an excerpt after the write moves, the rows the record leaves
+// among them. It names each target whose served answer after the write differs from the one the
+// rows it read serve - in its block, in its text, or in the grammar it serves a text holding a `$`
+// in (pmdoc.ReadsApart, the rule the record statement holds as cutReadsApart) - and writes nothing.
 //
 // Nothing in the writer's transaction writes those rows before the record, and the owner lock the
 // writer holds keeps every other recorder of this build, and so every write of the freshness and
@@ -295,10 +354,13 @@ const queueRecordExcerptsStatement = `
 // served answers: the record then writes excerpts' cut over that row, or finds it holding that cut
 // already. The previous build alone has the same window between its own version write's phases
 // and its own reconciliation.
-func ExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+func ExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version int, math bool, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
 	type storedExcerpt struct {
 		version     *int
 		block, text *string
+		// math is whether the version the row is stamped at reads in the math grammar
+		// (pmdoc.StampReadsMath of its renderer stamp), the grammar StoredExcerpts serves its text in.
+		math bool
 	}
 	rows, err := q.Query(ctx, excerptsMovedQuery, fromID, version)
 	if err != nil {
@@ -312,22 +374,24 @@ func ExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version 
 	for rows.Next() {
 		var target Target
 		var row storedExcerpt
-		if err := rows.Scan(&target.Kind, &target.ID, &row.version, &row.block, &row.text, &unchecked, &owedWhole); err != nil {
+		var stamp *int
+		if err := rows.Scan(&target.Kind, &target.ID, &row.version, &row.block, &row.text, &stamp, &unchecked, &owedWhole); err != nil {
 			return nil, fmt.Errorf("scan a reference excerpt of %s: %w", fromID, err)
 		}
+		row.math = pmdoc.StampReadsMath(stamp)
 		stored[target] = row
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the reference excerpts of %s: %w", fromID, err)
 	}
 	// servedFrom is the excerpt row serves from what it stores, and whether it serves one: its
-	// block and text where its version is set and its text is not null, as StoredExcerpts serves
-	// a row of a document not owed whole.
+	// block and text, in its stamp's grammar, where its version is set and its text is not null, as
+	// StoredExcerpts serves a row of a document not owed whole.
 	servedFrom := func(row storedExcerpt) (model.GraphExcerpt, bool) {
 		if row.version == nil || row.text == nil {
 			return model.GraphExcerpt{}, false
 		}
-		excerpt := model.GraphExcerpt{Text: *row.text}
+		excerpt := model.GraphExcerpt{Text: *row.text, TextMath: row.math}
 		if row.block != nil {
 			excerpt.BlockID = *row.block
 		}
@@ -342,6 +406,7 @@ func ExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version 
 		seen[target] = struct{}{}
 		row := stored[target]
 		after, servedAfter := excerpts[target]
+		after.TextMath = math
 		// Rule 4: a row stamped at version or above, or below it where the freshness is version
 		// or above, is left as it is and serves what it holds now: what it served before, unless
 		// the document was owed whole.
@@ -356,7 +421,11 @@ func ExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version 
 		if !owedWhole {
 			before, servedBefore = servedFrom(row)
 		}
-		if servedBefore != servedAfter || (servedAfter && before != after) {
+		// A served answer moves with its block or its text, or where its text, unchanged, reads
+		// apart in the grammar it was served in and the one it is served in after: a row stamped
+		// below version that the record stamps at version for that alone.
+		if servedBefore != servedAfter || (servedAfter && (before.BlockID != after.BlockID || before.Text != after.Text ||
+			pmdoc.ReadsApart(after.Text, before.TextMath, after.TextMath))) {
 			moved = append(moved, target)
 		}
 	}
@@ -367,14 +436,16 @@ func ExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version 
 }
 
 // excerptsMovedQuery is ExcerptsMoved's read: each mention row of the document $1 with its
-// excerpt, whether rule 3 applies at the version $2 (freshnessBelowVersion), and whether the
-// document is owed whole (documentOwedWhole), the last two read once for the statement through
-// their keys.
+// excerpt and the renderer stamp of the version it is stamped at, read through artifact_versions'
+// (artifact_id, number) key as StoredExcerpts reads it (null where no row holds that version),
+// whether rule 3 applies at the version $2 (freshnessBelowVersion), and whether the document is
+// owed whole (documentOwedWhole), the last two read once for the statement through their keys.
 var excerptsMovedQuery = `
-	select r.to_kind, r.to_id, r.excerpt_version, r.excerpt_block_id, r.excerpt_text,
+	select r.to_kind, r.to_id, r.excerpt_version, r.excerpt_block_id, r.excerpt_text, v.renderer_version,
 	       ` + freshnessBelowVersion + `,
 	       ` + documentOwedWhole("$1::text::uuid") + `
 	from refs r
+	left join artifact_versions v on v.artifact_id = $1::text::uuid and v.number = r.excerpt_version
 	where r.from_kind = 'artifact' and r.from_id = $1::text`
 
 // ExcerptColumns is excerpts as the four parallel arrays a record statement unnests ($3 to $6 of
@@ -421,10 +492,15 @@ func ExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockID
 //
 // Each excerpt carries the grammar its text is written in (model.GraphExcerpt.TextMath):
 // pmdoc.StampReadsMath of the renderer stamp of the version its excerpt_version names, read in the
-// same row through artifact_versions' (artifact_id, number) key. Every recorder stores a cut in
-// that version's grammar - a version write cuts the markdown it stores as that version, and the
-// reconciliation records no excerpt whose live text reads otherwise in it (docs'
-// reconcileReferenceExcerpts) - so a reader draws the cut as that version's text reads.
+// same row through artifact_versions' (artifact_id, number) key. That grammar reads the cut as the
+// latest version a recorder of this build checked the row at reads it. A recorder writes each cut
+// in the grammar of the version it stamps it at - a version write cuts the markdown it stores as
+// that version, and the reconciliation records no excerpt whose live text reads otherwise in it
+// (docs' reconcileReferenceExcerpts). A row the record leaves stamped below the version it records
+// holds a cut that reads alike in the two versions' grammars: the record stamps a row whose cut
+// holds a `$`, where the two grammars differ, at the version it records (RecordExcerpts' rule 3),
+// and where the document's freshness is at that version already, a recorder of this build checked
+// the row at it by the same rule. So a reader draws the cut as that version's text reads.
 //
 // It answers for who: a citing document who may not see stores no excerpt here, and nor does a
 // mention whose excerpt is a block who may not see, so its text is never answered and the route

@@ -535,7 +535,7 @@ func TestQueuedExcerptsKeepAnExcerptOfTheSameVersion(t *testing.T) {
 		held[3]: {BlockID: "b4", Text: "a cut version 2 keeps"},
 	}
 
-	moved, err := ExcerptsMoved(ctx, tx, document, 2, held, excerpts)
+	moved, err := ExcerptsMoved(ctx, tx, document, 2, baseGrammar, held, excerpts)
 	if err != nil {
 		t.Fatalf("work out what version 2 moves: %v", err)
 	}
@@ -543,7 +543,7 @@ func TestQueuedExcerptsKeepAnExcerptOfTheSameVersion(t *testing.T) {
 		t.Fatalf("moved = %#v, want the owed mention and the older one, %#v", moved, want)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		QueueRecordExcerpts(b, document, 2, excerpts)
+		QueueRecordExcerpts(b, document, 2, baseGrammar, excerpts)
 		return nil
 	}); err != nil {
 		t.Fatalf("record version 2: %v", err)
