@@ -564,6 +564,12 @@ A partial encoder pass likewise requires its unchanged stream and cache.
 Every invocation still refetches and checks the artifact and format before reusing completed work.
 Computation identity includes the driver, stream, full framing and used-input marks.
 
+`-timeout` bounds the whole invocation, its subprocesses included, and defaults to `165s`.
+`-budget` is the time after which the stream pass and each encoder gate pause; by default the stream pass pauses after 100 seconds and the gate after 150 seconds.
+Both take a Go duration; a zero, negative or unparsable value is a usage error (exit 2).
+A stream or gate larger than one bounded invocation can run in one invocation with both raised: `-budget` above the time each pass needs, and `-timeout` above the stream pass, the gate and the work around them together.
+Each later invocation still re-reads the finished stream before the gate.
+
 The stream directory holds the manifest `ci-encoder-input.json` (schema `ci-encoder-input-v2`) and the stream's parts, each split between complete lines at about 20 MiB of plain JSONL.
 A closed part is gzip-compressed JSONL, `ci-encoder-input-<nnnnn>-<sha256>.jsonl.gz`, named by the SHA-256 of its compressed bytes.
 Its bytes are compressed deterministically from the plain part, at gzip level 1 with an empty header, so a stream written with pauses has the same parts as one written in one pass.

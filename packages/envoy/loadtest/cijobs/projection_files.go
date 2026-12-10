@@ -25,7 +25,14 @@ type ProjectionOptions struct {
 	Go            string
 	Env           []string
 	Claim         *Projection
+	// Budget is the time after which the stream pass and each encoder gate pause; zero keeps
+	// ProjectionStreamBudget for the stream pass and DefaultEncoderBudget for the gate.
+	Budget time.Duration
 }
+
+// ProjectionStreamBudget bounds a projection's stream pass when ProjectionOptions.Budget is zero,
+// leaving part of the command's default 165-second bound to the work after the pass.
+const ProjectionStreamBudget = 100 * time.Second
 
 func projectionBoundPath(base string, b ProjectionBinding) (string, error) {
 	if !localMember(b.Path) {
@@ -305,7 +312,11 @@ func WriteProjection(ctx context.Context, o ProjectionOptions) (Projection, erro
 	} else if !filepath.IsAbs(streamDir) {
 		streamDir = filepath.Join(base, streamDir)
 	}
-	stream, done, err := WriteEncoderStream(EncoderStreamOptions{Dir: o.Dir, Inventory: o.Inventory, Private: o.Private, Out: streamDir, Budget: 100 * time.Second})
+	streamBudget := o.Budget
+	if streamBudget <= 0 {
+		streamBudget = ProjectionStreamBudget
+	}
+	stream, done, err := WriteEncoderStream(EncoderStreamOptions{Dir: o.Dir, Inventory: o.Inventory, Private: o.Private, Out: streamDir, Budget: streamBudget})
 	if err != nil {
 		return p, err
 	}
@@ -359,7 +370,7 @@ func WriteProjection(ctx context.Context, o ProjectionOptions) (Projection, erro
 		if fetch == nil {
 			fetch = DispatchFetcher("dispatch", os.Environ())
 		}
-		gate := &EncoderGate{Candidate: candidate, Driver: driver, Fetch: fetch, Go: o.Go, Env: o.Env, Work: filepath.Join(o.Out, "gates", c.ID), Cache: cache}
+		gate := &EncoderGate{Candidate: candidate, Driver: driver, Fetch: fetch, Go: o.Go, Env: o.Env, Work: filepath.Join(o.Out, "gates", c.ID), Cache: cache, Budget: o.Budget}
 		run, err := gate.Encode(ctx, streamDir, *stream)
 		if run != nil {
 			if e := writeProjectionRun(o.Out, c.ID, run); e != nil {

@@ -24,6 +24,8 @@ func projectionCommand(args []string, stdout, stderr io.Writer) int {
 	out := f.String("out", "", "fresh private directory for projection, compact distributions, execution evidence and short Markdown")
 	check := f.String("check", "", "optional shaped projection claim to compare with this fresh computation (not the independent checker)")
 	dispatch := f.String("dispatch", "dispatch", "Dispatch binary for fresh immutable artifact-version fetches")
+	timeout := f.Duration("timeout", 165*time.Second, "bound of the whole invocation, its subprocesses included")
+	budget := f.Duration("budget", 0, fmt.Sprintf("time after which the stream pass and the encoder gate each pause (default %s for the stream pass, %s for the gate)", cijobs.ProjectionStreamBudget, cijobs.DefaultEncoderBudget))
 	if err := f.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -32,6 +34,12 @@ func projectionCommand(args []string, stdout, stderr io.Writer) int {
 	}
 	if *dir == "" || *inventory == "" || *private == "" || *inputs == "" || *out == "" || f.NArg() != 0 {
 		fmt.Fprintln(stderr, "projection needs -dir, -inventory, -private, -compact-inputs and a fresh private -out")
+		return 2
+	}
+	budgetSet := false
+	f.Visit(func(fl *flag.Flag) { budgetSet = budgetSet || fl.Name == "budget" })
+	if *timeout <= 0 || budgetSet && *budget <= 0 {
+		fmt.Fprintln(stderr, "projection -timeout and -budget must be positive durations")
 		return 2
 	}
 	var claim *cijobs.Projection
@@ -51,11 +59,11 @@ func projectionCommand(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	// The command bounds real subprocesses too; a paused pass keeps hash-bound
+	// -timeout bounds real subprocesses too; a paused pass keeps hash-bound
 	// stream/cache progress and cannot publish a partial projection.
-	ctx, cancel := context.WithTimeout(context.Background(), 165*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
-	p, err := cijobs.WriteProjection(ctx, cijobs.ProjectionOptions{Dir: *dir, Inventory: *inventory, Private: *private, CompactInputs: *inputs, Out: *out, Command: append([]string{"ci-jobs"}, args...), Fetch: cijobs.DispatchFetcher(*dispatch, os.Environ()), Claim: claim})
+	p, err := cijobs.WriteProjection(ctx, cijobs.ProjectionOptions{Dir: *dir, Inventory: *inventory, Private: *private, CompactInputs: *inputs, Out: *out, Command: append([]string{"ci-jobs"}, args...), Fetch: cijobs.DispatchFetcher(*dispatch, os.Environ()), Claim: claim, Budget: *budget})
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
