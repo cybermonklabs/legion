@@ -814,6 +814,17 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the step" "$(contains "$out" "job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'Create GitHub release' env.DEPLOY_KEY;")"
 
+echo "case: a deferred trap push-tag does not allow the deploy key"
+root=$(fixture trap-only-push-tag)
+mutate "$root/$RELEASE" $'          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"\n' \
+  $'          trap \'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"\' USR1\n' 1
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "refuses the key at the trap-only step's env site" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^          DEPLOY_KEY:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'Push tag' env.DEPLOY_KEY;")"
+check "reports only the trap-only key, not the other job's immediate push" \
+  "$(contains "$out" '^1 release credential problem(s)$')"
+
 echo "case: the deploy key under another env key of a push-tag step"
 root=$(fixture other-env-key)
 mutate "$root/$RELEASE" $'          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG:' $'          OTHER_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG:' 1
@@ -1696,6 +1707,15 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the directory publish and why" \
   "$(contains "$out" "job 'pi_envoy_publish' holds a credential, but step 'Publish the directory' runs 'npm publish' without a tarball right after it (the tarball must be the word after \`publish\`; a directory publish runs the package's prepack); dependency code runs only in a job that holds none")"
+check "does not name the publish of the handed tarball" "$(is "$(contains "$out" "step 'Publish to npm'")" false)"
+
+echo "case: a stderr guard does not exempt npm publish dependency code"
+root=$(fixture stderr-guard-npm-publish-directory)
+add_publish_step "$root" $'      - name: Publish the directory behind a guard\n        run: ci_log_guard_stderr npm publish --access public\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the wrapped directory publish and why" \
+  "$(contains "$out" "job 'pi_envoy_publish' holds a credential, but step 'Publish the directory behind a guard' runs 'npm publish' without a tarball right after it (the tarball must be the word after \`publish\`; a directory publish runs the package's prepack); dependency code runs only in a job that holds none")"
 check "does not name the publish of the handed tarball" "$(is "$(contains "$out" "step 'Publish to npm'")" false)"
 
 echo "case: a tripwire step with continue-on-error"

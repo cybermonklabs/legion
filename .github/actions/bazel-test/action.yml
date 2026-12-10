@@ -193,7 +193,7 @@ runs:
             legs=$(jq -r .legs <<<"$unit")
             file="$out/whole.txt"
             { echo whole; jq -r '.patterns[]' <<<"$unit"; } > "$file"
-            echo "::warning::bazel-test: $whole, so $JOB/$UNIT runs whole: leg $LEG takes its share of the unit's $legs leg(s)"
+            echo "::warning::bazel-test: $whole, so $JOB/$UNIT runs whole: leg $LEG takes its share of the unit's $legs leg(s)" >&2
           fi
           "$select" leg "$file" "$legs" "$LEG" "$COMMAND" > "$out/targets.txt"
           if [ "$LIST_ONLY" = true ]; then

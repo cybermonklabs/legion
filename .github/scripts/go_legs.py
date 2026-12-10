@@ -41,11 +41,6 @@ test behind a build tag the leg does not pass is in neither the listing nor the 
 Everything but the lines for xargs goes to standard error, the problems as GitHub error and
 warning annotations on the file they are about, so nothing else reaches the go test.
 
-CI retains the producer's stdout until it finishes, then feeds those exact bytes to guarded xargs.
-Producer warnings/errors therefore finish before any consumer block opens, even when xargs would
-otherwise start before EOF. A failed producer's partial output is still consumed, and the consumer's
-failure takes precedence over the producer's, as with the original pipefail pipeline.
-
 It exits 1 on a problem that is an error, naming each, and 2 on a usage error and when the file
 has no such module, job or leg.
 

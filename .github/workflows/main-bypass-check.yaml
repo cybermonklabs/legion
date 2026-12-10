@@ -115,7 +115,8 @@ jobs:
           {
             echo "## What this push's head carried"
             echo
-            sed 's/^/- /' "$RUNNER_TEMP/reasoning"
+            sed -e '/^[[:space:]]*$/d' -e '/^::stop-commands::/d' -e '/^::[0-9a-f]\{32\}::$/d' \
+              -e 's/^/- /' "$RUNNER_TEMP/reasoning"
           } >>"$GITHUB_STEP_SUMMARY"
           [ "$decided" -eq 0 ] || exit "$decided"
 

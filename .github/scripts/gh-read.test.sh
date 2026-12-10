@@ -146,7 +146,6 @@ spent_until() { cat "$work/state/spent-until"; }
 utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 errors() { grep -c '^::error::' <<<"$err" || true; }
 warnings() { grep -c '^::warning::' <<<"$err" || true; }
-at_least() { [ "$1" -ge "$2" ] && echo true || echo false; }
 # placed <regex>: for each line of $err the regex matches, in order, `in` where it stands inside a
 # stop-commands block (from `::stop-commands::<token>` to `::<token>::`, ci-log-guard.sh) and `out`
 # where it does not, space-separated; blocks: how many blocks $err opens.
