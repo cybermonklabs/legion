@@ -3114,7 +3114,8 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	}
 	// The pass is taken past the pause, so a pause's skipped pass leaves a catch-up release owed.
 	a.passCatchUpReleases(ctx)
-	// Take the provider's once-per-project cutover before reading any permit.
+	// The project's first pass on this release takes its runs in flight into the rule before
+	// anything below reads a permit (cutOverRunPermits).
 	if err := a.cutOverRunPermits(ctx, tx); err != nil {
 		return 0, nil, err
 	}
@@ -3292,19 +3293,12 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.tellStalledTrees(ctx, tx, issues, facts, slots, line, dropped, rows, floor, gate); err != nil {
 		return 0, released, err
 	}
-	mode := signals.Off
-	if gate.bySignals {
-		mode = facts.Rule.SignalsMode(gate.snapshot.Mode)
-	}
-	startsNewRuns := signals.StartsNewRuns(mode, kind)
-	// Preserve the judged line's barrier for new runs, but keep offering continuations.
+	startsNewRuns := signals.StartsNewRuns(gate.mode(facts.Rule), kind)
+	// A line no current delivery rank decision orders starts no new run. Continuations
+	// still go on; ask only after their promotions leave the final transaction's line.
 	line, heldNew := promotable(line, facts.RankCurrent && a.cap > 0)
 	if len(line) == 0 && a.cap <= 0 {
-		if err := a.afterSignalPass(ctx, tx, gate, startsNewRuns, &moves); err != nil {
-			return 0, released, err
-		}
-		a.observePass(ctx, kind)
-		return 0, released, a.needFinalRank(ctx, tx)
+		return 0, released, a.endPromotion(ctx, tx, gate, startsNewRuns, &moves)
 	}
 	// What the loop below reads of each candidate's wait is logged once the pass commits, a wait
 	// once until its issues change and its end once (logWaits, waitsLogged).
@@ -3528,11 +3522,19 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// every pass rather than waiting for a fact about it. The other half that once needed a pass
 	// of its own — a merger's READY the dropped step refused — went with READY: the merger merges
 	// the head it read and no gate refuses a completion (dispatch://INFRA-714 R2).
-	if err := a.afterSignalPass(ctx, tx, gate, startsNewRuns, &moves); err != nil {
-		return admitted, released, err
+	return admitted, released, a.endPromotion(ctx, tx, gate, startsNewRuns, &moves)
+}
+
+// endPromotion is the end of a pass that judged the line under gate (promoteHolds), at either
+// return the pass ends by after that: what the pass keeps of the signals (afterSignalPass, with
+// startsNewRuns), its kind told to the pass observer (observePass), and the rank read its final
+// line needs (needFinalRank).
+func (a *Admission) endPromotion(ctx context.Context, tx pgx.Tx, gate passGate, startsNewRuns bool, moves *passMoves) error {
+	if err := a.afterSignalPass(ctx, tx, gate, startsNewRuns, moves); err != nil {
+		return err
 	}
-	a.observePass(ctx, kind)
-	return admitted, released, a.needFinalRank(ctx, tx)
+	a.observePass(ctx, gate.kind)
+	return a.needFinalRank(ctx, tx)
 }
 
 // reread takes this pass's shared reads again, after the pass has itself written something that
@@ -3596,9 +3598,11 @@ func (a *Admission) capLets(entry record.LineEntry, held record.SlotHolders, fac
 }
 
 // capHold is why the ceiling holds an ordinary new run, or "" when it lets it through.
-// A permitted continuation never reaches the ceiling or signals. With signals enabled,
-// SignalsLet also holds new runs at ticks and at a configured signal's limit. It neither
-// releases holder rows nor changes permission. Force start uses startNewCandidate directly.
+// A permitted continuation never reaches the ceiling or signals. Where the pass's mode
+// (passGate.mode) is not signals.Off, the rule's own half decides (record.SlotRule.SignalsLet),
+// which also holds new runs at ticks and at a configured signal's limit; in signals.Off the
+// ceiling alone decides. It neither releases holder rows nor changes permission. Force start uses
+// startNewCandidate directly.
 func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, facts record.LineFacts, gate passGate) record.SlotPassedReason {
 	if record.Continues(entry.Issue) {
 		return ""
@@ -3607,22 +3611,20 @@ func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, fac
 		return record.PassedCap
 	}
 	capped := facts.Rule.CapCounted(held)
-	if gate.bySignals {
-		switch facts.Rule.SignalsLet(gate.kind, gate.snapshot, capped, a.cap) {
-		case signals.Starts:
-			return ""
-		case signals.HeldByTick:
-			return record.PassedTick
-		case signals.HeldBySignal:
-			return record.PassedSignal
-		default:
-			return record.PassedCap
-		}
+	verdict := signals.Decide(signals.Off, gate.kind, gate.snapshot, capped, a.cap)
+	if gate.mode(facts.Rule) != signals.Off {
+		verdict = facts.Rule.SignalsLet(gate.kind, gate.snapshot, capped, a.cap)
 	}
-	if capped < a.cap {
+	switch verdict {
+	case signals.Starts:
 		return ""
+	case signals.HeldByTick:
+		return record.PassedTick
+	case signals.HeldBySignal:
+		return record.PassedSignal
+	default:
+		return record.PassedCap
 	}
-	return record.PassedCap
 }
 
 // held says whether Reconcile still holds key for the Dispatch consumer to reach the stream

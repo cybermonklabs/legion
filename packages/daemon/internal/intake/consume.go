@@ -347,7 +347,6 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	}
 
 	remade := &remadeFailures{}
-	// Keep the durable's cursor while combining rank-project and signal-setting subjects.
 	dispatch, err := openConsumer(ctx, js, stream, pool, spec, remade, dispatchConsumerConfig(spec, nil))
 	if err != nil {
 		return nil, fmt.Errorf("open the Dispatch durable consumer: %w", err)

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/signals"
 )
 
@@ -19,13 +20,12 @@ import (
 //
 // Where it answers false, or no function is registered, the pass admits ordinary new runs
 // below the ceiling. The daemon registers its live reader at boot and reads the switch there.
-// Where it answers true, SignalsLet decides those runs in the rule's SignalsMode.
+// Where it answers true, the pass decides those runs in the rule's SignalsMode (passGate.mode).
 // A permitted continuation never reaches signals, and a signal never takes a holder's slot.
 //
-// read replaces every source of the signals registered before it, the live signals and what a pass
-// keeps beside them (UseLiveSignals) among them: after it, no pass keeps a record of changes or a
-// deadline, a report or a turn edge keeps no mark of the series-moved rule, and every firing of a
-// deadline runs its pass. UseLiveSignals registers their reader through it, then keeps the rest.
+// It registers read alone, with no live signals and no deadline beside it: no pass keeps a record
+// of changes or a deadline, a report or a turn edge keeps no mark of the series-moved rule, and
+// every firing of a deadline runs its pass.
 func (a *Admission) UseSignals(read func(ctx context.Context, tx pgx.Tx, at time.Time) (signals.Snapshot, bool, error)) {
 	a.signalRead, a.live, a.armDeadline = read, nil, nil
 }
@@ -37,6 +37,17 @@ type passGate struct {
 	kind      signals.PassKind
 	bySignals bool
 	snapshot  signals.Snapshot
+}
+
+// mode is the mode the pass decides ordinary new runs in under rule: the rule's
+// (record.SlotRule.SignalsMode) where admission by signals is on, and signals.Off, the ceiling
+// alone, where it is off. The tick's bar on new runs (signals.StartsNewRuns, promoteHolds) and
+// each new run's verdict (capHold) both read it, so the two judge the pass in one mode.
+func (g passGate) mode(rule record.SlotRule) signals.Mode {
+	if !g.bySignals {
+		return signals.Off
+	}
+	return rule.SignalsMode(g.snapshot.Mode)
 }
 
 // gateFor reads the signals through the pass's transaction at the later of the admission

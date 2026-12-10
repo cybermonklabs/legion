@@ -2305,7 +2305,7 @@ func (f ClaimWriteRefused) namedIssue() (string, bool) { return f.Issue, true }
 
 // MemoryGuardKill is a synthetic fact for an issue pod's launcher memory-kill report
 // (shimwire.LauncherMemoryKill), applied by daemon's Kubernetes wiring under
-// `memory-guard-kill:<guard>:<sequence>` so retries apply once (INFRA-3557). For kernel kills,
+// `memory-guard-kill:<guard>:<sequence>` so retries apply once. For kernel kills,
 // <guard> is the launcher's guest watch id (memoryguard.Guest).
 //
 // Issue, Token and PodUID are the launcher session's own (the issue its pod is of, the claim of

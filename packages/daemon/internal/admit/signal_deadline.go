@@ -21,18 +21,17 @@ const SignalHeldStartLine = "admission: a signal held a start"
 
 // UseLiveSignals builds the daemon's live signals of admission's project, their switch and limits
 // read from settings and reporting the first plugin contract whose host reports its model
-// requests, and registers them in one call: their reader as the pass's gate (UseSignals), and
-// them for what admission keeps beside each pass: the record of changes of what the pass
+// requests, and installs three things at once: their reader as the pass's gate (signalRead), them
+// for what admission keeps beside each pass (live): the record of changes of what the pass
 // computed of each series (writeSignalChanges), whose newest entries the series-moved pass rule
-// for a report of model requests and a turn edge reads (signalsMoved), and the project's one
-// deadline, which commitDeadline writes and hands to arm (commitDeadline states when). It answers
-// the live signals, which the state reads (LiveSignals.State). Registering both at once is what
-// keeps a pass from keeping the live signals of a reading its gate never read (afterSignalPass).
-// Setter (see UseExperiments).
+// for a report of model requests and a turn edge reads (signalsMoved), and arm, which
+// commitDeadline hands the project's one deadline it writes (armDeadline; commitDeadline states
+// when). It answers the live signals, which the state reads (LiveSignals.State). Installing the
+// reader and the live signals at once is what keeps a pass from keeping the live signals of a
+// reading its gate never read (afterSignalPass). Setter (see UseExperiments).
 func (a *Admission) UseLiveSignals(settings SignalSettings, reporting int, arm func(record.SignalDeadline)) *LiveSignals {
 	live := &LiveSignals{admission: a, settings: settings, reporting: reporting}
-	a.UseSignals(live.Read)
-	a.live, a.armDeadline = live, arm
+	a.signalRead, a.live, a.armDeadline = live.Read, live, arm
 	return live
 }
 

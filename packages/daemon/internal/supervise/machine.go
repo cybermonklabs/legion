@@ -3869,9 +3869,17 @@ func (m *Machine) stoppingProcess() func() {
 // an edge that landed earlier in the decision is still taken from storedStart and storedEnd.
 //
 // Every decision of a machine ends here, which is what makes it the place those are kept: every
-// locked section that changes the wake, credit, intent, process, turn edges or claim row ends
-// in unlock. Its caller names the section (Machine.section), so a dropped wake records its
-// cause (decisionCause). Read-only sections may release mu without unlock.
+// locked section that can change the wake, the credit, the intent or the claim's process, or write
+// the claim, ends in unlock, and a section that takes mu without it reads the claim or counts
+// goroutines and changes none of them. The sections that defer it are Handle, which every event
+// and every timer of this package comes through, ReleaseUncertainLaunch, markRound
+// (PodUpdateTold), PublishUpdateAsk, StartedBy, EntryGiven, RetireStoppedTask, RetireLookTask,
+// ReleaseNames, ReadProcess, ReviewHeadHolds, Retree, ForgetLaunchFailures, TakeReadmission and
+// the refresh gate's reclaimCredit; each but Handle names itself as it takes mu (Machine.section),
+// so a wake it drops names it as the cause (decisionCause). The sections that take mu without it
+// are Claim, OnDurableState, OnTurnEdge, Wait, compaction and the two goroutine tails in
+// delivery.go and secrets.go. It is that rule a section added later has to keep, rather than this
+// list of the sections there are now.
 func (m *Machine) unlock() {
 	if m.refusal != nil {
 		m.settleRefusal(m.worker())

@@ -76,7 +76,7 @@ func signalRigOver(t *testing.T, pool *store.Pool, records record.Store) *signal
 	})
 	admission.UseModelRequests(6000, nil)
 	r.w = &workflowRuntime{pool: r.pool, records: records, admission: admission, dispatchProject: killsProject, log: quietLogger(),
-		signalDue: make(chan record.SignalDeadline, 1)}
+		signalDue: make(chan record.SignalDeadline, 1), turnEdges: newTurnEdgeQueue()}
 	r.w.signalTimer = admit.NewDeadlineTimer(r.w.signalDeadlineDue)
 	r.live = admission.UseLiveSignals(admit.StoreSignalSettings{}, api.ModelRequestsContract(), r.w.signalTimer.Arm)
 	admission.UsePassObserver(func(view admit.PassView) {
@@ -233,7 +233,7 @@ func (r *signalRig) turn(issue string, state supervise.ClaimState, start, end ti
 	if edgeStart {
 		edge = start
 	}
-	r.w.turnEdge(c, edgeStart, edge)
+	r.w.turnEdge(r.t.Context(), c, edgeStart, edge)
 }
 
 // reading is the live reading of series at the clock's moment.
@@ -711,11 +711,12 @@ func TestDaemonSignalDeadlineLive(t *testing.T) {
 	testwait.Receive(t, "the signal deadline's runtime to end at the daemon's stop", done)
 }
 
-// A turn edge a claim's machine tells reaches its pass through the runtime's queue, the path the
-// daemon installs (attach): queueTurnEdge only queues it, so the decision that told it waits on no
-// fact's transaction, and applyTurnEdges applies it. A slot holder idle for two hours holds the
-// idle signal at its limit; its turn's start, told while the loop does not run yet, runs no pass
-// until the loop runs, and then runs the pass that reads the idle share 0 and holds nothing.
+// A turn edge told to the runtime's queue (queueTurnEdge) reaches its pass through that queue, the
+// one the rig's runtime was built with (newTurnEdgeQueue): queueTurnEdge only queues it, so the
+// decision that told it waits on no fact's transaction, and applyTurnEdges applies it. A slot
+// holder idle for two hours holds the idle signal at its limit; its turn's start, told while the
+// loop does not run yet, runs no pass until the loop runs, and then runs the pass that reads the
+// idle share 0 and holds nothing.
 func TestATurnEdgeReachesItsPassThroughTheRuntimesQueue(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-330"
@@ -728,7 +729,6 @@ func TestATurnEdgeReachesItsPassThroughTheRuntimesQueue(t *testing.T) {
 	if got := r.reading(signals.Idle); !got.Holds || got.Value.Value != 1 {
 		t.Fatalf("the idle signal reads %+v before the turn, want 1, holding", got)
 	}
-	r.w.turnEdges = make(chan queuedTurnEdge, turnEdgeQueueBound)
 	before := r.passCount()
 	started := r.claimed(issue, supervise.StateWorking, now, now.Add(-2*time.Hour))
 	r.w.queueTurnEdge(started, true, now)
@@ -908,7 +908,7 @@ func TestATurnStartInWritesWaitClearsTheIdleHoldOnlyAtTheRepair(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the holder machine: %v", err)
 	}
-	m.OnTurnEdge(r.w.turnEdge)
+	m.OnTurnEdge(func(c supervise.Claim, start bool, at time.Time) { r.w.turnEdge(t.Context(), c, start, at) })
 
 	// Inject a refused claim write so settleRefusal rereads the idle row from Postgres and opens
 	// the writes-wait window for probeWindow.

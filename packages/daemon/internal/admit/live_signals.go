@@ -115,7 +115,7 @@ type LiveSignals struct {
 	reporting int
 }
 
-// Read is the reader UseLiveSignals registers as the pass's gate (Admission.UseSignals): the
+// Read is the reader Admission.UseLiveSignals registers itself as the pass's gate: the
 // snapshot of the five series at at, and whether admission by signals is on. The pass keeps the
 // reading it answered (keepPassReading), each series with the reason it cannot be computed,
 // which the snapshot does not carry, so the record of changes the pass writes is of its own

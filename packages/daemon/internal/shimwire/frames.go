@@ -372,7 +372,7 @@ const (
 // because the pod was out of memory: ended with SIGKILL by the launcher's memory guard, or, in a
 // microVM pod, stopped by the pod's own kernel (Cause). The launcher sends it, unasked, on the
 // connection of the role whose process it was, and the daemon tells that role why the process is
-// gone (INFRA-3557). A process of no role of an issue pod (NoRole) has no role whose connection is
+// gone. A process of no role of an issue pod (NoRole) has no role whose connection is
 // its own: its report goes on the connection of one role of the pod, and the daemon keeps it and
 // tells no role.
 //
