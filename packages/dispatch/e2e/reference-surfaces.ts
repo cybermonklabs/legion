@@ -21,6 +21,7 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { replyRowId } from "./inbox-threads";
 import { pressOnceTheShellListens } from "./keyboard";
 import { sessionIds } from "./session-ids";
+import { clickWithRendererDiagnosis } from "./settled";
 
 /**
  * The one world every reference spec is walked across, and the surfaces it is read on.
@@ -457,7 +458,10 @@ export async function openMarginThread(
   project: string,
   rootId: string
 ): Promise<Locator> {
-  await (await collapsedMarginThread(page, project, rootId)).locator("blockquote").click();
+  await clickWithRendererDiagnosis(
+    "the margin thread preview",
+    (await collapsedMarginThread(page, project, rootId)).locator("blockquote")
+  );
   const card = openedThreadCard(page, project, rootId);
   await expect(card).toBeVisible();
   await expect(card.locator('button[aria-expanded="false"]')).toHaveCount(0);
