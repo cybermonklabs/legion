@@ -1217,10 +1217,18 @@ type blockState struct {
 	args                []any
 }
 
-// WindowStatementInserts is the most HNSW inserts one bounded window statement makes: the
-// embedding queue's statementInserts (embedqueue), whose comment gives the measurement behind
-// it. The window arm's prewrites are sized by it and its last statement refuses past it.
-const WindowStatementInserts = 4
+// WindowStatementInserts is the most HNSW inserts one bounded window statement makes, the
+// embedding queue's bound (statementInserts, embedqueue, whose comment gives the measurements
+// behind it). The window arm's prewrites are sized by it and its last statement refuses past it.
+// A rewritten row that keeps its vector is a graph search and insert into each HNSW index of its
+// kind (WindowHNSWInserts). In one diagnostic run on a cold index, one document_block insert
+// read 1,732 to 1,861 index blocks and four 6,238 to 7,672, each case once on storage faster
+// than production's: observed ranges, not bounds. Multiplied by production's aggregate 0.687 ms
+// a block read, an estimate and not a measured row cost, the largest of those counts put four
+// inserts past the 3.5 s whole-work deadline of a window transaction (windowWorkTimeout,
+// internal/dispatch/docs) and two at about 2.6 s, so two is the conservative choice. That
+// deadline is a client one: a cancelled transaction's backend ends some time after it.
+const WindowStatementInserts = 2
 
 // WindowStatementRows is how many rows retaining a vector of kind one bounded statement may
 // rewrite: WindowStatementInserts over the HNSW inserts each makes (WindowHNSWInserts).

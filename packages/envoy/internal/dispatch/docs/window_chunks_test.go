@@ -271,8 +271,8 @@ func TestAWindowWriteOfManyChangedEmbeddedWindowsCommitsInBoundedTransactions(t 
 		t.Errorf("split write = %+v, single statement = %+v", got, want)
 	}
 	trace.requireBounded(t, 11)
-	if len(trace.inserts) != 4 {
-		t.Errorf("window transactions = %v, want three prewrites and the last statement", trace.inserts)
+	if len(trace.inserts) != 7 {
+		t.Errorf("window transactions = %v, want six prewrites and the last statement", trace.inserts)
 	}
 	requireWindowRetryTimes(t, database, refs.DocumentWindowKind, id, started)
 }
@@ -299,7 +299,7 @@ func TestAWindowWriteStopsWhenAVersionLandsBetweenChunks(t *testing.T) {
 			if when == "before the first chunk" {
 				trace.prepared = func() { landWindowVersion(t, database, id) }
 			} else {
-				wantInserts = 4
+				wantInserts = 2
 				trace.committed = func(n int) {
 					if n == 1 {
 						landWindowVersion(t, database, id)
@@ -351,7 +351,7 @@ func TestAWindowWriteWritesNoWindowForADocumentRemovedBetweenChunks(t *testing.T
 	if got := windowTextsOf(t, database, refs.DocumentWindowKind, id); !reflect.DeepEqual(got, atRemoval) {
 		t.Errorf("windows changed after removal: %v -> %v", atRemoval, got)
 	}
-	trace.requireBounded(t, 4)
+	trace.requireBounded(t, 2)
 }
 
 func TestAHugeWindowWriteResumesAfterTheTicksChunkBudget(t *testing.T) {
@@ -462,7 +462,7 @@ func TestAnItemWindowWriteStopsWhenItsTextMovesBetweenChunks(t *testing.T) {
 	if written, err := service.windowItem(context.Background(), refs.ItemMessage, id, &budget); err != nil || written {
 		t.Fatalf("windowItem after edit = %t, %v; want false, nil", written, err)
 	}
-	trace.requireBounded(t, 4)
+	trace.requireBounded(t, 2)
 	var owed, blocksOwed bool
 	if err := database.Pool.QueryRow(context.Background(), `select windows_owed_at is not null, owed_at is not null
 		from message_block_state where message_id = $1`, id).Scan(&owed, &blocksOwed); err != nil || !owed || !blocksOwed {
@@ -494,7 +494,7 @@ func TestAnItemWindowWriteWritesNoWindowForAnItemRemovedBetweenChunks(t *testing
 	if got := windowTextsOf(t, database, kind.WindowKind(), kind.WindowOwnerKey(id)); !reflect.DeepEqual(got, atRemoval) {
 		t.Errorf("windows changed after item removal: %v -> %v", atRemoval, got)
 	}
-	trace.requireBounded(t, 4)
+	trace.requireBounded(t, 2)
 }
 
 func TestAWindowWriteSplitsVectorsThatLandAfterThePreparatoryRead(t *testing.T) {

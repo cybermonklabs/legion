@@ -1110,14 +1110,21 @@ func claimSome(ctx context.Context, deps Deps, limit int, end claimEnd, pending 
 // column embeddings_pending keys on or tests (next_attempt_at, embedded_hash, dead) - so
 // PostgreSQL inserts the row's new version into every index whose predicate it meets: a row that
 // holds a vector, a commit's new one or the stale one a pending row keeps, is a graph search and
-// insert into each HNSW index that holds its kind (hnswInserts). Production measured the commit
-// at 0.10 to 0.48 s a row under load (24.7 s for 237 rows, 92.4 s for 194 rows of which 88.05 s
-// was I/O read, 127.5 s for 308 rows). Taken at the worst, 0.48 s, as the cost of a single insert,
-// though a row of half the kinds makes two, four inserts cost 1.9 s. That leaves 1.6 s of the
-// 3.5 s work deadline (statementBound) for the rest of the statement: the row's other index entries
-// and the delta rows and issue state refresh of the coverage triggers
-// (search_coverage_count_embeddings), which run once a statement.
-const statementInserts = 4
+// insert into each HNSW index that holds its kind (hnswInserts). On an index whose pages are not
+// in memory the search reads the graph from storage. In one diagnostic run on a cold index, one
+// insert of a document_block row read 1,732 to 1,861 index blocks, the two inserts of an issue
+// row 2,160 to 2,726, and four document_block inserts 6,238 to 7,672. Each case ran once, on
+// storage faster than production's and an index smaller than production's, so these are observed
+// ranges, not bounds. Multiplied by production's aggregate 0.687 ms a block read
+// (shared_blk_read_time over shared_blks_read between two snapshots of the commit statement's
+// pg_stat_statements row), an estimate and not a measured row cost, the largest of those counts
+// put four document_block inserts past the 3.5 s work deadline (statementBound) and two at about
+// 2.6 s. Two is the conservative batch those measurements suggest: the deadline must also cover
+// the rest of the statement, the row's other index entries and the delta rows and issue state
+// refresh of the coverage triggers (search_coverage_count_embeddings), which run once a
+// statement. statementBound is a client deadline: a cancelled statement's backend ends some time
+// after it, not at it.
+const statementInserts = 2
 
 // ownIndexKinds are the kinds whose vectors an HNSW index of their own holds beside
 // embeddings_cosine (migration 0072), which holds every kind's: the issue's, the ask window's and

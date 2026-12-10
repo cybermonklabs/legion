@@ -616,7 +616,7 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string,
 // indexed block version, latest markdown version, their row versions and the document title.
 // This also catches a version or an index landing between the separate preparatory snapshots,
 // before the first chunk. A moved token or a removed document stops the write, leaving it owed.
-// Changed windows holding vectors are prewritten in transactions of at most four HNSW inserts
+// Changed windows holding vectors are prewritten in transactions of at most two HNSW inserts
 // (writeWindowSet), capped across the tick so a huge document resumes on a later tick. The last
 // statement writes the whole set under its own bound (refs.WriteDocumentWindowSet): prewritten
 // rows are hash-equal no-ops, and it drops obsolete windows, stamps the block state and clears
@@ -704,7 +704,7 @@ func readDocumentWindowSource(ctx context.Context, q store.Queryer, artifactID s
 }
 
 // windowPrewriteChunksPerTick is the most prewrite transactions one tick's window arm runs
-// across all its owners: 128 HNSW inserts at most, so an owner with more changed vectors than
+// across all its owners: 64 HNSW inserts at most, so an owner with more changed vectors than
 // that stays owed and resumes on a later tick. windowWorkTimeout is each window transaction's
 // whole-work deadline, and windowRollbackBudget the time left past it for its rollback.
 const (
