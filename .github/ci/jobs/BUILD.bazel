@@ -616,6 +616,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_test_events_upload",
         ":action_setup_bazel",
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-dispatch-memory.yaml",
@@ -907,6 +908,7 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_test_events_upload",
         ":action_pull_test_images",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-envoy-infra-go.yaml",

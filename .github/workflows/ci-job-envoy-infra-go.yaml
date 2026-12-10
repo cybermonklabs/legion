@@ -121,6 +121,331 @@ jobs:
           f2=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/seed)
           f3=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/gcp)
           echo "filter=$f1,$f2,$f3" >> "$GITHUB_OUTPUT"
+      # Proof-only observation of the host go. Bazel passes the runner's PATH to the tests
+      # (.bazelrc, test --test_env=PATH), and clusteredhub_live_test.go's installTool runs
+      # `go install` of Helm on it. This step copies the runner's own $GOROOT/bin/go byte for byte
+      # to go.real beside it, checks the copy's SHA-256 against the original's, and writes an
+      # observer over go, which hands every call to go.real unchanged and records each call and
+      # each Helm install under $RUNNER_TEMP/go-observer, the directory its sidecar file
+      # go.observer-records names. It exports nothing to a later step, and "Restore the host go"
+      # copies the original back.
+      - name: Place the Go observer over the host go
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/go-observer"
+          records="$root/records"
+          mkdir -p "$records"
+          resolved=$(command -v go)
+          goroot=$(go env GOROOT)
+          bin="$goroot/bin"
+          printf '%s\n' "$resolved" > "$root/command-v-go.txt"
+          printf '%s\n' "$goroot" > "$root/go-env-goroot.txt"
+          if [ "$resolved" != "$bin/go" ]; then
+            echo "::error::command -v go is $resolved, not \$(go env GOROOT)/bin/go ($bin/go), so an observer there would not see the tests' go"
+            exit 1
+          fi
+          cat > "$root/go-observer.py" <<'PY'
+          #!/usr/bin/env python3
+          """Proof-only Go observer, placed as $GOROOT/bin/go of the runner's own Go install.
+
+          The original executable is go.real beside this file, byte for byte, and every call is
+          delegated to it by that absolute path. go.observer-records beside this file names the
+          existing absolute records directory, under $RUNNER_TEMP. Nothing is read from or exported to
+          the environment for either, so a step needs no environment change and a Bazel test, which
+          passes only named variables, reaches the same delegate and records.
+          Delegated stdout/stderr are forwarded as bytes; observation faults never replace
+          Go's exit status. The collector must reject any evidence-error.json file.
+          """
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import signal
+          import subprocess
+          import sys
+          import tempfile
+          import threading
+
+          PUBLIC_ENV = ("GOPROXY", "GOSUMDB", "GONOSUMDB", "GOFLAGS", "GOTOOLCHAIN")
+          HELM_PREFIX = "helm.sh/helm/v3/cmd/helm@"
+
+
+          def write_json(path, value):
+              with path.open("w", encoding="utf-8") as stream:
+                  json.dump(value, stream, indent=2, ensure_ascii=True)
+                  stream.write("\n")
+
+
+          def digest(path):
+              result = hashlib.sha256()
+              with path.open("rb") as stream:
+                  for block in iter(lambda: stream.read(1024 * 1024), b""):
+                      result.update(block)
+              return result.hexdigest()
+
+
+          def evidence_error(directory, message):
+              # This message is evidence failure, never a test assertion or fault catch.
+              sys.stderr.write("GO OBSERVER EVIDENCE ERROR: " + message + "\n")
+              try:
+                  write_json(directory / "evidence-error.json", {"error": message})
+              except OSError as error:
+                  sys.stderr.write("GO OBSERVER EVIDENCE ERROR: cannot retain error: " + str(error) + "\n")
+
+
+          def status_record(returncode):
+              return {"returncode": returncode,
+                      "exit_status": returncode if returncode >= 0 else 128 - returncode,
+                      "signal": -returncode if returncode < 0 else None}
+
+
+          def capture(directory, name, argv):
+              """Keep uninterpreted command answers, including failed answers."""
+              write_json(directory / (name + ".argv.json"), argv)
+              with (directory / (name + ".stdout")).open("wb") as stdout:
+                  with (directory / (name + ".stderr")).open("wb") as stderr:
+                      try:
+                          process = subprocess.run(argv, stdout=stdout, stderr=stderr, check=False)
+                          status = status_record(process.returncode)
+                      except OSError as error:
+                          status = {"returncode": None, "exit_status": None,
+                                    "exec_error": str(error), "signal": None}
+              write_json(directory / (name + ".status.json"), status)
+              if status["returncode"] != 0:
+                  evidence_error(directory, name + " observation failed: " + json.dumps(status))
+              return status
+
+
+          def save_hashes(directory):
+              # Hash the raw captures, argv, status and public environment; not a normalized
+              # version answer. The hash file deliberately does not hash itself.
+              hashes = {path.name: digest(path) for path in sorted(directory.iterdir())
+                        if path.is_file() and path.name != "sha256.json"}
+              write_json(directory / "sha256.json", hashes)
+
+
+          def install_command(argv):
+              # Go's only value-taking global option is -C. Install flags are delegated;
+              # they are not interpreted, removed, or added to the real invocation.
+              index = 0
+              while index < len(argv):
+                  arg = argv[index]
+                  if arg == "-C":
+                      index += 2
+                  elif arg.startswith("-C="):
+                      index += 1
+                  else:
+                      return arg == "install" and any(
+                          item.startswith(HELM_PREFIX) and len(item) > len(HELM_PREFIX)
+                          for item in argv[index + 1:])
+              return False
+
+
+          def observe_install(root, invocation, real_go, argv):
+              directory = Path(tempfile.mkdtemp(prefix="helm-install-", dir=root))
+              try:
+                  write_json(directory / "invocation.json", {
+                      "invocation_directory": str(invocation), "argv": [real_go, *argv],
+                      "public_environment": {key: os.environ.get(key) for key in PUBLIC_ENV},
+                      "GOBIN": os.environ.get("GOBIN")})
+                  gobin = os.environ.get("GOBIN")
+                  if not gobin or not os.path.isabs(gobin):
+                      raise ValueError("successful Helm install has no explicit absolute GOBIN")
+                  # Do not resolve this to a separately installed comparison executable.
+                  # This is exactly the path installTool returns to helmTemplate.
+                  helm = os.path.join(gobin, "helm")
+                  write_json(directory / "executable.json", {
+                      "path": helm, "sha256": digest(Path(helm))})
+                  capture(directory, "helm-version", [helm, "version", "--template", "{{.Version}}"])
+                  capture(directory, "go-version-m", [real_go, "version", "-m", helm])
+              except (OSError, ValueError) as error:
+                  evidence_error(directory, str(error))
+              finally:
+                  try:
+                      save_hashes(directory)
+                  except OSError as error:
+                      evidence_error(directory, "capture hashes: " + str(error))
+
+
+          def delegate(real_go, argv, directory):
+              """Tee both streams independently without decoding or buffering by line."""
+              errors = []
+              logs = []
+              for name in ("stdout", "stderr"):
+                  try:
+                      logs.append((directory / name).open("wb"))
+                  except OSError as error:
+                      errors.append(str(error))
+                      logs.append(None)
+              try:
+                  process = subprocess.Popen([real_go, *argv], stdin=None,
+                                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+              except OSError as error:
+                  for stream in logs:
+                      if stream is not None:
+                          stream.close()
+                  evidence_error(directory, "go.real could not start: " + str(error))
+                  return 127
+
+              def forward_signal(number, _frame):
+                  # The wrapper is the PID CommandContext owns. Forward cancellation too.
+                  try:
+                      process.send_signal(number)
+                  except ProcessLookupError:
+                      pass
+
+              previous = {}
+              for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+                  previous[number] = signal.signal(number, forward_signal)
+
+              def forward(source, target, log):
+                  try:
+                      while True:
+                          data = os.read(source.fileno(), 65536)
+                          if not data:
+                              break
+                          # A capture-file failure must not truncate the real stream.
+                          if log is not None:
+                              try:
+                                  log.write(data)
+                              except OSError as error:
+                                  errors.append("capture stream: " + str(error))
+                                  try:
+                                      log.close()
+                                  except OSError:
+                                      pass
+                                  log = None
+                          view = memoryview(data)
+                          while view:
+                              try:
+                                  written = os.write(target, view)
+                              except BrokenPipeError:
+                                  # Match the child being connected to a closed pipe.
+                                  process.send_signal(signal.SIGPIPE)
+                                  return
+                              view = view[written:]
+                  except OSError as error:
+                      errors.append("forward stream: " + str(error))
+                  finally:
+                      source.close()
+                      if log is not None:
+                          try:
+                              log.close()
+                          except OSError as error:
+                              errors.append("close capture stream: " + str(error))
+
+              threads = [threading.Thread(target=forward, args=(process.stdout, 1, logs[0])),
+                         threading.Thread(target=forward, args=(process.stderr, 2, logs[1]))]
+              for thread in threads:
+                  thread.start()
+              returncode = process.wait()
+              for thread in threads:
+                  thread.join()
+              for number, handler in previous.items():
+                  signal.signal(number, handler)
+              if errors:
+                  evidence_error(directory, "; ".join(errors))
+              return returncode
+
+
+          def exit_like(returncode):
+              if returncode < 0:
+                  number = -returncode
+                  if number not in (signal.SIGKILL, signal.SIGSTOP):
+                      signal.signal(number, signal.SIG_DFL)
+                  os.kill(os.getpid(), number)
+              sys.exit(returncode)
+
+
+          def main():
+              here = os.path.dirname(os.path.abspath(__file__))
+              real_go = os.path.join(here, "go.real")
+              sidecar = os.path.join(here, "go.observer-records")
+              if not os.access(real_go, os.X_OK):
+                  sys.stderr.write("GO OBSERVER EVIDENCE ERROR: no executable go.real beside the observer\n")
+                  sys.exit(125)
+              if os.path.realpath(real_go) == os.path.realpath(__file__):
+                  sys.stderr.write("GO OBSERVER EVIDENCE ERROR: go.real is the observer\n")
+                  sys.exit(125)
+              argv = sys.argv[1:]
+              root = ""
+              try:
+                  with open(sidecar, encoding="utf-8") as stream:
+                      root = stream.read().strip()
+                  if not os.path.isabs(root):
+                      raise ValueError("go.observer-records must name an absolute external directory")
+                  directory = Path(tempfile.mkdtemp(prefix="go-invocation-", dir=root))
+              except (OSError, ValueError) as error:
+                  # The real command still runs. A missing record directory invalidates the
+                  # evidence and is reported, not converted into a planted-fault failure.
+                  sys.stderr.write("GO OBSERVER EVIDENCE ERROR: " + str(error) + "\n")
+                  os.execv(real_go, [real_go, *argv])
+              try:
+                  write_json(directory / "invocation.json", {
+                      "argv": [real_go, *argv], "observer_argv": sys.argv,
+                      "cwd": os.getcwd(), "real_go": real_go, "observer": os.path.abspath(__file__),
+                      "records_sidecar": sidecar,
+                      "real_go_resolved_path": os.path.realpath(real_go),
+                      "public_environment": {key: os.environ.get(key) for key in PUBLIC_ENV},
+                      "GOBIN": os.environ.get("GOBIN"),
+                      "GOWORK": os.environ.get("GOWORK")})
+              except OSError as error:
+                  evidence_error(directory, "invocation metadata: " + str(error))
+              returncode = delegate(real_go, argv, directory)
+              try:
+                  write_json(directory / "status.json", status_record(returncode))
+                  # Same cwd/environment and absolute executable, bypassing the observer.
+                  # Keep actual toolchain output raw, including automatic toolchain choice.
+                  capture(directory, "go-version", [real_go, "version"])
+                  capture(directory, "go-env", [real_go, "env", "-json", *PUBLIC_ENV, "GOVERSION"])
+                  if returncode == 0 and install_command(argv):
+                      observe_install(root, directory, real_go, argv)
+                  save_hashes(directory)
+              except (OSError, ValueError) as error:
+                  evidence_error(directory, "post-command observation: " + str(error))
+              exit_like(returncode)
+
+
+          if __name__ == "__main__":
+              main()
+          PY
+          original=$(sha256sum "$bin/go" | cut -d' ' -f1)
+          printf '%s\n' "$original" > "$root/original.sha256"
+          printf '%s\n' "$bin" > "$root/bin.txt"
+          cp --preserve=mode "$bin/go" "$bin/go.real"
+          copy=$(sha256sum "$bin/go.real" | cut -d' ' -f1)
+          if [ "$copy" != "$original" ]; then
+            echo "::error::$bin/go.real has SHA-256 $copy, not the original's $original"
+            exit 1
+          fi
+          printf '%s\n' "$records" > "$bin/go.observer-records"
+          install -m 0755 "$root/go-observer.py" "$bin/go"
+          observer=$(sha256sum "$root/go-observer.py" | cut -d' ' -f1)
+          replacement=$(sha256sum "$bin/go" | cut -d' ' -f1)
+          if [ "$replacement" != "$observer" ]; then
+            echo "::error::$bin/go has SHA-256 $replacement, not its observer source's $observer"
+            exit 1
+          fi
+          through=$(go env GOROOT)
+          toolchain=$(go env GOTOOLCHAIN)
+          real=$("$bin/go.real" env GOROOT)
+          jq -n --arg command_v_go "$resolved" --arg go_env_goroot "$goroot" --arg path "$bin/go" \
+            --arg original "$original" --arg copy "$copy" --arg replacement "$replacement" \
+            --arg observer "$observer" --arg records "$records" --arg through "$through" \
+            --arg toolchain "$toolchain" --arg real "$real" \
+            '{command_v_go: $command_v_go, go_env_goroot: $go_env_goroot, path: $path,
+              original_sha256: $original, copy_sha256: $copy, replacement_sha256: $replacement,
+              observer_source_sha256: $observer, records: $records,
+              goroot_through_observer: $through, gotoolchain_through_observer: $toolchain,
+              goroot_of_go_real: $real}' > "$root/placement.json"
+          if [ "$through" != "$goroot" ] || [ "$real" != "$goroot" ]; then
+            echo "::error::go env GOROOT reads $through through the observer and $real from go.real, not $goroot"
+            exit 1
+          fi
+          if ! compgen -G "$records/go-invocation-*" > /dev/null; then
+            echo "::error::the observer kept no record of the go env calls above"
+            exit 1
+          fi
       - name: Live tests of envoy-infra against nats-server (natslive)
         # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-workspace-and-its-live-tests
         uses: ./.github/actions/bazel-test
@@ -130,6 +455,44 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-infra-go
           flags: --config=natslive --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1500 --test_env=TESTCONTAINERS_RYUK_DISABLED
+      # Copies the runner's original go back over the observer whatever the steps above did, and
+      # records its hash.
+      - name: Restore the host go
+        if: always()
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/go-observer"
+          if [ ! -f "$root/bin.txt" ]; then
+            echo "The Go observer was not placed, so there is no go to restore."
+            exit 0
+          fi
+          bin=$(cat "$root/bin.txt")
+          original=$(cat "$root/original.sha256")
+          if [ -f "$bin/go.real" ]; then
+            cp --preserve=mode "$bin/go.real" "$bin/go"
+          fi
+          rm -f "$bin/go.observer-records"
+          restored=$(sha256sum "$bin/go" | cut -d' ' -f1)
+          jq -n --arg path "$bin/go" --arg original "$original" --arg restored "$restored" \
+            '{path: $path, original_sha256: $original, restored_sha256: $restored}' > "$root/restore.json"
+          if [ "$restored" != "$original" ]; then
+            echo "::error::the restored $bin/go has SHA-256 $restored, not the original's $original"
+            exit 1
+          fi
+      - name: Upload the Go observer's records
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: go-observer-${{ job.check_run_id }}
+          path: ${{ runner.temp }}/go-observer/
+          if-no-files-found: error
+      # Keep each Go run's test2json events, including on failure.
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
