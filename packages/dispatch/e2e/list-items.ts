@@ -4,9 +4,8 @@ import { createIssue, createProject } from "./api";
 import { documentEditor, openSpec } from "./editor";
 
 /**
- * The list items of a Proof editor and the selection in them, as the list key rows of
- * `list-tab.e2e.ts`, `rich-list-tab.e2e.ts` and `textarea-list-tab.e2e.ts` read them, and the
- * document `openListSpec` opens.
+ * The list items of a Proof editor and the selection in them, as a browser row reads them, and
+ * the document a row opens on a spec of its own (`openListSpec`).
  */
 
 /** A list item's own words, its parent item's words, and its number in an ordered list. */

@@ -4,12 +4,8 @@ import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 
 /**
  * How a test reads the list items CommonMark finds in Markdown, from the tree
- * `mdast-util-from-markdown` builds, and with `gfmItems` GitHub's task items too:
- * `e2e/rich-list-tab.e2e.ts` reads a stored description with it, `e2e/textarea-list-tab.e2e.ts`
- * a writing box's text and the Markdown a document stores, the tests of
- * `features/conversation/textarea-list-tab.ts` a writing box's text, and
- * `features/conversation/list-item-writers.test.ts` the textarea's text and the Markdown the Proof
- * engine writes, so each names an item by the same words. `paragraphWords`, `blockWords` and
+ * `mdast-util-from-markdown` builds, and with `gfmItems` GitHub's task items too, so that every
+ * test that reads them names an item by the same words. `paragraphWords`, `blockWords` and
  * `firstItem` read the words and blocks of a tree each test parses with its own options.
  */
 
