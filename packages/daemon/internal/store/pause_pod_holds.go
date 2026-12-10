@@ -403,6 +403,11 @@ func pauseOwesLaunchWhere(project, issue string) string {
 // again, so the read returns such a hold whatever since. A resume that a ready stamped and that
 // stays open owes nothing, so it brings no hold into the read. project is the Dispatch key.
 //
+// A claim is one of a hold's claims (PausePodHold.ClaimsOnly) where it may run (claimMayRun) or
+// where a launch a pause still owes is its own: the resume names its token (pod_resumes.claim).
+// Two claims of one issue can hold one role (record.WorkerClaim), and a launch owed to one of them
+// is not the other's, so another claim of the role that may not run is not among them.
+//
 // A hold's pauses (holdsPauses) are its own pause and, while it stands, each later pause of the
 // project that opened no hold of its own over the issue's pod: a later pause opens no second hold
 // over a hold that stands (OpenPausePodHoldTx), so the standing hold reads what that later pause
@@ -447,7 +452,7 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 			left join lateral (select array_agg(c.token order by c.token) as kept
 				from claims c
 				where c.project = lower(h.project) and c.issue = h.issue
-					and (`+claimMayRun+` or exists (`+pauseOwesLaunch("lower(h.project)", "h.issue")+` and owed.role = c.role))) k on true
+					and (`+claimMayRun+` or exists (`+pauseOwesLaunch("lower(h.project)", "h.issue")+` and owed.claim = c.token))) k on true
 			left join idle_release_declines d on d.project = lower(h.project) and d.issue = h.issue
 				and h.ended_at is null and k.kept is not null
 			where h.project = $1`+ofIssues+` and (h.ended_at is null or h.ended_at > $2 or l.let_out > $2 or cardinality(o.owed_roles) > 0)

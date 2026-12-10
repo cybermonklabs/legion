@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    A pause-held pod now matches an owed launch to its exact claim, not to every claim of the same role.
+    A retired sibling claim with no process no longer prevents the pod update round from recognizing the waiting launch.
+time: 2026-12-10T11:15:09Z
+custom:
+    Issue: pause-owed-claim

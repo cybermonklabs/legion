@@ -197,11 +197,13 @@ func TestTheUnusedPodReadsAClaimThatMayRunAsClaimMayRunDoes(t *testing.T) {
 }
 
 // A held pod of an ended pause that only claims of its issue still need, a claim that may run or a
-// role a pause still owes a launch, is read with those claims (PausePodHold.ClaimsOnly) from the
+// claim a pause still owes a launch, is read with those claims (PausePodHold.ClaimsOnly) from the
 // pause's end (ClaimsOnlySince), each once. That is what lets a round tell a pod that only its own
-// waiting launch keeps (internal/daemon's podHolds.awaited). Anything else that needs the pod
-// leaves both unset: a row a pause held, or a launch owed to a role with no claim. A pod nothing
-// needs reads unused, with neither set.
+// waiting launch keeps (internal/daemon's podHolds.awaited). Another claim of the owed launch's
+// role is none of them where it may not run and no launch is owed to it: two claims of one issue
+// can hold one role (record.WorkerClaim). Anything else that needs the pod leaves both unset: a row
+// a pause held, or a launch owed to a role with no claim. A pod nothing needs reads unused, with
+// neither set.
 func TestAHeldPodThatOnlyClaimsNeedIsReadWithThoseClaims(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -262,6 +264,18 @@ func TestAHeldPodThatOnlyClaimsNeedIsReadWithThoseClaims(t *testing.T) {
 	want("with a launch owed to the released implementer", false, []claim.Token{token})
 	put(supervise.StateLaunching)
 	want("with a launch owed to the launching implementer", false, []claim.Token{token})
+	// A second claim of the role, the numbered agent `…-implementer-2`, retired with no locator, may
+	// not run, and the launch the pause owes names the role's own claim, not it: the read names the
+	// own claim alone, from the same end.
+	second := supervise.Claim{Token: "legion-legion-legion-208-implementer-2", Project: "legion", Tree: rootIssue,
+		Issue: rootIssue, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateRetired}
+	if err := st.PutClaim(ctx, second); err != nil {
+		t.Fatalf("put the retired second implementer: %v", err)
+	}
+	if may, err := st.StoredClaimMayRun(ctx, second.Token, math.MaxInt64); err != nil || may {
+		t.Fatalf("the retired second implementer with no locator: claimMayRun = %t, %v; want false", may, err)
+	}
+	want("with a launch owed to the launching implementer beside a retired second implementer", false, []claim.Token{token})
 	owe(claim.RoleTester)
 	want("with a launch owed to a tester with no claim", false, nil)
 }
