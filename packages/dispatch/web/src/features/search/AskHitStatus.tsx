@@ -1,6 +1,5 @@
 import { actorActText } from "@legion/contracts/actor-label";
 import { Fragment, type ReactNode, useLayoutEffect, useMemo, useState } from "react";
-
 import type { DisplayTree, SearchAsk } from "../../api/types";
 import { badgeLow, textMutedOnSelectedCard, textPrimaryOnSurface } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
@@ -15,6 +14,7 @@ import {
   EMPTY_CUT,
   type TaskCommentScope,
   taskFormOrdinals,
+  WHOLE_TEXT,
 } from "../refs/task-comments";
 import type { TextSource } from "../refs/text-references";
 import { textHead, treeHead } from "../refs/tree-fragment";
@@ -122,6 +122,7 @@ export function AskHitStatus({
                         the renderer then parses it, as it parses every stored text of that
                         server's answers. */}
                     <MarkdownBody
+                      taskComments={WHOLE_TEXT}
                       markdown={label}
                       source={source}
                       surface="search-ask-chosen-options"

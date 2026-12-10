@@ -18,7 +18,7 @@
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 
 /** The comment's characters, exactly. */
-const TASK_FORM_COMMENT = "<!-- -->";
+export const TASK_FORM_COMMENT = "<!-- -->";
 
 /**
  * Whether `paragraph`, the child at `index` of `parent`, holds the task form's comment: it is the

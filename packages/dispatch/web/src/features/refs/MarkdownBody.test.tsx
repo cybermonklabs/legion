@@ -28,7 +28,7 @@ import {
   installFakeParseWorker,
   restoreParseWorker,
 } from "./parse-worker-fixture";
-import { cutScope, EMPTY_CUT, type TaskCommentScope } from "./task-comments";
+import { cutScope, EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import {
   COMMENT,
   DRAWING_CASES,
@@ -94,6 +94,7 @@ describe("Dispatch pictures", () => {
     const view = render(
       withQueries(
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={
             "Look: ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)\n\n![](dispatch://CORE/artifact/plan-png@v3)\n\n![face.png](dispatch://agent/ses-1/artifact/face-png@v2)"
           }
@@ -130,6 +131,7 @@ describe("Dispatch pictures", () => {
     const view = render(
       withQueries(
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={
             "![sending.png](pending-upload:01234567-89ab-4cde-8fab-0123456789ab) ![chart](https://example.com/a.png) ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)"
           }
@@ -159,6 +161,7 @@ describe("Dispatch pictures", () => {
     const view = render(
       withQueries(
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={
             "![face \\[1\\] back\\\\slash.png](dispatch://agent/ses-1/artifact/face-png@v1)"
           }
@@ -180,6 +183,7 @@ describe("Dispatch pictures", () => {
     const view = render(
       withQueries(
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown="See ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)"
           variant="inline"
         />
@@ -206,7 +210,12 @@ describe("Dispatch pictures", () => {
       issueSummary([picture])
     );
     const view = render(
-      withQueries(<MarkdownBody markdown="![shot.png](dispatch://CORE-1/artifact/shot-png)" />)
+      withQueries(
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown="![shot.png](dispatch://CORE-1/artifact/shot-png)"
+        />
+      )
     );
 
     try {
@@ -228,7 +237,10 @@ describe("Dispatch pictures", () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const view = render(
       <QueryClientProvider client={queryClient}>
-        <MarkdownBody markdown="![shot.png](dispatch://CORE-1/artifact/shot-png)" />
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown="![shot.png](dispatch://CORE-1/artifact/shot-png)"
+        />
       </QueryClientProvider>
     );
 
@@ -267,7 +279,12 @@ describe("Dispatch pictures", () => {
     };
     const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issueSummary([notes]));
     const view = render(
-      withQueries(<MarkdownBody markdown="![notes](dispatch://CORE-1/artifact/notes-md)" />)
+      withQueries(
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown="![notes](dispatch://CORE-1/artifact/notes-md)"
+        />
+      )
     );
 
     try {
@@ -282,7 +299,12 @@ describe("Dispatch pictures", () => {
 
   test("a plain click on a picture opens it at full size instead of following its link", async () => {
     const view = render(
-      withQueries(<MarkdownBody markdown="![shot.png](dispatch://CORE-1/artifact/shot-png@v1)" />)
+      withQueries(
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown="![shot.png](dispatch://CORE-1/artifact/shot-png@v1)"
+        />
+      )
     );
 
     try {
@@ -317,7 +339,12 @@ describe("Dispatch pictures", () => {
     // A hand-written or stale reference can pin a version the server does not serve; the
     // thumbnail's load then fails, and the reference reads as its title with no broken glyph.
     const view = render(
-      withQueries(<MarkdownBody markdown="See dispatch://CORE-1/artifact/shot-png@v99" />)
+      withQueries(
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown="See dispatch://CORE-1/artifact/shot-png@v99"
+        />
+      )
     );
 
     try {
@@ -345,7 +372,12 @@ describe("Dispatch pictures", () => {
       issueSummary([{ ...picture, kind: "file", name: "notes.pdf", slug: "notes-pdf" }])
     );
     const view = render(
-      withQueries(<MarkdownBody markdown="See dispatch://CORE-1/artifact/notes-pdf" />)
+      withQueries(
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown="See dispatch://CORE-1/artifact/notes-pdf"
+        />
+      )
     );
 
     try {
@@ -362,7 +394,12 @@ describe("Dispatch pictures", () => {
       issueSummary([{ ...picture, kind: "file", name: "notes.pdf", slug: "notes-pdf" }])
     );
     const view = render(
-      withQueries(<MarkdownBody markdown="![notes](dispatch://CORE-1/artifact/notes-pdf@v1)" />)
+      withQueries(
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown="![notes](dispatch://CORE-1/artifact/notes-pdf@v1)"
+        />
+      )
     );
 
     try {
@@ -396,6 +433,7 @@ describe("Dispatch pictures", () => {
     const view = render(
       withQueries(
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={`![shot](dispatch://CORE-1/artifact/${slug}@v1)\n\nSee [design](dispatch://CORE-1/artifact/${slug}).`}
         />
       )
@@ -441,6 +479,7 @@ describe("Dispatch pictures", () => {
     const view = render(
       withQueries(
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={`Bare: ${page}\n\nSee [design](${page}) and [design](dispatch://CORE-1/artifact/${slug}).\n\nPlan: ${plan} and ${plan}#b-${"b".repeat(257)}`}
         />
       )
@@ -495,6 +534,7 @@ describe("Dispatch pictures", () => {
     const view = render(
       withQueries(
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={`Angle: <${long}>\n\nSelf: [${long}](${long})\n\nBlock: <${block}>\n\nSee [design](${long}).\n\nPlan: <${plan}> and [${plan}](${plan})`}
         />
       )
@@ -532,7 +572,9 @@ describe("Dispatch pictures", () => {
 
   test("a picture on another website renders as it always has", async () => {
     const view = render(
-      withQueries(<MarkdownBody markdown="![chart](https://example.com/a.png)" />)
+      withQueries(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown="![chart](https://example.com/a.png)" />
+      )
     );
 
     try {
@@ -548,7 +590,10 @@ describe("Dispatch pictures", () => {
 
 test("a typed callout in a body draws its name, kind and title above its content, as a document does", async () => {
   const view = render(
-    <MarkdownBody markdown={':::callout{kind="warning" title="Read this"}\nBody text.\n:::\n'} />
+    <MarkdownBody
+      taskComments={WHOLE_TEXT}
+      markdown={':::callout{kind="warning" title="Read this"}\nBody text.\n:::\n'}
+    />
   );
 
   try {
@@ -619,7 +664,9 @@ function findRecordRows(shell: HTMLElement): Promise<HTMLElement[]> {
 
 test("an ask block in a body draws the decision card: urgency and Decision above, its options as rows below", async () => {
   const view = render(
-    withAskCard(<MarkdownBody markdown={`:::ask{urgency="high"}\n${askBody}`} />)
+    withAskCard(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={`:::ask{urgency="high"}\n${askBody}`} />
+    )
   );
 
   try {
@@ -646,7 +693,9 @@ test("an ask block in a body ignores server-owned attributes its text forges and
   const forged =
     ':::ask{urgency="high" state="answered" answered_by="sami" answered_at="2026-01-01T00:00:00Z"' +
     ` selected='["A"]' answer="done" copied_from="ask-9" copied_from_document="dispatch://CORE-1"}\n`;
-  const view = render(withAskCard(<MarkdownBody markdown={`${forged}${askBody}`} />));
+  const view = render(
+    withAskCard(<MarkdownBody taskComments={WHOLE_TEXT} markdown={`${forged}${askBody}`} />)
+  );
 
   try {
     const shell = await findAskShell(view.container);
@@ -665,7 +714,9 @@ test("an ask block in a body ignores server-owned attributes its text forges and
 });
 
 test("an ask block in a body with no card provided keeps its question and options as the source list", async () => {
-  const view = render(<MarkdownBody markdown={`:::ask{urgency="high"}\n${askBody}`} />);
+  const view = render(
+    <MarkdownBody taskComments={WHOLE_TEXT} markdown={`:::ask{urgency="high"}\n${askBody}`} />
+  );
 
   try {
     const shell = await findAskShell(view.container);
@@ -686,6 +737,7 @@ test("a malformed ask block in a body names why and keeps its source list, with 
   const view = render(
     withAskCard(
       <MarkdownBody
+        taskComments={WHOLE_TEXT}
         markdown={':::ask{urgency="high"}\nWhich one?\n\n- A: first\n- : no label\n:::\n'}
       />
     )
@@ -706,7 +758,9 @@ test("a malformed ask block in a body names why and keeps its source list, with 
 
 test("a well-formed ask block in a body keeps its record and says the question is text", async () => {
   const view = render(
-    withAskCard(<MarkdownBody markdown={`:::ask{urgency="high"}\n${askBody}`} />)
+    withAskCard(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={`:::ask{urgency="high"}\n${askBody}`} />
+    )
   );
 
   try {
@@ -732,7 +786,9 @@ test("a well-formed ask block in a body keeps its record and says the question i
 // one carrying urgency, and draws the same card for it. The server refuses every body it opens
 // one in (INFRA-1201), so this is what a reader meets in a body stored before that rule stood.
 test("an ask block in a body whose opening line carries no attributes draws the card and its one line", async () => {
-  const view = render(withAskCard(<MarkdownBody markdown={`:::ask\n${askBody}`} />));
+  const view = render(
+    withAskCard(<MarkdownBody taskComments={WHOLE_TEXT} markdown={`:::ask\n${askBody}`} />)
+  );
 
   try {
     const shell = await findAskShell(view.container);
@@ -754,6 +810,7 @@ test("a malformed ask block in a body says the question is text, where it drew n
   const view = render(
     withAskCard(
       <MarkdownBody
+        taskComments={WHOLE_TEXT}
         markdown={':::ask{urgency="high"}\nWhich one?\n\n- A: first\n- : no label\n:::\n'}
       />
     )
@@ -781,7 +838,7 @@ test("a decision written inside another decision's option keeps each card in its
   // the inner `:::` would close a three-colon outer block too.
   const markdown =
     '::::ask{urgency="high"}\nOuter?\n\n- A: first\n\n  :::ask\n  Inner?\n\n  - X: x\n  :::\n- B: second\n::::\n';
-  const view = render(withAskCard(<MarkdownBody markdown={markdown} />));
+  const view = render(withAskCard(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />));
 
   try {
     const [outer, inner] = await waitFor(() => {
@@ -826,7 +883,10 @@ test("a decision written inside another decision's option keeps each card in its
 
 test("a container directive the schema refuses shows its fence lines and the body still formats", async () => {
   const view = render(
-    <MarkdownBody markdown={"Some **bold** text\n\n:::note\nA note line\n:::\n"} />
+    <MarkdownBody
+      taskComments={WHOLE_TEXT}
+      markdown={"Some **bold** text\n\n:::note\nA note line\n:::\n"}
+    />
   );
 
   try {
@@ -846,7 +906,9 @@ test("a decision the read-only parse refuses leaves the valid decision beside it
   const refused = ":::ask\n## Heading\n\nWhich?\n\n- X: x\n:::\n";
   const valid = `:::ask{urgency="high"}\n${askBody}`;
   for (const markdown of [`${refused}\n${valid}`, `${valid}\n${refused}`]) {
-    const view = render(withAskCard(<MarkdownBody markdown={markdown} />));
+    const view = render(
+      withAskCard(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />)
+    );
 
     try {
       const shell = await findAskShell(view.container);
@@ -884,7 +946,12 @@ test("a decision the read-only parse refuses leaves the valid decision beside it
 });
 
 test("a Pandoc fenced div reads as text and the body still formats", async () => {
-  const view = render(<MarkdownBody markdown={"Some **bold** text\n\n::: warning\nBody\n:::\n"} />);
+  const view = render(
+    <MarkdownBody
+      taskComments={WHOLE_TEXT}
+      markdown={"Some **bold** text\n\n::: warning\nBody\n:::\n"}
+    />
+  );
 
   try {
     expect(await within(view.container).findByText("bold", { selector: "strong" })).toBeDefined();
@@ -896,7 +963,7 @@ test("a Pandoc fenced div reads as text and the body still formats", async () =>
 });
 
 test("a code span containing tag-shaped text renders the literal characters with no backslashes", async () => {
-  const view = render(<MarkdownBody markdown="Use `<img src=x>` here" />);
+  const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown="Use `<img src=x>` here" />);
 
   try {
     const code = await within(view.container).findByText("<img src=x>", { selector: "code" });
@@ -921,7 +988,7 @@ for (const [what, markdown] of [
   ["an inline HTML comment", `**Retro** complete <!-- legion: done --> today.`],
 ] as const) {
   test(`a body holding ${what} renders its Markdown, with no comment text and no fallback`, async () => {
-    const view = render(<MarkdownBody markdown={markdown} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
 
     try {
       expect(
@@ -939,7 +1006,10 @@ for (const [what, markdown] of [
 
 test("a body of raw HTML shows its text literally, creates no element, and still formats", async () => {
   const view = render(
-    <MarkdownBody markdown={"Before **it**:\n\n<img src=x onerror=alert(1)>\n\nAfter **it**."} />
+    <MarkdownBody
+      taskComments={WHOLE_TEXT}
+      markdown={"Before **it**:\n\n<img src=x onerror=alert(1)>\n\nAfter **it**."}
+    />
   );
 
   try {
@@ -965,7 +1035,7 @@ test("raw unsupported HTML renders as literal text with no element created", asy
     ["<img src=x onerror=alert(1)>", "img"],
     ["<div>y</div>", "div"],
   ] as const) {
-    const view = render(<MarkdownBody markdown={markdown} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
 
     try {
       expect(await within(view.container).findByText(markdown)).not.toBeNull();
@@ -984,7 +1054,10 @@ test("a clock time such as 16:25Z renders as Markdown, not as the literal-text f
   // every agent progress note with a timestamp into raw Markdown source and leave historical spec
   // versions empty.
   const view = render(
-    <MarkdownBody markdown={"Production deploys **held** since 16:25Z.\n\n- retry at 04:20Z"} />
+    <MarkdownBody
+      taskComments={WHOLE_TEXT}
+      markdown={"Production deploys **held** since 16:25Z.\n\n- retry at 04:20Z"}
+    />
   );
 
   try {
@@ -1036,7 +1109,7 @@ test("a bare dispatch ask reference renders an inline link to the ask route with
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={queryClient}>
-      <MarkdownBody markdown="see dispatch://CORE-1/ask/ask-1" />
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown="see dispatch://CORE-1/ask/ask-1" />
     </QueryClientProvider>
   );
 
@@ -1098,7 +1171,10 @@ test("a block reference reads as the headline of its text: the pinned version's,
   );
   const view = render(
     withQueries(
-      <MarkdownBody markdown="Now dispatch://CORE-1/spec#b-p1 and then dispatch://CORE-1/spec#b-p1@v2." />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown="Now dispatch://CORE-1/spec#b-p1 and then dispatch://CORE-1/spec#b-p1@v2."
+      />
     )
   );
 
@@ -1178,7 +1254,10 @@ test("a block reference to a deleted post keeps the words its author wrote, and 
   } as never);
   const view = render(
     withQueries(
-      <MarkdownBody markdown={`One ${block("b1")}\n\nTwo ${block("b2")}\n\nThree ${block("b3")}`} />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={`One ${block("b1")}\n\nTwo ${block("b2")}\n\nThree ${block("b3")}`}
+      />
     )
   );
   const link = (id: string) =>
@@ -1198,7 +1277,9 @@ test("a block reference to a deleted post keeps the words its author wrote, and 
 });
 
 test("a dispatch reference inside a code span stays literal text, not a link", async () => {
-  const view = render(<MarkdownBody markdown="Use `dispatch://CORE-1` as the ref" />);
+  const view = render(
+    <MarkdownBody taskComments={WHOLE_TEXT} markdown="Use `dispatch://CORE-1` as the ref" />
+  );
 
   try {
     const code = await within(view.container).findByText("dispatch://CORE-1", {
@@ -1212,7 +1293,9 @@ test("a dispatch reference inside a code span stays literal text, not a link", a
 });
 
 test("an external URL unrelated to the app renders as an ordinary link", async () => {
-  const view = render(<MarkdownBody markdown="See https://example.com/docs for details" />);
+  const view = render(
+    <MarkdownBody taskComments={WHOLE_TEXT} markdown="See https://example.com/docs for details" />
+  );
 
   try {
     const link = await within(view.container).findByRole("link", {
@@ -1229,7 +1312,9 @@ test("an external URL unrelated to the app renders as an ordinary link", async (
 // keeps an address whole (`@legion/proof-editor`'s `whole-addresses.ts`) puts back as text only a
 // link that starts inside an address, so a dot or a hyphen in the local part cuts nothing here.
 test("a bare email in text renders as a link to its mailto: address", async () => {
-  const view = render(<MarkdownBody markdown="Mail john.doe@example.com for details" />);
+  const view = render(
+    <MarkdownBody taskComments={WHOLE_TEXT} markdown="Mail john.doe@example.com for details" />
+  );
 
   try {
     const link = await within(view.container).findByRole("link", {
@@ -1291,7 +1376,10 @@ test("two references in one body each resolve their own inline link and title, r
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={queryClient}>
-      <MarkdownBody markdown="Compare dispatch://CORE-1/ask/ask-1 with dispatch://CORE/artifact/runbook-md" />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown="Compare dispatch://CORE-1/ask/ask-1 with dispatch://CORE/artifact/runbook-md"
+      />
     </QueryClientProvider>
   );
 
@@ -1321,6 +1409,7 @@ test("two references in one body each resolve their own inline link and title, r
 test("inline bodies retain code marks in every paragraph and never link their literal references", async () => {
   const view = render(
     <MarkdownBody
+      taskComments={WHOLE_TEXT}
       markdown={"First `one`.\n\nSecond `dispatch://CORE-1`.\n\n- Third `three`"}
       variant="inline"
     />
@@ -1345,7 +1434,9 @@ for (const [name, markdown, language] of [
   ["raw language", "```TypeScript\nconst n = 1\n```", "TypeScript"],
 ] as const) {
   test(`compact ${name} keeps only a nonempty authored language attribute`, async () => {
-    const view = render(<MarkdownBody markdown={markdown} variant="inline" />);
+    const view = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} variant="inline" />
+    );
     try {
       await waitFor(() => expect(view.container.querySelector("code")).not.toBeNull());
       expect(view.container.querySelector("code")?.getAttribute("data-language")).toBe(language);
@@ -1398,7 +1489,10 @@ test("a hand-authored Markdown link to a dispatch:// target resolves through dat
   // anchor, to prove that attribute is what MarkdownBody actually resolves against.
   const view = render(
     <QueryClientProvider client={queryClient}>
-      <MarkdownBody markdown="see [the ask](dispatch://CORE-1/ask/ask-1) for details" />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown="see [the ask](dispatch://CORE-1/ask/ask-1) for details"
+      />
     </QueryClientProvider>
   );
 
@@ -1419,17 +1513,21 @@ test("a hand-authored Markdown link to a dispatch:// target resolves through dat
 // re-parses it, so syntax that has closed since the last delta formats, and nothing stays frozen
 // at the first delta's text.
 test("a body re-renders when its text grows, formatting what has closed since", async () => {
-  const view = render(<MarkdownBody markdown="**Bo" />);
+  const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown="**Bo" />);
   try {
     await waitFor(() => expect(view.container.textContent).toBe("**Bo"));
-    view.rerender(<MarkdownBody markdown={"**Bold** so far\n\n- first\n- sec"} />);
+    view.rerender(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={"**Bold** so far\n\n- first\n- sec"} />
+    );
     await waitFor(() => expect(view.container.querySelector("strong")?.textContent).toBe("Bold"));
     expect(Array.from(view.container.querySelectorAll("li"), (item) => item.textContent)).toEqual([
       "first",
       "sec",
     ]);
     expect(view.container.textContent).not.toContain("**");
-    view.rerender(<MarkdownBody markdown={"**Bold** so far\n\n- first\n- second"} />);
+    view.rerender(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={"**Bold** so far\n\n- first\n- second"} />
+    );
     await waitFor(() =>
       expect(view.container.querySelectorAll("li")[1]?.textContent).toBe("second")
     );
@@ -1442,6 +1540,7 @@ test("a body re-renders when its text grows, formatting what has closed since", 
 test("a task item draws one disabled checkbox, ticked as its source is, in every list shape", async () => {
   const view = render(
     <MarkdownBody
+      taskComments={WHOLE_TEXT}
       markdown={[
         "- [x] done\n- [ ] todo",
         "Loose:",
@@ -1530,12 +1629,17 @@ test.each([
   const opening = "Already on screen.";
   const next = "Added in the next paint.";
   const view = render(
-    <MarkdownBody markdown={opening} preservePaintedNodes={preservePaintedNodes} />
+    <MarkdownBody
+      taskComments={WHOLE_TEXT}
+      markdown={opening}
+      preservePaintedNodes={preservePaintedNodes}
+    />
   );
   try {
     const first = await view.findByText(opening);
     view.rerender(
       <MarkdownBody
+        taskComments={WHOLE_TEXT}
         markdown={`${opening}\n\n${next}`}
         preservePaintedNodes={preservePaintedNodes}
       />
@@ -1563,7 +1667,9 @@ test("preserves unchanged nested task items and reference portals as the list gr
   });
   const first =
     "Opening.\n\n- Parent\n  - [x] Kept dispatch://CORE/artifact/runbook-md\n  - Growing";
-  const view = render(<MarkdownBody markdown={first} preservePaintedNodes />);
+  const view = render(
+    <MarkdownBody taskComments={WHOLE_TEXT} markdown={first} preservePaintedNodes />
+  );
   const body = markdownElement(view.container);
   const removed = nodesRemovedDuring(body);
   try {
@@ -1580,7 +1686,11 @@ test("preserves unchanged nested task items and reference portals as the list gr
 
     const inserted = first.replace("\n\n- Parent", "\n\nNew paragraph.\n\n- Parent");
     view.rerender(
-      <MarkdownBody markdown={`${inserted} now\n  - Added after it`} preservePaintedNodes />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={`${inserted} now\n  - Added after it`}
+        preservePaintedNodes
+      />
     );
     expect(await within(body).findByText("Growing now")).toBeInTheDocument();
     expect(within(body).getByText("Added after it")).toBeInTheDocument();
@@ -1609,6 +1719,7 @@ test("preserves unchanged nested task items and reference portals as the list gr
 test("preserves unchanged list items when an earlier list disappears and the kept list grows", async () => {
   const view = render(
     <MarkdownBody
+      taskComments={WHOLE_TEXT}
       markdown={"- alpha\n- beta\n\nMiddle.\n\n- kept one\n- kept two"}
       preservePaintedNodes
     />
@@ -1623,7 +1734,11 @@ test("preserves unchanged list items when an earlier list disappears and the kep
     const twoText = two.firstChild;
 
     view.rerender(
-      <MarkdownBody markdown={"Middle.\n\n- kept one\n- kept two\n- added"} preservePaintedNodes />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={"Middle.\n\n- kept one\n- kept two\n- added"}
+        preservePaintedNodes
+      />
     );
     expect(await within(body).findByText("added")).toBeInTheDocument();
     expect(body.querySelector("ul")).toBe(list);
@@ -1646,7 +1761,9 @@ test("preserves unchanged list items shared by many candidate lists", async () =
     "- unrelated",
     ...Array.from({ length: 9 }, (_, index) => `- kept\n- old label ${index + 1}`),
   ].join("\n\nBetween lists.\n\n");
-  const view = render(<MarkdownBody markdown={first} preservePaintedNodes />);
+  const view = render(
+    <MarkdownBody taskComments={WHOLE_TEXT} markdown={first} preservePaintedNodes />
+  );
   const body = markdownElement(view.container);
   try {
     await within(body).findByText("old label 9");
@@ -1657,7 +1774,9 @@ test("preserves unchanged list items shared by many candidate lists", async () =
     );
     expect(original.size).toBe(9);
 
-    view.rerender(<MarkdownBody markdown={"- kept\n- added"} preservePaintedNodes />);
+    view.rerender(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={"- kept\n- added"} preservePaintedNodes />
+    );
     expect(await within(body).findByText("added")).toBeInTheDocument();
     const kept = within(body).getByText("kept");
     const text = original.get(kept);
@@ -1670,7 +1789,11 @@ test("preserves unchanged list items shared by many candidate lists", async () =
 
 test("preserves unchanged items inside a growing quote when an earlier quote disappears", async () => {
   const view = render(
-    <MarkdownBody markdown={"> - unrelated\n\nBetween quotes.\n\n> - kept"} preservePaintedNodes />
+    <MarkdownBody
+      taskComments={WHOLE_TEXT}
+      markdown={"> - unrelated\n\nBetween quotes.\n\n> - kept"}
+      preservePaintedNodes
+    />
   );
   const body = markdownElement(view.container);
   try {
@@ -1681,7 +1804,13 @@ test("preserves unchanged items inside a growing quote when an earlier quote dis
     const text = kept.firstChild;
     expect(quote).toBeInstanceOf(HTMLElement);
 
-    view.rerender(<MarkdownBody markdown={"> - kept\n> - added"} preservePaintedNodes />);
+    view.rerender(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={"> - kept\n> - added"}
+        preservePaintedNodes
+      />
+    );
     expect(await within(body).findByText("added")).toBeInTheDocument();
     expect(body.querySelector("blockquote")).toBe(quote);
     expect(body.querySelector("ul")).toBe(list);
@@ -1695,7 +1824,9 @@ test("preserves unchanged items inside a growing quote when an earlier quote dis
 
 test("preserves unchanged paragraphs and their paint timing when siblings reorder", async () => {
   const firstPaint = "First paragraph.\n\nSecond paragraph.\n\nLast paragraph.";
-  const view = render(<MarkdownBody markdown={firstPaint} preservePaintedNodes />);
+  const view = render(
+    <MarkdownBody taskComments={WHOLE_TEXT} markdown={firstPaint} preservePaintedNodes />
+  );
   const body = markdownElement(view.container);
   const removed = nodesRemovedDuring(body);
 
@@ -1708,7 +1839,9 @@ test("preserves unchanged paragraphs and their paint timing when siblings reorde
     // The new paragraph could take the first paragraph's shell if the timing marker made it
     // compare as a changed node.
     const reordered = "Second paragraph.\n\nNew paragraph.\n\nFirst paragraph.\n\nLast paragraph.";
-    view.rerender(<MarkdownBody markdown={reordered} preservePaintedNodes />);
+    view.rerender(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={reordered} preservePaintedNodes />
+    );
     const added = await within(body).findByText("New paragraph.");
     const paragraphs = topParagraphs(view.container);
     expect(paragraphs[0]).toBe(second);
@@ -1720,6 +1853,7 @@ test("preserves unchanged paragraphs and their paint timing when siblings reorde
     first.setAttribute("data-after-paint", "kept");
     view.rerender(
       <MarkdownBody
+        taskComments={WHOLE_TEXT}
         markdown={reordered.replace("First paragraph.", "First paragraph grew.")}
         preservePaintedNodes
       />
@@ -1885,7 +2019,7 @@ describe("A long body parsed in the worker", () => {
   test("paints its text at once, marked pending, then its formatted body", async () => {
     const worker = installFakeParseWorker();
     const markdown = longBody("A list the worker is parsing");
-    const view = render(<MarkdownBody markdown={markdown} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
 
     try {
       // The reader has the body's own text while the worker parses it: readable, selectable,
@@ -1912,7 +2046,7 @@ describe("A long body parsed in the worker", () => {
     const worker = installFakeParseWorker();
     const markdown = `${longBody("A retro the worker is parsing")}\n${LEGION_FOOTER}\n`;
     expect(markdown.length).toBeGreaterThan(markdownWorkerThreshold);
-    const view = render(<MarkdownBody markdown={markdown} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
 
     try {
       await act(() => worker.answer(0));
@@ -1942,7 +2076,9 @@ describe("A long body parsed in the worker", () => {
     const markdown = longBody(
       "A picture over a list\n\n![shot.png](dispatch://CORE-1/artifact/shot-png@v1)"
     );
-    const view = render(withQueries(<MarkdownBody markdown={markdown} />));
+    const view = render(
+      withQueries(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />)
+    );
 
     try {
       await act(() => worker.answer(0));
@@ -1989,7 +2125,10 @@ describe("A long body parsed in the worker", () => {
     const scrollBy = spyOn(window, "scrollBy").mockImplementation(() => undefined);
     const view = render(
       <>
-        <MarkdownBody markdown={paragraphBody("A long body above the reader")} />
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={paragraphBody("A long body above the reader")}
+        />
         <p data-testid="under">The turn the reader is reading.</p>
       </>
     );
@@ -2014,13 +2153,13 @@ describe("A long body parsed in the worker", () => {
     const worker = installFakeParseWorker();
     const first = longBody("A turn still streaming");
     const grown = `${first}${"- y\n".repeat(50)}`;
-    const view = render(<MarkdownBody markdown={first} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={first} />);
 
     try {
       await act(() => worker.answer(0));
       await waitFor(() => expect(topItems(view.container)).toHaveLength(longItems));
 
-      view.rerender(<MarkdownBody markdown={grown} />);
+      view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={grown} />);
       await waitFor(() => expect(pendingMark(view.container)).toBe("true"));
       expect(topItems(view.container)).toHaveLength(longItems);
       expect(view.container.textContent).not.toContain("- x");
@@ -2049,12 +2188,12 @@ describe("A long body parsed in the worker", () => {
     const first = longBody("A turn streaming past the worker");
     const grown = `${first}${"- y\n".repeat(50)}`;
     const grownAgain = `${grown}${"- z\n".repeat(50)}`;
-    const view = render(<MarkdownBody markdown={first} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={first} />);
 
     try {
       await worker.waitForRequests(1);
-      view.rerender(<MarkdownBody markdown={grown} />);
-      view.rerender(<MarkdownBody markdown={grownAgain} />);
+      view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={grown} />);
+      view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={grownAgain} />);
       await flushTasks();
       // The worker holds the frame it started on and nothing else: neither frame written since
       // was posted behind it.
@@ -2090,21 +2229,21 @@ describe("A long body parsed in the worker", () => {
     const frames = [0, 1, 2, 3, 4].map(
       (frame) => `${longBody("A turn the worker cannot keep up with")}${"- y\n".repeat(frame * 20)}`
     );
-    const view = render(<MarkdownBody markdown={frames[0]} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={frames[0]} />);
 
     try {
       await worker.waitForRequests(1);
       // Two more frames are written while the worker is still on the first: the reader is shown
       // the frame it was holding, and the newest takes its place.
-      view.rerender(<MarkdownBody markdown={frames[1]} />);
-      view.rerender(<MarkdownBody markdown={frames[2]} />);
+      view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={frames[1]} />);
+      view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={frames[2]} />);
       await act(() => worker.answer(0));
       await waitFor(() => expect(topItems(view.container)).toHaveLength(longItems));
       expect(pendingMark(view.container)).toBe("true");
 
       // The stream writes on while that frame is parsed, and the body grows again.
-      view.rerender(<MarkdownBody markdown={frames[3]} />);
-      view.rerender(<MarkdownBody markdown={frames[4]} />);
+      view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={frames[3]} />);
+      view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={frames[4]} />);
       await act(() => worker.answer(1));
       await waitFor(() => expect(topItems(view.container)).toHaveLength(longItems + 40));
       expect(pendingMark(view.container)).toBe("true");
@@ -2124,13 +2263,13 @@ describe("A long body parsed in the worker", () => {
     const worker = installFakeParseWorker();
     const first = paragraphBody("A long comment before its edit");
     const edited = `${first}${"y\n\n".repeat(50)}`;
-    const view = render(<MarkdownBody markdown={first} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={first} />);
 
     try {
       await act(() => worker.answer(0));
       await waitFor(() => expect(topParagraphs(view.container)).toHaveLength(paragraphs + 1));
 
-      view.rerender(<MarkdownBody markdown={edited} />);
+      view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={edited} />);
       await act(() => worker.answer(1));
       // The answer puts in at most one batch before handing back the thread.
       expect(topParagraphs(view.container).length).toBeLessThan(paragraphs + 51);
@@ -2148,7 +2287,9 @@ describe("A long body parsed in the worker", () => {
     const first = paragraphBody("A long turn before it grows");
     const added = 750;
     const edited = `${first}${"y\n\n".repeat(added)}`;
-    const view = render(<MarkdownBody markdown={first} preservePaintedNodes />);
+    const view = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={first} preservePaintedNodes />
+    );
     const removed = nodesRemovedDuring(markdownElement(view.container));
 
     try {
@@ -2156,7 +2297,9 @@ describe("A long body parsed in the worker", () => {
       await waitFor(() => expect(topParagraphs(view.container)).toHaveLength(paragraphs + 1));
       const original = topParagraphs(view.container);
 
-      view.rerender(<MarkdownBody markdown={edited} preservePaintedNodes />);
+      view.rerender(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={edited} preservePaintedNodes />
+      );
       await act(() => worker.answer(1));
       expect(topParagraphs(view.container).length).toBeLessThan(original.length + added);
 
@@ -2186,20 +2329,20 @@ describe("A long body parsed in the worker", () => {
     const first = paragraphBody("A long comment the reader is watching");
     const edited = `${first}${"y\n\n".repeat(50)}`;
     const editedAgain = `${edited}${"z\n\n".repeat(50)}`;
-    const view = render(<MarkdownBody markdown={first} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={first} />);
 
     try {
       await act(() => worker.answer(0));
       await waitFor(() => expect(topParagraphs(view.container)).toHaveLength(paragraphs + 1));
 
-      view.rerender(<MarkdownBody markdown={edited} />);
+      view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={edited} />);
       await act(() => worker.answer(1));
       // The edit has emptied the element and is filling it a batch at a time.
       await waitFor(() =>
         expect(topParagraphs(view.container).length).toBeLessThan(paragraphs + 1)
       );
 
-      view.rerender(<MarkdownBody markdown={editedAgain} />);
+      view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={editedAgain} />);
       await waitFor(() => expect(topParagraphs(view.container)).toHaveLength(paragraphs + 51));
       await waitFor(() => expect(pendingMark(view.container)).toBe("true"));
       expect(fallbackMark(view.container)).toBeNull();
@@ -2219,14 +2362,18 @@ describe("A long body parsed in the worker", () => {
     const added = 750;
     const edited = `${first}${"y\n\n".repeat(added)}`;
     const editedAgain = `${edited}${"z\n\n".repeat(50)}`;
-    const view = render(<MarkdownBody markdown={first} preservePaintedNodes />);
+    const view = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={first} preservePaintedNodes />
+    );
 
     try {
       await act(() => worker.answer(0));
       await waitFor(() => expect(topParagraphs(view.container)).toHaveLength(paragraphs + 1));
       const lead = topParagraphs(view.container)[0];
 
-      view.rerender(<MarkdownBody markdown={edited} preservePaintedNodes />);
+      view.rerender(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={edited} preservePaintedNodes />
+      );
       await act(() => worker.answer(1));
       const count = await firstRepaintBatch(view.container, paragraphs + 1);
       expect(count).toBeGreaterThan(paragraphs + 1);
@@ -2236,7 +2383,9 @@ describe("A long body parsed in the worker", () => {
 
       // The next frame lands mid-paint. The body being painted still arrives whole, and the
       // element stays marked pending, since that frame is owed.
-      view.rerender(<MarkdownBody markdown={editedAgain} preservePaintedNodes />);
+      view.rerender(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={editedAgain} preservePaintedNodes />
+      );
       await waitFor(() =>
         expect(topParagraphs(view.container)).toHaveLength(paragraphs + 1 + added)
       );
@@ -2269,7 +2418,7 @@ describe("A long body parsed in the worker", () => {
     const worker = installFakeParseWorker();
     const first = paragraphBody("A turn a reader opened while it streamed");
     const grown = `${first}${"y\n\n".repeat(50)}`;
-    const view = render(<MarkdownBody markdown={first} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={first} />);
 
     try {
       // Nothing is painted here and nothing is painting: the reader has the body's own text,
@@ -2288,7 +2437,7 @@ describe("A long body parsed in the worker", () => {
       expect(landed).toBeLessThan(paragraphs + 1);
 
       // The frame arrives in the middle of that paint.
-      view.rerender(<MarkdownBody markdown={grown} />);
+      view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={grown} />);
       // No text of that frame stands beside the blocks still arriving: about 2,800 characters
       // of it would otherwise read in front of them, so the count is what this asserts.
       expect(looseText(view.container).length).toBe(0);
@@ -2314,6 +2463,7 @@ describe("A long body parsed in the worker", () => {
   function storedFrame(lines: readonly string[], onRendered: () => void): ReactNode {
     return (
       <MarkdownBody
+        taskComments={WHOLE_TEXT}
         markdown={lines.join("\n\n")}
         onRendered={onRendered}
         preservePaintedNodes
@@ -2526,7 +2676,12 @@ describe("A long body parsed in the worker", () => {
       try {
         clock.stepUntil(() => topParagraphs(view.container).length > 0);
         view.rerender(
-          <MarkdownBody markdown={latest} onRendered={onRendered} preservePaintedNodes />
+          <MarkdownBody
+            taskComments={WHOLE_TEXT}
+            markdown={latest}
+            onRendered={onRendered}
+            preservePaintedNodes
+          />
         );
         clock.stepUntil(() => worker.requests.length === 1);
         expect(worker.requests[0]?.markdown).toBe(latest);
@@ -2572,20 +2727,20 @@ describe("A long body parsed in the worker", () => {
     const first = paragraphBody("A body a reader is reading");
     const edited = `${first}${"y\n\n".repeat(50)}`;
     const editedAgain = `${edited}${"z\n\n".repeat(50)}`;
-    const view = render(<MarkdownBody markdown={first} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={first} />);
 
     try {
       await act(() => worker.answer(0));
       await waitFor(() => expect(topParagraphs(view.container)).toHaveLength(paragraphs + 1));
 
-      view.rerender(<MarkdownBody markdown={edited} />);
+      view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={edited} />);
       await act(() => worker.answer(1));
       await waitFor(() =>
         expect(topParagraphs(view.container).length).toBeLessThan(paragraphs + 1)
       );
 
       const changes = paragraphCounts(markdownElement(view.container));
-      view.rerender(<MarkdownBody markdown={editedAgain} />);
+      view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={editedAgain} />);
       await act(() => worker.answer(2));
 
       // Each task leaves the whole prior body or a growing part of its replacement.
@@ -2621,7 +2776,12 @@ describe("A long body parsed in the worker", () => {
       completed += 1;
     };
     const view = render(
-      <MarkdownBody markdown={first} onRendered={onRendered} preservePaintedNodes />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={first}
+        onRendered={onRendered}
+        preservePaintedNodes
+      />
     );
     const removed = nodesRemovedDuring(markdownElement(view.container));
 
@@ -2633,7 +2793,12 @@ describe("A long body parsed in the worker", () => {
       expect(completed).toBe(1);
 
       view.rerender(
-        <MarkdownBody markdown={edited} onRendered={onRendered} preservePaintedNodes />
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={edited}
+          onRendered={onRendered}
+          preservePaintedNodes
+        />
       );
       await act(() => worker.answer(1));
       const count = await firstRepaintBatch(view.container, original.length + 50);
@@ -2646,7 +2811,12 @@ describe("A long body parsed in the worker", () => {
       expect(temporary[0]?.textContent).toBe("y");
 
       view.rerender(
-        <MarkdownBody markdown={editedAgain} onRendered={onRendered} preservePaintedNodes />
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={editedAgain}
+          onRendered={onRendered}
+          preservePaintedNodes
+        />
       );
       await act(() => worker.answer(2));
       await waitFor(() => expect(pendingMark(view.container)).toBeNull());
@@ -2678,12 +2848,12 @@ describe("A long body parsed in the worker", () => {
   test("marks a body painted in slices from the answer cache as pending until its last piece", async () => {
     const worker = installFakeParseWorker();
     const markdown = paragraphBody("A body the engine has already parsed");
-    const first = render(<MarkdownBody markdown={markdown} />);
+    const first = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
     await act(() => worker.answer(0));
     await waitFor(() => expect(topParagraphs(first.container)).toHaveLength(paragraphs + 1));
     first.unmount();
 
-    const view = render(<MarkdownBody markdown={markdown} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
     try {
       // The answer came from the cache: the worker was asked for this body once, on the mount
       // before.
@@ -2706,7 +2876,7 @@ describe("A long body parsed in the worker", () => {
     const worker = installFakeParseWorker();
     const pairs = Math.ceil(markdownWorkerThreshold / "- [ ] todo\n- [x] done\n".length) + 50;
     const markdown = `A long task list\n\n${"- [ ] todo\n- [x] done\n".repeat(pairs)}`;
-    const view = render(<MarkdownBody markdown={markdown} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
 
     try {
       await act(() => worker.answer(0));
@@ -2732,7 +2902,7 @@ describe("A long body parsed in the worker", () => {
     const refused =
       'A body with <span data-dispatch="bogus">a span</span> this schema has no node for';
     const markdown = longBody(refused);
-    const view = render(<MarkdownBody markdown={markdown} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
 
     try {
       await waitFor(() => expect(pendingMark(view.container)).toBe("true"));
@@ -2750,7 +2920,9 @@ describe("A long body parsed in the worker", () => {
 
   test("ends formatted on the page's own thread when no worker can be created", async () => {
     const worker = installFakeParseWorker({ refuseToCreate: true });
-    const view = render(<MarkdownBody markdown={longBody("A page that allows no worker")} />);
+    const view = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={longBody("A page that allows no worker")} />
+    );
 
     try {
       // The page parses it itself: the reader waits, and then reads the body as a list. A
@@ -2766,7 +2938,9 @@ describe("A long body parsed in the worker", () => {
 
   test("ends formatted on the page's own thread when the worker crashes", async () => {
     const worker = installFakeParseWorker();
-    const view = render(<MarkdownBody markdown={longBody("A worker that crashes")} />);
+    const view = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={longBody("A worker that crashes")} />
+    );
 
     try {
       await act(() => worker.crash(0));
@@ -2788,7 +2962,9 @@ describe("A long body parsed in the worker", () => {
   test("ends formatted on the page's own thread when the worker misses its deadline", async () => {
     const worker = installFakeParseWorker();
     setParseDeadline(50);
-    const view = render(<MarkdownBody markdown={longBody("A worker that never answers")} />);
+    const view = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={longBody("A worker that never answers")} />
+    );
 
     try {
       await worker.waitForRequests(1);
@@ -2815,7 +2991,7 @@ describe("A long body parsed in the worker", () => {
     const worker = installFakeParseWorker();
     setParseDeadline(50);
     const markdown = longBody("A body left with the worker");
-    const left = render(<MarkdownBody markdown={markdown} />);
+    const left = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
     try {
       await worker.waitForRequests(1);
     } finally {
@@ -2826,7 +3002,7 @@ describe("A long body parsed in the worker", () => {
     // says it has passed.
     await waitFor(() => expect(worker.workers[0]?.terminated).toBe(true));
 
-    const back = render(<MarkdownBody markdown={markdown} />);
+    const back = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
     try {
       await worker.waitForRequests(2);
       expect(worker.requests[1]?.markdown).toBe(markdown);
@@ -2851,7 +3027,7 @@ describe("A long body parsed in the worker", () => {
     const view = render(
       <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
         <TextAskCard.Provider value={undefined}>
-          <MarkdownBody markdown={markdown} />
+          <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
         </TextAskCard.Provider>
       </MemoryRouter>
     );
@@ -2863,7 +3039,7 @@ describe("A long body parsed in the worker", () => {
       expect(within(shell).queryByText("Decision")).not.toBeInTheDocument();
       expect(worker.requests).toHaveLength(1);
 
-      view.rerender(withAskCard(<MarkdownBody markdown={markdown} />));
+      view.rerender(withAskCard(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />));
       const carded = await findAskShell(view.container);
       expect(await within(carded).findByText("Decision")).toBeDefined();
       await flushTasks();
@@ -2884,8 +3060,8 @@ describe("A long body parsed in the worker", () => {
   test("answers the surface still mounted when another drops the same body first", async () => {
     const worker = installFakeParseWorker();
     const markdown = longBody("A body two surfaces draw");
-    const leaving = render(<MarkdownBody markdown={markdown} />);
-    const staying = render(<MarkdownBody markdown={markdown} />);
+    const leaving = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
+    const staying = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
 
     try {
       await waitFor(() => expect(pendingMark(staying.container)).toBe("true"));
@@ -2911,7 +3087,7 @@ describe("A long body parsed in the worker", () => {
   test("paints a body whose answer already landed, without asking the worker again", async () => {
     const worker = installFakeParseWorker();
     const markdown = longBody("A body answered before the second surface drew it");
-    const first = render(<MarkdownBody markdown={markdown} />);
+    const first = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
 
     try {
       await act(() => worker.answer(0));
@@ -2921,7 +3097,7 @@ describe("A long body parsed in the worker", () => {
     }
     await flushTasks();
 
-    const later = render(<MarkdownBody markdown={markdown} />);
+    const later = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
     try {
       await waitFor(() => expect(topItems(later.container)).toHaveLength(longItems));
       await waitFor(() => expect(pendingMark(later.container)).toBeNull());
@@ -2949,7 +3125,7 @@ describe("the task form's comment", () => {
     tree: DisplayTree,
     {
       preservePaintedNodes,
-      taskComments,
+      taskComments = WHOLE_TEXT,
       variant,
     }: {
       preservePaintedNodes?: boolean;
@@ -3000,7 +3176,9 @@ describe("the task form's comment", () => {
 
   for (const { checked, name } of FORMS) {
     test(`a block body of ${name} draws the task's box ${checked ? "ticked" : "unticked"}, its empty first paragraph and the block after it`, async () => {
-      const view = render(<MarkdownBody markdown="" tree={formTree(name)} />);
+      const view = render(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown="" tree={formTree(name)} />
+      );
       try {
         const item = await waitFor(() => {
           const found = view.container.querySelector<HTMLLIElement>('li[data-item-type="task"]');

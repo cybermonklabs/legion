@@ -296,9 +296,9 @@ export interface PlainHeadlineOptions {
    *  unit test ties each mount to its row (`surface-lists.test.ts`). */
   readonly surface?: DispatchReadingSurface;
   /** Which `<!-- -->` nodes of the tree are the task form's comment, which the line reads as
-   *  nothing (`TaskCommentScope`): the whole text's own where it is left out, and a cut's for a
-   *  tree cut out of its text. */
-  readonly taskComments?: TaskCommentScope;
+   *  nothing (`TaskCommentScope`): `WHOLE_TEXT` for a complete stored text and the producer's
+   *  cut scope for a tree or text cut out of one. */
+  readonly taskComments: TaskCommentScope;
 }
 
 /**
@@ -342,7 +342,7 @@ export function usePlainHeadline(
     max = Number.POSITIVE_INFINITY,
     source,
     taskComments,
-  }: PlainHeadlineOptions = {}
+  }: PlainHeadlineOptions
 ): { reads: ReactNode; text: MarkdownHeadline | undefined } {
   const lookup = useNameLookup();
   const [asksQuestions, setAsksQuestions] = useState(false);
@@ -361,7 +361,7 @@ export function usePlainHeadline(
     () => ({ cited, names, projects, questions }),
     [cited, names, projects, questions]
   );
-  const text = useMarkdownHeadline(tree, max, markdown, naming, firstLine, taskComments);
+  const text = useMarkdownHeadline(tree, max, taskComments, markdown, naming, firstLine);
   const holdsQuestions = text?.questions === true;
   // In the layout phase of the commit whose projection found the `#id`, before it is painted.
   useLayoutEffect(() => {
@@ -395,7 +395,7 @@ export function PlainText({
   /** The row of the reading list this line is drawn on (`PlainHeadlineOptions`). */
   surface?: DispatchReadingSurface;
   /** Which `<!-- -->` nodes of `tree` are the task form's comment (`PlainHeadlineOptions`). */
-  taskComments?: TaskCommentScope;
+  taskComments: TaskCommentScope;
   /** The reading Go made of this stored text, whose words the line is; absent for a text
    *  Dispatch does not store, whose `markdown` is parsed instead. */
   tree?: DisplayTree;

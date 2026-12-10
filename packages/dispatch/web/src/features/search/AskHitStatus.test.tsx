@@ -7,7 +7,7 @@ import { renderWithQueries as render } from "../../__tests__/query-provider";
 import type { DisplayTree, SearchAsk } from "../../api/types";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { EMPTY_CUT } from "../refs/task-comments";
+import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { COMMENT, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { treeHead } from "../refs/tree-fragment";
 import { ANSWER_PREVIEW_CHARS, AskHitStatus } from "./AskHitStatus";
@@ -104,7 +104,7 @@ async function referencePreview(tree: DisplayTree, cut: boolean): Promise<string
       <MarkdownPreview
         lines={3}
         markdown="An answer."
-        taskComments={cut ? EMPTY_CUT : undefined}
+        taskComments={cut ? EMPTY_CUT : WHOLE_TEXT}
         tree={tree}
       />
     </MemoryRouter>

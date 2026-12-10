@@ -1,6 +1,5 @@
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { type ReactNode, useMemo } from "react";
-
 import { decisionUnsureBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
 import {
@@ -22,6 +21,7 @@ import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
+import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { useCardStack } from "./card-stack";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
@@ -45,6 +45,7 @@ function MarginDecisionText({
   const body = useTextBelowHeading(text, name);
   return (
     <MarkdownBody
+      taskComments={EMPTY_CUT}
       markdown={body.markdown}
       source={source}
       surface="margin-decision-passage"
@@ -111,6 +112,7 @@ export function DecisionCard({
     heading: {
       node: (
         <MarkdownBody
+          taskComments={decision.question === null ? EMPTY_CUT : WHOLE_TEXT}
           markdown={decisionHeading(decision)}
           source={source}
           surface="margin-decision-passage"

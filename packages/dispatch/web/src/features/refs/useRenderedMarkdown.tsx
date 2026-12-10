@@ -55,7 +55,7 @@ import {
 } from "./reconcile-markdown";
 import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./reference-host";
 import { buildDispatchReference } from "./routes";
-import { type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
+import type { TaskCommentScope } from "./task-comments";
 
 /** The anchor list of a body with no references: one shared value, so re-rendering such a body
  *  leaves the state untouched instead of committing a fresh empty array each time. */
@@ -276,10 +276,10 @@ export type RenderedMarkdownOptions = {
    *  own reading of its source cites and what is known about it (`useTextReferences`). */
   references: ReferenceLinking;
   /** Which `<!-- -->` nodes of the tree are the task form's comment (`TaskCommentScope`):
-   *  `WHOLE_TEXT`, the default, for a surface that draws its text whole, and a cut's own scope
-   *  for a surface that draws a cut of it. A caller hands the same value while the cut is the
-   *  same, since a new one paints the body again. */
-  taskComments?: TaskCommentScope;
+   *  `WHOLE_TEXT` for a complete stored text and the producer's cut scope for a tree or text
+   *  cut out of one. A caller hands the same value while the cut is the same, since a new one
+   *  paints the body again. */
+  taskComments: TaskCommentScope;
 } & (
   | { readonly paintInSlices?: PaintMarkdownInSlices; readonly buildInSlices?: never }
   | { readonly paintInSlices?: never; readonly buildInSlices: BuildMarkdownInSlices }
@@ -637,7 +637,7 @@ export function useRenderedMarkdown(
     rawHtml = "refuse",
     references,
     softBreaks = "space",
-    taskComments = WHOLE_TEXT,
+    taskComments,
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
   const preserving = buildInSlices !== undefined;

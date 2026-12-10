@@ -12,7 +12,7 @@ import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
 import { type ReferenceHost, ReferenceHostIs } from "./reference-host";
-import { EMPTY_CUT, type TaskCommentScope } from "./task-comments";
+import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import { COMMENT, DRAWING_CASES, formTree, withoutFormComments } from "./task-form-drawing-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -57,16 +57,23 @@ const issue: IssueReferenceSummary = {
 
 /** A preview's own props, with the shape of the host it is drawn in: whether a reference in it
  *  is a live link is the host's property, never a prop of the preview (`ReferenceHostIs`). */
-type PreviewProps = ComponentProps<typeof MarkdownPreview> & { host?: ReferenceHost };
+type PreviewProps = Omit<ComponentProps<typeof MarkdownPreview>, "taskComments"> & {
+  host?: ReferenceHost;
+  taskComments?: TaskCommentScope;
+};
 
 /** Renders one preview under a query client (a reference inside resolves its title through
  *  one), and hands back its root and a rerender with new props. */
 function renderPreview(props: PreviewProps) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const wrap = ({ host = "record", ...next }: PreviewProps): ReactNode => (
+  const wrap = ({
+    host = "record",
+    taskComments = WHOLE_TEXT,
+    ...next
+  }: PreviewProps): ReactNode => (
     <QueryClientProvider client={client}>
       <ReferenceHostIs host={host}>
-        <MarkdownPreview {...next} />
+        <MarkdownPreview {...next} taskComments={taskComments} />
       </ReferenceHostIs>
     </QueryClientProvider>
   );
@@ -521,7 +528,7 @@ test("the hover text is the whole text as plain words, never its source, and a p
  *  whether the tree reads as it did before. */
 async function drawnPreview(
   tree: DisplayTree,
-  taskComments?: TaskCommentScope
+  taskComments: TaskCommentScope = WHOLE_TEXT
 ): Promise<{ html: string; kept: boolean; title: string | null }> {
   const before = structuredClone(tree);
   const { preview, view } = renderPreview({

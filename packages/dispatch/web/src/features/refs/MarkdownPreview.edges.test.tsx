@@ -15,7 +15,7 @@ import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { loadedEngine, useMarkdownHeadline, warmMarkdownRenderer } from "./markdown-engine";
 import { ReferenceHostIs } from "./reference-host";
-import { EMPTY_CUT, type TaskCommentScope } from "./task-comments";
+import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import { COMMENT, DRAWING_CASES, formTree, withoutFormComments } from "./task-form-drawing-fixture";
 import { Unfurl } from "./Unfurl";
 
@@ -123,7 +123,7 @@ test("a preview's clamp is its own display: no display utility that outranks lin
   // Tailwind emits `.block` after `.line-clamp-N` in the same layer, so a root carrying both
   // computes `display: block` and never clamps; prose's own `max-width: 65ch` cuts the line
   // short of its host. Neither may be on the root.
-  const view = render(<MarkdownPreview lines={1} markdown="**held**" />);
+  const view = render(<MarkdownPreview taskComments={WHOLE_TEXT} lines={1} markdown="**held**" />);
   try {
     const classes = preview(view.container).className.split(/\s+/);
     expect(classes).toContain("line-clamp-1");
@@ -146,8 +146,8 @@ test("right-to-left text keeps its characters in order, its marks on the words m
   const source = "שלום **עולם**, ראה `kubectl get pods` ו-dispatch://CORE-1. مرحبا *بالعالم*";
   const view = render(
     <Providers>
-      <MarkdownPreview lines={1} markdown={source} />
-      <MarkdownBody markdown={source} />
+      <MarkdownPreview taskComments={WHOLE_TEXT} lines={1} markdown={source} />
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={source} />
     </Providers>
   );
   try {
@@ -189,6 +189,7 @@ test("a preview inside a link holds no link of its own, and a click on its refer
             <ReferenceHostIs host="control">
               <Link to="/host">
                 <MarkdownPreview
+                  taskComments={WHOLE_TEXT}
                   lines={2}
                   markdown="see [the docs](https://example.com/docs) and dispatch://CORE-1"
                 />
@@ -239,6 +240,7 @@ test("search hits mark the runs the server matched, and a reference it matched i
   const view = render(
     <Providers>
       <MarkdownPreview
+        taskComments={EMPTY_CUT}
         highlightClassName="hit"
         lines={2}
         markdown={snippetSource(hit.markdown)}
@@ -265,7 +267,7 @@ test("search hits mark the runs the server matched, and a reference it matched i
 function Headline({
   markdown,
   max,
-  taskComments,
+  taskComments = WHOLE_TEXT,
   tree,
 }: {
   markdown?: string;
@@ -273,7 +275,7 @@ function Headline({
   taskComments?: TaskCommentScope;
   tree?: DisplayTree;
 }): ReactNode {
-  const headline = useMarkdownHeadline(tree, max, markdown, undefined, false, taskComments);
+  const headline = useMarkdownHeadline(tree, max, taskComments, markdown);
   return headline === undefined ? null : (
     <output data-cut={String(headline.cut)}>{headline.text}</output>
   );
@@ -403,7 +405,7 @@ test("a long ask's unfurl card shows the whole question under its cut title, for
  *  reads as it did before. */
 async function headlineOf(
   tree: DisplayTree,
-  taskComments?: TaskCommentScope
+  taskComments: TaskCommentScope = WHOLE_TEXT
 ): Promise<{ kept: boolean; text: string | null }> {
   const before = structuredClone(tree);
   const view = render(<Headline max={200} taskComments={taskComments} tree={tree} />);

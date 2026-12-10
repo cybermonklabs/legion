@@ -1,7 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { broadcastQuery } from "../../api/queries";
 import type {
@@ -42,6 +41,7 @@ import { useAgents } from "../conversation/useAgents";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 
@@ -171,6 +171,7 @@ function BroadcastRecipientRow({
           </p>
           <div className={textPrimaryOnCanvas}>
             <MarkdownBody
+              taskComments={WHOLE_TEXT}
               markdown={reply.body}
               source={textSourceOf("message", reply.id, reply.issue_key)}
               surface="broadcast-recipient-reply"
@@ -226,7 +227,12 @@ export function BroadcastPage(): ReactNode {
         {/* No `source`: why a broadcast's own body is no record is the reading list's
             `broadcast-sent-body` (`DISPATCH_READING_SURFACES`). */}
         <div className={`mt-2 ${textPrimaryOnCanvas}`}>
-          <MarkdownBody markdown={sent.body} surface="broadcast-sent-body" tree={sent.body_tree} />
+          <MarkdownBody
+            markdown={sent.body}
+            surface="broadcast-sent-body"
+            taskComments={WHOLE_TEXT}
+            tree={sent.body_tree}
+          />
         </div>
         {excluded.length === 0 ? null : (
           <p className={`mt-2 text-sm ${dangerText}`}>

@@ -1,7 +1,6 @@
 import { actorActText } from "@legion/contracts/actor-label";
 import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import type { DispatchEvent, DisplayTree } from "../../api/types";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { linkText, textMutedOnSurface } from "../../theme/shell-classes";
@@ -16,6 +15,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { buildReferencePath, itemRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { SentenceParts } from "./SentenceParts";
 
@@ -64,6 +64,7 @@ function AskEventBody({
         {event.type === "ask.opened" ? "Ask opened:" : "Ask:"}
       </p>
       <MarkdownBody
+        taskComments={WHOLE_TEXT}
         markdown={question}
         onRendered={onRendered}
         source={source}
@@ -82,6 +83,7 @@ function AskEventBody({
           {answer.text === null || answer.text === "" ? null : (
             <div className="mt-2">
               <MarkdownBody
+                taskComments={WHOLE_TEXT}
                 markdown={answer.text}
                 onRendered={onRendered}
                 source={source}
@@ -103,6 +105,7 @@ function AskEventBody({
                         sends a label with none, and the renderer then parses it, as it parses
                         every stored text of that server's events. */}
                     <MarkdownBody
+                      taskComments={WHOLE_TEXT}
                       markdown={label}
                       onRendered={onRendered}
                       source={source}
@@ -115,6 +118,7 @@ function AskEventBody({
                 {wasSelected.length === 0 || wasText === "" ? null : " - "}
                 {wasText === "" ? null : (
                   <MarkdownBody
+                    taskComments={WHOLE_TEXT}
                     markdown={wasText}
                     onRendered={onRendered}
                     source={source}
@@ -136,6 +140,7 @@ function AskEventBody({
               {" "}
               -{" "}
               <MarkdownBody
+                taskComments={WHOLE_TEXT}
                 markdown={resolutionReason}
                 onRendered={onRendered}
                 source={source}
@@ -223,6 +228,7 @@ export function EventBody({
     return (
       <>
         <PostBody
+          taskComments={event.payload.body_truncated === true ? EMPTY_CUT : WHOLE_TEXT}
           deleted={deleted}
           markdown={event.payload.body ?? ""}
           onRendered={onRendered}

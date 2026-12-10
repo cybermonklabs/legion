@@ -2,7 +2,6 @@ import type { DeliveryAttemptState } from "@legion/contracts/dispatch-api-consta
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-
 import { broadcastQuery } from "../../api/queries";
 import type { BroadcastCreated } from "../../api/types";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -19,6 +18,7 @@ import {
 } from "../../theme/shell-classes";
 import { deliveryOutcomeState } from "../conversation/delivery";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { useWriteSelection, useWrites } from "../writes/write-store";
@@ -217,6 +217,7 @@ export function BroadcastSends({
                 // A made broadcast is drawn from Dispatch's answer: the body it stored and the
                 // reading the server made of it (`body_tree`), so the page parses nothing of it.
                 <MarkdownPreview
+                  taskComments={WHOLE_TEXT}
                   className={`min-w-0 flex-1 ${textMutedOnSurface}`}
                   lines={1}
                   markdown={row.created.body}
@@ -229,6 +230,7 @@ export function BroadcastSends({
                 // so the row draws the draft it holds, which the page parses, as it parses every
                 // write the server has not stored.
                 <MarkdownPreview
+                  taskComments={WHOLE_TEXT}
                   className={`min-w-0 flex-1 ${textMutedOnSurface}`}
                   lines={1}
                   markdown={row.send.input.body}

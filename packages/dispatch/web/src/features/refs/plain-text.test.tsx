@@ -13,7 +13,7 @@ import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { PlainText, usePlainHeadline } from "./plain-text";
 import { type PublishedReferences, ReferenceNamesProvider } from "./reference-names";
-import { EMPTY_CUT, type TaskCommentScope } from "./task-comments";
+import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import { COMMENT, FORMS, formTree, withoutFormComments } from "./task-form-drawing-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -88,7 +88,7 @@ test("a plain line is drawn once for each change of what it reads, and never for
   const drawn: (string | undefined)[] = [];
   // One element for every draw of the page, so the line draws again only for what it reads.
   const line = (
-    <PlainText markdown={`Tied to ${reference} here.`}>
+    <PlainText taskComments={WHOLE_TEXT} markdown={`Tied to ${reference} here.`}>
       {(text) => {
         drawn.push(text);
         return <span data-testid="line">{text ?? ""}</span>;
@@ -151,10 +151,10 @@ test("a plain line and a link name another issue's block the batch answered with
       client(),
       publication({ unnamed: [block] }),
       <>
-        <PlainText markdown={markdown}>
+        <PlainText taskComments={WHOLE_TEXT} markdown={markdown}>
           {(line) => <span data-testid="line">{line ?? ""}</span>}
         </PlainText>
-        <MarkdownBody markdown={markdown} />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
       </>
     )
   );
@@ -226,7 +226,7 @@ test("an ask's citation reads the same from the page's batch, from its own read 
     deleted: new Map(),
     edited: new Set(),
     gone: new Set(),
-    readings: new Map([[LONG_ASK, { cited: { author: asker }, tree }]]),
+    readings: new Map([[LONG_ASK, { cited: { author: asker }, taskComments: WHOLE_TEXT, tree }]]),
     statuses: new Map(),
     unnamed: new Set(),
   };
@@ -235,14 +235,14 @@ test("an ask's citation reads the same from the page's batch, from its own read 
       <MemoryRouter>
         <ReferenceNamesProvider>
           <Publisher published={published} />
-          <PlainText markdown={markdown}>
+          <PlainText taskComments={WHOLE_TEXT} markdown={markdown}>
             {(line) => <span data-testid="batch">{line ?? ""}</span>}
           </PlainText>
         </ReferenceNamesProvider>
-        <PlainText markdown={markdown}>
+        <PlainText taskComments={WHOLE_TEXT} markdown={markdown}>
           {(line) => <span data-testid="own">{line ?? ""}</span>}
         </PlainText>
-        <MarkdownBody markdown={markdown} />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -258,7 +258,10 @@ test("an ask's citation reads the same from the page's batch, from its own read 
 /** `markdown`'s first line alone, as the projection reads it for a caller that asks for it
  *  (`usePlainHeadline`'s `firstLine`), which a node's line on the new issue page does. */
 function FirstLine({ markdown }: { markdown: string }): ReactNode {
-  const { reads, text } = usePlainHeadline(undefined, markdown, { firstLine: true });
+  const { reads, text } = usePlainHeadline(undefined, markdown, {
+    firstLine: true,
+    taskComments: WHOLE_TEXT,
+  });
   return (
     <>
       {reads}
@@ -277,11 +280,11 @@ test("an ordered item that opens a list of its own reads its number before its f
       client(),
       publication({}),
       <>
-        <PlainText markdown={markdown}>
+        <PlainText taskComments={WHOLE_TEXT} markdown={markdown}>
           {(line) => <span data-testid="whole">{line ?? ""}</span>}
         </PlainText>
         <FirstLine markdown={markdown} />
-        <PlainText markdown={markdown} tree={displayTree(markdown)}>
+        <PlainText taskComments={WHOLE_TEXT} markdown={markdown} tree={displayTree(markdown)}>
           {(line) => <span data-testid="read">{line ?? ""}</span>}
         </PlainText>
       </>
@@ -300,7 +303,7 @@ test("an ordered item that opens a list of its own reads its number before its f
  *  whether the tree reads as it did before. */
 async function plainLineOf(
   tree: DisplayTree,
-  taskComments?: TaskCommentScope
+  taskComments: TaskCommentScope = WHOLE_TEXT
 ): Promise<{ kept: boolean; line: string | null }> {
   const before = structuredClone(tree);
   const view = render(

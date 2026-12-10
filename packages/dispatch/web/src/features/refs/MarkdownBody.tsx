@@ -198,10 +198,9 @@ interface MarkdownBodyProps {
    *  test ties each mount to its row (`surface-lists.test.ts`). */
   surface?: DispatchReadingSurface;
   /** Which `<!-- -->` nodes of `tree` are the task form's comment, which the body draws as
-   *  nothing (`TaskCommentScope`): the whole text's own, the default, for a body that is its
-   *  text whole, and the cut's for a body that draws a cut of a text, such as a graph excerpt,
-   *  which a tree cut out of its text cannot answer for itself. */
-  taskComments?: TaskCommentScope;
+   *  nothing (`TaskCommentScope`): `WHOLE_TEXT` for a complete stored text and the producer's
+   *  cut scope for a tree or text cut out of one. */
+  taskComments: TaskCommentScope;
   /** The reading Go made of this stored text, which the body draws rather than parsing the
    *  markdown again. Absent for the three texts Dispatch does not store - a live agent turn, a
    *  GitHub body in a link preview, and a write the server has not stored yet - and for a stored

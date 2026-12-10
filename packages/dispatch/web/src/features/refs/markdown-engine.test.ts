@@ -15,7 +15,7 @@ import {
 } from "./markdown-engine";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
 import { flushTasks, installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
-import { cutScope, EMPTY_CUT, type TaskCommentScope } from "./task-comments";
+import { cutScope, EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import { COMMENT, formTree, withoutFormComments } from "./task-form-drawing-fixture";
 
 /** Renders `markdown` through the shared engine as a surface would, under `rawHtml` (`"refuse"`,
@@ -249,12 +249,12 @@ describe("the answer cache and the raw-HTML policy", () => {
 async function projected(
   tree: DisplayTree,
   firstLine: boolean,
-  taskComments?: TaskCommentScope
+  taskComments: TaskCommentScope = WHOLE_TEXT
 ): Promise<{ kept: boolean; text: string | undefined }> {
   await warmMarkdownRenderer();
   const before = structuredClone(tree);
   const { result, unmount } = renderHook(() =>
-    useMarkdownHeadline(tree, 400, undefined, undefined, firstLine, taskComments)
+    useMarkdownHeadline(tree, 400, taskComments, undefined, undefined, firstLine)
   );
   try {
     return { kept: Bun.deepEquals(tree, before, true), text: result.current?.text };

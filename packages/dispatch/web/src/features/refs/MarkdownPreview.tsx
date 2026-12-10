@@ -101,10 +101,9 @@ export function MarkdownPreview({
    *  is drawn on the same surface. */
   surface?: DispatchReadingSurface;
   /** Which `<!-- -->` nodes of `tree` are the task form's comment, which the preview and its
-   *  title draw as nothing (`TaskCommentScope`): the whole text's own, the default, and a cut's
-   *  for a preview of a cut of a text - a search hit's snippet, a graph excerpt, the start of an
-   *  answer - which a tree cut out of its text cannot answer for itself. */
-  taskComments?: TaskCommentScope;
+   *  title draw as nothing (`TaskCommentScope`): `WHOLE_TEXT` for a complete stored text and the
+   *  producer's cut scope for a tree or text cut out of one. */
+  taskComments: TaskCommentScope;
   /** The reading Go made of this stored text, which the preview draws; absent only for a text
    *  Dispatch does not store (`MarkdownBody`). */
   tree?: DisplayTree;

@@ -14,7 +14,6 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, createRef, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import {
   endAsAReload,
@@ -63,6 +62,7 @@ import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { recordedRoles, roleHolders } from "../refs/role-holders";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import {
   KEYED_SEND_ATTEMPT_MS,
   SEND_DEADLINE_MS,
@@ -551,6 +551,7 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={text}
           source={{ id: "comment-1", issue: "CORE-1", kind: "comment" }}
         />
@@ -657,6 +658,7 @@ async function expectPillsAsStored(
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={text}
           source={{ id: "comment-1", issue: "CORE-1", kind: "comment" }}
         />

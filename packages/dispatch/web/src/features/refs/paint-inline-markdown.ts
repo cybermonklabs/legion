@@ -1,12 +1,12 @@
-import type { Fragment } from "@legion/proof-editor/display";
-import { drawnInline, taskCommentWalk } from "./task-comments";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
+import { drawnTree } from "./task-comments";
 import type { PaintMarkdown } from "./useRenderedMarkdown";
 
 /** Plain runs can share one text node without losing any inline marks. */
-function unmarkedText(content: Fragment): string | undefined {
+function unmarkedText(node: ProseMirrorNode): string | undefined {
   let text = "";
-  for (let child = 0; child < content.childCount; child += 1) {
-    const inline = content.child(child);
+  for (let child = 0; child < node.content.childCount; child += 1) {
+    const inline = node.content.child(child);
     if (!inline.isText || inline.marks.length > 0) return undefined;
     text += inline.text ?? "";
   }
@@ -15,12 +15,11 @@ function unmarkedText(content: Fragment): string | undefined {
 
 /** Both compact readers keep every block's marks. Code remains literal, never linkifiable.
  * Coalesce plain runs so a long list does not create thousands of nodes for a short preview.
- * A task form's comment draws as nothing (`./task-comments.ts`): each textblock's content is read
- * at the place it stands, before it is serialized apart from its item, and the task form's
- * paragraph then draws as an empty one does, with no space and no words. */
+ * The tree `drawnTree` answers hides only the comments its scope names before any fragment is
+ * serialized apart from its item. */
 export const paintInlineMarkdown: PaintMarkdown = (element, parsed, serializer, taskComments) => {
   element.replaceChildren();
-  const walk = taskCommentWalk(taskComments);
+  const drawn = drawnTree(parsed, taskComments);
   let first = true;
   let plain = "";
   const putThePlainWordsIn = (): void => {
@@ -29,28 +28,27 @@ export const paintInlineMarkdown: PaintMarkdown = (element, parsed, serializer, 
       plain = "";
     }
   };
-  parsed.descendants((node, _position, parent, index) => {
+  drawn.descendants((node) => {
     if (!node.isTextblock) return true;
-    const content = drawnInline(walk, node, parent, index);
-    if (content.size === 0) return false;
+    if (node.content.size === 0) return false;
     if (!first) plain += " ";
     first = false;
     const isCode = node.type.spec.code === true;
-    const words = isCode ? undefined : unmarkedText(content);
+    const words = isCode ? undefined : unmarkedText(node);
     if (words !== undefined) {
       plain += words;
       return false;
     }
     putThePlainWordsIn();
-    const drawn = serializer.serializeFragment(content);
+    const content = serializer.serializeFragment(node.content);
     if (isCode) {
       const code = document.createElement("code");
       const language = node.attrs.language;
       if (typeof language === "string" && language.length > 0) code.dataset.language = language;
-      code.appendChild(drawn);
+      code.appendChild(content);
       element.appendChild(code);
     } else {
-      element.appendChild(drawn);
+      element.appendChild(content);
     }
     return false;
   });

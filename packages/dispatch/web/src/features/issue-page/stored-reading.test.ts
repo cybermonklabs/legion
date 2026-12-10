@@ -1,5 +1,4 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-
 import { pmdocFixtures } from "../../__tests__/pmdoc-fixtures";
 import type { DisplayTree } from "../../api/types";
 import {
@@ -12,6 +11,7 @@ import {
 } from "../decision-card/stored-reading";
 import fixtures from "../refs/__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { firstWordedBlock, wordsOf } from "../refs/tree-fragment";
 import { projectedNames } from "./projection-fixture";
 
@@ -53,9 +53,9 @@ test("a stored list that starts at 3 reads its first item as 3", () => {
   const [list] = (reading.content ?? []) as DisplayTree[];
   expect(list?.type).toBe("ordered_list");
   expect(list?.attrs).toEqual({ order: 3 });
-  expect(projectedNames(new Map([["stored", { tree: reading }]])).get("stored")).toBe(
-    "3. Ship it 4. Then the rest"
-  );
+  expect(
+    projectedNames(new Map([["stored", { taskComments: WHOLE_TEXT, tree: reading }]])).get("stored")
+  ).toBe("3. Ship it 4. Then the rest");
   const [bullets] = (storedReading("- Ship it").content ?? []) as DisplayTree[];
   expect(bullets?.attrs, "a bullet list holds no number").toBeUndefined();
 });
@@ -75,7 +75,9 @@ test("a stored text read to plain words keeps the author's private-use character
     ["\ue000\\! and `\ue020!`", "\ue000! and \ue020!"],
   ] as const) {
     expect(wordsOfText(stored), stored).toBe(words);
-    const projected = projectedNames(new Map([["stored", { tree: storedReading(stored) }]]));
+    const projected = projectedNames(
+      new Map([["stored", { taskComments: WHOLE_TEXT, tree: storedReading(stored) }]])
+    );
     expect(projected.get("stored"), stored).toBe(words);
   }
 });
@@ -84,7 +86,9 @@ test("a stored text read to plain words keeps the author's private-use character
  *  (`wordsOfText`), and the name the names store projects from that reading (`projectedNames`),
  *  `""` where the reading holds no word. */
 function plainLine(stored: string): { name: string; words: string } {
-  const projected = projectedNames(new Map([["stored", { tree: storedReading(stored) }]]));
+  const projected = projectedNames(
+    new Map([["stored", { taskComments: WHOLE_TEXT, tree: storedReading(stored) }]])
+  );
   return { name: projected.get("stored") ?? "", words: wordsOfText(stored) };
 }
 

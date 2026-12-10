@@ -1,3 +1,4 @@
+import { WHOLE_TEXT } from "../refs/task-comments";
 /**
  * A thread of the Inbox, drawn whole.
  *
@@ -161,6 +162,7 @@ function ThreadTurnView({
       </p>
       <div className={textPrimaryOnSurfaceMuted}>
         <PostBody
+          taskComments={WHOLE_TEXT}
           deleted={turn.deleted}
           markdown={turn.body}
           source={textSourceOf(turn.kind, turn.id, turn.issue)}

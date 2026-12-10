@@ -90,7 +90,11 @@ afterEach(() => {
 
 test("MarkdownBody draws a stored text's tree and parses no markdown for it", () => {
   const body = stored("formatted-body");
-  const view = render(withQueries(<MarkdownBody markdown={body.markdown} tree={body.latest} />));
+  const view = render(
+    withQueries(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={body.markdown} tree={body.latest} />
+    )
+  );
   const root = view.container.querySelector("[data-markdown-fallback]");
   expect(root).toBeNull();
   expect(view.container.querySelector("h1")?.textContent).toBe("Deploy");
@@ -103,7 +107,14 @@ test("MarkdownBody draws a stored text's tree and parses no markdown for it", ()
 test("MarkdownPreview draws a stored text's tree and parses no markdown for it", () => {
   const body = stored("formatted-body");
   const view = render(
-    withQueries(<MarkdownPreview lines={2} markdown={body.markdown} tree={body.latest} />)
+    withQueries(
+      <MarkdownPreview
+        taskComments={WHOLE_TEXT}
+        lines={2}
+        markdown={body.markdown}
+        tree={body.latest}
+      />
+    )
   );
   expect(view.container.textContent).toContain("Deploy");
   expect(view.container.querySelector("strong")?.textContent).toBe("deploy");
@@ -111,7 +122,7 @@ test("MarkdownPreview draws a stored text's tree and parses no markdown for it",
 });
 
 function Headline({ max, tree }: { max: number; tree: DisplayTree }): ReactNode {
-  return <span data-headline="">{useMarkdownHeadline(tree, max)?.text}</span>;
+  return <span data-headline="">{useMarkdownHeadline(tree, max, WHOLE_TEXT)?.text}</span>;
 }
 
 test("useMarkdownHeadline takes the plain words of a tree and parses no markdown", async () => {
@@ -138,7 +149,11 @@ test("a headline writes a reference as a rendered body's link reads it before it
 
 test("a mermaid block is drawn from the tree with no second parse of the body", () => {
   const body = stored("a-mermaid-block");
-  const view = render(withQueries(<MarkdownBody markdown={body.markdown} tree={body.latest} />));
+  const view = render(
+    withQueries(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={body.markdown} tree={body.latest} />
+    )
+  );
   expect(view.container.querySelector("pre[data-language='mermaid']")).not.toBeNull();
   // The open-fence check is the one thing that would parse the body again
   // (`mermaid-diagrams.ts`); a stored text's fences are closed, so the drawing asks for none.
@@ -153,6 +168,7 @@ test("a preview marks the runs the server matched, from the snippet's own tree",
   const view = render(
     withQueries(
       <MarkdownPreview
+        taskComments={EMPTY_CUT}
         highlightClassName="hit"
         lines={2}
         markdown={hit.markdown}
@@ -185,6 +201,7 @@ test("a hit inside a reference's own words is drawn inside the reference, in the
     const view = render(
       withQueries(
         <MarkdownPreview
+          taskComments={EMPTY_CUT}
           highlightClassName="hit"
           lines={2}
           markdown={snippetSource(hit.markdown)}
@@ -212,7 +229,12 @@ test("a view that shows the head of a text cuts the tree and parses nothing", ()
   const body = stored("a-long-answer");
   const view = render(
     withQueries(
-      <MarkdownPreview lines={3} markdown={body.markdown} tree={treeHead(body.latest, 40)} />
+      <MarkdownPreview
+        taskComments={EMPTY_CUT}
+        lines={3}
+        markdown={body.markdown}
+        tree={treeHead(body.latest, 40)}
+      />
     )
   );
   const shown = view.container.textContent ?? "";
@@ -234,7 +256,9 @@ test("the version mode keeps the attributes the server wrote, where the latest r
 });
 
 test("a text Dispatch does not store is parsed, which is what the counter counts", () => {
-  const view = render(withQueries(<MarkdownBody markdown="Stop the **deploy**." />));
+  const view = render(
+    withQueries(<MarkdownBody taskComments={WHOLE_TEXT} markdown="Stop the **deploy**." />)
+  );
   expect(view.container.querySelector("strong")?.textContent).toBe("deploy");
   expect(parses).toBeGreaterThan(0);
 });
@@ -247,8 +271,8 @@ test("a stored task of the form draws its comment as nothing in a body, a previe
   const view = render(
     withQueries(
       <>
-        <MarkdownBody markdown="" tree={tree} />
-        <MarkdownPreview lines={2} markdown="" tree={tree} />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown="" tree={tree} />
+        <MarkdownPreview taskComments={WHOLE_TEXT} lines={2} markdown="" tree={tree} />
         <Headline max={80} tree={tree} />
       </>
     )

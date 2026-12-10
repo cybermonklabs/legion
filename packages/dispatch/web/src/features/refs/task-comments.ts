@@ -22,10 +22,10 @@
  */
 
 import type { Fragment, ProseMirrorNode } from "@legion/proof-editor/display";
-import { isTaskFormCommentParagraph } from "@legion/proof-editor/task-form-comment";
-
-/** The comment's characters, exactly. */
-const TASK_FORM_COMMENT = "<!-- -->";
+import {
+  isTaskFormCommentParagraph,
+  TASK_FORM_COMMENT,
+} from "@legion/proof-editor/task-form-comment";
 
 /** How a drawing tells the task form's comments in its tree (the head of this file). */
 export type TaskCommentScope =
@@ -65,13 +65,13 @@ function isComment(node: ProseMirrorNode): boolean {
 
 /** A drawing's pass over its tree in document order: its scope, and how many of the tree's
  *  `<!-- -->` nodes it has passed, which a cut's ordinals count. One per drawing. */
-export interface TaskCommentWalk {
+interface TaskCommentWalk {
   readonly scope: TaskCommentScope;
   seen: number;
 }
 
 /** A pass for one drawing of a tree under `scope`. */
-export function taskCommentWalk(scope: TaskCommentScope): TaskCommentWalk {
+function taskCommentWalk(scope: TaskCommentScope): TaskCommentWalk {
   return { scope, seen: 0 };
 }
 
@@ -83,7 +83,7 @@ export function taskCommentWalk(scope: TaskCommentScope): TaskCommentWalk {
  * cut's ordinals count its `<!-- -->` nodes as its producer counted them. The tree is not
  * changed: the content without the comment is a fragment of the drawing's own.
  */
-export function drawnInline(
+function drawnInline(
   walk: TaskCommentWalk,
   textblock: ProseMirrorNode,
   parent: ProseMirrorNode | null,
@@ -105,13 +105,9 @@ export function drawnInline(
   return drawn;
 }
 
-/**
- * For a drawing that reads a tree's inline nodes one at a time in document order, as the
- * plain-words projection does: whether `walk`'s cut hides `node`, handed here at its own visit,
- * every inline node of the tree in turn. A whole text hides no single node this way: its comment
- * goes with the task form's paragraph, which that drawing passes over at the paragraph's visit.
- */
-export function cutHidesComment(walk: TaskCommentWalk, node: ProseMirrorNode): boolean {
+/** Whether this inline child is hidden by the cut, counting exact comment atoms in document
+ *  order. Whole-text classification belongs to the paragraph predicate in `drawnInline`. */
+function cutHidesComment(walk: TaskCommentWalk, node: ProseMirrorNode): boolean {
   const { scope } = walk;
   if (scope.kind === "whole" || !isComment(node)) return false;
   const hidden = scope.eligible.includes(walk.seen);

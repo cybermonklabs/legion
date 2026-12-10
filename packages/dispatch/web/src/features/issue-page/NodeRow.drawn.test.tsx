@@ -11,7 +11,6 @@ import {
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
@@ -41,6 +40,7 @@ import {
   ReferenceNamesProvider,
   usePublishReferenceNames,
 } from "../refs/reference-names";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { measureNearWords } from "./clamp-fixtures";
 import {
   AGENT,
@@ -1049,13 +1049,16 @@ test("a numbered step keeps its number in a chip and in a folded line", async ()
       answered: true,
       gone: false,
       label: "Needs",
-      reading: { tree: readingOf("1. Stand the harness up.") },
+      reading: { taskComments: WHOLE_TEXT, tree: readingOf("1. Stand the harness up.") },
       ref: "dispatch://CORE-1/artifact/plan-md#b-t1",
     },
     {
       answered: true,
       gone: false,
-      reading: { tree: readingOf("2. Stand the harness up and read the rows") },
+      reading: {
+        taskComments: WHOLE_TEXT,
+        tree: readingOf("2. Stand the harness up and read the rows"),
+      },
       ref: "dispatch://CORE-1/artifact/plan-md#b-t3",
     },
   ];
@@ -1101,7 +1104,7 @@ test("a plain line beside a chip reads the chip's target by the name a link read
   const chip: NodeChip = {
     answered: true,
     gone: false,
-    reading: { cited: { author }, tree: readingOf(whole) },
+    reading: { cited: { author }, taskComments: WHOLE_TEXT, tree: readingOf(whole) },
     ref: target,
   };
   const words = `Wait on ${target} first.`;
@@ -1195,7 +1198,7 @@ test("a two-paragraph block reads alike in a plain line and a link, and its chip
   const body = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
-        <MarkdownBody markdown={words} />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={words} />
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -1283,7 +1286,7 @@ test("a whole document reads alike in a plain line and a link, and by the page's
   const body = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
-        <MarkdownBody markdown={words} />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={words} />
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -1400,7 +1403,7 @@ test("another issue's spec reads alike in a line the page feeds, a line's own re
     const body = render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
-          <MarkdownBody markdown={words} />
+          <MarkdownBody taskComments={WHOLE_TEXT} markdown={words} />
         </MemoryRouter>
       </QueryClientProvider>
     );
@@ -2363,7 +2366,12 @@ test("a chip in a node's words draws its target's plain words, a numbered step's
     deleted: new Map(),
     edited: new Set(),
     gone: new Set(),
-    readings: new Map([[target, { tree: readingOf("1. Stand the harness up and read the rows") }]]),
+    readings: new Map([
+      [
+        target,
+        { taskComments: WHOLE_TEXT, tree: readingOf("1. Stand the harness up and read the rows") },
+      ],
+    ]),
     statuses: new Map(),
     unnamed: new Set(),
   };
@@ -2410,6 +2418,7 @@ test("the read's names are named as chips once per answer, not once per row", as
     Array.from({ length: 30 }, (_unused, at) => [
       `dispatch://CORE-1/spec#b-r${at}`,
       {
+        taskComments: WHOLE_TEXT,
         tree: readingOf(
           `The words of statement ${at}, which run on well past the room a chip has.`
         ),

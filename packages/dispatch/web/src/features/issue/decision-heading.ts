@@ -1,7 +1,7 @@
 import { type ReactNode, useMemo } from "react";
-
 import type { DecisionEntry, DisplayTree } from "../../api/types";
 import { usePlainHeadline } from "../refs/plain-text";
+import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import type { TextSource } from "../refs/text-references";
 import { firstWordedBlock } from "../refs/tree-fragment";
 import { decisionName, ownTree } from "./decision-text";
@@ -52,6 +52,7 @@ export function useDecisionHeadingWords(
   const headingTree = useMemo(() => decisionHeadingTree(decision), [decision]);
   const heading = useMemo(() => decisionHeading(decision), [decision]);
   const { reads, text } = usePlainHeadline(headingTree, heading, {
+    taskComments: decision.question === null ? EMPTY_CUT : WHOLE_TEXT,
     source,
     surface: "decision-heading-words",
   });

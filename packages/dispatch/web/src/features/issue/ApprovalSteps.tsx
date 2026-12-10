@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import type { Artifact, Ask } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { type PageWords, usePageWords } from "../../components/tooltips";
@@ -14,6 +13,7 @@ import { APPROVAL_NOT_REQUESTED_LABEL, ApprovalChip, approvalVersion } from "../
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import type { StepEntry } from "./gated-steps";
 
@@ -193,6 +193,7 @@ function StepReason({ entry }: { entry: StepEntry }): ReactNode {
   const reasonBody =
     reason === null ? null : (
       <MarkdownBody
+        taskComments={WHOLE_TEXT}
         markdown={reason}
         source={textSourceOf("artifact", entry.document?.id, entry.document?.issue_key)}
         surface="approval-review-reason"

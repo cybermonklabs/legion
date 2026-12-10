@@ -1,3 +1,4 @@
+import { EMPTY_CUT } from "../refs/task-comments";
 /**
  * The Inbox's reading column for a Reply or an Agent row: one body per shape the thread comes
  * in, each marked `data-inbox-pane-body`.
@@ -40,6 +41,8 @@ function ThreadSubject({ thread }: { thread: MyReplyRow }): ReactNode {
       data-inbox-thread-subject=""
     >
       <PostPreview
+        // api/replies.go reads the root's first line (refs.FirstLine), not its whole text.
+        taskComments={EMPTY_CUT}
         className="min-w-0"
         deleted={deleted}
         lines={1}
