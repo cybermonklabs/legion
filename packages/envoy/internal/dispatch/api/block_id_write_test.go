@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // An id names one block. A write whose markdown carries the id of a block the document already
@@ -237,7 +238,7 @@ func TestAWriteNamingEachBlockIDOnceIsStoredAsBefore(t *testing.T) {
 			}
 			handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 				documentService := docs.New(docs.Deps{Store: database, Settle: time.Hour, MarkWait: 50 * time.Millisecond})
-				t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
+				testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 				return documentService
 			})
 

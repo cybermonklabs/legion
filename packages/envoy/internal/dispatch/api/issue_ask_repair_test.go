@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -87,7 +88,7 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
 	}
 	documents := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle, RoomIdleTimeout: repairRoomsNeverIdleOut})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	// A close or reopen reaches the document rooms from its commit (migration 20261101181500's
 	// trigger), whoever wrote it, an older release's SQL below included.
 	runDocumentRoomSync(t, database, documents)
@@ -106,7 +107,7 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	registerQuietServer(t, database, served, documents)
-	t.Cleanup(served.waitBackground)
+	testcleanup.Add(t, served.waitBackground)
 	return repairFixture{handler: mux, database: database, documents: documents, deps: deps, served: served}
 }
 
@@ -530,7 +531,7 @@ func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) 
 	// long over the closes' answers and the writes had the gate refuse a write, which was then never
 	// stored and never owed, and the row failed for nothing the repair did.
 	other := docs.New(docs.Deps{Store: f.database, Identity: headerIdentity(f.database), Settle: time.Hour, CloseMargin: pastTheRun})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), other) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), other) })
 	peers := map[string]*syncedPeer{
 		swept.PrimaryArtifactID:     connectBrowserPeer(t, other, swept.PrimaryArtifactID),
 		untouched.PrimaryArtifactID: connectBrowserPeer(t, other, untouched.PrimaryArtifactID),
@@ -600,7 +601,7 @@ func TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass(t *testing
 	// The other process's close margin is pastTheRun, as in
 	// TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess.
 	other := docs.New(docs.Deps{Store: f.database, Identity: headerIdentity(f.database), Settle: time.Hour, CloseMargin: pastTheRun})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), other) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), other) })
 	peers := map[string]*syncedPeer{
 		stale.PrimaryArtifactID: connectBrowserPeer(t, other, stale.PrimaryArtifactID),
 		fresh.PrimaryArtifactID: connectBrowserPeer(t, other, fresh.PrimaryArtifactID),

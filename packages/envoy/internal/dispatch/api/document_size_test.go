@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // renderWatch is a document service that records, while watching, every read that renders a
@@ -88,7 +89,7 @@ func TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt(t *testi
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		broken = &invalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), invalid: make(map[string]bool)}
 		service := docs.New(docs.Deps{Store: database, Persistence: broken, Settle: time.Hour})
-		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), service) })
+		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 		watch.API = service
 		return watch
 	})
