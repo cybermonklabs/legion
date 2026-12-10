@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -49,11 +50,12 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	// Every process announces the recorded deploys on their open issues, in batches after each
 	// deploy's own write commits; the route, the intake and the reconcile write deploys alike.
 	go delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
-	// waitIntakes waits for the three intakes to stop once ctx is cancelled: the two delivery
-	// intakes and the Legion state intake. StartIntakes and legion.StartIntake each return their
-	// stop as a function a second call of which returns once the first has, so a second call of
-	// waitIntakes does too. The shutdown runs it before it closes the database pool: each stop
-	// closes its intakes' NATS clients after their Runs return, then waits for any hand-back
+	// waitIntakes waits for the three intakes and the CI revisions reader to stop once ctx is
+	// cancelled: the two delivery intakes, the Legion state intake and the reader of intake's CI
+	// evidence revisions. StartIntakes and legion.StartIntake each return their stop as a function a
+	// second call of which returns once the first has, and so does the reader's stop, so a second
+	// call of waitIntakes does too. The shutdown runs it before it closes the database pool: each
+	// stop closes its intakes' NATS clients after their Runs return, then waits for any hand-back
 	// finalizer to release its duty.Hold through that pool. A hold left in place for its TTL
 	// names the stopped process's deliver subject, which a process of the build before holds,
 	// binding by lookup, goes on delivering at, so the next holder would read that binding as a dead
@@ -76,8 +78,9 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// (architecture.Importer.Pushed). Each intake's client writes with the deadline
 		// delivery.IntakeWriteDeadline, which says how long a write to a frozen link holds the
 		// client's Close and why no fixed time bounds that Close. No other client of the server
-		// takes that deadline, since the publisher and the agent stream relay publish payloads a
-		// slow link can take longer than that to accept.
+		// takes that deadline but the CI revisions reader's, which publishes only small answers
+		// too, since the publisher and the agent stream relay publish payloads a slow link can take
+		// longer than that to accept.
 		connectIntake := func(name string) (*bus.Client, error) {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
 				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
@@ -104,12 +107,40 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stopIntakes()
 			os.Exit(1)
 		}
+		// The reader of intake's CI evidence revisions writes Dispatch's copy of them in every
+		// process, with no lease: two revisions of one head apply one after the other under the
+		// lock of the head's row (delivery.CIRevisions). It pulls on a connection of its own, of
+		// Dispatch's NATS user, whose inbox prefix is under the reply root
+		// (delivery.CIRevisionsInbox), where the publisher's and the intakes' are nats.go's
+		// _INBOX., so no pull's answer reaches a session on a shared host user. It binds the
+		// durable provisioning made and makes none: a durable it cannot bind, absent or refused by
+		// the grant, is logged and bound again a minute later while the server serves on. Its
+		// stop waits for its Run, which returns once ctx ends, and then closes its connection.
+		revisionsConn, err := bus.Dial("dispatch-ci-revisions", envoyConfig.Envoy.NatsURLs, env.lookup,
+			append(serverBus(), bus.WithWriteDeadline(delivery.IntakeWriteDeadline), bus.WithInboxPrefix(delivery.CIRevisionsInbox))...)
+		if err != nil {
+			slog.Error("dispatch: connect the CI revisions reader to NATS", "error", err)
+			cancel()
+			stopIntakes()
+			stopLegionIntake()
+			os.Exit(1)
+		}
+		revisionsDone := make(chan struct{})
+		go func() {
+			defer close(revisionsDone)
+			delivery.NewCIRevisions(revisionsConn, database.Pool, state.renames, state.met, nil, nil).Run(ctx)
+		}()
+		stopRevisions := sync.OnceFunc(func() {
+			<-revisionsDone
+			closeNATSOnExit("ci-revisions", revisionsConn.Close)
+		})
 		waitIntakes = func() {
 			stopIntakes()
 			stopLegionIntake()
+			stopRevisions()
 		}
 	} else {
-		slog.Info("dispatch: no NATS client — the delivery intakes and the Legion state intake are idle; the delivery reconcile alone still runs")
+		slog.Info("dispatch: no NATS client — the delivery intakes, the Legion state intake and the CI revisions reader are idle; the delivery reconcile alone still runs")
 	}
 	state.reconcile = reconcile
 	state.waitIntakes = waitIntakes

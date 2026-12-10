@@ -16,7 +16,12 @@
 --   ci_head_checks        each check run of a head, keyed by its App and its check-run id, as the
 --                         newest observation the contract's order admitted; revision is the
 --                         number of the revision that wrote the row. A field GitHub can leave
---                         empty is '', a check suite or a time GitHub has not given is null.
+--                         empty is '', a check suite or a time GitHub has not given is null. seq,
+--                         read_boundary and read_at are the facts the contract's order reads of
+--                         the observation (cievidence.CheckRun's Seq and Read): the sequence of
+--                         intake's record that took it, 0 for one it has not taken, and the read
+--                         point of the read answer it came from, both null for an observation no
+--                         read answer gave.
 --   ci_head_statuses      each commit status of a head, one for each context: the newest by the
 --                         contract's order (GitHub's created_at, then the status id). A creator
 --                         GitHub names no id of is null.
@@ -68,7 +73,11 @@ create table ci_head_checks (
     output_title text not null default '',
     output_summary text not null default '',
     unresolved boolean not null default false,
+    seq bigint not null default 0,
+    read_boundary bigint,
+    read_at timestamptz,
     revision bigint not null,
+    constraint ci_head_checks_read_point_check check ((read_boundary is null) = (read_at is null)),
     primary key (repo, head_sha, app_id, check_run_id),
     foreign key (repo, head_sha) references ci_heads (repo, head_sha) on delete cascade
 );

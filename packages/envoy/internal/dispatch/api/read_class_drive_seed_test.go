@@ -660,7 +660,8 @@ func (w *driveWorld) seedCICopy(t *testing.T, head delivery.CIHead) {
 			AppID: 15368, CheckRunID: driveCIRunID, AppSlug: "github-actions", Name: driveCIRun, Status: "completed",
 			Conclusion: "failure", CompletedAt: completed, URL: ciRunURL(driveCIRunID),
 		}},
-	}, func(_, _ delivery.CopiedCheck) bool { return true }, func(_, _ delivery.CopiedStatus) bool { return true }); err != nil {
+	}, func(_, incoming delivery.CopiedCheck) (delivery.CopiedCheck, bool) { return incoming, true },
+		func(_, incoming delivery.CopiedStatus) (delivery.CopiedStatus, bool) { return incoming, true }); err != nil {
 		t.Fatalf("write the copy of %s@%s: %v", head.Repo, head.HeadSHA, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
