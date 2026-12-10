@@ -12,7 +12,11 @@ func TestInfrastructureNoticesUseTheRecordedRetryDeadline(t *testing.T) {
 		t.Run(string(verdict), func(t *testing.T) {
 			s, p, st := pushStaging(t)
 			if verdict == mergebot.StagingStalled {
-				if ok, err := s.EndStalledStaging(t.Context(), st.Repo, st.ID, 1, 101, "worker unavailable", mergebot.ModeLand); err != nil || !ok {
+				snapshot, _, active, err := s.InFlightStaging(t.Context(), st.Repo)
+				if err != nil || !active {
+					t.Fatal(active, err)
+				}
+				if ok, err := s.EndStalledStaging(t.Context(), st.Repo, st.ID, snapshot.Progress(), "worker unavailable", mergebot.ModeLand); err != nil || !ok {
 					t.Fatal(ok, err)
 				}
 			} else {

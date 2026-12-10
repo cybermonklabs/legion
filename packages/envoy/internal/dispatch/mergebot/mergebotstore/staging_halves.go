@@ -119,6 +119,10 @@ func (s *Store) nextHalfPage(ctx context.Context, repo string, inspect mergebot.
 			continue
 		}
 		if len(selected.Members) == 0 {
+			if selected.CoolingDown {
+				cursor = next
+				continue
+			}
 			changed, err := s.ConsumeStagingHalf(ctx, repo, p.id, p.numbers)
 			if err != nil {
 				return mergebot.Staging{}, nil, false, err
