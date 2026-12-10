@@ -207,7 +207,13 @@ func stagingRequest(s Staging) conflicts.StageRequest {
 }
 func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
 	if s.SHA == "" {
+		token, err := b.Tokens.ContentsWriteToken(ctx, s.Repo)
+		if err != nil {
+			b.logTokenRefusal(s.Repo, err)
+			return false, nil
+		}
 		req := stagingRequest(s)
+		req.Token = token
 		answer, err := b.Builder.Stage(ctx, req)
 		if err != nil {
 			return false, err
