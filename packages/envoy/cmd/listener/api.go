@@ -1854,8 +1854,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		if refuseTooLargeToPublish(w, d, record, item) {
-			return
+		if !isRole {
+			if refuseTooLargeToPublish(w, d, record, item) {
+				return
+			}
 		}
 		charge, admitted := d.senderLimit.admit(w, r, record, item)
 		if !admitted {
