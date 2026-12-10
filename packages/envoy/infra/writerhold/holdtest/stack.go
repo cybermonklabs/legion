@@ -25,12 +25,10 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The accounts the stack's auth service lists, as BROKER_NATS_SERVICES writes each one: the
-// operator (the broker's, so one token serves the broker's routes and the hub), the hold's
-// probe, and the listeners a test connects as writers.
+// The probe and listener accounts the stack's auth service lists, as BROKER_NATS_SERVICES
+// writes each one. The caller supplies the operator account through StackDeps.
 const (
-	OperatorAccount = "system:serviceaccount:envoy-operator:envoy-operator"
-	ProbeAccount    = "system:serviceaccount:envoy-operator:envoy-hold-probe"
+	ProbeAccount = "system:serviceaccount:envoy-operator:envoy-hold-probe"
 	// ProbeAudience is the audience the stack's probe tokens are minted for, as a projected token's
 	// is the broker's BROKER_NATS_K8S_AUDIENCE.
 	ProbeAudience = "envoy-nats"
@@ -190,6 +188,9 @@ func Start[B any, I any](t testing.TB, deps StackDeps[B, I]) *Stack[B, I] {
 // StartWith runs the stack with opts, stopped when t ends.
 func StartWith[B any, I any](t testing.TB, deps StackDeps[B, I], opts Options) *Stack[B, I] {
 	t.Helper()
+	if deps.OperatorAccount == "" {
+		t.Fatalf("holdtest: StackDeps.OperatorAccount is empty")
+	}
 	var schema string
 	if err := deps.Pool.QueryRow(context.Background(), `select current_schema()`).Scan(&schema); err != nil {
 		t.Fatalf("holdtest: read the test schema's name: %v", err)

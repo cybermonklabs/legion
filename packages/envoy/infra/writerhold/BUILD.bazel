@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/sh:defs.bzl", "step_test")  # keep
 
 go_library(
     name = "writerhold",
@@ -72,7 +73,7 @@ go_library(
 
 go_test(
     name = "writerhold_test",
-    timeout = "long",  # keep
+    timeout = "eternal",  # keep
     srcs = [
         "abort_gone_test.go",
         "abort_nojournal_test.go",
@@ -93,6 +94,7 @@ go_test(
         "census_stopleft_test.go",
         "census_test.go",
         "disks_aftermove_test.go",
+        "error_paths_test.go",
         "forcedorder_test.go",
         "gone_instance_test.go",
         "hold_abort_test.go",
@@ -153,9 +155,12 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":writerhold"],
-    # envoy-infra-go's writer hold steps (the whole-package race run, the locked proof and the
-    # forced-order runs) run this package's tests with the host go (go_srcs of
-    # //packages/envoy:writer_hold_proof_go_srcs).
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    # The forced-order steps run these tests with the host go
+    # (go_srcs of //packages/envoy:writer_hold_proof_go_srcs).
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
         "//packages/envoy/infra/core",
@@ -204,5 +209,26 @@ go_test(
         "@io_k8s_client_go//tools/portforward",
         "@org_golang_google_api//compute/v1:compute",
         "@org_golang_google_api//option",
+    ],
+)
+
+# The same whole-package race tests as writerhold_test and buckets_test, linked to 2.15.3.
+# The linked Bazel targets use 2.15.1. This host-Go run uses a temporary module file only.
+# keep
+step_test(
+    name = "writerhold_buckets_2153_race_test",
+    timeout = "eternal",
+    command = ["bash", "writerhold/run_2153_race.sh"],
+    data = [
+        "run_2153_race.sh",
+        "//packages/envoy:tree",
+        "//packages/envoy/infra:go.mod",
+        "//packages/envoy/infra:go.sum",
+        "//packages/envoy/infra:tree",
+    ],
+    directory = "packages/envoy/infra",
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )

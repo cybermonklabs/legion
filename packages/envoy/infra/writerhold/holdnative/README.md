@@ -124,4 +124,15 @@ The launch, explicit-environment, retained-log and exact-child-stop conventions 
 
 The package tests cover concurrent first-key publication, exact-child socket ownership, observed nonzero/forced exits, retained restart identities and pinned directory replacement.
 They are not the external writer-exclusion proof.
-The full writerhold/buckets race runs remain CI-only, and the thirteen-case/five-control runtime proof must use the real broker, issuer, NATS and candidate commands in the separate harness.
+The full writerhold/buckets race runs remain CI-only.
+`//packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test` runs
+`TestRuntimeExclusion`: thirteen subtests on each of upstream nats-server 2.15.3
+(clustered hub, `infra/gcp/clusteredhub.go`) and 2.15.1 (VM hub, `infra/gcp/natshub.go`).
+It resolves the candidate `cipherd` and `dev-oidc-issuer` from Bazel runfiles and downloads
+the release tarballs listed in `holddriver/testdata/nats-server-releases.json`, checking
+their SHA-256 before extraction. It logs the candidate revision, driver and server
+digests, deployment sources, membership and each JSON case report.
+Missing binaries, checksums or Postgres fail the test; no case may skip or reuse a result.
+Set `BROKER_TEST_DATABASE_URL` (or `LEGION_TEST_PG_DSN` / `DATABASE_URL` for this target).
+The five error-path tests in `writerhold/error_paths_test.go` exercise production refusals
+through controllable dependencies. The in-process forced-order tests remain separate.

@@ -203,7 +203,6 @@ exports_files(
         "e2e/burstable-kind.sh",
         "e2e/claude-backend-tmux.sh",
         "e2e/controller-sweep-kind.sh",
-        "e2e/envoy-writer-hold-bundle.sh",
         "e2e/issue-pod-start-kind.sh",
         "e2e/share-volumes-kind.sh",
         "e2e/stage1-skeleton.sh",
@@ -215,16 +214,6 @@ exports_files(
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
     ],
-)
-
-# The writer hold's shared helpers, fault patches and hooked control-socket patch, which
-# e2e/envoy-writer-hold-bundle.sh sources and applies in envoy-infra-go's bundle step
-# (//.github/ci/jobs:envoy-infra-go_steps).
-# keep
-filegroup(
-    name = "envoy_writer_hold_files",
-    srcs = glob(["e2e/envoy-writer-hold/**"]),
-    visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

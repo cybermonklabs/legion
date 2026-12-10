@@ -35,6 +35,9 @@ import (
 
 func startHoldStack(t testing.TB, opts holdtest.Options) *holdtest.Stack[*holdrecordtest.Broker, *oidctest.Issuer] {
 	t.Helper()
+	if strings.TrimSpace(os.Getenv("BROKER_TEST_DATABASE_URL")) == "" {
+		t.Fatalf("buckets: BROKER_TEST_DATABASE_URL is unset or empty; the hold tests require Postgres")
+	}
 	broker, issuer := holdrecordtest.Start(t), oidctest.New(t)
 	probeKey := issuer.PublishKey(t, "holdtest-probe-key")
 	return holdtest.StartWith(t, holdtest.StackDeps[*holdrecordtest.Broker, *oidctest.Issuer]{

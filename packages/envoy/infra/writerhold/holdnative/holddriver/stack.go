@@ -70,7 +70,6 @@ type natsServerInfo struct {
 	clusterPort int
 	extraPort   int
 	storeDir    string
-	hookSocket  string
 }
 
 type brokerReplica struct {
@@ -88,8 +87,6 @@ type stackOptions struct {
 	topologyKind       string
 	omitLastRestart    bool
 	seedMeasure        bool
-	skipSeed           bool
-	hookSockets        bool
 }
 
 type stack struct {
@@ -162,10 +159,8 @@ func startStack(ctx context.Context, cfg driverConfig, opts stackOptions) (*stac
 	if err := s.bootstrapHoldRow(ctx); err != nil {
 		return nil, err
 	}
-	if !opts.skipSeed {
-		if err := s.seedStreams(ctx); err != nil {
-			return nil, err
-		}
+	if err := s.seedStreams(ctx); err != nil {
+		return nil, err
 	}
 	ok = true
 	return s, nil
@@ -298,13 +293,6 @@ func (s *stack) startNATSCluster(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("generate route password: %w", err)
 	}
-	hookDir := filepath.Join(s.run.Dir(), "hooks")
-	if s.opts.hookSockets {
-		if err := os.MkdirAll(hookDir, 0o700); err != nil {
-			return fmt.Errorf("create hook socket dir: %w", err)
-		}
-	}
-
 	s.servers = make([]natsServerInfo, count)
 	routeURLs := make([]string, count)
 	for i := range count {
@@ -321,14 +309,6 @@ func (s *stack) startNATSCluster(ctx context.Context) error {
 			clusterPort: ports[base+2],
 			extraPort:   ports[base+3],
 			storeDir:    storeDir,
-		}
-		if s.opts.hookSockets {
-			sock := filepath.Join(hookDir, name+".sock")
-			if len(sock) > hookSocketPathMax {
-				return fmt.Errorf("hook socket path %s is %d bytes, over the %d a Unix socket address holds: give the run a shorter --work-dir",
-					sock, len(sock), hookSocketPathMax)
-			}
-			s.servers[i].hookSocket = sock
 		}
 		if s.opts.topologyKind == "cluster-no-route-auth" {
 			routeURLs[i] = fmt.Sprintf("%q", fmt.Sprintf("nats-route://127.0.0.1:%d", ports[base+2]))
@@ -368,11 +348,6 @@ func (s *stack) startNATSCluster(ctx context.Context) error {
 		}
 		if needsExtraPort(s.opts.topologyKind) {
 			env = append(env, "HOLD_NATS_EXTRA_ADDR="+strconv.Quote(fmt.Sprintf("127.0.0.1:%d", srv.extraPort)))
-		}
-		if srv.hookSocket != "" {
-			// Read by the hooked server's control socket (hooked/socket.patch) alone; the
-			// configuration names no such variable.
-			env = append(env, hookSocketEnv+"="+srv.hookSocket)
 		}
 		declared[i] = holdnative.Server{
 			Name:        srv.name,
@@ -1067,8 +1042,8 @@ func (s *stack) bootstrapHoldRow(ctx context.Context) error {
 // withSetupHold temporarily enters a real signed held phase through the broker's
 // /v1/nats-hold routes (using the run's own keygen signing key and operator token),
 // connects as the real operator under Operator(held) to run fn, and releases the
-// setup hold cleanly back to released. This isolates fixture seeding from fault
-// patches and broken topologies under test.
+// setup hold cleanly back to released. This isolates fixture seeding from the
+// broken topologies under test.
 func (s *stack) withSetupHold(ctx context.Context, fn func(ctx context.Context, nc *nats.Conn) error) error {
 	flags := writerhold.HubFlags{
 		BrokerURL:  s.brokerURL(),
@@ -1408,10 +1383,6 @@ func (s *stack) populateReportMetadata(ctx context.Context, report *caseReport) 
 	report.Servers = servers
 
 	replicas := make([]replicaSummary, 0, len(s.replicas))
-	marker := ""
-	if s.cfg.fault != "" {
-		marker = "FAULT " + s.cfg.fault + " engaged"
-	}
 	for _, rep := range s.replicas {
 		decisions, _ := s.scrapeDecisions(ctx, rep)
 		replicas = append(replicas, replicaSummary{
@@ -1423,12 +1394,6 @@ func (s *stack) populateReportMetadata(ctx context.Context, report *caseReport) 
 			LogPath:     rep.id.LogPath,
 			Decisions:   decisions,
 		})
-		if marker != "" {
-			if raw, err := os.ReadFile(rep.id.LogPath); err == nil && strings.Contains(string(raw), marker) {
-				report.FaultEngaged = true
-				fmt.Fprintln(os.Stderr, marker)
-			}
-		}
 	}
 	report.AuthReplicas = replicas
 	if st := s.readHoldStatus(ctx, ""); st.Phase != "" {

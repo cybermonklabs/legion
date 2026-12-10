@@ -167,8 +167,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [nats-callout-sessions.sh](docs/nats-callout-sessions.md)
 
-## [envoy-writer-hold.sh](docs/envoy-writer-hold.md)
-
 ## [forward-count.sh](docs/forward-count.md)
 
 ## [lib/loopback-dsn.py](docs/lib/loopback-dsn.md)

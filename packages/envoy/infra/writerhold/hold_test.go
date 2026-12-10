@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,6 +27,7 @@ type testStack = holdtest.Stack[*holdrecordtest.Broker, *oidctest.Issuer]
 
 func startHoldStack(t testing.TB, opts holdtest.Options) *testStack {
 	t.Helper()
+	requireHoldDatabase(t)
 	broker, issuer := holdrecordtest.Start(t), oidctest.New(t)
 	probeKey := issuer.PublishKey(t, "holdtest-probe-key")
 	return holdtest.StartWith(t, holdtest.StackDeps[*holdrecordtest.Broker, *oidctest.Issuer]{
@@ -38,6 +40,13 @@ func startHoldStack(t testing.TB, opts holdtest.Options) *testStack {
 				"iat": time.Now().Add(-time.Minute).Unix(), "exp": expiry.Unix()})
 		},
 	}, opts)
+}
+
+func requireHoldDatabase(t testing.TB) {
+	t.Helper()
+	if strings.TrimSpace(os.Getenv("BROKER_TEST_DATABASE_URL")) == "" {
+		t.Fatalf("writerhold: BROKER_TEST_DATABASE_URL is unset or empty; the hold tests require Postgres")
+	}
 }
 
 // heldStack is a command row's surrounding: holdtest's whole stack (the broker's real hold routes

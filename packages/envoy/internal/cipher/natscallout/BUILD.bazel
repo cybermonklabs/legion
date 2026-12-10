@@ -84,9 +84,6 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
-    # envoy-infra-go's operator-made streams proof runs this package's tests with the host go
-    # (go_srcs of //packages/envoy:writer_hold_proof_go_srcs).
-    visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/config",

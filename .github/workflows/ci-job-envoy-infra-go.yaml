@@ -68,18 +68,12 @@ jobs:
     # the one it ran under. The writer hold's three forced-order steps run here too, a slow suite
     # like the live tests: each runs under forced-order.sh's -timeout of 10 minutes and is given
     # 15, as the envoy-go-race job's are (at 67ead489fc each took under a minute: run 46781149870,
-    # job 143121793458). So are the writer hold's packages (writerhold, buckets),
-    # whose rows run on the broker's real hold routes over this job's Postgres, each a 3-server
-    # cluster whose every server a hold restarts: 15 to 70 s a row on a dev box without -race, about
-    # 40 rows, one after another. With no measurement of them here yet, the hold step is given
-    # race-unit.sh's -timeout of 40 minutes. 32 + 3 x 15 + 40 = 117. The writer hold's two proofs
-    # and its bundle build follow, mandatory as every step here: the locked proof's two linked runs
-    # are subsets of the hold step's rows without -race (both packages whole took about 15 minutes
-    # on a dev box without -race, one package at a time), given 20 each, and its three forced-order
-    # runs of ./writerhold/ alone, each under a minute as the steps above, 5 together; the
-    # operator-made streams proof's two named runs and one forced-order run, 15, as one
-    # forced-order step; the bundle's twelve static linux/amd64 builds, 20. 117 + 45 + 15 + 20 = 197.
-    timeout-minutes: 197
+    # job 143121793458). The writer-hold Bazel unit runs writerhold and buckets under -race on
+    # linked 2.15.1 and on 2.15.3, plus the external runtime exclusion cases on both releases.
+    # Its targets have a 40-minute test limit. The earlier allowance for the live tests and
+    # compile is 32 minutes; the three forced-order steps get 15 each. The removed bespoke proof
+    # and bundle steps need no allowance: 32 + 3 x 15 + 40 = 117.
+    timeout-minutes: 117
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -98,10 +92,9 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 197 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 117 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       TESTCONTAINERS_RYUK_DISABLED: "true"
-      # The broker's store, which the writer hold's rows open (holdrecordtest.Start). Without it
-      # they skip, and the hold step fails rather than count a skip as a pass (race-unit.sh hold).
+      # The writer-hold tests fail rather than skip when their Postgres is missing.
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BAZEL_UNIT: envoy-infra-go/envoy-infra-go
       BAZEL_TARGETS: >-
@@ -109,10 +102,7 @@ jobs:
         //packages/envoy/infra/seed:seed_test
         //packages/envoy/infra/gcp:gcp_test
         //.github/ci/jobs:envoy-infra-go_steps
-      # The writer-hold packages run as host-Go race tests over Postgres in the step below,
-      # outside the database-free envoy-infra-build Bazel unit. Declaring them as a second unit
-      # of this job holds writerhold_test, holdnative_test and buckets_test in the Bazel graph
-      # (ci-bazel-jobs.test.sh every-test-target-in-a-unit) without running them under bazel-test.
+      # This second unit runs the hold tests, the 2.15.3 host-Go race run and runtime exclusion.
       BAZEL_UNIT_2: envoy-infra-go/writer-hold
       BAZEL_TARGETS_2: >-
         //packages/envoy/infra/writerhold/...
@@ -179,13 +169,14 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-infra-go
           flags: --config=natslive --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1500 --test_env=TESTCONTAINERS_RYUK_DISABLED
-      - name: Install gotestsum
-        uses: ./.github/actions/install-gotestsum
-      # This whole-package run is separate from the database-free Bazel unit. It refuses a
-      # missing database and any skipped test, and records every test's event and exit status.
-      - name: Writer hold rows against Postgres
-        run: scripts/race-unit.sh hold
-        working-directory: packages/envoy/infra
+      - name: Writer hold and buckets against Postgres
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: envoy-infra-go
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: writer-hold
+          flags: --config=race --nocache_test_results --test_timeout=2400
       - name: Ensure patch and jq are installed
         run: command -v patch >/dev/null && command -v jq >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends patch jq; }
       # Keep the hold and census-barrier forced orders on every hooked server version.
@@ -198,39 +189,6 @@ jobs:
       - name: Forced-order tests of the writer hold on the hooked nats-server v2.10.29
         run: ../scripts/forced-order.sh -C . -server 2.10.29 ./writerhold/ ./streams/
         working-directory: packages/envoy/infra
-      # The writer hold's locked proof (c-writer-hold-ci), from the repository root: its digest
-      # first, then the script, which needs Go, patch, jq and this job's Postgres
-      # (BROKER_TEST_DATABASE_URL), and exits 0 only when every expected row passed exactly once.
-      - name: Writer hold locked proof (c-writer-hold-ci)
-        run: |
-          printf '%s\n' 'cf23c81dcb4af09034bc0f95652fd65b57f5e50476fa47c4fc98a6848ee7b0bc  packages/envoy/infra/scripts/writer-hold-check.sh' | sha256sum -c --quiet
-          hold_tmp=$(mktemp -d)
-          copy_logs() {
-            mkdir -p "$RUNNER_TEMP/go-test-events"
-            for log in linked.log 2153.log; do
-              f=$(find "$hold_tmp" -maxdepth 2 -type f -name "$log" | head -n 1 || true)
-              [ -n "$f" ] && cp "$f" "$RUNNER_TEMP/go-test-events/writer-hold-${log%.log}.jsonl"
-            done
-            rm -rf -- "$hold_tmp"
-          }
-          trap copy_logs EXIT
-          TMPDIR="$hold_tmp" bash packages/envoy/infra/scripts/writer-hold-check.sh
-      # The operator-made streams proof (c-streams-operator-made-ci): six envoy rows, ten infra rows
-      # and the linked census-barrier row, verified by exact (package, test) pairs from go test -json
-      # with missing, duplicate, skipped, failed and unexpected pair refusals.
-      - name: Operator-made streams proof (c-streams-operator-made-ci)
-        run: bash packages/envoy/infra/scripts/streams-operator-made-check.sh
-      # The runtime exclusion proof's binaries (scripts/e2e/envoy-writer-hold.sh runs them and never
-      # compiles): built from this head with their manifest, and kept as this commit's artifact.
-      - name: Build and upload runtime exclusion bundle
-        run: bash scripts/e2e/envoy-writer-hold-bundle.sh --out "$RUNNER_TEMP/envoy-writer-hold-bundle" --nats-server-version 2.15.3 --also-deployed-version
-      # `overwrite` lets a re-run of this job replace its first attempt's copy.
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: envoy-writer-hold-bundle-${{ github.sha }}
-          path: ${{ runner.temp }}/envoy-writer-hold-bundle
-          if-no-files-found: error
-          overwrite: true
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload

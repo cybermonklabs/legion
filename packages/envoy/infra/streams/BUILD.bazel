@@ -31,8 +31,8 @@ go_test(
         "forcedorder_test.go",
         "streams_test.go",
     ],
-    # envoy-infra-go's operator-made streams proof and forced-order steps run this package's tests
-    # with the host go (go_srcs of //packages/envoy:writer_hold_proof_go_srcs).
+    # The forced-order steps run these tests with the host go
+    # (go_srcs of //packages/envoy:writer_hold_proof_go_srcs).
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
         ":streams",
