@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # Run in a builds Job with a pgvector PostgreSQL sidecar, never in an issue pod.
-# Dependencies: bash, go, bun, nats-server (or Go module download access), curl,
-# jq, flock, python3 and GNU coreutils. Every service binds loopback: the NATS
-# client and monitoring ports, the fault proxy, the control service and both
-# listener HTTP sockets on kernel-chosen ports, and the three NATS route ports on
-# ports the rig picks unanswered below the kernel's ephemeral range
-# (pick_route_port). LEGION_TEST_PG_DSN must name a disposable loopback test server
+# Dependencies: bash, go, bun, jj, nats-server (or Go module download access),
+# curl, jq, flock, python3 and GNU coreutils. Every service binds a kernel-chosen
+# loopback port: the NATS client, route and monitoring ports, the route fronts
+# (dev-airlock-stands front), the fault proxy, the control service and both
+# listener HTTP sockets. LEGION_TEST_PG_DSN must name a disposable loopback test server
 # with permission to create and drop databases; never use the live sessions database.
 # ROLE_PUBLISH_WORK optionally names the build scratch (binaries, NATS stores, configs), and
 # ROLE_PUBLISH_EVIDENCE the directory of logs and verdicts alone (default $work/evidence), so a
@@ -68,7 +67,7 @@ fail() { note "FAIL: $*" >&2; exit 1; }
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 
-required=(curl jq python3 go bun flock)
+required=(curl jq python3 go bun flock jj)
 : "${LEGION_TEST_PG_DSN:?set LEGION_TEST_PG_DSN to the Job test PostgreSQL sidecar}"
 for tool in "${required[@]}"; do
   command -v "$tool" >/dev/null || fail "$tool is required"
@@ -106,8 +105,9 @@ go_low() {
     '-gcflags=all=-N -l -dwarf=false' -ldflags='-w -s' "$@"
 }
 (cd "$root" && bun install --frozen-lockfile) || fail "install the checkout's Bun dependencies"
-note "building this checkout's listener and e2e control/daemon driver"
+note "building this checkout's listener, route front and e2e control/daemon driver"
 (cd "$root/packages/envoy" && go_low build -o "$work/bin/listener" ./cmd/listener/) || fail "listener build"
+(cd "$root/packages/envoy" && go_low build -o "$work/bin/dev-airlock-stands" ./cmd/dev-proxy-stands/) || fail "dev-airlock-stands build"
 (cd "$root/packages/daemon" && go_low test -tags e2e -c -o "$work/bin/publishers.test" ./internal/daemon/) || fail "e2e driver build"
 # Every recorded auth response came from this listener binary. The external Job records the
 # immutable checkout/overlay inputs; this nonsensitive digest identifies the producer actually run.
@@ -119,28 +119,6 @@ if [ -z "$nats_bin" ]; then
   (cd "$work" && GOBIN="$work/bin" go_low install "github.com/nats-io/nats-server/v2@$version") || fail "build nats-server $version"
   nats_bin=$work/bin/nats-server
 fi
-
-# pick_route_port: a loopback port nothing answers on, below the kernel's ephemeral range (which
-# every connection's own local port comes from) and new to this run, appended to route_ports, as
-# envoy-session-delivery.sh's pick_port picks one. A clustered JetStream member must know every
-# member's route at its start: nats-server refuses to start JetStream on a member with no route
-# ("JetStream cluster requires configured routes"), and counts the routes to size the meta group.
-# So the route ports are numbers given to the servers, where each client and monitoring port is
-# the kernel's pick, read back from the server's log.
-route_ports=()
-pick_route_port() {
-  local candidate i low
-  read -r low _ </proc/sys/net/ipv4/ip_local_port_range
-  ((low > 11000)) || fail "the kernel's ephemeral range starts at ${low}, leaving no ports below it above 10000"
-  for ((i = 0; i < 100; i++)); do
-    candidate=$((10000 + RANDOM % (low - 10000)))
-    [[ " ${route_ports[*]} " != *" ${candidate} "* ]] || continue
-    port_answers "$candidate" && continue
-    route_ports+=("$candidate")
-    return 0
-  done
-  fail "no free loopback port below ${low} for a NATS route"
-}
 
 # js_meta_formed PORT NAME: the member NAME, whose monitoring port is PORT, names a JetStream meta
 # leader of a meta group of three. Only the leader tracks whether its followers are current: the
@@ -156,16 +134,28 @@ js_meta_formed() {
         end)' >/dev/null
 }
 
-# boot_nats_cluster starts the three members, each naming all three routes (nats-server ignores a
-# route to itself), waits for each to listen and for JetStream's meta group to form on every member,
-# keeps each member's /jsz under the evidence, sets nats_url to member 1's client URL and
-# nats_http_ports to the members' monitoring ports.
+# boot_nats_cluster binds three TCP fronts first (dev-airlock-stands front on
+# 127.0.0.1:0) so every NATS member can name all three routes at startup while
+# listening for routes on a kernel-chosen port (127.0.0.1:-1). Each front is then
+# pointed at its member's reported route port, and each member's /jsz is kept
+# under the evidence.
 boot_nats_cluster() {
-  local i name pid_var routes='' client_port http_port
+  local i name front_name pid_var routes='' front_port route_port client_port http_port
+  local -a route_fronts=()
   nats_http_ports=()
-  for i in 1 2 3; do pick_route_port; done
+  for i in 1 2 3; do
+    front_name=route_front$i
+    : >"$work/$front_name.backends"
+    start_process "$front_name" "$work/bin/dev-airlock-stands" front --listen 127.0.0.1:0 --backends-file "$work/$front_name.backends"
+    keep_pid "$front_name"
+    pid_var=${front_name}_pid
+    await_start "$front_name" "${!pid_var}" 60 "$front_name to bind its route front" \
+      report_port "$evidence/logs/$front_name.log" 'front listening addr=[^ ]*:'
+    front_port=$(report_port "$evidence/logs/$front_name.log" 'front listening addr=[^ ]*:') || fail "read $front_name's port"
+    route_fronts+=("127.0.0.1:$front_port")
+  done
   for i in 0 1 2; do
-    routes+="${routes:+, }nats-route://127.0.0.1:${route_ports[$i]}"
+    routes+="${routes:+, }nats-route://${route_fronts[$i]}"
   done
   for i in 1 2 3; do
     name=nats$i
@@ -177,7 +167,8 @@ no_auth_user: publisher
 jetstream { store_dir: "$work/$name" }
 cluster {
   name: role-publishers
-  listen: 127.0.0.1:${route_ports[$((i - 1))]}
+  listen: 127.0.0.1:-1
+  advertise: ${route_fronts[$((i - 1))]}
   no_advertise: true
   routes: [ $routes ]
 }
@@ -191,6 +182,10 @@ EOF
   for i in 1 2 3; do
     name=nats$i
     pid_var=${name}_pid
+    await_start "$name" "${!pid_var}" 60 "$name to listen for routes" \
+      report_port "$evidence/logs/$name.log" 'Listening for route connections on [^ ]*:'
+    route_port=$(report_port "$evidence/logs/$name.log" 'Listening for route connections on [^ ]*:') || fail "read $name's route port"
+    printf '127.0.0.1:%s\n' "$route_port" >"$work/route_front$i.backends"
     await_start "$name" "${!pid_var}" 60 "$name to listen for clients" \
       report_port "$evidence/logs/$name.log" 'Listening for client connections on [^ ]*:'
     client_port=$(report_port "$evidence/logs/$name.log" 'Listening for client connections on [^ ]*:') || fail "read $name's client port"
@@ -208,7 +203,7 @@ EOF
     curl -fsS --max-time 5 "http://127.0.0.1:${nats_http_ports[$((i - 1))]}/jsz" >"$evidence/$name-jsz.json" || fail "read $name's /jsz"
     note "$name (role-publishers-$i): $(jq -c '{meta_leader: .meta_cluster.leader, cluster_size: .meta_cluster.cluster_size, peers: [.meta_cluster.replicas[] | {name, current}]}' "$evidence/$name-jsz.json")"
   done
-  note "the JetStream cluster formed: routes ${route_ports[*]}, clients through $nats_url"
+  note "the JetStream cluster formed: route fronts ${route_fronts[*]}, clients through $nats_url"
 }
 
 # start_load_sampler starts the rig's load sampler, a process of its own the cleanup stops first

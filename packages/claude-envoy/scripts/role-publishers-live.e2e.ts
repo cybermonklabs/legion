@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { forgetBrokerClients } from "@legion/envoy-client/broker-credential"
+import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { sessionEnvoySettings } from "@legion/envoy-client/session-settings"
 import type { PublishInput } from "@legion/envoy-client/transport"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
@@ -35,6 +36,7 @@ import {
 const makeDir = temporaryDirectories("role-publishers-claude-")
 const refusedLine = "legion: the listener refused the architect notice; it is not published again"
 const pendingLine = "legion: the architect was not told its worker is stalled"
+const unclearedLine = "could not clear this session's ready_for_update mark"
 
 test("the real listener decides the Claude channel reminder auth row", () =>
   runRolePublisherRow("claude-reminder", () => {
@@ -97,6 +99,13 @@ test("the real listener decides the Claude channel reminder auth row", () =>
           claim: () => claim,
           booted: boot.promise,
           firstTurnStarted: () => {},
+          // The channel server's callback, for this case's source session, with the Dispatch state
+          // in the case's own directory.
+          sessionStateDirectory: () =>
+            sessionDirectory(
+              { DISPATCH_STATE_DIR: join(directory, "dispatch-state") },
+              live.active.sourceSessionId,
+            ),
           readOwed: async () => ({
             owes: true,
             work: "the live publisher proof",
@@ -171,6 +180,11 @@ test("the real listener decides the Claude channel reminder auth row", () =>
         await nextReminder()
         expect(notices).toHaveLength(sent)
         expect(workerReminders.length).toBeGreaterThan(1)
+        // Every variant has handled a `UserPromptSubmit` and its `Stop` by now, and the hook's
+        // clear of the session's `ready_for_update` mark at each prompt logged no failure.
+        expect(
+          logs.filter((line) => line.level === "warn" && line.message.includes(unclearedLine)),
+        ).toEqual([])
         const final = await live.observed()
         expectOneKey(live, final, notices, attempts)
         const trades = await brokerTrades(live, live.active.sourceSessionId)

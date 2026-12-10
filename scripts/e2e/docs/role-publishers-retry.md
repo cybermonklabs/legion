@@ -43,11 +43,12 @@
 
   Run `bash scripts/e2e/role-publishers-retry.sh` in a builds Job with a PostgreSQL 18 pgvector sidecar, never in an issue pod.
   Set `LEGION_TEST_PG_DSN` to that disposable loopback test server, with permission to create and drop databases, and `TMPDIR` to the Job's scratch volume.
-  Needs `go`, `bun`, `curl`, `jq`, `flock`, `python3`, GNU coreutils and download access for Go and Bun dependencies.
-  The runner builds the listener and e2e Go driver and installs the checkout's pinned `nats-server`; `ROLE_PUBLISH_NATS_BIN` may name an already built copy.
+  Needs `go`, `bun`, `jj`, `curl`, `jq`, `flock`, `python3`, GNU coreutils and download access for Go and Bun dependencies.
+  The rig refuses to start without `jj`, since the companion rows of `packages/pi-legion`'s `extensions/legion.test.ts` it runs skip without it.
+  The runner builds the listener, the route front and the e2e Go driver and installs the checkout's pinned `nats-server`; `ROLE_PUBLISH_NATS_BIN` may name an already built copy.
   No Docker, model credential, shared NATS server or live sessions database is used.
-  Kernel-chosen ports serve NATS clients and monitoring, the proxy, control service and listener HTTP sockets.
-  NATS route ports are picked unanswered below the kernel's ephemeral range, since all three members must name their routes at start.
+  The NATS client, route and monitoring ports, the three route fronts (`dev-airlock-stands front`), the fault proxy, the control service and both listener HTTP sockets are kernel-chosen ports bound on loopback.
+  All three members must name their routes at start, so each NATS member listens for routes on `127.0.0.1:-1`, reports its port in its log, and has its front, bound first, pointed at that port, while naming all three fronts in `routes`.
   The open listener starts once every member shows the listener's streams with their leaders and three replicas (`listener-streams.txt`).
   Session registration retries only the listener's retryable 503 answers, using its normal client pause within one live window or the driver's deadline.
 
