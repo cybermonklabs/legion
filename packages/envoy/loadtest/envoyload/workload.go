@@ -1342,12 +1342,12 @@ func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) e
 		}
 	}
 	var startErr error
-	for attempt := range 5 {
+	for attempt := range 6 {
 		startErr = s.ListenerSessions.StartSession(ctx, spec)
-		if startErr == nil || !strings.Contains(startErr.Error(), "consumer_error") {
+		if startErr == nil || !isTransientListener503(startErr) {
 			break
 		}
-		if err := workloadSleep(ctx, time.Duration(attempt+1)*250*time.Millisecond); err != nil {
+		if err := workloadSleep(ctx, time.Duration(attempt+1)*300*time.Millisecond); err != nil {
 			return startErr
 		}
 	}
@@ -1375,9 +1375,27 @@ func (s *workloadSessions) StopSession(ctx context.Context, id string) error {
 	return nil
 }
 
+func isTransientListener503(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, ": 503 ") || strings.Contains(msg, "consumer_error") || strings.Contains(msg, "the message bus did not answer")
+}
+
 func (s *workloadSessions) FollowTopics(ctx context.Context, id string, topics []string) error {
-	if err := s.ListenerSessions.FollowTopics(ctx, id, topics); err != nil {
-		return err
+	var followErr error
+	for attempt := range 6 {
+		followErr = s.ListenerSessions.FollowTopics(ctx, id, topics)
+		if followErr == nil || !isTransientListener503(followErr) {
+			break
+		}
+		if err := workloadSleep(ctx, time.Duration(attempt+1)*300*time.Millisecond); err != nil {
+			return followErr
+		}
+	}
+	if followErr != nil {
+		return followErr
 	}
 	s.mu.Lock()
 	spec := s.specs[id]
