@@ -1497,8 +1497,8 @@ keyword_finds() {
 }
 
 # The search by meaning is a search at a past time, at a cut taken after the row's last write: after
-# the upload's windows are embedded, after the delete, and after the restore. Since main's #8502
-# (INFRA-8556), "Meaning search of the present reads no comment or document window"
+# the upload's windows are embedded, after the delete, and after the restore.
+# "Meaning search of the present reads no comment or document window"
 # (packages/envoy/cmd/dispatch/README.md): every meaning statement of the present leaves the
 # document arm out, and finds a document by its words alone. "A search at a past time (`as_of`)
 # still reads comment and document windows by meaning", so only a search at a cut can find the

@@ -950,13 +950,13 @@ func hasDocumentHit(response model.SearchResponse, id string, meaning bool) bool
 // TestTheSearchArmsLeaveOutADeletedDocument: a document found by the keyword arm and by the
 // meaning arm is found by neither once it is deleted, and both find it again once it is restored,
 // with nothing written to the index in between. The keyword arm is read at the present, at /api/v1
-// and /api/v2. The meaning arm is read at a past time, at a cut taken after the last write: since
-// main's #8502 (INFRA-8556), "Meaning search of the present reads no comment or document window"
+// and /api/v2. The meaning arm is read at a past time, at a cut taken after the last write:
+// "Meaning search of the present reads no comment or document window"
 // (every meaning statement of the present leaves the document arm out,
 // searchMeaningUnindexedKinds), and "A search at a past time (`as_of`) still reads comment and
 // document windows by meaning" (cmd/dispatch/README.md). So only a meaning search at a cut can find
 // the document or leave it out: at a cut after the delete its document arm reads the delete's mark
-// from the artifacts shadow (searchAsOfMeaningBody's document_row) and leaves the document out, and
+// from the artifact_deletions shadow (searchAsOfMeaningBody's document_row) and leaves the document out, and
 // at a cut after the restore it finds it again. Only /api/v1 searches at a cut: /api/v2 declares no
 // as_of (400 QUERY_KEY_UNKNOWN).
 func TestTheSearchArmsLeaveOutADeletedDocument(t *testing.T) {

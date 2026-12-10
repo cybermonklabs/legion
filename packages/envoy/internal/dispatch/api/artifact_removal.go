@@ -194,7 +194,8 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 // moves the document's question-map revision (question_document_bump) in the one statement. The
 // lock-order test holds the delete at it (documentDeleteWithdrawing), so the two read one text.
 //
-// It locks the document's row of artifact_deletions, the row it writes, and no row of artifacts:
+// It locks the document's row of artifact_deletions, the row it writes, and takes no lock on a row
+// of artifacts stronger than its foreign key's key share (below):
 // the delete holds the owner's lock and the room's (the order the header of deleteArtifactAs
 // gives) from its read phase to its commit, and every reader or writer that serialises with the
 // mark does so on one of those two locks - the append gate, a room's load and a socket's count on

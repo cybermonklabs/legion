@@ -1470,7 +1470,7 @@ func (s *server) documentText(ctx context.Context, artifactID string, withBlocks
 // route answers it beside the text (artifactText.DeleteCount) for the dashboard to carry on its
 // document socket, which the server holds to the document's own count (docs.Service.ServeHTTP).
 // At a past time it is the count the events before the cut give (asof), as every other column of
-// the row is read. A document with no artifacts row is an error, as it was.
+// the row is read. A document with no artifacts row is an error.
 func (s *server) documentDeleteCount(ctx context.Context, artifactID string) (*int64, error) {
 	var deletes int64
 	if err := s.deps.Store.Pool.QueryRow(ctx, `
