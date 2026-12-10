@@ -52,8 +52,17 @@ const (
 // architect back to read it.
 const RetroWakeWindow = time.Hour
 
-// retroWakeInterval is RetroWakeWindow as a PostgreSQL interval.
-var retroWakeInterval = "interval '" + strconv.FormatInt(int64(RetroWakeWindow/time.Second), 10) + " seconds'"
+// builtSQL holds SQL built once at init. The linker's -X cannot set a variable of this defined
+// string type (the link fails), so no build flag can change these texts.
+type builtSQL string
+
+// retroWakeInterval is RetroWakeWindow as a PostgreSQL interval, built once at init.
+var retroWakeInterval = builtSQL(secondsInterval(RetroWakeWindow))
+
+// secondsInterval writes d in seconds as a PostgreSQL interval.
+func secondsInterval(d time.Duration) string {
+	return "interval '" + strconv.FormatInt(int64(d/time.Second), 10) + " seconds'"
+}
 
 // RetroWakeHoldsSQL is the predicate of a tree whose root's architect takes the wake of a retro's
 // finding, over root, an SQL expression of the tree root's key, and now, one of the moment it is
@@ -70,7 +79,7 @@ var retroWakeInterval = "interval '" + strconv.FormatInt(int64(RetroWakeWindow/t
 // its own clock (now()); the record's read is given the caller's.
 func RetroWakeHoldsSQL(root, now string) string {
 	return `exists (select 1 from run_retros rw where rw.tree = ` + root + ` and rw.opened_at is not null
-		and (rw.ended_at is null or rw.ended_at >= ` + now + ` - ` + retroWakeInterval + `))`
+		and (rw.ended_at is null or rw.ended_at >= ` + now + ` - ` + string(retroWakeInterval) + `))`
 }
 
 // IdleClaim is one claim of an issue's pod as the idle rule reads it. Every field comes from the
@@ -324,16 +333,13 @@ var stepRolePhasesSQL = func() string {
 }()
 
 // StepStandsSQL is the shared fence of a start or delivery: the actual claim token runs an open
-// run of issue at generation in current, and its task is neither held nor stopped. Each argument
-// is an SQL expression; task is empty for a reader with no selected task, otherwise the SQL of
-// the queued plan-task name (an empty name keeps legacy starts claim-scoped).
-func StepStandsSQL(issue, generation, token, current, task string) string {
+// run of issue at generation in current, and its task is neither held nor stopped. issue,
+// generation, token and current are SQL expressions; taskMatches is the condition on the run's
+// task that follows them, empty for a reader with no selected task (QueuedStartStandsSQL writes
+// the queued plan task's, where an empty name keeps legacy starts claim-scoped).
+func StepStandsSQL(issue, generation, token, current, taskMatches string) string {
 	runPhase := `case r.kind when 'retro' then 'retro' when 'merge' then 'merging'
 		when 'step' then case ` + RunRoleSQL("r") + stepRolePhasesSQL + ` else null end`
-	taskMatches := ""
-	if task != "" {
-		taskMatches = ` and (` + task + ` = '' or r.task = ` + task + `)`
-	}
 	return `exists (select 1 from step_starts r where r.issue = ` + issue + ` and r.generation = ` + generation + `
 		and r.claim = ` + token + ` and r.run = 'open' and (` + runPhase + `) = ` + current + taskMatches + `
 		and not exists (select 1 from plan_tasks t where t.issue = r.issue and t.generation = r.generation
@@ -352,10 +358,11 @@ func QueuedStartClaimSQL(row string) string {
 // the slot-wait/backstop reader asks the same predicate rather than comparing aggregate phases.
 func QueuedStartStandsSQL(row string) string {
 	generation := `coalesce((` + row + `.payload->>'generation')::bigint, 0)`
+	task := `coalesce(` + row + `.payload->>'planTask', '')`
 	return `exists (select 1 from issues current_issue where current_issue.key = ` + row + `.issue
 		and current_issue.generation = ` + generation + ` and ` +
 		StepStandsSQL(row+".issue", generation, QueuedStartClaimSQL(row), row+".payload->>'phase'",
-			`coalesce(`+row+`.payload->>'planTask', '')`) + `)`
+			` and (`+task+` = '' or r.task = `+task+`)`) + `)`
 }
 
 // RunningRow is one task of an issue's plan rows as the read of its steps gives it (RunningColumn,

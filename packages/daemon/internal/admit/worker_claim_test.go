@@ -125,7 +125,7 @@ func TestASlotHolderIsReadAsTheClaimOfItsStepsAgent(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the line: %v", err)
 		}
-		read, err := admission.readSlotHolders(ctx, tx, issues, slots, facts)
+		read, err := admission.readSlotHolders(ctx, tx, issues, slots, facts, "")
 		if err != nil {
 			t.Fatalf("read the slot holders: %v", err)
 		}
