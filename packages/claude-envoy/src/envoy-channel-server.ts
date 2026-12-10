@@ -125,7 +125,7 @@ import { name as packageName, version as packageVersion } from "../package.json"
   type: "json",
 }
 import { type AgentStreamRunner, startAgentStream } from "./agent-stream-runner"
-import { rememberBoundedEntry } from "./bounded-set"
+import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import {
   admittingMoves,
   channelReopener,
@@ -840,6 +840,12 @@ export function createChannelDelivery(input: {
    *  shows Dispatch holding the attempt's outcome, which `bridgeWithdrew` reads in its place, or
    *  the record's own bound dropped the settled withdrawal: no later Stop's names evict it. */
   const namedByStops = new Map<string, UserTurnState>()
+  /** The attempts whose frame's closed relay answered them with the moved Send's reply, which says
+   *  the Send can reach the agent if this session resumes: each is marked under the attempt's
+   *  owner, once no withdrawal stands, before the reply is posted. A Stop records no withdrawal of
+   *  one (`markWaitingPersonMessages`), which would keep the Send from ever running under that
+   *  reply. Retained as long as the handled-key history. */
+  const movedReplies = new Set<string>()
   let readingUnread:
     | { readonly recipient: string; readonly promise: Promise<readonly string[]> }
     | undefined
@@ -1442,6 +1448,9 @@ export function createChannelDelivery(input: {
                 if (write?.acceptedKind === "plain" && !write.unconfirmedWrite) {
                   await actOnAttempt(key, async () => {
                     if (state.withdrawal(key) !== undefined) return
+                    // Marked before the post, while this action holds the owner, so a Stop that
+                    // commits during the post reads it too.
+                    rememberBounded(movedReplies, key, HANDLED_ATTEMPTS_MAX)
                     await movedReply(target, { body: MOVED_ACCEPTED_SEND_REPLY }, recipient)
                   })
                 }
@@ -1541,6 +1550,10 @@ export function createChannelDelivery(input: {
                 ? []
                 : [{ key, id: attempt.messageId, attempt: attempt.attempt }]
             })
+      /** The attempts this session held reserved at the snapshot. One first reserved after it had
+       *  no line at the bridge before the press, so a frame of it that owns its handoff is no
+       *  candidate for a line the bridge's answer withdrew (`finish`). */
+      const reservedAtSnapshot = new Set(routing?.state.receiptAttempts())
       const armedKeys = new Set<string>()
       if (input.unreadPersonMessages !== undefined) stopHolds.add(hold.promise)
       stopsInFlight.add(answered.promise)
@@ -1662,20 +1675,22 @@ export function createChannelDelivery(input: {
               const { state } = routing
               for (const { key, id, attempt } of restored) {
                 // A frame accepted here after the snapshot that still owns the attempt's handoff
-                // (`frameOwnsHandoff`) settles the attempt itself: its relay may have closed and
-                // posted the moved Send's reply, which says the Send can reach the agent, and a
+                // (`frameOwnsHandoff`) settles the attempt itself: its relay may close and post
+                // the moved Send's reply, which says the Send can reach the agent, and a
                 // withdrawal recorded now would then show it Not run. This holds only while no
                 // answer to the Stop names the attempt's message: where the bridge's answer, or
                 // the mod's, names it, the scan of those answers below withdraws the attempt,
                 // whose line may be the one withdrawn, and the frame reads that withdrawal before
-                // any handoff.
+                // any handoff. An attempt whose moved Send's reply its frame's closed relay posted
+                // already (`movedReplies`) is never withdrawn: that reply is its outcome.
                 // An action that holds the attempt's owner with no such claim, a recovery pass's
                 // step among them, does not keep the Stop away: the record only adds the
                 // withdrawal, which that action reads.
                 if (
                   !canWithdraw(routing, key) ||
                   state.withdrawal(key) !== undefined ||
-                  frameOwnsHandoff(key)
+                  frameOwnsHandoff(key) ||
+                  movedReplies.has(key)
                 ) {
                   continue
                 }
@@ -1742,6 +1757,12 @@ export function createChannelDelivery(input: {
             }
             const namedIds = new Set(named.map(({ id }) => id))
             const covered = new Set([...namedIds, ...elsewhereOf.keys()])
+            // A legacy accept retires its reservation, so its moved reply may name no receipt
+            // the scan below walks. It still covers the bridge's withdrawal of that message.
+            for (const key of movedReplies) {
+              const attempt = parseAttemptKey(key)
+              if (attempt !== undefined) covered.add(attempt.messageId)
+            }
             const unidentified: string[] = []
             for (const id of new Set(stopped)) {
               if (namedIds.has(id)) continue
@@ -1797,7 +1818,9 @@ export function createChannelDelivery(input: {
               // includes an attempt whose returned frame owns its handoff again, waiting behind
               // another write, which the restored scan above leaves alone: the answer names its
               // message, so the withdrawn line may be its own, and the frame reads the withdrawal
-              // recorded here before any handoff.
+              // recorded here before any handoff. An attempt first reserved after the snapshot
+              // had no line at the bridge before the press, so a frame of it that owns its
+              // handoff is no candidate, and hands its Send over after the Stop.
               if (routing !== undefined) {
                 const { state } = routing
                 for (const key of state.receiptAttempts()) {
@@ -1814,7 +1837,16 @@ export function createChannelDelivery(input: {
                   ) {
                     continue
                   }
+                  if (frameOwnsHandoff(key) && !reservedAtSnapshot.has(key)) continue
                   candidates.add(key)
+                  // An attempt whose frame's closed relay posted the moved Send's reply
+                  // (`movedReplies`) may own the withdrawn line, but it is never withdrawn: that
+                  // reply is its outcome. Its message counts as covered, so the bridge's
+                  // withdrawal of its line does not refuse the Stop.
+                  if (movedReplies.has(key)) {
+                    covered.add(id)
+                    continue
+                  }
                   if (state.writeUnknown(key)) {
                     if (state.leftUnknownByStop(key)) unknownByStop = true
                     else unknownByTag = true

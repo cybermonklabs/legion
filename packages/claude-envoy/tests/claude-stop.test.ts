@@ -86,6 +86,8 @@ async function bridge(
     readonly recovered?: (id: string) => Readonly<Record<string, unknown>>
     readonly nativeRows?: ReadonlySet<string> | UnreadNativeRows
     readonly thread?: (id: string) => readonly number[]
+    /** Waits inside each reply, after `replies` records its start. */
+    readonly replying?: () => Promise<void>
   } = {},
 ) {
   const socketPath = join(scratch(), "inbox.sock")
@@ -138,6 +140,7 @@ async function bridge(
   const notifier = createInboxNotifier(socketPath, socketPath)
   const reply: UserTurnRouterOptions["reply"] = async (delivery, result) => {
     replies.push({ id: delivery.id, ...result })
+    await options.replying?.()
   }
   const stateFile = options.stateFile ?? join(scratch(), "turns.json")
   const recorded = userTurnState(
@@ -1237,6 +1240,78 @@ test("a Stop leaves alone a restored Send whose frame, accepted after the Stop's
   }
 })
 
+// The bridge retains S/1's line from before the restart. Its returned frame is accepted without
+// write receipts after the Stop's snapshot and waits behind a card. The closed relay starts the
+// moved Send's reply under S/1's owner before the bridge answers the Stop. Even while that reply
+// is being posted, the Stop must leave S/1 alone and count its message covered, not refuse the
+// Stop or record a withdrawal that would keep S/1 from ever arriving under that reply. The legacy
+// accept retired its reservation, so a later copy reaches the bridge as a card with its words.
+test("a bridge-named Stop leaves an attempt alone while its moved Send reply is posting, and its next frame reaches the bridge", async () => {
+  const id = messageId(376)
+  const key = `${id}#1`
+  const releaseReply = Promise.withResolvers<void>()
+  const rig = await bridge(undefined, undefined, {
+    restored: reservedAttempt(id, 1),
+    replying: () => releaseReply.promise,
+  })
+  let open = true
+  let closeReply: (() => Promise<"done" | "nak">) | undefined
+  const lifetime = {
+    isOpen: () => open,
+    started: () => undefined,
+    replyOnClose: (reply: () => Promise<"done" | "nak">) => {
+      closeReply = reply
+    },
+  }
+  let card: Promise<unknown> = Promise.resolve()
+  let sent: Promise<unknown> = Promise.resolve()
+  let replay: Promise<unknown> = Promise.resolve()
+  try {
+    card = rig.delivery.enqueue(send(377, { kind: "session" }), openDelivery)
+    void card.catch(() => undefined)
+    const cardLine = await rig.next(0)
+    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    const stop = await rig.next(1)
+    sent = rig.delivery.enqueue(send(376), lifetime)
+    void sent.catch(() => undefined)
+    await waitFor(
+      async () => frameOwnsHandoff(key) && closeReply !== undefined,
+      "S/1's returned frame to own its handoff",
+    )
+    expect(rig.state.canRecover(key)).toBe(false)
+    open = false
+    const closed = closeReply?.()
+    void closed?.catch(() => undefined)
+    await waitFor(async () => rig.replies.length === 1, "the moved Send's reply to start")
+    expect(rig.replies).toEqual([{ id, body: MOVED_ACCEPTED_SEND_REPLY }])
+    stop.answer({ ok: true, outcome: "stopped", withdrawn: [id] })
+    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
+    expect(rig.state.withdrawal(key)).toBeUndefined()
+    expect((await readUserTurnState(rig.stateFile)).withdrawn).toBeUndefined()
+    releaseReply.resolve()
+    expect(await closed).toBe("nak")
+    cardLine.answer({ ok: true })
+    expect(await card).toBe(true)
+    await expect(sent).rejects.toThrow()
+    replay = rig.delivery.enqueue(send(376, { eventId: "event-376-returned" }), openDelivery)
+    void replay.catch(() => undefined)
+    const next = await rig.next(2)
+    expect(next.line.id).toBe("event-376-returned")
+    expect(next.line.content).toContain("envelope text 376")
+    expect(next.line.message).toBeUndefined()
+    next.answer({ ok: true })
+    expect(await replay).toBe(true)
+    expect(rig.state.withdrawal(key)).toBeUndefined()
+    expect(rig.replies).toHaveLength(1)
+  } finally {
+    releaseReply.resolve()
+    rig.close()
+    await card.catch(() => undefined)
+    await sent.catch(() => undefined)
+    await replay.catch(() => undefined)
+  }
+})
+
 /** The turn state a pane's server restarts from where the process before it accepted attempt
  *  `attempt` of message `id`, handed its Send to the bridge and died before it recorded the
  *  bridge's write. */
@@ -1530,6 +1605,73 @@ for (const beside of [false, true] as const) {
       rig.close()
       await card.catch(() => undefined)
       await again.catch(() => undefined)
+    }
+  })
+}
+
+// A retry first accepted after the Stop's snapshot has never had a bridge line. Its frame waits
+// behind an older handed line, or a card while the older restored attempt's transcript is unread.
+// It is not a candidate for the line the bridge withdrew. The Stop names the older attempt alone,
+// and the fresh retry goes on to the bridge once the earlier channel write ends.
+for (const older of ["handed", "unread"] as const) {
+  test(`a Stop names only the ${older} older attempt when a fresh retry is accepted after its snapshot`, async () => {
+    const live = older === "handed"
+    const sequence = live ? 373 : 374
+    const id = messageId(sequence)
+    const attempt = live ? 2 : 8
+    const earlierAttempt = live ? 1 : 7
+    const key = `${id}#${attempt}`
+    const earlierKey = `${id}#${earlierAttempt}`
+    const rig = await bridge(undefined, undefined, {
+      receipts: true,
+      ...(live ? {} : { restored: reservedAttempt(id, 7), nativeRows: unreadTranscript([]) }),
+    })
+    let earlier: Promise<unknown> = Promise.resolve()
+    let card: Promise<unknown> = Promise.resolve()
+    let later: Promise<unknown> = Promise.resolve()
+    try {
+      let finishEarlier: () => void
+      if (live) {
+        earlier = rig.delivery.enqueue(send(sequence), openDelivery)
+        void earlier.catch(() => undefined)
+        const line = await rig.next(0)
+        finishEarlier = () => line.answer({ ok: false, code: "withdrawn" })
+      } else {
+        card = rig.delivery.enqueue(send(375, { kind: "session" }), openDelivery)
+        void card.catch(() => undefined)
+        const line = await rig.next(0)
+        finishEarlier = () => line.answer({ ok: true })
+      }
+      const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+      const stop = await rig.next(1)
+      later = rig.delivery.enqueue(send(sequence, { attempt }), openDelivery)
+      void later.catch(() => undefined)
+      await waitFor(async () => frameOwnsHandoff(key), "the fresh retry's accept")
+      expect(rig.state.canRecover(key)).toBe(true)
+      stop.answer({ ok: true, outcome: "stopped", withdrawn: [id] })
+      expect(await stopped).toEqual({
+        outcome: "stopped",
+        withdrawn: [id],
+        withdrawn_attempts: [earlierAttempt],
+      })
+      const saved = await readUserTurnState(rig.stateFile)
+      expect(saved.withdrawn).toEqual([[earlierKey, ""]])
+      expect(saved.unknown_writes).toBeUndefined()
+      expect(rig.state.withdrawal(key)).toBeUndefined()
+      finishEarlier()
+      if (live) expect(await earlier).toBe("withdrawn")
+      else expect(await card).toBe(true)
+      const fresh = await rig.next(2)
+      expect(fresh.line.message).toBe(id)
+      fresh.answer({ ok: true })
+      expect(await later).toBe(true)
+      expect(rig.written).toEqual([key])
+      expect(rig.requests).toHaveLength(3)
+    } finally {
+      rig.close()
+      await earlier.catch(() => undefined)
+      await card.catch(() => undefined)
+      await later.catch(() => undefined)
     }
   })
 }
