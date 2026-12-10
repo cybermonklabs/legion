@@ -7,7 +7,7 @@ Nothing checks the marker in this package.
 
 Each test owns what it uses.
 The package's tests share one NATS server per test binary (`testnats.Main` in `TestMain`), and each test that asks takes an account of its own on it, so `TestMain` declares `testnats.Accounts(1024)`: the package runs more test and subtest names than the server's 256 first accounts, and a reload for more accounts holds every client of the server while the parallel tests run.
-A test that needs a server of its own starts one (`kvchunktest.SmallPayloadNATS`, `startRoleScanServer`), and no test names a fixed port.
+A test that needs a server of its own starts one (`kvchunktest.SmallPayloadNATS`, `startRoleViewServer`), and no test names a fixed port.
 
 A test that reads log lines reads a logger of its own: it passes `WithLogger` to `Open`, sets `Registry.log` on a registry it builds without `Open`, or gives a watcher it builds `kvwatch.WithLogger` (`ownLogs`, `ownJSONLogs`).
 It never replaces the default logger.
@@ -19,8 +19,7 @@ A request deadline that is the input of a case, whose end the code under test an
 
 A timer of this module's own code that a test depends on runs on a clock the test moves, and no verdict reads the wall clock:
 
-- Every `Open` of the package's tests goes through `openOnScanClock`, which hands the role claim scan (`scanRoleClaims`) a `clocktest.Fake` and moves it past each connection poll until `Open` returns, so no test waits out `roleClaimScanPoll`.
-  The scan's own tests (`role_claim_scan_test.go`) and `TestOpenFailsWhenTheRoleRevisionScanStalls` (`kv_test.go`) are the exceptions: they hand it a fake through `withRoleScanSeams` and move it themselves, past the scan's deadline, its idle bound and its polls as each case needs, once the scan has armed each.
+- Every `Open` of the package's tests goes through `openOnScanClock`, which gives the registry a timer clock that nothing moves and the time left to the shared give-up as its request wait (`untilGiveUp`, `WithRequestWait`).
 
 - The reapers (`StartReaper`, `StartRoleClaimReaper`) and the interest marker collector tick on the registry's timer clock (`WithTimerClock`, `Registry.timers` on a registry built without `Open`), and the collector's scan and the role claim listing's scan (`roleClaimsUntil`, which the deregistration's fallback, `ReleaseRefusedRoleClaims`' fallback and the role claim reaper's pass run) run their idle bounds on it.
   Each tick after a pass is armed only once that pass returned, so a test that sees the next tick armed on its fake knows the pass is done.
