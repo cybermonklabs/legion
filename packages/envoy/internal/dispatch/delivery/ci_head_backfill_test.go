@@ -2,16 +2,28 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // ci_head_backfill_test.go holds the copy of intake's CI evidence to its backfill and its
-// retention (ci_head_retention.go): the copy keeps the rows of every head the results read can
-// read, at any age, and deletes the rows of each other head CIHeadRetainedFor after its newest
-// revision, in all three tables together.
+// retention (ci_head_backfill.go, ci_head_retention.go): each pass of the loop asks intake for at
+// most 50 enrolled heads that hold no revision, none asked in the hour before, under a lease one
+// process holds at a time, and logs its counts in one line; the copy keeps the rows of every head
+// the results read can read, at any age, and deletes the rows of each other head
+// CIHeadRetainedFor after its newest revision, in all three tables together.
 
 // ciRetentionNow is the moment the retention tests run the retention at.
 var ciRetentionNow = time.Date(2026, time.December, 9, 12, 0, 0, 0, time.UTC)
@@ -171,4 +183,365 @@ func TestAHeadTheResultsReadCannotReadIsDeletedSevenDaysAfterItsNewestRevision(t
 	wantCIHeadRows(t, ctx, pool, old, ciHeadRows{}, "no read can read the head, and its newest revision is more than 7 days old")
 	wantCIHeadRows(t, ctx, pool, recent, ciRowsOfARevision, "its newest revision is less than 7 days old")
 	wantCIHeadRows(t, ctx, pool, enrolled, ciHeadRows{heads: 1}, "no revision of the head has arrived, so it has none to age by")
+}
+
+// ciBackfillStart is the moment each backfill test's loop starts at on its fake clock, and so the
+// moment of its first pass.
+var ciBackfillStart = time.Date(2026, time.December, 9, 12, 0, 0, 0, time.UTC)
+
+// ciBackfillHead is the head of acme/widgets whose commit is n, written as 40 hex digits.
+func ciBackfillHead(n int) CIHead {
+	return CIHeadOf("acme/widgets", fmt.Sprintf("%040x", n))
+}
+
+// enrollCIHeads enrolls heads at enrolledAt, as a results read that found the copy holds no
+// revision of them does (RecordCIParity).
+func enrollCIHeads(t *testing.T, ctx context.Context, pool *store.Pool, enrolledAt time.Time, heads ...CIHead) {
+	t.Helper()
+	if _, err := RecordCIParity(ctx, pool, nil, heads, enrolledAt); err != nil {
+		t.Fatalf("enroll %d heads: %v", len(heads), err)
+	}
+}
+
+// ciHeadAsks is the ask a test hands its backfill loop (CIHeadAsk). It keeps each head it is
+// handed, in order, and then answers what answer does, or that it asked where answer is nil.
+type ciHeadAsks struct {
+	mu     sync.Mutex
+	heads  []CIHead
+	answer func(ctx context.Context, head CIHead) error
+}
+
+func (a *ciHeadAsks) ask(ctx context.Context, head CIHead) error {
+	a.mu.Lock()
+	a.heads = append(a.heads, head)
+	a.mu.Unlock()
+	if a.answer == nil {
+		return nil
+	}
+	return a.answer(ctx, head)
+}
+
+// handed is every head the ask has been handed so far, in order.
+func (a *ciHeadAsks) handed() []CIHead {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.heads)
+}
+
+// ciBackfillRun is one process's backfill loop over a test's database: its Run on a lease
+// reservation of its own (storetest.Leases) and on a fake clock of its own, which stands at the
+// run's start as Run begins, so the first pass is at that moment and each later pass comes when
+// the test moves the fake past the loop's next tick. It keeps its log, one JSON object a line, and
+// the heads its ask was handed, of which seen were handed in the passes passAt has returned.
+type ciBackfillRun struct {
+	clock *clocktest.Fake
+	asks  *ciHeadAsks
+	logs  *logtest.Buffer
+	seen  int
+}
+
+// startCIBackfill starts the backfill loop of pool, of no rename pairs, asking through asks, at
+// start on a fake clock, and stops it when the test ends.
+func startCIBackfill(t *testing.T, pool *store.Pool, start time.Time, asks *ciHeadAsks) *ciBackfillRun {
+	t.Helper()
+	run := &ciBackfillRun{clock: clocktest.New(start), asks: asks, logs: &logtest.Buffer{}}
+	backfill := NewCIHeadBackfill(pool, unrenamed(), asks.ask, run.clock, slog.New(slog.NewJSONHandler(run.logs, nil)))
+	leases := storetest.Leases(t, pool)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		backfill.Run(ctx, leases)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the backfill's Run to return once its context ended", done)
+	})
+	return run
+}
+
+// ciBackfillPass is what one pass did: the heads its ask was handed, in order, and its line
+// ci_head_backfill_pass, decoded.
+type ciBackfillPass struct {
+	handed []CIHead
+	line   map[string]any
+}
+
+// ciBackfillPassLine is line decoded, and whether it is the line a pass logs.
+func ciBackfillPassLine(line string) (map[string]any, bool) {
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(line), &decoded); err != nil {
+		return nil, false
+	}
+	return decoded, decoded["msg"] == ciHeadBackfillPassLine
+}
+
+// isCIBackfillPassLine is whether line is the line a pass logs.
+func isCIBackfillPassLine(line string) bool {
+	_, ok := ciBackfillPassLine(line)
+	return ok
+}
+
+// isCIBackfillSkipLine is whether line is the line duty.Exclusive logs of a tick of the backfill's
+// lease that ran no pass.
+func isCIBackfillSkipLine(line string) bool {
+	var decoded map[string]any
+	return json.Unmarshal([]byte(line), &decoded) == nil &&
+		decoded["msg"] == "dispatch duty: leased pass skipped" && decoded["lease"] == ciHeadBackfillLease
+}
+
+// passAt moves the run's fake to at, where it does not stand there already, and waits for the one
+// pass that brings, at at: its line, which the pass logs last, so every ask it made has returned.
+// at is at least the loop's period after the pass before it, so the fake passes the loop's next
+// tick.
+func (run *ciBackfillRun) passAt(t *testing.T, at time.Time) ciBackfillPass {
+	t.Helper()
+	if !run.clock.Now().Equal(at) {
+		run.clock.Set(at)
+	}
+	logged := testwait.Next(t, "the backfill's pass at "+at.Format(time.RFC3339), run.logs.Stream(), isCIBackfillPassLine)
+	line, _ := ciBackfillPassLine(logged)
+	handed := run.asks.handed()
+	pass := ciBackfillPass{handed: handed[run.seen:], line: line}
+	run.seen = len(handed)
+	return pass
+}
+
+// ciBackfillFields are the fields of the line a pass logs, in the order it logs them.
+var ciBackfillFields = [...]string{"enrolled", "held", "asked", "waiting", "deleted"}
+
+// wantCIBackfillLine fails the test for each field of want whose count the pass's line does not
+// hold, naming the field.
+func wantCIBackfillLine(t *testing.T, pass ciBackfillPass, want map[string]int) {
+	t.Helper()
+	for _, field := range ciBackfillFields {
+		count, ok := want[field]
+		if !ok {
+			continue
+		}
+		if got := pass.line[field]; got != float64(count) {
+			t.Errorf("the pass's line holds %s %v, want %d: %v", field, got, count, pass.line)
+		}
+	}
+}
+
+// TestTheBackfillAsksAtMost50HeadsAPass: R2. 60 enrolled heads hold no revision, none of them asked
+// before. The first pass asks intake for 50 of them, and the pass a period later asks for the other
+// 10 and for none of the first 50, which were asked within the hour.
+func TestTheBackfillAsksAtMost50HeadsAPass(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	heads := make([]CIHead, 60)
+	for i := range heads {
+		heads[i] = ciBackfillHead(i + 1)
+	}
+	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-time.Hour), heads...)
+	run := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{})
+
+	first := run.passAt(t, ciBackfillStart)
+	if len(first.handed) != 50 {
+		t.Fatalf("the first pass asked intake for %d heads, want 50 of the 60 enrolled", len(first.handed))
+	}
+	wantCIBackfillLine(t, first, map[string]int{"asked": 50})
+	second := run.passAt(t, ciBackfillStart.Add(ciHeadBackfillInterval))
+	if len(second.handed) != 10 {
+		t.Fatalf("the second pass asked intake for %d heads, want the 10 the first pass left", len(second.handed))
+	}
+	wantCIBackfillLine(t, second, map[string]int{"asked": 10})
+	asked := map[CIHead]int{}
+	for _, head := range first.handed {
+		asked[head]++
+	}
+	for _, head := range second.handed {
+		if asked[head] != 0 {
+			t.Errorf("the second pass asked again for %s@%s, which the first pass asked for a period before", head.Repo, head.HeadSHA)
+		}
+		asked[head]++
+	}
+	for _, head := range heads {
+		if asked[head] != 1 {
+			t.Errorf("the two passes asked for %s@%s %d times, want once", head.Repo, head.HeadSHA, asked[head])
+		}
+	}
+}
+
+// TestAHeadAskedInTheLastHourIsNotAskedAgain: R2. An enrolled head that holds no revision is asked
+// for at the first pass. The pass 59 minutes later leaves it out, as it was asked within the hour,
+// and the pass 61 minutes after the ask asks for it again, as the copy still holds no revision.
+func TestAHeadAskedInTheLastHourIsNotAskedAgain(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	head := ciBackfillHead(1)
+	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-time.Hour), head)
+	run := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{})
+	for _, step := range []struct {
+		after time.Duration
+		want  []CIHead
+		why   string
+	}{
+		{0, []CIHead{head}, "the head is enrolled, holds no revision and was never asked for"},
+		{59 * time.Minute, nil, "the head was asked for 59 minutes before, within the hour"},
+		{61 * time.Minute, []CIHead{head}, "the head was asked for 61 minutes before and still holds no revision"},
+	} {
+		pass := run.passAt(t, ciBackfillStart.Add(step.after))
+		if !slices.Equal(pass.handed, step.want) {
+			t.Fatalf("the pass %s after the first asked intake for %v, want %v: %s", step.after, pass.handed, step.want, step.why)
+		}
+		wantCIBackfillLine(t, pass, map[string]int{"asked": len(step.want)})
+	}
+}
+
+// TestAHeadWithARevisionIsAskedNoMore: R2. An enrolled head is asked for at the first pass, and
+// then intake's revision of it is applied (ApplyCIHeadRevision). No later pass asks for it again,
+// neither the one 61 minutes after the ask nor the one a day after it.
+func TestAHeadWithARevisionIsAskedNoMore(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	head := ciBackfillHead(1)
+	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-time.Hour), head)
+	run := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{})
+	if first := run.passAt(t, ciBackfillStart); !slices.Equal(first.handed, []CIHead{head}) {
+		t.Fatalf("the first pass asked intake for %v, want the enrolled head %v", first.handed, head)
+	}
+	writeCIHeadRevision(t, ctx, pool, head, ciBackfillStart.Add(time.Minute))
+	for _, after := range []time.Duration{61 * time.Minute, 25 * time.Hour} {
+		pass := run.passAt(t, ciBackfillStart.Add(after))
+		if len(pass.handed) != 0 {
+			t.Fatalf("the pass %s after the ask asked intake for %v, want nothing: the copy holds a revision of the head", after, pass.handed)
+		}
+		wantCIBackfillLine(t, pass, map[string]int{"asked": 0, "held": 1, "waiting": 0})
+	}
+}
+
+// TestAFailedAskIsLoggedAndAskedAgainAtTheNextPass: R2. Of two enrolled heads, the ask of one
+// fails. The pass logs that head at WARN, counts the one ask it sent, and still logs its line; the
+// pass a period later asks for the head whose ask failed again, and not for the other, asked within
+// the hour.
+func TestAFailedAskIsLoggedAndAskedAgainAtTheNextPass(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	failing, sent := ciBackfillHead(1), ciBackfillHead(2)
+	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-time.Hour), failing, sent)
+	run := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{answer: func(_ context.Context, head CIHead) error {
+		if head == failing {
+			return errors.New("intake's bucket refused the read request")
+		}
+		return nil
+	}})
+
+	first := run.passAt(t, ciBackfillStart)
+	handed := slices.Clone(first.handed)
+	slices.SortFunc(handed, compareCIHeads)
+	if want := []CIHead{failing, sent}; !slices.Equal(handed, want) {
+		t.Fatalf("the first pass asked intake for %v, want both enrolled heads %v", first.handed, want)
+	}
+	wantCIBackfillLine(t, first, map[string]int{"asked": 1})
+	if _, ok := logtest.LineWhere(logtest.JSONLines(t, run.logs.String()), func(line map[string]any) bool {
+		return line["level"] == "WARN" && line["repo"] == failing.Repo && line["head"] == failing.HeadSHA
+	}); !ok {
+		t.Errorf("no WARN line names the head whose ask failed, %s@%s: %s", failing.Repo, failing.HeadSHA, run.logs.String())
+	}
+	second := run.passAt(t, ciBackfillStart.Add(ciHeadBackfillInterval))
+	if want := []CIHead{failing}; !slices.Equal(second.handed, want) {
+		t.Fatalf("the second pass asked intake for %v, want %v: the head whose ask failed, and not the head asked within the hour", second.handed, want)
+	}
+}
+
+// TestTheBackfillRunsInOneProcessAtATime: R2, R3. Two processes run the backfill's loop on one
+// database, each on its own lease connection. The first one's pass holds its ask of the one
+// enrolled head, and so the lease. The second one's pass, at the same moment, asks intake for
+// nothing, deletes nothing of the head the retention removes, and logs no line of a pass: its tick
+// logs only that the lease was held. Once the first one's ask returns, its pass records the ask,
+// deletes that head's rows and logs its line.
+func TestTheBackfillRunsInOneProcessAtATime(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	enrolled, unreadable := ciBackfillHead(1), ciBackfillHead(2)
+	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-time.Hour), enrolled)
+	writeCIHeadRevision(t, ctx, pool, unreadable, ciBackfillStart.Add(-8*24*time.Hour))
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	enter := sync.OnceFunc(func() { close(entered) })
+	// Registered before any wait below, so a failure there still lets the first process's ask go.
+	letGo := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo)
+	first := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{answer: func(ctx context.Context, _ CIHead) error {
+		enter()
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}})
+	testwait.Receive(t, "the first process's pass to ask intake for the enrolled head", entered)
+
+	second := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{})
+	tick := testwait.Next(t, "the second process's first tick to skip or to pass", second.logs.Stream(), func(line string) bool {
+		return isCIBackfillSkipLine(line) || isCIBackfillPassLine(line)
+	})
+	if isCIBackfillPassLine(tick) {
+		t.Errorf("the second process ran a pass while the first held the lease: %s", tick)
+	}
+	if handed := second.asks.handed(); len(handed) != 0 {
+		t.Errorf("the second process asked intake for %v while the first held the lease, want nothing", handed)
+	}
+	wantCIHeadRows(t, ctx, pool, unreadable, ciRowsOfARevision, "the second process's pass ran while the first held the lease")
+
+	letGo()
+	pass := first.passAt(t, ciBackfillStart)
+	if !slices.Equal(pass.handed, []CIHead{enrolled}) {
+		t.Errorf("the first process's pass asked intake for %v, want the enrolled head %v", pass.handed, enrolled)
+	}
+	wantCIBackfillLine(t, pass, map[string]int{"asked": 1, "deleted": 1})
+	wantCIHeadRows(t, ctx, pool, unreadable, ciHeadRows{}, "the first process's pass ran the retention")
+	for _, line := range logtest.JSONLines(t, second.logs.String()) {
+		if line["msg"] == ciHeadBackfillPassLine {
+			t.Errorf("the second process logged a pass's line, want none: %v", line)
+		}
+	}
+}
+
+// TestEachPassLogsItsHeadCounts: R7. The copy holds three enrolled heads with no revision, two of
+// them enrolled 2 hours before the pass (one never asked for, one asked for 30 minutes before) and
+// one enrolled 10 minutes before; a head enrolled 3 hours before that holds a revision of a day
+// before; a head whose newest revision is 6 days old; and a head no pull request has whose newest
+// revision is 8 days old, which the retention deletes. The pass logs one line, at INFO: 4 heads
+// enrolled, 2 held once the retention has run, 2 asked (the two not asked within the hour), 2 that
+// wait for a revision more than an hour, and 1 deleted.
+func TestEachPassLogsItsHeadCounts(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	neverAsked, askedRecently, justEnrolled := ciBackfillHead(1), ciBackfillHead(2), ciBackfillHead(3)
+	enrolledHeld, held, unreadable := ciBackfillHead(4), ciBackfillHead(5), ciBackfillHead(6)
+	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-2*time.Hour), neverAsked, askedRecently)
+	if err := MarkCIHeadsAsked(ctx, pool, []CIHead{askedRecently}, ciBackfillStart.Add(-30*time.Minute)); err != nil {
+		t.Fatalf("record the ask of %s@%s: %v", askedRecently.Repo, askedRecently.HeadSHA, err)
+	}
+	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-10*time.Minute), justEnrolled)
+	enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-3*time.Hour), enrolledHeld)
+	writeCIHeadRevision(t, ctx, pool, enrolledHeld, ciBackfillStart.Add(-24*time.Hour))
+	writeCIHeadRevision(t, ctx, pool, held, ciBackfillStart.Add(-6*24*time.Hour))
+	writeCIHeadRevision(t, ctx, pool, unreadable, ciBackfillStart.Add(-8*24*time.Hour))
+	run := startCIBackfill(t, pool, ciBackfillStart, &ciHeadAsks{})
+
+	pass := run.passAt(t, ciBackfillStart)
+	handed := slices.Clone(pass.handed)
+	slices.SortFunc(handed, compareCIHeads)
+	if want := []CIHead{neverAsked, justEnrolled}; !slices.Equal(handed, want) {
+		t.Errorf("the pass asked intake for %v, want %v: the enrolled heads with no revision not asked within the hour", pass.handed, want)
+	}
+	wantCIBackfillLine(t, pass, map[string]int{"enrolled": 4, "held": 2, "asked": 2, "waiting": 2, "deleted": 1})
+	if pass.line["level"] != "INFO" {
+		t.Errorf("the pass's line is at %v, want INFO: %v", pass.line["level"], pass.line)
+	}
+	lines := 0
+	for _, line := range logtest.JSONLines(t, run.logs.String()) {
+		if line["msg"] == ciHeadBackfillPassLine {
+			lines++
+		}
+	}
+	if lines != 1 {
+		t.Errorf("one pass logged %d lines %s, want one: %s", lines, ciHeadBackfillPassLine, run.logs.String())
+	}
 }

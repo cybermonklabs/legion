@@ -9,6 +9,7 @@ go_library(
         "branch.go",
         "changes.go",
         "check_rows.go",
+        "ci_head_backfill.go",
         "ci_head_copy.go",
         "ci_head_retention.go",
         "ci_results.go",
