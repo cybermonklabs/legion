@@ -479,7 +479,7 @@ async function paneSendHarness(
           return createUserTurnRouter({
             ...shared,
             effortPicked: () => undefined,
-            inbox: notifier.notification,
+            inbox: { notification: notifier.notification, rows: "attempt" },
             refreshSettings: () => undefined,
             session: claude,
           })

@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto"
 import { messageFor } from "@legion/envoy-client/errors"
-import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import type { ModWithdrawal } from "../hooks/mod-protocol"
 import { type BridgeStopOutcome, type BridgeTurn, stopTurn, watchTurns } from "./legion-inbox"
 import type { ModStopSession } from "./mod-session"
@@ -50,8 +49,8 @@ export interface StopQueueMark {
   /** Releases the marks at once. `stopped` is undefined where the turn did not stop; where it
    *  did, it holds the ids the stop's own answer named, and the captured messages are withdrawn
    *  too. `named` are the rows whose withdrawal the host recorded itself (the mod's note of the
-   *  unread rows it withdrew), resolved to their handed attempts before removing armed waiting
-   *  attempts. Any other id of `stopped` not covered by a captured or restored withdrawal record
+   *  unread rows it withdrew), resolved to their handed attempts apart from the armed waiting
+   *  ones. Any other id of `stopped` not covered by a captured or restored withdrawal record
    *  is a Send the Legion bridge withdrew. This queue records it, since the bridge keeps none.
    *  Resolves once every record settled, to the withdrawals the answer names, the bridge's first,
    *  then the captured and restored ones. One message id can name both a mod-withdrawn row and a
@@ -336,27 +335,17 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
       if (committed !== undefined) outcome = withdrawalOutcome(committed)
     }
     // The mod names both its unread rows and the waiting messages it was armed with by message
-    // id. Resolve the rows before removing armed attempts: an older reserved attempt and a
-    // retry's unread row can share an id. An id with no unread row names only its armed attempts;
-    // a prompt Claude Code holds is not a row the mod can withdraw.
-    const armedKeys = new Set(
-      armedWaiting.flatMap(({ id, attempt }) =>
-        attempt === undefined ? [] : [handledAttemptKey(id, attempt)],
-      ),
-    )
+    // id. An id with no unread row names only its armed attempts, which `finish` names from the
+    // queue's records; a prompt Claude Code holds is not a row the mod can withdraw. An older
+    // reserved attempt and a retry's unread row can share an id, so a row resolves to an attempt
+    // handed to the mod apart from the armed ones (`modWithdrawal`).
     const named =
       outcome.outcome === "stopped"
-        ? outcome.withdrawn
-            .flatMap((id) => {
-              const waiting = armedWaiting.filter((entry) => entry.id === id)
-              return waiting.length > 0 && !unreadRows.includes(id)
-                ? waiting
-                : [marked.modWithdrawal?.(id) ?? { id }]
-            })
-            .filter(
-              ({ id, attempt }) =>
-                attempt === undefined || !armedKeys.has(handledAttemptKey(id, attempt)),
-            )
+        ? outcome.withdrawn.flatMap((id) =>
+            armedWaiting.some((entry) => entry.id === id) && !unreadRows.includes(id)
+              ? []
+              : [marked.modWithdrawal?.(id) ?? { id }],
+          )
         : []
     const recorded = await marked.finish(
       outcome.outcome === "stopped" ? outcome.withdrawn : undefined,

@@ -1627,7 +1627,7 @@ describe("Claude Code's refusal of a retry a Stop withdrew before its frame's pr
     ];
     if (kind === "plain")
       groups.push([written, "none-true/stop-error-false/0/1", "none-true/withdrawn-false/0/0"]);
-    test(`the census witnesses settle on their exact rows (${kind})`, async () => {
+    test(`the witness orders settle on their exact ORDER_OUTCOMES rows (${kind})`, async () => {
       const variant = { host: "claude", kind, mode: "bridge" } as const;
       for (const [prefix, lost, recorded] of groups) {
         for (const [answer, outcome] of [

@@ -180,8 +180,7 @@ async function heldInbox() {
   return {
     lines,
     path,
-    // A guarded bridge, as the router's default row mode reads its answers: its guard variable
-    // names its own inbox.
+    // A guarded bridge, whose guard variable names its own inbox.
     notifier: createInboxNotifier(path, path),
     close() {
       for (const socket of sockets) socket.destroy()
@@ -301,7 +300,7 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
             },
             warn: () => undefined,
           }),
-          inbox: inbox.notifier.notification,
+          inbox: inbox.notifier,
           refreshSettings: () => undefined,
           effortPicked: () => undefined,
           warn: () => undefined,

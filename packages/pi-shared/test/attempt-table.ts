@@ -3068,14 +3068,11 @@ export function modelStateName(state: OrderModelState): AttemptState {
       return "retried-restored-older";
     return state.retry.refused ? "retried-card" : "retried-turn";
   }
-  if (state.withdrawn)
-    return state.stored === "withdrawn"
-      ? "withdrawn-stop-answer-recorded"
-      : state.stopGeneration < state.generation
-        ? "withdrawn-stop-answer-lost"
-        : state.accepted
-          ? "withdrawn"
-          : "withdrawn-during-accept";
+  if (state.withdrawn) {
+    if (state.stored === "withdrawn") return "withdrawn-stop-answer-recorded";
+    if (state.stopGeneration < state.generation) return "withdrawn-stop-answer-lost";
+    return state.accepted ? "withdrawn" : "withdrawn-during-accept";
+  }
   if (state.stored !== "none") return "answered";
   if (state.written) return "written";
   if (state.command === "running") return "command-started";

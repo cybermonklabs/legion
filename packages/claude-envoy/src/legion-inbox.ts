@@ -127,6 +127,13 @@ function connectInbox(
   return socket
 }
 
+/** A session's writer of lines into the bridge's inbox (`createInboxNotifier`). */
+export interface InboxNotifier {
+  /** The row ids it writes a line under (`InboxRows`), which its answers are read by. */
+  readonly rows: InboxRows
+  notification(notification: ChannelNotification): Promise<ChannelNotificationOutcome>
+}
+
 /**
  * Delivery answers come in input order on a persistent socket, which is reopened on next use
  * after a failure. An answer of `withdrawn` is final like `taken`, and carries the bridge's
@@ -140,10 +147,7 @@ function connectInbox(
 export function createInboxNotifier(
   socketPath: string,
   attemptRows: string | undefined,
-): {
-  readonly rows: InboxRows
-  notification(notification: ChannelNotification): Promise<ChannelNotificationOutcome>
-} {
+): InboxNotifier {
   const rows: InboxRows = attemptRows === socketPath ? "attempt" : "message"
   interface Connection {
     readonly socket: Socket

@@ -118,8 +118,7 @@ async function bridge(
   const accepted: string[] = []
   const recoveries: string[] = []
   const replies: { id: string; error?: string }[] = []
-  // A guarded bridge, as the router's default row mode reads its answers: its guard variable
-  // names its own inbox.
+  // A guarded bridge, whose guard variable names its own inbox.
   const notifier = createInboxNotifier(socketPath, socketPath)
   const reply: UserTurnRouterOptions["reply"] = async (delivery, result) => {
     replies.push({ id: delivery.id, ...result })
@@ -174,7 +173,7 @@ async function bridge(
       } as unknown as DispatchClient
     },
     reply,
-    inbox: notifier.notification,
+    inbox: notifier,
     warn: (line) => logs.push(line),
     effortPicked: () => undefined,
     refreshSettings: () => undefined,
@@ -1328,9 +1327,7 @@ function terminalStop(
   const stop = createClaudeStop({
     inboxSocket: undefined,
     stopSocket: undefined,
-    markWaiting:
-      input.mark ??
-      (() => ({ finish: async (_stopped, named = []) => named })),
+    markWaiting: input.mark ?? (() => ({ finish: async (_stopped, named = []) => named })),
     sessionId: input.sessionId ?? (() => SESSION),
     log: (line) => logs.push(line),
     tmux: { mod, pane },
@@ -1470,9 +1467,7 @@ test("a tmux stop's answer leaves out each armed waiting message whose withdrawa
     mark: () => ({
       ids: async () => [20, 21].map((sequence) => ({ id: messageId(sequence), attempt: 1 })),
       finish: async (stopped, named = []) =>
-        stopped === undefined
-          ? []
-          : [...named, { id: messageId(20), attempt: 1 }],
+        stopped === undefined ? [] : [...named, { id: messageId(20), attempt: 1 }],
     }),
   })
   const stop = terminal.stop.stopTurn(TURN)
@@ -1554,9 +1549,7 @@ test("a withdrawal the mod committed before the deadline, whose note lands after
       mark: () => ({
         finish: async (stopped, named = []) => {
           finishes.push(stopped)
-          return stopped === undefined
-            ? []
-            : [...named, { id: messageId(12), attempt: 1 }]
+          return stopped === undefined ? [] : [...named, { id: messageId(12), attempt: 1 }]
         },
       }),
     })
@@ -1624,7 +1617,12 @@ test("a withdrawal whose note the mod could not append withdraws nothing and ans
 
 for (const [scenario, title, attempts, expectedAttempts] of [
   ["single", "tmux Stop resolves a mod-named row's handed attempt, ambiguous: false", [7], [7]],
-  ["ambiguous", "tmux Stop resolves a mod-named row's handed attempt, ambiguous: true", [7, 8], [null]],
+  [
+    "ambiguous",
+    "tmux Stop resolves a mod-named row's handed attempt, ambiguous: true",
+    [7, 8],
+    [null],
+  ],
   [
     "card",
     "a tmux Stop after a retry that became a card names the attempt whose unread row the mod withdrew, not the card's",
@@ -1637,12 +1635,7 @@ for (const [scenario, title, attempts, expectedAttempts] of [
     [2],
     [2, 1],
   ],
-  [
-    "mixed",
-    "a tmux Stop preserves a known attempt beside an unknown mod row",
-    [7],
-    [7, null],
-  ],
+  ["mixed", "a tmux Stop preserves a known attempt beside an unknown mod row", [7], [7, null]],
 ] as const) {
   test(title, async () => {
     const ambiguous = scenario === "ambiguous"

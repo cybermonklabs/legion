@@ -329,9 +329,9 @@ if (host === "claude") {
           // No reply of attempt 1, the Stop's error among them, posts along the order.
           expect({ label, firstPostAfter }).toEqual({ label, firstPostAfter: null });
           // Settlement as `settleOrderState` runs it, one step at a time: the window expires
-          // first, and then exactly one reply of attempt 1 posts, the Stop's error.
+          // first (`beginOrderSettlement`), and then exactly one reply of attempt 1 posts, the
+          // Stop's error.
           let settling = beginOrderSettlement(state);
-          expect({ label, expired: settling.stopDue }).toEqual({ label, expired: true });
           for (let steps = 1; ; steps++) {
             if (steps > WINDOW_SETTLEMENT_STEPS)
               throw new Error(

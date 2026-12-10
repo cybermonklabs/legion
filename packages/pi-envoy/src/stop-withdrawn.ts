@@ -98,7 +98,6 @@ export function withdrawnMessages(
     ) {
       withdrawn.delete(message.tag);
       unattempted.delete(message.tag);
-      attemptsOf.delete(message.tag);
       written.add(message.tag);
     }
   }

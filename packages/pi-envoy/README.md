@@ -428,7 +428,7 @@ On a host with `ctx.withdrawQueued`, Stop first withdraws that session's pending
 and Asides, then aborts the turn without awaiting anything between those steps.
 This includes accepted inputs whose pictures are still loading or whose ordered handoff has not
 started.
-The stopped answer names each withdrawn message once, and Dispatch shows it as **Not run**.
+The stopped answer names each withdrawn attempt once, and Dispatch shows it as **Not run**.
 Cards and inputs the host already wrote or sent to the model stay untouched.
 Once the abort call returns successfully, the plugin records the withdrawn frames as finished,
 so they do not return as cards, and writes one private `envoy-stop-withdrawn` transcript entry

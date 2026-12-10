@@ -108,8 +108,8 @@ async function bridgeStandIn(transcript: string, guarded: boolean) {
     lines,
     answer: (_line: BridgeLine): "write" | "refuse" | "withhold" | "queue" | "supersede" =>
       "write",
-    notifier: (rows: InboxRows) =>
-      createInboxNotifier(socketPath, rows === "attempt" ? socketPath : undefined),
+    notifier: (inboxRows: InboxRows) =>
+      createInboxNotifier(socketPath, inboxRows === "attempt" ? socketPath : undefined),
     /** Writes each queued line, oldest first, and answers it taken where its socket is open. */
     release() {
       for (const { line, socket } of queued.splice(0)) {
@@ -214,6 +214,10 @@ function dispatchFake(
     gate: undefined as Promise<void> | undefined,
     waits: 0,
     threadGate: undefined as Promise<void> | undefined,
+    /** The write receipts among `requests`, from its index `from` on. */
+    writes(from = 0): string[] {
+      return fake.requests.slice(from).filter((request) => request.startsWith("written"))
+    },
     client(): DispatchClient {
       const stored = (id: string, attempt: number) => ({
         message_id: id,
@@ -278,21 +282,21 @@ type DispatchFake = ReturnType<typeof dispatchFake>
  * One process of a Legion pane over `directory`, as the server builds it: it restores the turn
  * file there, reading Claude Code's transcript there first (`nativeUserRows`), and hands every
  * line, a person's Send or a card, to `bridge` through the server's own inbox notifier made for
- * `rows` (`InboxRows`), or, where none is given, records each line in `lines` and answers it
- * taken. Its router reads the bridge's answers under the same `rows`. `logs` hears the channel's
- * stderr.
+ * `inboxRows` (`InboxRows`), or, where none is given, records each line in `lines` and answers
+ * it taken. Its router reads the bridge's answers under the same `inboxRows`. `logs` hears the
+ * channel's stderr.
  */
 async function paneProcess(input: {
   readonly directory: string
   readonly fake: DispatchFake
-  readonly rows: InboxRows
+  readonly inboxRows: InboxRows
   readonly bridge?: Bridge
 }) {
   const identity = new SessionIdentity(SESSION, input.directory)
   const config = join(input.directory, "claude-config")
   const lines: ChannelNotification[] = []
   const logs: string[] = []
-  const notifier = input.bridge?.notifier(input.rows)
+  const notifier = input.bridge?.notifier(input.inboxRows)
   const notification = async (line: ChannelNotification): Promise<ChannelNotificationOutcome> => {
     if (notifier !== undefined) return await notifier.notification(line)
     lines.push(line)
@@ -320,8 +324,7 @@ async function paneProcess(input: {
             },
             warn: () => undefined,
           }),
-          inbox: notification,
-          inboxRows: input.rows,
+          inbox: { notification, rows: input.inboxRows },
           dispatch: async () => input.fake.client(),
           effortPicked: () => undefined,
           refreshSettings: () => undefined,
@@ -381,7 +384,7 @@ async function restoredPane(input: {
   const pane = await paneProcess({
     directory,
     fake: input.fake,
-    rows: input.inboxRows,
+    inboxRows: input.inboxRows,
     ...(bridge === undefined ? {} : { bridge }),
   })
   return {
@@ -395,23 +398,23 @@ async function restoredPane(input: {
 }
 
 /**
- * The two histories of message Z the review found, over `directory`, each leaving the same turn
- * file: Z/1 accepted and reserved, Z/2 handled, its accept refused, and its reservation retired.
+ * The two histories of message Z, over `directory`, each leaving the same turn file: Z/1
+ * accepted and reserved, Z/2 handled, its accept refused, and its reservation retired.
  * In one, the bridge wrote Z/1's Send and the process died before its answer, and the retry's card
  * came to the restarted process. In the other, the bridge refused Z/1's Send, and the retry's card
- * was written. Each process's inbox writes `rows`. Answers the line of the retry's card.
+ * was written. Each process's inbox writes `inboxRows`. Answers the line of the retry's card.
  */
 async function history(
   directory: string,
   fake: DispatchFake,
   bridge: Bridge,
   which: "Send written before a death" | "Send refused",
-  rows: InboxRows,
+  inboxRows: InboxRows,
 ): Promise<BridgeLine> {
   const transcript = transcriptOf(directory)
   bridge.answer = (line) =>
     line.message === Z ? (which === "Send refused" ? "refuse" : "withhold") : "write"
-  const first = await paneProcess({ directory, fake, bridge, rows })
+  const first = await paneProcess({ directory, fake, bridge, inboxRows })
   const send = first.channel.enqueue(personSend(Z, 1), openDelivery)
   if (which === "Send refused") {
     await expect(send).rejects.toThrow()
@@ -424,7 +427,7 @@ async function history(
     // The restarted process takes the retry, whose accept Dispatch refuses: it is a card. Its
     // recovery of Z/1 gets no answer, so the turn file it leaves is the other history's.
     fake.recovers = false
-    const second = await paneProcess({ directory, fake, bridge, rows })
+    const second = await paneProcess({ directory, fake, bridge, inboxRows })
     expect(await second.channel.enqueue(personSend(Z, 2), openDelivery)).toBe(true)
     await second.close()
     fake.recovers = true
@@ -434,7 +437,7 @@ async function history(
   return card
 }
 
-// The review's two histories leave one turn file: Z/1 reserved, and Z/2 handled with its
+// The two histories of message Z leave one turn file: Z/1 reserved, and Z/2 handled with its
 // reservation retired, its accept refused since Z/1 holds the message's acceptance. Only the row
 // the bridge wrote tells them apart. While the restarted process's recovery still waits on
 // Dispatch, it reads that row. Where it is Z/1's own Send, Z/1 counts written: a Stop leaves it,
@@ -452,11 +455,15 @@ test("two histories that leave one turn file are told apart by the row the bridg
     try {
       await history(directory, fake, bridge, which, "attempt")
       const file = await readUserTurnState(userTurnStateFile(directory, SESSION))
-      saved.push({ handled: file.handled, receipts: file.receipt_states, withdrawn: file.withdrawn })
+      saved.push({
+        handled: file.handled,
+        receipts: file.receipt_states,
+        withdrawn: file.withdrawn,
+      })
       const requested = fake.requests.length
       const gate = Promise.withResolvers<void>()
       fake.gate = gate.promise
-      const pane = await paneProcess({ directory, fake, bridge, rows: "attempt" })
+      const pane = await paneProcess({ directory, fake, bridge, inboxRows: "attempt" })
       try {
         const { state, router } = pane.routing()
         if (which === "Send written before a death") {
@@ -466,9 +473,7 @@ test("two histories that leave one turn file are told apart by the row the bridg
           gate.resolve()
           await router.recover()
           await waitFor(async () => state.receiptConfirmed(Z1), "Z/1's recovered write receipt")
-          expect(
-            fake.requests.slice(requested).filter((request) => request.startsWith("written")),
-          ).toEqual([`written ${Z1}`])
+          expect(fake.writes(requested)).toEqual([`written ${Z1}`])
         } else {
           expect(state.nativeWritten(Z1)).toBe(false)
           expect(await pane.channel.markWaitingPersonMessages().finish([])).toEqual([
@@ -478,9 +483,7 @@ test("two histories that leave one turn file are told apart by the row the bridg
           expect(state.withdrawal(Z2)).toBeUndefined()
           gate.resolve()
           await router.recover()
-          expect(
-            fake.requests.slice(requested).filter((request) => request.startsWith("written")),
-          ).toEqual([])
+          expect(fake.writes(requested)).toEqual([])
         }
       } finally {
         gate.resolve()
@@ -493,7 +496,7 @@ test("two histories that leave one turn file are told apart by the row the bridg
   expect(saved[1]).toEqual(saved[0])
 })
 
-// After the review's own history and a restart, Z/1's frame comes back. It is handed to the
+// After the refused Send's history and a restart, Z/1's frame comes back. It is handed to the
 // bridge under its own attempt's id, which the retry card's row does not hold, so the bridge
 // writes it and Claude Code gets Z/1 as the person's Send; only then is its write confirmed.
 test("a redelivered frame of the refused Send is handed to the bridge under its own attempt's id, which the retry card's row does not answer as taken", async () => {
@@ -505,7 +508,7 @@ test("a redelivered frame of the refused Send is handed to the bridge under its 
   try {
     const card = await history(directory, fake, bridge, "Send refused", "attempt")
     bridge.answer = () => "write"
-    const pane = await paneProcess({ directory, fake, bridge, rows: "attempt" })
+    const pane = await paneProcess({ directory, fake, bridge, inboxRows: "attempt" })
     try {
       await pane.routing().router.recover()
       const before = bridge.lines.length
@@ -526,7 +529,7 @@ test("a redelivered frame of the refused Send is handed to the bridge under its 
   }
 })
 
-// The review's own history, as an earlier release left it: Z/1 reserved, Z/2 handled and retired
+// One history of message Z, as an earlier release left it: Z/1 reserved, Z/2 handled and retired
 // as a card, whose row carries the message's id alone. Dispatch's thread holds both attempts, so
 // that row can be the card's: Z/1 is not counted written, and a frame of it hands nothing to
 // Claude Code and shows no card. Once Dispatch answers Z/1 accepted and unsettled, it gets one
@@ -550,7 +553,7 @@ test("an earlier release's row beside a lone reserved Send and a retired retry c
     await expect(sent).rejects.toThrow()
     await router.recover()
     expect(pane.lines).toEqual([])
-    expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([])
+    expect(fake.writes()).toEqual([])
     expect(fake.replies).toEqual([
       { key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
     ])
@@ -561,10 +564,10 @@ test("an earlier release's row beside a lone reserved Send and a retired retry c
   }
 })
 
-// The review's two histories, on a bridge without the guard, whose lines carry the message's id
-// alone, as an earlier release's did. In history A the bridge wrote Z/1's Send, the process died
-// before its answer, and the retry's card was deduplicated against that row; in history B the
-// bridge refused Z/1's Send and wrote the card. Both leave the same turn file and the same
+// The two histories of message Z, on a bridge without the guard, whose lines carry the message's
+// id alone, as an earlier release's did. In history A the bridge wrote Z/1's Send, the process
+// died before its answer, and the retry's card was deduplicated against that row; in history B
+// the bridge refused Z/1's Send and wrote the card. Both leave the same turn file and the same
 // transcript, so the restarted process cannot tell whether Z/1 ran. Z/1 does not count written,
 // and no Stop withdraws it: a withdrawal would show a Send that ran in history A as not run, and
 // Dispatch would then store nothing of its real reply. Recovery answers Z/1 with an error, hands
@@ -595,7 +598,7 @@ test("rows under the message's id alone leave one turn file and transcript in hi
       const handed = bridge.lines.length
       const gate = Promise.withResolvers<void>()
       fake.gate = gate.promise
-      const pane = await paneProcess({ directory, fake, bridge, rows: "message" })
+      const pane = await paneProcess({ directory, fake, bridge, inboxRows: "message" })
       try {
         const { state, router } = pane.routing()
         expect(state.nativeWritten(Z1)).toBe(false)
@@ -607,9 +610,7 @@ test("rows under the message's id alone leave one turn file and transcript in hi
         expect(fake.replies.slice(replied)).toEqual([
           { key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
         ])
-        expect(
-          fake.requests.slice(requested).filter((request) => request.startsWith("written")),
-        ).toEqual([])
+        expect(fake.writes(requested)).toEqual([])
         expect(await pane.channel.enqueue(personSend(Z, 1), openDelivery)).toBe(true)
         expect(bridge.lines.slice(handed)).toEqual([])
         expect(state.withdrawal(Z1)).toBeUndefined()
@@ -656,7 +657,7 @@ test("an earlier release's row of an accepted retry does not protect the earlier
     expect(pane.lines).toEqual([])
     expect(state.receiptAttempts()).not.toContain(Z1)
     expect(fake.replies).toEqual([])
-    expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([])
+    expect(fake.writes()).toEqual([])
   } finally {
     gate.resolve()
     await pane.close()
@@ -686,7 +687,7 @@ test("an unavailable thread read leaves a lone attempt under an earlier release'
     await router.recover()
     expect(fake.requests).toContain(`thread ${Z}`)
     expect(pane.lines).toEqual([])
-    expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([])
+    expect(fake.writes()).toEqual([])
     expect(fake.replies).toEqual([
       { key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
     ])
@@ -717,7 +718,7 @@ test("a miss on the attempt's own row id beside an ambiguous earlier release's r
     await router.recover()
     expect(state.nativeWritten(Z1)).toBe(false)
     expect(pane.bridge?.lines).toEqual([])
-    expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([])
+    expect(fake.writes()).toEqual([])
   } finally {
     gate.resolve()
     await pane.close()
@@ -771,7 +772,7 @@ test("an earlier release's row of a message whose thread holds only another atte
     await router.recover()
     expect(state.nativeWritten(Z2)).toBe(false)
     expect(pane.bridge?.lines).toEqual([])
-    expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([])
+    expect(fake.writes()).toEqual([])
     expect(fake.replies).toEqual([
       { key: Z2, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
     ])
@@ -839,7 +840,7 @@ test("an earlier release's row appended after the restore's read holds the resto
     await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
     await router.recover()
     expect(pane.lines).toEqual([])
-    expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([])
+    expect(fake.writes()).toEqual([])
     expect(fake.replies).toEqual([
       { key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
     ])
@@ -883,11 +884,11 @@ test("an earlier release's row appended while a frame of the restored Send waits
  * the message's tag alone, as an earlier release's did, hands the bridge Z/1's Send, which the
  * bridge queues unwritten, and dies before its answer, its connection closed. Dispatch accepted
  * Z/1, and its thread of Z holds the attempts `threads` names. Answers the restarted pane, its
- * inbox and router made for `rows`, with the bridge still holding that queued line.
+ * inbox and router made for `inboxRows`, with the bridge still holding that queued line.
  */
 async function behindQueuedLine(input: {
   readonly guarded: boolean
-  readonly rows: InboxRows
+  readonly inboxRows: InboxRows
   readonly threads: readonly number[]
 }) {
   const directory = scratch()
@@ -899,30 +900,30 @@ async function behindQueuedLine(input: {
   const fake = dispatchFake({ threads: [[Z, input.threads]] })
   const bridge = await bridgeStandIn(transcript, input.guarded)
   bridge.answer = (line) => (line.message === Z ? "queue" : "write")
-  const earlier = await paneProcess({ directory, fake, bridge, rows: "message" })
+  const earlier = await paneProcess({ directory, fake, bridge, inboxRows: "message" })
   const sent = earlier.channel.enqueue(personSend(Z, 1), openDelivery)
   await waitFor(async () => bridge.lines.length === 1, "the earlier process's line of Z/1")
   await earlier.close()
   await sent.catch(() => undefined)
   bridge.answer = () => "write"
-  const pane = await paneProcess({ directory, fake, bridge, rows: input.rows })
+  const pane = await paneProcess({ directory, fake, bridge, inboxRows: input.inboxRows })
   return { pane, bridge, fake, transcript }
 }
 
-// The interleaving the review found: an earlier release's process handed the bridge Z/1's Send
-// under the message's tag and died, and the bridge still holds that line, queued or written once
-// the restarted process had read the transcript, which never saw its row. The restarted process
-// hands Z/1 over under its own row id. A guarded bridge holds that line back, since the queued or
-// written line of the message's tag may be the same Send: the message reaches the transcript once.
-// The hold proves no write, even where Dispatch's thread holds Z/1 alone, so Z/1 is not counted
-// written and no write receipt is posted; its frames hand nothing over again, no Stop withdraws or
-// names it, and recovery answers it with an error, after which the session's real reply is still
-// stored as Z/1's reply.
+// An earlier release's process handed the bridge Z/1's Send under the message's tag and died,
+// and the bridge still holds that line, queued or written once the restarted process had read
+// the transcript, which never saw its row. The restarted process hands Z/1 over under its own
+// row id. A guarded bridge holds that line back, since the queued or written line of the
+// message's tag may be the same Send: the message reaches the transcript once. The hold proves
+// no write, even where Dispatch's thread holds Z/1 alone, so Z/1 is not counted written and no
+// write receipt is posted; its frames hand nothing over again, no Stop withdraws or names it,
+// and recovery answers it with an error, after which the session's real reply is still stored
+// as Z/1's reply.
 for (const old of ["still queued", "written after the restore's read"] as const) {
   test(`on a guarded bridge a Send behind an earlier release's line of its message, ${old}, is held back unwritten: it counts no write even where the thread holds that one attempt, no Stop withdraws it, recovery answers it with an error, and the message is written once`, async () => {
     const { pane, bridge, fake, transcript } = await behindQueuedLine({
       guarded: true,
-      rows: "attempt",
+      inboxRows: "attempt",
       threads: [1],
     })
     try {
@@ -938,7 +939,7 @@ for (const old of ["still queued", "written after the restore's read"] as const)
       await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
       expect(bridge.lines).toHaveLength(handed + 1)
       await router.recover()
-      expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([])
+      expect(fake.writes()).toEqual([])
       expect(fake.replies).toEqual([
         { key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
       ])
@@ -958,7 +959,7 @@ for (const old of ["still queued", "written after the restore's read"] as const)
 test("on a guarded bridge a held-back Send whose earlier release's line is then written counts written once its row appears and Dispatch's thread holds that one attempt", async () => {
   const { pane, bridge, fake, transcript } = await behindQueuedLine({
     guarded: true,
-    rows: "attempt",
+    inboxRows: "attempt",
     threads: [1],
   })
   try {
@@ -969,9 +970,7 @@ test("on a guarded bridge a held-back Send whose earlier release's line is then 
     expect(state.nativeWritten(Z1)).toBe(false)
     await router.recover()
     await waitFor(async () => state.receiptConfirmed(Z1), "Z/1's write receipt")
-    expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([
-      `written ${Z1}`,
-    ])
+    expect(fake.writes()).toEqual([`written ${Z1}`])
     expect(fake.replies).toEqual([])
     expect(rowIds(transcript)).toEqual([inboxUserUUID(Z)])
   } finally {
@@ -988,7 +987,7 @@ test("on a guarded bridge a held-back Send whose earlier release's line is then 
 test("on a bridge without the guard a Send behind an earlier release's queued line of its message is written once, and counts its write once Dispatch's thread holds that one attempt", async () => {
   const { pane, bridge, fake, transcript } = await behindQueuedLine({
     guarded: false,
-    rows: "message",
+    inboxRows: "message",
     threads: [1],
   })
   try {
@@ -997,9 +996,7 @@ test("on a bridge without the guard a Send behind an earlier release's queued li
     bridge.release()
     expect(await pane.channel.enqueue(personSend(Z, 1), openDelivery)).toBe(true)
     await waitFor(async () => state.receiptConfirmed(Z1), "Z/1's write receipt")
-    expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([
-      `written ${Z1}`,
-    ])
+    expect(fake.writes()).toEqual([`written ${Z1}`])
     expect(rowIds(transcript)).toEqual([inboxUserUUID(Z)])
     expect(bridge.lines.map((line) => line.legacy_uuid)).toEqual([undefined, undefined, undefined])
   } finally {
@@ -1024,7 +1021,7 @@ test("on a bridge without the guard a Send's taken answer, which another attempt
   try {
     const { state, router } = pane.routing()
     expect(await pane.channel.enqueue(personSend(Z, 2), openDelivery)).toBe(true)
-    expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([])
+    expect(fake.writes()).toEqual([])
     expect(pane.bridge?.lines.map(({ uuid }) => uuid)).toEqual([inboxUserUUID(Z)])
     expect(state.nativeWritten(Z2)).toBe(false)
     expect(state.nativeUnknown(Z2)).toBe(true)
@@ -1034,7 +1031,7 @@ test("on a bridge without the guard a Send's taken answer, which another attempt
     expect(fake.replies).toEqual([
       { key: Z2, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
     ])
-    expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([])
+    expect(fake.writes()).toEqual([])
   } finally {
     await pane.close()
   }
@@ -1055,9 +1052,7 @@ test("on a bridge without the guard a Send's taken answer counts its write once 
     const { state } = pane.routing()
     expect(await pane.channel.enqueue(personSend(Z, 1), openDelivery)).toBe(true)
     await waitFor(async () => state.receiptConfirmed(Z1), "Z/1's write receipt")
-    expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([
-      `written ${Z1}`,
-    ])
+    expect(fake.writes()).toEqual([`written ${Z1}`])
     expect(fake.replies).toEqual([])
   } finally {
     await pane.close()
@@ -1090,7 +1085,7 @@ test("a superseded answer to a Send's line holds the Send unknown on a bridge wi
     expect(fake.replies).toEqual([
       { key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false },
     ])
-    expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([])
+    expect(fake.writes()).toEqual([])
   } finally {
     await pane.close()
   }
@@ -1116,7 +1111,7 @@ test("a pending guarded Send ignores another attempt's same-text native row unti
     await waitFor(async () => bridge.lines.length === 1, "Z/1's held inbox answer")
     const own = bridge.lines[0]
     if (own === undefined) throw new Error("the bridge has no Send line")
-    // The real notifier supplies Z/2's row id; no test duplicates its encoding.
+    // The real notifier supplies Z/2's row id.
     await bridge.notifier("attempt").notification({
       content: `stored ${Z}`,
       eventId: "retry-card",
@@ -1132,19 +1127,15 @@ test("a pending guarded Send ignores another attempt's same-text native row unti
     expect(state.nativeWritten(Z1)).toBe(false)
     expect(state.receiptConfirmed(Z1)).toBe(false)
     expect(router.holdsAttempt(Z1)).toBe(true)
-    expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([])
+    expect(fake.writes()).toEqual([])
 
     router.observe(liveRow(own.uuid, `stored ${Z}`))
     await waitFor(async () => state.receiptConfirmed(Z1), "Z/1's own row receipt")
     expect(pane.messageOf(own.uuid)).toBe(Z)
-    expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([
-      `written ${Z1}`,
-    ])
+    expect(fake.writes()).toEqual([`written ${Z1}`])
     bridge.release()
     expect(await sent).toBe(true)
-    expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([
-      `written ${Z1}`,
-    ])
+    expect(fake.writes()).toEqual([`written ${Z1}`])
   } finally {
     pane.bridge?.release()
     await sent?.catch(() => undefined)
@@ -1156,7 +1147,7 @@ test("a pending guarded Send ignores another attempt's same-text native row unti
 // restarted process holds a reservation of, saying exactly the words Z/1 was handed as. Those
 // words do not make it Z's: the live view shows it as Y's, Z/1 is not written and keeps waiting,
 // and only Z/1's own row tags it as Z and proves its write. The ids are fixed vectors of the
-// approved encoding (`inboxAttemptUUID`).
+// encoding (`inboxAttemptUUID`).
 test("a pending guarded Send ignores another message's same-text row, which the live view shows as that message's, until its own row arrives", async () => {
   const y1 = "88888888-8888-4888-8888-888888888889"
   const fake = dispatchFake({ accepted: [[Y, 1]] })
@@ -1201,7 +1192,7 @@ test("a pending guarded Send ignores another message's same-text row, which the 
   }
 })
 
-// Fixed UUID vectors for the approved XOR encoding: these rows came from another process, with
+// Fixed UUID vectors of the XOR encoding: these rows came from another process, with
 // no awaited handoff here. The publisher-facing lookup must derive their message from restored
 // exact candidates. Neither another attempt's row nor a message-only tag proves the reserved
 // attempt written, and a tag names only the message.
@@ -1298,7 +1289,7 @@ for (const path of ["a legacy ACK", "recovery"] as const) {
           // Classification must wait for the owner, not mutate native evidence beside it.
           expect(state.legacyUnknown(Z1)).toBe(true)
           expect(state.nativeWritten(Z1)).toBe(false)
-          expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([])
+          expect(fake.writes()).toEqual([])
           ownerRelease.resolve()
           await settlement
         } else {
@@ -1314,7 +1305,7 @@ for (const path of ["a legacy ACK", "recovery"] as const) {
         await settled()
         expect(state.nativeWritten(Z1)).toBe(false)
         expect(state.legacyUnknown(Z1)).toBe(race === "moves to another session")
-        expect(fake.requests.filter((request) => request.startsWith("written"))).toEqual([])
+        expect(fake.writes()).toEqual([])
         expect(fake.replies).toEqual([])
         expect(pane.bridge?.lines).toHaveLength(path === "recovery" ? 0 : 1)
       } finally {

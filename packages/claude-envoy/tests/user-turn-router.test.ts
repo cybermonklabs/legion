@@ -225,7 +225,9 @@ async function harness(input: {
   /** What the accept route answers; a throw is the route refusing. */
   readonly accept?: (id: string, attempt: number) => unknown
   readonly dispatch?: () => Promise<DispatchClient | undefined>
-  readonly inbox?: UserTurnRouterOptions["inbox"]
+  /** A Legion pane's inbox, on a guarded bridge: the router reads its answers under each
+   *  attempt's own row ids (`InboxRows`). */
+  readonly inbox?: NonNullable<UserTurnRouterOptions["inbox"]>["notification"]
   readonly commandWaitingMs?: number
   /** How long a run whose echo row has been claimed waits for the output row behind it; short,
    *  so a test that drives that wait does not sit through the real bound. */
@@ -316,7 +318,9 @@ async function harness(input: {
       logs.push(text)
     },
     ...(input.commandWaitingMs === undefined ? {} : { commandWaitingMs: input.commandWaitingMs }),
-    ...(input.inbox === undefined ? {} : { inbox: input.inbox }),
+    ...(input.inbox === undefined
+      ? {}
+      : { inbox: { notification: input.inbox, rows: "attempt" as const } }),
   })
   return {
     recover: () => router.recover(),
@@ -635,7 +639,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
         directory,
         link: fakeMod({}).link,
         dispatch,
-        inbox: async (line: Parameters<NonNullable<UserTurnRouterOptions["inbox"]>>[0]) => {
+        inbox: async (line: Parameters<ChannelNotifier["notification"]>[0]) => {
           native.push(line.content)
           return "taken" as const
         },
@@ -1427,7 +1431,7 @@ test("an answer ready while an earlier answer to its attempt is on its way waits
 // posted that waiting reply or refused it. Dispatch stores nothing on a withdrawn attempt, and it
 // moves a follow-up body that names a withdrawn attempt 1 to the session's later attempt of the
 // message, so the output, a body answer, is not posted at all: its action on the attempt reads the
-// withdrawal first (`post`). No Stop of today withdraws a command that started (`canWithdraw` in
+// withdrawal first (`post`). No Stop withdraws a command that started (`canWithdraw` in
 // `../src/envoy-channel-server.ts`), so the row records the withdrawal itself, with the call every
 // Stop path of this server makes (`UserTurnState.withdraw`).
 for (const first of ["posted", "refused"] as const) {
@@ -2023,8 +2027,13 @@ test("in a Legion pane the person's message goes to the bridge's inbox and its r
   try {
     expect(await session.router.route(frame(personSends("have a look")))).toBe(true)
 
-    expect(lines.map(({ content, messageId }) => ({ content, messageId }))).toEqual([
-      { content: "have a look", messageId: MESSAGE },
+    expect(lines).toEqual([
+      {
+        content: "have a look",
+        eventId: MESSAGE,
+        messageId: MESSAGE,
+        nativeAttempt: { messageId: MESSAGE, attempt: 1 },
+      },
     ])
     expect(mod.calls).toEqual([])
 
@@ -2112,8 +2121,13 @@ test("in a Legion pane a Send the inbox rejected is handed to the inbox again by
   const sent = frame(personSends("have a look"))
   await expect(session.router.route(sent)).rejects.toBe(refusal)
   expect(await session.router.route(sent)).toBe(true)
-  const line = { content: "have a look", messageId: MESSAGE }
-  expect(lines.map(({ content, messageId }) => ({ content, messageId }))).toEqual([line, line])
+  const line = {
+    content: "have a look",
+    eventId: MESSAGE,
+    messageId: MESSAGE,
+    nativeAttempt: { messageId: MESSAGE, attempt: 1 },
+  }
+  expect(lines).toEqual([line, line])
   expect(requests).toEqual(["accept", "recover", "written"])
   expect(session.state.receiptAttempts()).toEqual([])
 })
@@ -2651,7 +2665,7 @@ for (const [dispatchHolds, recovered] of [
         return { ...accepted("stop before this"), write_receipt: "written" }
       },
     } as unknown as DispatchClient
-    const inbox: UserTurnRouterOptions["inbox"] = async (line) => {
+    const inbox: Parameters<typeof harness>[0]["inbox"] = async (line) => {
       lines.push(line)
       return { outcome: "withdrawn", reason: WITHDRAWN_BY_STOP }
     }
@@ -2786,7 +2800,7 @@ for (const held of [
       },
       fileVersion: async () => ({ mime: "image/png", bytes: PNG }),
     } as unknown as DispatchClient
-    const inbox: UserTurnRouterOptions["inbox"] = async (line) => {
+    const inbox: Parameters<typeof harness>[0]["inbox"] = async (line) => {
       lines.push(line)
       if (line.messageId === earlierId) await earlierTaken.promise
       return "taken"
@@ -2867,7 +2881,7 @@ for (const held of ["queued behind another Send", "waiting for its write"] as co
         return { ...stored(id), write_receipt: "written" }
       },
     } as unknown as DispatchClient
-    const inbox: UserTurnRouterOptions["inbox"] = async (line) => {
+    const inbox: Parameters<typeof harness>[0]["inbox"] = async (line) => {
       lines.push(line)
       if (line.messageId === earlierId) await earlierTaken.promise
       else if (!queued) await writeTaken.promise
@@ -3190,7 +3204,7 @@ for (const answer of ["200", "a lost answer"] as const) {
         return { ...stored, write_receipt: "written" }
       },
     } as unknown as DispatchClient
-    const inbox: UserTurnRouterOptions["inbox"] = async (line) => {
+    const inbox: Parameters<typeof harness>[0]["inbox"] = async (line) => {
       lines.push(line)
       return "taken"
     }

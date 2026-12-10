@@ -541,6 +541,12 @@ export function userTurnState(
       throw error
     }
   }
+  const writeUnknown = (key: string): boolean =>
+    (legacyUnknown.has(key) || legacyConflicts.has(key)) && receipts.get(key) === "reserved"
+  /** Whether the attempt `key` names may be held neither written nor unwritten (`legacyAnswer`,
+   *  `legacyConflict`): it is reserved, no Stop withdrew it, and nothing counts it written. */
+  const mayMarkUnknown = (key: string): boolean =>
+    receipts.get(key) === "reserved" && !withdrawals.has(key) && !recoverNative.has(key)
   return {
     handled: (key) => handled.has(key),
     handle(key) {
@@ -646,10 +652,8 @@ export function userTurnState(
       receipts.get(key) === "written" ||
       (receipts.get(key) === "reserved" && recoverNative.has(key)),
     nativeUnknown: (key) =>
-      (nativeUnknown.has(key) || legacyUnknown.has(key) || legacyConflicts.has(key)) &&
-      receipts.get(key) === "reserved",
-    writeUnknown: (key) =>
-      (legacyUnknown.has(key) || legacyConflicts.has(key)) && receipts.get(key) === "reserved",
+      (nativeUnknown.has(key) && receipts.get(key) === "reserved") || writeUnknown(key),
+    writeUnknown,
     legacyUnknown: (key) => legacyUnknown.has(key) && receipts.get(key) === "reserved",
     acceptLegacyRow(key) {
       if (!legacyUnknown.delete(key)) return
@@ -658,14 +662,10 @@ export function userTurnState(
       nativeUnknown.delete(key)
     },
     legacyAnswer(key) {
-      if (receipts.get(key) === "reserved" && !withdrawals.has(key) && !recoverNative.has(key)) {
-        legacyUnknown.add(key)
-      }
+      if (mayMarkUnknown(key)) legacyUnknown.add(key)
     },
     legacyConflict(key) {
-      if (receipts.get(key) === "reserved" && !withdrawals.has(key) && !recoverNative.has(key)) {
-        legacyConflicts.add(key)
-      }
+      if (mayMarkUnknown(key)) legacyConflicts.add(key)
     },
     nativeRow(uuid) {
       const own = restoredByRow.get(uuid)

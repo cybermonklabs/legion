@@ -62,8 +62,8 @@ import type { ModContentBlock, ModEffort, ModEvent } from "../hooks/mod-protocol
 import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-stream-claude"
 import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
 import { rememberBounded } from "./bounded-set"
-import type { ChannelNotification, ChannelNotificationOutcome } from "./envoy-channel-server"
-import { InboxLegacyConflictError, type InboxRows, inboxLineRows } from "./legion-inbox"
+import type { ChannelNotificationOutcome } from "./envoy-channel-server"
+import { InboxLegacyConflictError, type InboxNotifier, inboxLineRows } from "./legion-inbox"
 import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
 import { ComposerSendRefused, type ModSession } from "./mod-session"
 import type { UserTurnState } from "./user-turn-state"
@@ -407,14 +407,12 @@ export interface UserTurnRouterOptions {
   ) => Promise<void>
   /**
    * Where a person's own message goes in a Legion pane: the bridge's inbox, which makes it a user
-   * turn (`./legion-inbox`). Undefined in a terminal session, where it goes to the mod.
+   * turn (`./legion-inbox`), and the row ids it writes a Send's line under (`InboxRows`), as its
+   * notifier was made for: on a bridge without the guard (`message`), its answer `taken` counts
+   * this attempt's write only where Dispatch's thread of the message holds this one attempt.
+   * Undefined in a terminal session, where it goes to the mod.
    */
-  readonly inbox?: (input: ChannelNotification) => Promise<ChannelNotificationOutcome>
-  /** The row ids that inbox writes a Send's line under (`InboxRows`), as its notifier was made
-   *  for: on a bridge without the guard (`message`), its answer `taken` counts this attempt's
-   *  write only where Dispatch's thread of the message holds this one attempt. `attempt` where
-   *  omitted. */
-  readonly inboxRows?: InboxRows
+  readonly inbox?: InboxNotifier
   /** Refreshes the live view's settings frame, so the header already shows a pick's new value
    *  when the reply naming it arrives. */
   readonly refreshSettings: () => void
@@ -579,7 +577,8 @@ function pickedEffort(value: string): ModEffort | undefined {
 export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRouter {
   const { reply, session, state, warn } = options
   const inPane = options.inbox !== undefined
-  const inboxRows = options.inboxRows ?? "attempt"
+  /** The row ids the pane's inbox writes a Send's line under; undefined outside a pane. */
+  const inboxRows = options.inbox?.rows
   const waitingMs = options.commandWaitingMs ?? COMMAND_WAITING_MS
   /** The pictures this session has been shown, so one is sent once (`withDeliveredPictures`). */
   const shownPictures = new Set<string>()
@@ -709,7 +708,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     /** Takes the bridge's evidence of this write, its answer `taken` or the row it wrote: on a
      *  bridge without the guard, that evidence is message-scoped (`messageTagWrite`). */
     const bridgeWritten =
-      written !== undefined && inPane && inboxRows === "message"
+      written !== undefined && inboxRows === "message"
         ? () => messageTagWrite(delivery, written)
         : written
     /** Read inside an action on the attempt (`actOnAttempt`): the outcome this session saved for
@@ -775,13 +774,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           turn.body,
           turn.messageId,
           key,
-          inPane
-            ? inboxLineRows(
+          inboxRows === undefined
+            ? undefined
+            : inboxLineRows(
                 { nativeAttempt: { messageId: delivery.id, attempt: delivery.attempt } },
                 turn.messageId,
                 inboxRows,
-              ).uuid
-            : undefined,
+              ).uuid,
           bridgeWritten,
         )
         const writing = start(expected)
@@ -828,7 +827,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         if (row !== undefined || recovered) await written?.()
       } else {
         const started = await begin(() =>
-          inbox({
+          inbox.notification({
             content: turn.body,
             eventId: turn.messageId,
             messageId: turn.messageId,

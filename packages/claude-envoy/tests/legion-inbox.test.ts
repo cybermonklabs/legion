@@ -4,7 +4,13 @@ import { createServer, type Server, type Socket } from "node:net"
 import { join } from "node:path"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { createInboxNotifier, inboxUserUUID, stopTurn, watchTurns } from "../src/legion-inbox"
+import {
+  createInboxNotifier,
+  InboxLegacyConflictError,
+  inboxUserUUID,
+  stopTurn,
+  watchTurns,
+} from "../src/legion-inbox"
 import { waitFor } from "./channel-session-harness"
 
 // Each inbox's unix socket stands in for the bridge's, which Go binds
@@ -114,7 +120,11 @@ test("on a guarded bridge a native Send and a card of its own attempt carry one 
   const notifier = createInboxNotifier(socketPath, socketPath)
   const message = "33333333-3333-4333-8333-333333333333"
   const first = { messageId: message, attempt: 1 }
-  await notifier.notification({ content: "the person's words", eventId: message, nativeAttempt: first })
+  await notifier.notification({
+    content: "the person's words",
+    eventId: message,
+    nativeAttempt: first,
+  })
   await notifier.notification({
     content: "envoy: a replay card",
     eventId: "another-envelope",
@@ -233,7 +243,7 @@ for (const code of ["legacy_unknown", "superseded"] as const) {
       nativeAttempt: { messageId: "33333333-3333-4333-8333-333333333333", attempt: 1 },
     })
     await expect(sent).rejects.toHaveProperty("code", code)
-    await expect(sent).rejects.toHaveProperty("name", "InboxLegacyConflictError")
+    await expect(sent).rejects.toBeInstanceOf(InboxLegacyConflictError)
   })
 }
 
@@ -287,7 +297,9 @@ test("a delivery the bridge withdrew resolves as withdrawn with the bridge's rea
     code: "withdrawn",
     error: "withdrawn by a stop of turn bridge-turn",
   }))
-  expect(await createInboxNotifier(socketPath, undefined).notification(notification("held"))).toEqual({
+  expect(
+    await createInboxNotifier(socketPath, undefined).notification(notification("held")),
+  ).toEqual({
     outcome: "withdrawn",
     reason: "withdrawn by a stop of turn bridge-turn",
   })

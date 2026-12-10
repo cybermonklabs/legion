@@ -100,8 +100,11 @@ for (const mode of ["written", "unreadable", "missing", "no-candidate"] as const
               },
               warn: () => undefined,
             }),
-            inbox: async () => {
-              throw new Error("the restored native Send was handed over again")
+            inbox: {
+              rows: "attempt",
+              notification: async () => {
+                throw new Error("the restored native Send was handed over again")
+              },
             },
             dispatch: async () =>
               ({
@@ -135,7 +138,7 @@ for (const mode of ["written", "unreadable", "missing", "no-candidate"] as const
         notifier: { notification: async () => "taken" },
         bridgeQueue: true,
         reply: async () => {
-          throw new Error("a written Send got a Stop error")
+          throw new Error("a restored Send got a Stop error")
         },
         stderr: () => undefined,
       })
@@ -273,9 +276,12 @@ async function restartedPane(input: {
             },
             warn: () => undefined,
           }),
-          inbox: async (line) => {
-            lines.push(line.messageId ?? line.content)
-            return "taken"
+          inbox: {
+            rows: "attempt",
+            notification: async (line) => {
+              lines.push(line.messageId ?? line.content)
+              return "taken"
+            },
           },
           dispatch: async () => client,
           effortPicked: () => undefined,

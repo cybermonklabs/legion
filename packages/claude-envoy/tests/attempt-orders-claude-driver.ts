@@ -608,16 +608,18 @@ export class ClaudeOrderDriver implements HostDriver {
       // beside no row an earlier release wrote, so its guard never holds a line back.
       ...(this.mode === "bridge"
         ? {
-            inboxRows: "attempt" as const,
-            inbox: (line: ChannelNotification): Promise<ChannelNotificationOutcome> => {
-              const call = new HeldCall<ChannelNotificationOutcome>()
-              this.nativeInputs.push(line.content)
-              lines.push({
-                call,
-                messageId: line.messageId ?? "",
-                uuid: inboxLineRows(line, line.eventId ?? "", "attempt").uuid,
-              })
-              return call.promise
+            inbox: {
+              rows: "attempt" as const,
+              notification: (line: ChannelNotification): Promise<ChannelNotificationOutcome> => {
+                const call = new HeldCall<ChannelNotificationOutcome>()
+                this.nativeInputs.push(line.content)
+                lines.push({
+                  call,
+                  messageId: line.messageId ?? "",
+                  uuid: inboxLineRows(line, line.eventId ?? "", "attempt").uuid,
+                })
+                return call.promise
+              },
             },
           }
         : {}),

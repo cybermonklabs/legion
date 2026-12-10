@@ -249,8 +249,8 @@ export async function editCommentCommand(context: CommandContext): Promise<Dispa
   );
   const { label, details } = await commentOwnerResult(client, comment, document);
   // The answer proves the edit landed and nothing else. A build that takes the edit and keeps no
-  // earlier body answers the same way (dispatch://INFRA-1523), so a sentence here about the kept
-  // body would be this command telling a person something its own answer does not show.
+  // earlier body answers the same way, so a sentence here about the kept body would be this
+  // command telling a person something its own answer does not show.
   return { text: `Edited comment ${comment.id} on ${label}.`, details };
 }
 

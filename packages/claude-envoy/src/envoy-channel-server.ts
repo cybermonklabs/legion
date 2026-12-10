@@ -2178,14 +2178,15 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     if (nativeUserRows !== undefined && restoredNativeCandidates(restored).length > 0) {
       // The transcript read again is the one of the session id this record was restored for:
       // after a `/clear` it is another session's, and proves nothing of this record's Sends.
+      const checkSessionId = (): void => {
+        if (identity.id !== sessionId) {
+          throw new Error(`this session moved from ${sessionId} to ${identity.id}`)
+        }
+      }
       const read = async (): Promise<ReadonlySet<string>> => {
-        if (identity.id !== sessionId) {
-          throw new Error(`this session moved from ${sessionId} to ${identity.id}`)
-        }
+        checkSessionId()
         const rows = await nativeUserRows(sessionId)
-        if (identity.id !== sessionId) {
-          throw new Error(`this session moved from ${sessionId} to ${identity.id}`)
-        }
+        checkSessionId()
         return rows
       }
       try {
@@ -4300,7 +4301,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
       log: say,
       // A pane's person message is a line of the bridge's inbox, which makes it a user turn, and
       // the router reads the bridge's answers under the row ids that inbox writes.
-      ...(inbox === undefined ? {} : { inbox: inbox.notification, inboxRows: inbox.rows }),
+      ...(inbox === undefined ? {} : { inbox }),
     }
     return createUserTurnRouter(options)
   }

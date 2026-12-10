@@ -887,7 +887,9 @@ for (const [saved, recordedAt] of [
     await restored.withdraw(key, "withdrawn by a stop of turn t2")
     const onDisk = await readUserTurnState(file)
     expect(onDisk.withdrawn).toEqual([[key, "withdrawn by a stop of turn t2"]])
-    expect(onDisk.withdrawn_recorded_at).toEqual(recordedAt === undefined ? [] : [[key, recordedAt]])
+    expect(onDisk.withdrawn_recorded_at).toEqual(
+      recordedAt === undefined ? [] : [[key, recordedAt]],
+    )
     const resumed = userTurnState(file, onDisk, () => clock)
     if (recordedAt === undefined) {
       expect(resumed.stopAnswerDue(key)).toEqual({ owed: "at-once" })
