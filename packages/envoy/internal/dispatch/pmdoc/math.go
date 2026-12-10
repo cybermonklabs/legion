@@ -543,13 +543,18 @@ func (m *compiledManifest) dropsFormula(source string) bool {
 // where a letter or `@` follows. A cell escapes each remaining `|` and reads that backslash off
 // again (unescapeTablePipes); `\\|` would end the cell in both parsers.
 //
-// KaTeX draws a valid source and its canonical form alike, with four exceptions: inside text-mode
+// KaTeX draws a valid source and its canonical form alike, with five exceptions: inside text-mode
 // arguments (`\text{…}`, `\fbox{…}`, `\colorbox` and others), a space or a control word before a
 // comment whose next line starts with whitespace can lose a space; a dollar inside `\verb` outside
-// a held group of the written form gains a visible backslash; and a split verb, in a table cell or
+// a held group of the written form gains a visible backslash; a split verb, in a table cell or
 // where its content leaves no delimiter free, draws the same text in one more `texttt` span per
-// split. The rule is its own fixed point. A source whose canonical form is empty is an empty
-// formula (emptyInlineSource).
+// split; and inside text-mode arguments a control space whose whitespace holds two or more LF
+// bytes loses a space: KaTeX's control space takes the spaces, tabs and CRs after its backslash
+// with at most one LF and the spaces, tabs and CRs after that, so KaTeX draws the whitespace from
+// the second LF on as a space of its own, which the fold writes into the control space. No
+// one-line spelling draws that space in text mode while drawing none in math mode without a macro
+// expansion, which a source near KaTeX's expansion limit cannot spare. The rule is its own fixed
+// point. A source whose canonical form is empty is an empty formula (emptyInlineSource).
 func CanonicalInlineSource(source string, cell bool) string {
 	canonical, closed := canonicalInlinePass(source, cell)
 	if closed {

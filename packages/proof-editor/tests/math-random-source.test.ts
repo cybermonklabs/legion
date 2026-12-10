@@ -196,6 +196,7 @@ test("seeded sources keep their canonical form, read back and keep their KaTeX d
     splits: 0,
     commentSpaces: 0,
     commentControlWords: 0,
+    controlSpaceLines: 0,
     // The drawings that two exceptions or more explain together.
     combined: 0,
   };

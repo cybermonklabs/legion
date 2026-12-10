@@ -20,9 +20,17 @@ export function drawn(target: HTMLElement, source: string): string | null {
  * - `verbDollars`: a dollar inside a verb that no held `\text{` group of the written form holds
  *   gains a visible backslash, so Markdown can hold it;
  * - `splits`: a verb of the source split into several, whose parts hold its content in order,
- *   adds only the wrappers of each more verb to the HTML.
+ *   adds only the wrappers of each more verb to the HTML;
+ * - `controlSpaceLines`: a control space in a text group whose whitespace holds two or more LF
+ *   bytes, where KaTeX draws the whitespace from the second LF on as a space and the canonical
+ *   form folds it into the control space.
  */
-export type DrawingException = "commentSpaces" | "commentControlWords" | "verbDollars" | "splits";
+export type DrawingException =
+  | "commentSpaces"
+  | "commentControlWords"
+  | "verbDollars"
+  | "splits"
+  | "controlSpaceLines";
 
 /** A token of KaTeX 0.16.47's lexer, or a comment it skips, in UTF-16 units of its source. */
 interface KatexToken {
@@ -102,12 +110,14 @@ const textArguments: Record<string, boolean[]> = {
 };
 
 /**
- * `source` as TeX reads each comment of a text group where the first two exceptions apply, each
- * of which it adds to `exceptions`: without the next line's leading whitespace, where whitespace
- * or a control word stands before the comment. KaTeX draws that whitespace as a space, and the
- * canonical form joins it to the whitespace or the control word before, as TeX skips it.
+ * `source` without each run of whitespace in a text group that KaTeX draws as a space and the
+ * canonical form joins to what stands before it, where the first two exceptions or the fifth
+ * apply, each of which it adds to `exceptions`. After a comment, that is the next line's leading
+ * whitespace, where whitespace or a control word stands before the comment: the canonical form
+ * joins it to them, as TeX skips it. Right after a control space, it is the whitespace from a
+ * second line ending on: the canonical form folds the whole run into the control space.
  */
-function withTexComments(
+function withoutJoinedWhitespace(
   source: string,
   tokens: KatexToken[],
   exceptions: Set<DrawingException>
@@ -124,7 +134,7 @@ function withTexComments(
   let commented = false;
   let read = "";
   let written = 0;
-  for (const token of tokens) {
+  for (const [index, token] of tokens.entries()) {
     const group = groups[groups.length - 1];
     if (token.kind === "comment") {
       commented ||= group.text;
@@ -143,6 +153,15 @@ function withTexComments(
         written = token.end;
         continue;
       }
+    }
+    if (group.text && token.kind === "space" && tokens[index - 1]?.kind === "controlSpace") {
+      // A control space takes the spaces, tabs and CRs after its backslash, a line feed after
+      // them if one follows, and the spaces, tabs and CRs after that line feed, so whitespace
+      // right after it starts at a second line feed.
+      exceptions.add("controlSpaceLines");
+      read += source.slice(written, token.start);
+      written = token.end;
+      continue;
     }
     commented = false;
     before = token;
@@ -342,10 +361,10 @@ function splitsOnly(before: string, after: string, splits: number): boolean {
  * The exceptions that explain how the canonical form's drawing, `after`, differs from the
  * source's, `before`, or null where they do not. Each exception that applies is undone before the
  * drawings are compared, so a drawing that two exceptions explain together is accepted: the first
- * two in the source (withTexComments), the third in the canonical form (withBareVerbDollars), and
- * the fourth in the comparison, where the canonical form with each split joined again draws as
- * the source (withJoinedVerbs) and the split drawing adds only verb seams (splitsOnly). Splits
- * apply inside and outside a table cell.
+ * two and the fifth in the source (withoutJoinedWhitespace), the third in the canonical form
+ * (withBareVerbDollars), and the fourth in the comparison, where the canonical form with each
+ * split joined again draws as the source (withJoinedVerbs) and the split drawing adds only verb
+ * seams (splitsOnly). Splits apply inside and outside a table cell.
  */
 export function drawingException(
   source: string,
@@ -356,7 +375,7 @@ export function drawingException(
 ): DrawingException[] | null {
   const exceptions = new Set<DrawingException>();
   const sourceTokens = katexTokens(source);
-  const read = withTexComments(source, sourceTokens, exceptions);
+  const read = withoutJoinedWhitespace(source, sourceTokens, exceptions);
   const sourceVerbs = sourceTokens.filter(({ kind }) => kind === "verb");
   const bare = withBareVerbDollars(canonical, sourceVerbs);
   if (bare.text !== canonical) exceptions.add("verbDollars");

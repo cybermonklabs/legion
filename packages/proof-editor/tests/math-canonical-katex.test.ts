@@ -5,9 +5,10 @@ import { withDomWindow } from "./dom-window";
 import { type DrawingException, drawingException, drawn } from "./math-canonical-drawing";
 import { mathCanonicalData, mathLargeCanonicalRows, mathPropertyRows } from "./math-testdata";
 
-// Shared rows that must still draw otherwise, in a cell and out of one, each with the exceptions
+// Sources that must still draw otherwise, in a cell and out of one, each with the exceptions
 // whose rules alone explain it: each of the first three; commentSpaces in each named text-mode
-// argument beside `\text`'s; commentControlWords in `\fbox`; and the first and third together.
+// argument beside `\text`'s; commentControlWords in `\fbox`; the first and third together; and
+// the fifth, alone and beside a comment and a verb whose canonical spellings draw alike.
 const namedExceptions: [string, DrawingException[]][] = [
   ["\\text{a %c\n b}", ["commentSpaces"]],
   ["\\text{\\LaTeX%c\n b}", ["commentControlWords"]],
@@ -23,6 +24,8 @@ const namedExceptions: [string, DrawingException[]][] = [
     "%c\nb\\text{\\\\verb*\n%}\\/%\n \\verb{${\\\\}\\verb*\r:/\r\\verb b ",
     ["commentSpaces", "verbDollars"],
   ],
+  ["\\text{a\\\n\nb}", ["controlSpaceLines"]],
+  ["\\text{\\\n\n\\$%c\nb\\verb=/;}=}|a\\\\", ["controlSpaceLines"]],
 ];
 
 // Wrong canonical forms the classifier must refuse, as (source, wrong canonical form, why it is
@@ -70,6 +73,8 @@ const wrongForms: [string, string, string][] = [
   ["\\texttt{ab}\\verb|cd|", "\\texttt{a}\\verb|b|\\verb|cd|", "a split outside a verb"],
   ["\\verb|ab|\\texttt{cd}", "\\verb|ab|\\verb|c|\\texttt{d}", "a split outside a verb"],
   ["\\fbox{\\texttt{ab}\\verb|cd|}", "\\fbox{\\texttt{a}\\verb|b|\\verb|cd|}", "a split outside a verb in a box"],
+  // `\text{a\` with two line endings before `b}` is `\text{a\ b}`: controlSpaceLines.
+  ["\\text{a\\\n\nb}", "\\text{a\\ c}", "a letter after the control space changed"],
 ];
 
 /** Whether `source` is one closed `\verb` whose content holds each code point once. */
@@ -84,10 +89,10 @@ function oneClosedVerbOfDistinctCodePoints(source: string): boolean {
   );
 }
 
-// Compare every shared row and property source inside and outside a cell, and each large row
-// that one closed verb holding each code point once makes, which splits out of a cell too. Every
-// source that draws keeps its drawing, but where the named exceptions explain it by their rules,
-// one alone or several together.
+// Compare every shared row, property source and named source inside and outside a cell, and each
+// large row that one closed verb holding each code point once makes, which splits out of a cell
+// too. Every source that draws keeps its drawing, but where the named exceptions explain it by
+// their rules, one alone or several together.
 test("KaTeX draws each canonical inline source as it draws the source, where the source draws", async () => {
   await withDomWindow((window) => {
     const target = window.document.createElement("span") as unknown as HTMLElement;
@@ -109,6 +114,7 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
       commentControlWords: 0,
       verbDollars: 0,
       splits: 0,
+      controlSpaceLines: 0,
       combined: 0,
     };
     // The exceptions that explain each source's canonical drawing in a cell or out of one: none
@@ -134,7 +140,11 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
       if (exceptions.length > 1) counts.combined++;
       explained.set(key, exceptions);
     };
-    for (const { source } of [...mathCanonicalData.canonical, ...mathPropertyRows]) {
+    const sources = [
+      ...[...mathCanonicalData.canonical, ...mathPropertyRows].map(({ source }) => source),
+      ...namedExceptions.map(([source]) => source),
+    ];
+    for (const source of sources) {
       for (const cell of [false, true]) {
         const canonical = JSON.stringify(canonicalInlineSource(source, cell));
         explain(
