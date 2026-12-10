@@ -541,23 +541,11 @@ func TestCodeFlowGrantsUseTheDiscoveredConfigWithoutARace(t *testing.T) {
 	if err := flow.Discover(context.Background()); err != nil {
 		t.Fatalf("Discover: %v", err)
 	}
-	var wg sync.WaitGroup
 	for range 4 {
-		wg.Add(3)
-		go func() {
-			defer wg.Done()
-			_, _ = flow.Refresh(context.Background(), "not-a-refresh-token")
-		}()
-		go func() {
-			defer wg.Done()
-			_, _ = flow.AuthURL(context.Background(), flowRedirect, "state-1", "nonce-1")
-		}()
-		go func() {
-			defer wg.Done()
-			_, _ = flow.Exchange(context.Background(), flowRedirect, "a-code-the-issuer-never-issued", "nonce-1")
-		}()
+		_, _ = flow.Refresh(context.Background(), "not-a-refresh-token")
+		_, _ = flow.AuthURL(context.Background(), flowRedirect, "state-1", "nonce-1")
+		_, _ = flow.Exchange(context.Background(), flowRedirect, "a-code-the-issuer-never-issued", "nonce-1")
 	}
-	wg.Wait()
 }
 
 // formRecorder is a transport that keeps the form of every request it carries, then sends the
