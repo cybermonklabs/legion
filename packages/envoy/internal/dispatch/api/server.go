@@ -1091,6 +1091,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	v2Routes := servedAt(apiV2, routes)
 	s.routeIndexV2 = routeIndexV2Entries(v2Routes)
 	s.openAPI.routes = v2Routes
+	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
+	// (reference_reads.go); a read it names that the table does not hold refuses the table.
+	s.referenceReads = referenceReadsMux(s, routes)
 	for _, route := range routes {
 		mux.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
 	}
@@ -1113,6 +1116,59 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 // real one meets, and a test that walks the table with each row's handler replaced
 // (read_only_token_test.go) build the same chain.
 func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
+	handler := s.routeLayers(route)
+	// The row's request context is made once, with its transaction tracking and its calls to
+	// GitHub tagged as the API's (routeContext).
+	handler = s.decideBrokerToken(routeContext(handler))
+	if route.Method+" "+route.Pattern == statusChangeRoute {
+		handler = addChangedToRefusals(handler)
+	}
+	// The access-log line is outermost but for the mount and, on /api/v1, the Link writer
+	// (linkSuccessor), which answers nothing itself, so it records what every layer
+	// answered - a keyed replay, a refused login, an early answer the drain held - and the
+	// caller the first of them resolved. Compression sits just inside it, with nothing between
+	// them but the conditional-read layer and the answers read's timing below, so every one of
+	// those answers is compressed for a caller that takes gzip and the line counts the bytes that
+	// went on the wire. The two websockets register mounts beside the table carry no compressed
+	// answer: the upgrade is not a body, and the frames after it are the socket's
+	// (compressAnswers). The route and its version are put on the request before any of them, so
+	// every layer that refuses answers for the version, and the code behind reads the route rather
+	// than the path (withMountedRoute).
+	served := compressAnswers(handler)
+	if route.tagsItsAnswers() {
+		// Just outside compression, so the ETag of a /api/v2 read's JSON answer is the hash of the
+		// bytes sent, one tag for each content coding (RFC 9110 §8.8.3.3), and inside the
+		// access-log line, so the line records the 304 a reader holding that tag is answered
+		// (conditional_reads.go).
+		served = tagAnswers(served)
+	}
+	if name := route.Method + " " + route.Pattern; (name == sessionAnswersRoute || name == sessionAnswersV2Route) && s.deps.AnswersLatency != nil {
+		// Just inside the access-log line, so the time of an answers read the keyword fill
+		// pauses on is the time the line records for it, every layer of the chain included. The
+		// line is timed on the server's clock, which a test hands the Latency too, so the two read
+		// one clock.
+		served = timedAnswersReads(s.deps.AnswersLatency, served)
+	}
+	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock())
+	if route.Version == apiV1 {
+		// Outermost of the writers, so the Link it sets when the status is written follows every
+		// layer's answer - a refusal before the handler, a keyed replay, the handler's own - and
+		// reads whatever value the handler resolved for it (v1_successor.go).
+		served = linkSuccessor(route, served)
+	}
+	return withMountedRoute(route, served)
+}
+
+// routeLayers is the part of routeHandler's chain that decides what one route answers: the
+// route's handler inside every layer that reads, gates or refuses its request, from the decoder
+// out to the Dispatch-Trees Vary and, for a write, the drain. It leaves out what routeHandler puts
+// around it, which reads a request's transport rather than what it asks: the request context's
+// transaction mark and its broker token's decision, compression, the ETag of a /api/v2 answer, the
+// access-log line, the Link of a /api/v1 route and the mount. A read of several records
+// (reference_reads.go) runs each record's single read through this part alone, under the mount of
+// that read's route and on the context the read of several made, so each record is answered by
+// the layers and the handler that answer its single read.
+func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// The route itself rides the request too, for the code behind the layers
 	// that reads a fact of it.
 	//
@@ -1251,46 +1307,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// pins: without either, the client is told to continue and the answer waits on its body.
 		handler = s.drainBeforeAnswer(route, handler)
 	}
-	// The row's request context is made once, with its transaction tracking and its calls to
-	// GitHub tagged as the API's (routeContext).
-	handler = s.decideBrokerToken(routeContext(handler))
-	if route.Method+" "+route.Pattern == statusChangeRoute {
-		handler = addChangedToRefusals(handler)
-	}
-	// The access-log line is outermost but for the mount and, on /api/v1, the Link writer
-	// (linkSuccessor), which answers nothing itself, so it records what every layer
-	// answered - a keyed replay, a refused login, an early answer the drain held - and the
-	// caller the first of them resolved. Compression sits just inside it, with nothing between
-	// them but the conditional-read layer and the answers read's timing below, so every one of
-	// those answers is compressed for a caller that takes gzip and the line counts the bytes that
-	// went on the wire. The two websockets register mounts beside the table carry no compressed
-	// answer: the upgrade is not a body, and the frames after it are the socket's
-	// (compressAnswers). The route and its version are put on the request before any of them, so
-	// every layer that refuses answers for the version, and the code behind reads the route rather
-	// than the path (withMountedRoute).
-	served := compressAnswers(handler)
-	if route.tagsItsAnswers() {
-		// Just outside compression, so the ETag of a /api/v2 read's JSON answer is the hash of the
-		// bytes sent, one tag for each content coding (RFC 9110 §8.8.3.3), and inside the
-		// access-log line, so the line records the 304 a reader holding that tag is answered
-		// (conditional_reads.go).
-		served = tagAnswers(served)
-	}
-	if name := route.Method + " " + route.Pattern; (name == sessionAnswersRoute || name == sessionAnswersV2Route) && s.deps.AnswersLatency != nil {
-		// Just inside the access-log line, so the time of an answers read the keyword fill
-		// pauses on is the time the line records for it, every layer of the chain included. The
-		// line is timed on the server's clock, which a test hands the Latency too, so the two read
-		// one clock.
-		served = timedAnswersReads(s.deps.AnswersLatency, served)
-	}
-	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock())
-	if route.Version == apiV1 {
-		// Outermost of the writers, so the Link it sets when the status is written follows every
-		// layer's answer - a refusal before the handler, a keyed replay, the handler's own - and
-		// reads whatever value the handler resolved for it (v1_successor.go).
-		served = linkSuccessor(route, served)
-	}
-	return withMountedRoute(route, served)
+	return handler
 }
 
 // liveSocketPattern is the path of the live socket, which register mounts beside the table: the

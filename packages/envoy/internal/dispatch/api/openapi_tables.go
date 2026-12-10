@@ -276,6 +276,17 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	// the value the edit began from, and a list the values the write may go over.
 	{reflect.TypeOf(patchPriorityExpected{}), "title"}:       rawField{Fragment: openAPIExpectedValues, Nullable: true},
 	{reflect.TypeOf(patchPriorityExpected{}), "description"}: rawField{Fragment: openAPIExpectedValues, Nullable: true},
+	// listReferenceReads (reference_reads.go) answers each member's body as the bytes its single
+	// read's own route wrote: that route's 200 body, or its refusal's, whose schema is that route's.
+	// It is always written, so referenceRead tags it `required:"true"`. `{"type": "object"}` alone
+	// renders as Record<string, never>, which refuses every body there is; additionalProperties
+	// says what is meant, a JSON object of any shape, as an OpaqueRequest's schema does.
+	{reflect.TypeOf(referenceRead{}), "body"}: rawField{Fragment: map[string]any{
+		"type":                 "object",
+		"additionalProperties": map[string]any{},
+		"description": "the JSON body the single read named by read answers, as its own route " +
+			"answers it: that route's success body, or its refusal at status",
+	}},
 }
 
 // itemUnion is a request type whose JSON is a union of arms its Go type cannot state

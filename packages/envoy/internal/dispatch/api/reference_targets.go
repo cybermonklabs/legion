@@ -38,7 +38,9 @@ import (
 // balancer's. The client keeps each request's query string within a budget of its own,
 // REFERENCE_TARGETS_MAX_QUERY_CHARS in packages/dispatch/web/src/api/client.ts, whose own comment
 // gives its value and the reason for it. Those 247 references encode to about 17 KB of query
-// string, so that budget splits such a load into two requests where the cap splits none.
+// string, so that budget splits such a load into two requests where the cap splits none. The read
+// of several records (GET /api/v2/reference-reads, reference_reads.go) takes the same cap, since
+// the page reads its links' records through it in the batches it reads their names in.
 const referenceTargetsMax = contracts.ReferenceTargetsMax
 
 // getReferenceTargets resolves many dispatch:// references in one read. For each ?ref= it answers

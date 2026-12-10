@@ -1,0 +1,211 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
+
+// referenceReadsOf is the path of one read of several records, under version, of reads in order.
+func referenceReadsOf(version string, reads ...string) string {
+	query := url.Values{}
+	for _, read := range reads {
+		query.Add("read", read)
+	}
+	return "/api/" + version + "/reference-reads?" + query.Encode()
+}
+
+// compactJSON is body as one line of JSON, so two answers of the same value compare equal
+// whatever whitespace their writers ended them with.
+func compactJSON(t *testing.T, body []byte) string {
+	t.Helper()
+	var compacted bytes.Buffer
+	if err := json.Compact(&compacted, body); err != nil {
+		t.Fatalf("the body is no JSON: %v: %s", err, body)
+	}
+	return compacted.String()
+}
+
+// Each member of a read of several records is what the single read it names answers the same
+// reader, status and body, as the dashboard reads it (Dispatch-Trees): an ask, a comment, an issue
+// message, an issue's summary, a project document's summary, a block's graph read and an ask's
+// question map. So are the reads whose single read answers no text of their record: a comment and
+// a message each posted with known text and then deleted, whose reads answer the deleted post
+// with its body cleared, an ask id no ask holds and an issue key no issue holds, each the 404 its
+// single read answers. The known text of the two deleted posts is nowhere in the answer. Both
+// versions of the route answer the same members, and a read named twice is answered twice.
+func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE", "First paragraph.\n\nSecond paragraph.\n")
+	other := createReferenceAPIIssue(t, handler, "CORE")
+	ids := blockIDsByText(t, handler, issue.PrimaryArtifactID)
+	if ids["First paragraph."] == "" {
+		t.Fatalf("the spec's blocks are %v, want its first paragraph", ids)
+	}
+	block := "dispatch://" + issue.Key + "/spec#b-" + text.EncodeBlockID(ids["First paragraph."])
+	comment := createReferenceAPIComment(t, handler, other.Key, "A comment the document links.")
+	ask := createIssueAsk(t, handler, other.Key, "An ask the document links?")
+	message := createIssueMessage(t, handler, other.Key, map[string]any{"body": "A message the document links."}, "alice")
+	document := createProjectDocument(t, handler, "CORE", "Design notes", "# Design notes\n")
+
+	const deletedCommentText = "A comment whose words its author withdrew."
+	const deletedMessageText = "A message whose words its author withdrew."
+	deletedComment := createReferenceAPIComment(t, handler, other.Key, deletedCommentText)
+	asOfWrite(t, handler, http.MethodDelete, "/api/v1/comments/"+deletedComment.ID, nil, "alice")
+	deletedMessage := createIssueMessage(t, handler, other.Key, map[string]any{"body": deletedMessageText}, "alice")
+	asOfWrite(t, handler, http.MethodDelete, "/api/v1/messages/"+deletedMessage.ID, nil, "alice")
+
+	reads := []string{
+		"/api/v1/asks/" + ask,
+		"/api/v1/comments/" + comment.ID,
+		"/api/v1/issues/" + other.Key + "/messages/" + message.ID,
+		"/api/v1/issues/" + issue.Key + "/summary",
+		"/api/v1/projects/CORE/artifacts/" + document.Slug + "/summary",
+		"/api/v1/references?" + url.Values{"to": {block}}.Encode(),
+		"/api/v1/references/questions?" + url.Values{"id": {ask}, "kind": {"ask"}}.Encode(),
+		"/api/v1/comments/" + deletedComment.ID,
+		"/api/v1/issues/" + other.Key + "/messages/" + deletedMessage.ID,
+		"/api/v1/asks/" + uuid.NewString(),
+		"/api/v1/issues/CORE-999999/summary",
+		"/api/v1/comments/" + comment.ID,
+	}
+	for _, version := range []string{"v1", "v2"} {
+		response := listRead(t, handler, referenceReadsOf(version, reads...), listReadOptions{trees: true})
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: the read of several records answered status=%d body=%s", version, response.Code, response.Body.String())
+		}
+		for _, withdrawn := range []string{deletedCommentText, deletedMessageText} {
+			if strings.Contains(response.Body.String(), withdrawn) {
+				t.Errorf("%s: the answer holds %q, the text of a deleted post", version, withdrawn)
+			}
+		}
+		answer := decodeBody[page[referenceRead]](t, response)
+		if answer.Total != len(reads) || len(answer.Items) != len(reads) {
+			t.Fatalf("%s: the answer holds %d of %d members, want one per read: %s", version, len(answer.Items), answer.Total, response.Body.String())
+		}
+		for index, read := range reads {
+			member := answer.Items[index]
+			single := listRead(t, handler, read, listReadOptions{trees: true})
+			if member.Read != read {
+				t.Errorf("%s: member %d names %q, want the read as it was written, %q", version, index, member.Read, read)
+			}
+			if member.Status != single.Code {
+				t.Errorf("%s: %s answered status %d in the read of several, and %d alone", version, read, member.Status, single.Code)
+			}
+			if got, want := compactJSON(t, member.Body), compactJSON(t, single.Body.Bytes()); got != want {
+				t.Errorf("%s: %s answered\n%s\nin the read of several, and alone\n%s", version, read, got, want)
+			}
+			if got, want := member.RetryAfter, single.Header().Get("Retry-After"); got != want {
+				t.Errorf("%s: %s carried Retry-After %q in the read of several, and %q alone", version, read, got, want)
+			}
+		}
+	}
+}
+
+// A read that names no single read this route answers - another route, a path outside /api/v1,
+// a path the mux would clean, a URL with a host - is that member's 400 INVALID_QUERY, and every
+// other member of the request is still answered. A request that names no read is refused 400
+// INVALID_QUERY, and one past referenceTargetsMax reads 400 CAP_EXCEEDED, naming the bound.
+func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createReferenceAPIIssue(t, handler, "CORE")
+	summary := "/api/v1/issues/" + issue.Key + "/summary"
+	refused := []string{
+		"/api/v1/issues/" + issue.Key,
+		"/api/v2/issues/" + issue.Key + "/summary",
+		"/api/v1/issues/../issues/" + issue.Key + "/summary",
+		"https://dispatch.internal.example" + summary,
+	}
+	response := listRead(t, handler, referenceReadsOf("v1", append([]string{summary}, refused...)...), listReadOptions{})
+	if response.Code != http.StatusOK {
+		t.Fatalf("the read answered status=%d body=%s", response.Code, response.Body.String())
+	}
+	answer := decodeBody[page[referenceRead]](t, response)
+	if len(answer.Items) != len(refused)+1 {
+		t.Fatalf("the answer holds %d members, want %d: %s", len(answer.Items), len(refused)+1, response.Body.String())
+	}
+	if answer.Items[0].Status != http.StatusOK {
+		t.Errorf("the summary beside the refused reads answered %d %s, want 200", answer.Items[0].Status, answer.Items[0].Body)
+	}
+	for index, read := range refused {
+		member := answer.Items[index+1]
+		var body errorBody
+		if err := json.Unmarshal(member.Body, &body); err != nil {
+			t.Fatalf("%q answered no error body: %s", read, member.Body)
+		}
+		if member.Status != http.StatusBadRequest || body.Code != "INVALID_QUERY" {
+			t.Errorf("%q answered %d %s, want 400 INVALID_QUERY", read, member.Status, member.Body)
+		}
+	}
+
+	if none := listRead(t, handler, "/api/v1/reference-reads", listReadOptions{}); none.Code != http.StatusBadRequest ||
+		decodeBody[errorBody](t, none).Code != "INVALID_QUERY" {
+		t.Errorf("a read of no record answered status=%d body=%s, want 400 INVALID_QUERY", none.Code, none.Body.String())
+	}
+	past := make([]string, referenceTargetsMax+1)
+	for index := range past {
+		past[index] = summary
+	}
+	if over := listRead(t, handler, referenceReadsOf("v1", past...), listReadOptions{}); over.Code != http.StatusBadRequest ||
+		decodeBody[errorBody](t, over).Code != "CAP_EXCEEDED" {
+		t.Errorf("%d reads answered status=%d body=%s, want 400 CAP_EXCEEDED", len(past), over.Code, over.Body.String())
+	}
+}
+
+// A member carries the one header of its single read's answer a client acts on: the Retry-After
+// a refusal for a busy moment writes, as the route wrote it, so a page that reads the member again
+// waits as long as it would for the single read. It carries no other header, and a member whose
+// route wrote no Retry-After carries none. The single read here is a stand-in route on the mux the
+// members run through, since no store can be held busy on demand.
+func TestAMemberCarriesTheRetryAfterItsSingleReadWrote(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/comments/{id}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Not-Carried", "kept back")
+		if r.PathValue("id") == "busy" {
+			w.Header().Set("Retry-After", "7")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"code":"DATABASE_BUSY","error":"the database is busy"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"comment":{"id":"fine"}}`))
+	})
+	s := &server{}
+	s.referenceReads = mux
+	request := httptest.NewRequest(http.MethodGet, "/api/v2/reference-reads", nil)
+
+	busy := s.referenceRead(context.Background(), request, "/api/v1/comments/busy")
+	if busy.Status != http.StatusServiceUnavailable || busy.RetryAfter != "7" {
+		t.Fatalf("a busy member answered status=%d retry_after=%q, want 503 and 7", busy.Status, busy.RetryAfter)
+	}
+	written, err := json.Marshal(busy)
+	if err != nil {
+		t.Fatalf("write the busy member: %v", err)
+	}
+	if !strings.Contains(string(written), `"retry_after":"7"`) || strings.Contains(string(written), "kept back") {
+		t.Errorf("the busy member is written %s, want its retry_after and no other header", written)
+	}
+
+	fine := s.referenceRead(context.Background(), request, "/api/v1/comments/fine")
+	written, err = json.Marshal(fine)
+	if err != nil {
+		t.Fatalf("write the answered member: %v", err)
+	}
+	if fine.Status != http.StatusOK || strings.Contains(string(written), "retry_after") {
+		t.Errorf("an answered member is written %s with status %d, want 200 and no retry_after", written, fine.Status)
+	}
+}

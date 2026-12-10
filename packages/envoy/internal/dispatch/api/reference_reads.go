@@ -1,0 +1,242 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"path"
+	"strings"
+
+	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// A read of several records, GET /api/v1/reference-reads and GET /api/v2/reference-reads: a page
+// that draws many references at once - a document's links, each of which reads its own record -
+// names the single read of each record in one request rather than sending one request each, and
+// is answered, for each, what that single read answers the same reader. It is a read of the
+// single reads themselves, not a second description of the records: a member is the status and
+// the body the single read's own route would answer, written by the layers and the handler that
+// answer that route (routeLayers), under that route's mount, on a request that carries the read of
+// several's caller, headers and context. So a member answers what the single read withholds - a
+// deleted post's text, a record nobody holds - exactly as the single read does, and adds no rule
+// of its own about who may read what.
+//
+// The reads it answers are the reads a drawn reference makes of one record
+// (referenceReadRoutes). Each is named by its path and query as the page's client writes it
+// (`read=/api/v1/comments/<id>`), and a read naming another route, or no route, is that member's
+// 400 INVALID_QUERY, which leaves every other member answered: a page reads one batch for a whole
+// document, and one member must not blank the rest.
+
+// referenceReadRoutes are the single reads a read of several records answers: the read of an ask,
+// a comment, an issue message, an issue's summary, a project document's summary, a node's graph
+// read (which a block reference reads its text by), a source's question map, an agent
+// conversation's file and a project's architecture. Each is what a drawn reference reads of one
+// record (packages/dispatch/web/src/features/refs/reference-target.ts), at the path its client
+// sends. referenceReadsMux refuses a table that does not hold one of them.
+var referenceReadRoutes = []string{
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}",
+	"GET /api/v1/asks/{id}",
+	"GET /api/v1/comments/{id}",
+	"GET /api/v1/issues/{key}/messages/{id}",
+	"GET /api/v1/issues/{key}/summary",
+	"GET /api/v1/projects/{key}/architecture",
+	"GET /api/v1/projects/{key}/artifacts/{slug}/summary",
+	"GET /api/v1/references",
+	"GET /api/v1/references/questions",
+}
+
+// referenceReadsAtOnce is how many of one request's reads run at one time, each on a connection
+// of its own (store.ForConcurrentRead). It is the most requests a browser keeps open to one origin
+// over HTTP/1.1, so a page whose links were read one request each could hold as many reads at
+// once as one read of several now does, and no more.
+const referenceReadsAtOnce = 6
+
+// referenceReadsMux is the mux of the single reads a read of several records answers: each route
+// of referenceReadRoutes at its own pattern, behind its own layers (routeLayers) and under its own
+// mount, so a member is answered as the route answers its single read. A name the table does not
+// hold refuses the table, as register's other checks do, so a route renamed or removed cannot
+// silently leave a page's reads unanswered.
+func referenceReadsMux(s *server, routes []apiRoute) *http.ServeMux {
+	byName := make(map[string]apiRoute, len(routes))
+	for _, route := range routes {
+		byName[route.Method+" "+route.Pattern] = route
+	}
+	mux := http.NewServeMux()
+	for _, name := range referenceReadRoutes {
+		route, held := byName[name]
+		if !held {
+			panic("api.Register: the read of several records names " + name + ", a route the table does not hold")
+		}
+		mux.HandleFunc(name, withMountedRoute(route, s.routeLayers(route)))
+	}
+	return mux
+}
+
+// referenceReadsQuery is GET /api/v2/reference-reads's query: the single reads, one page of them.
+type referenceReadsQuery struct {
+	pageQuery
+	// Read is one single read, its path and query as the page's client writes them, given once
+	// per read, at most referenceTargetsMax of them.
+	Read []string `query:"read"`
+}
+
+// referenceRead is one member of a read of several records: the single read as the request named
+// it, and the status and the JSON body that read's own route answers it. Every member carries a
+// body (s.referenceRead answers a server fault where the route wrote no JSON), so the document
+// requires it. RetryAfter is the one header of the single read's answer a client acts on: the
+// Retry-After its route wrote, as it wrote it (whole seconds), absent where it wrote none. A read
+// refused for a busy moment - 503 DATABASE_BUSY, a request timeout - says when to ask again, and
+// the page waits that long before it reads the member again, as it waits for the single read.
+// No other header of the answer is carried.
+type referenceRead struct {
+	Read       string          `json:"read"`
+	Status     int             `json:"status"`
+	Body       json.RawMessage `json:"body" required:"true"`
+	RetryAfter string          `json:"retry_after,omitempty"`
+}
+
+// listReferenceReads answers GET /api/v2/reference-reads, and the same row at its /api/v1 path:
+// one page of the members, in the request's order, a read named twice answered twice. Like the
+// single reads it holds (authAny, requireAuthenticated in each handler), it answers only a signed-in
+// caller: a request whose caller does not resolve is refused as a whole, with the refusal
+// requireAuthenticated writes, before any member is read. It resolves the caller once and hands
+// that decision to every member (resolvedCallerKey), as the layers of one route hand it on, so no
+// member resolves a credential again: a broker token's DPoP proof is spent once. The reads run
+// referenceReadsAtOnce at a time, each on a hold mark of its own (store.ForConcurrentRead), so each
+// takes one connection and the pool refuses it a second as it refuses any request.
+func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
+	actor, human, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	query := v2Query[referenceReadsQuery](r)
+	if len(query.Read) == 0 {
+		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "read is required, once per single read"))
+		return
+	}
+	if len(query.Read) > referenceTargetsMax {
+		s.writeHandlerError(w, r, countExceededError(apicode.CapExceeded, "read", len(query.Read), referenceTargetsMax))
+		return
+	}
+	if s.referenceReads == nil {
+		s.writeHandlerError(w, r, fmt.Errorf("the read of several records is served by a server register built"))
+		return
+	}
+	total := len(query.Read)
+	limit := query.Limit
+	if limit == 0 {
+		limit = total
+	}
+	start := min(query.Offset, total)
+	reads := query.Read[start : start+min(limit, total-start)]
+	ctx := context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})
+	answers := make([]referenceRead, len(reads))
+	var group errgroup.Group
+	group.SetLimit(referenceReadsAtOnce)
+	for index, read := range reads {
+		group.Go(func() error {
+			answers[index] = s.referenceRead(ctx, r, read)
+			return nil
+		})
+	}
+	_ = group.Wait()
+	WriteJSON(w, http.StatusOK, newPage(answers, total, pageQuery{Limit: limit, Offset: query.Offset}))
+}
+
+// referenceRead answers one member: the single read read names, run through s.referenceReads on a
+// copy of the request r (its headers and its caller's context ctx) that names that read, with no
+// body and none of the conditional headers, so a member is always the body and never a 304. Every
+// read it answers writes JSON; a body that holds none is no answer a page could read, so the
+// member says so as a server fault rather than passing on bytes no client reads. The member
+// carries the Retry-After the answer wrote, and no other header.
+func (s *server) referenceRead(ctx context.Context, r *http.Request, read string) referenceRead {
+	answer := &readAnswer{header: http.Header{}}
+	sub, refusal := referenceReadRequest(ctx, r, read, s.referenceReads)
+	switch {
+	case refusal != nil:
+		s.writeHandlerError(answer, r, refusal)
+	default:
+		readCtx, err := store.ForConcurrentRead(sub.Context())
+		if err != nil {
+			s.writeHandlerError(answer, r, err)
+			break
+		}
+		s.referenceReads.ServeHTTP(answer, sub.WithContext(readCtx))
+		if !json.Valid(answer.body.Bytes()) {
+			answer = &readAnswer{header: http.Header{}}
+			s.writeHandlerError(answer, r, fmt.Errorf("the single read %s answered no JSON body", read))
+		}
+	}
+	status := answer.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	return referenceRead{
+		Read:       read,
+		Status:     status,
+		Body:       bytes.TrimSpace(answer.body.Bytes()),
+		RetryAfter: answer.header.Get("Retry-After"),
+	}
+}
+
+// referenceReadRequest is the request one member's single read runs as: a copy of r on ctx that
+// names read, a path under /api/v1 and its query, whose route the mux holds; or the refusal of a
+// read that is none of those, which writes no other member's answer. The path must be written as
+// the mux reads it, with no segment to clean, since a path the mux would redirect names no read.
+func referenceReadRequest(ctx context.Context, r *http.Request, read string, mux *http.ServeMux) (*http.Request, error) {
+	target, err := url.Parse(read)
+	if err != nil || target.Scheme != "" || target.Host != "" || target.User != nil || target.Fragment != "" ||
+		!strings.HasPrefix(target.Path, "/api/v1/") || path.Clean(target.Path) != target.Path {
+		return nil, referenceReadRefusal(read)
+	}
+	sub := r.Clone(ctx)
+	sub.Method = http.MethodGet
+	sub.URL = &url.URL{Path: target.Path, RawPath: target.RawPath, RawQuery: target.RawQuery}
+	sub.RequestURI = read
+	sub.Body = http.NoBody
+	sub.ContentLength = 0
+	for _, header := range []string{"If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "If-Range"} {
+		sub.Header.Del(header)
+	}
+	if _, pattern := mux.Handler(sub); pattern == "" {
+		return nil, referenceReadRefusal(read)
+	}
+	return sub, nil
+}
+
+// referenceReadRefusal is the 400 INVALID_QUERY of one member that names no single read this route
+// answers, naming the read and the reads it does answer.
+func referenceReadRefusal(read string) error {
+	return errorf(apicode.InvalidQuery, "read %q is no single read this route answers: name one of %s, by its path under /api/v1 and its query",
+		read, strings.Join(referenceReadRoutes, ", "))
+}
+
+// readAnswer records what one member's single read answered: its status and its body. A read
+// that writes a body without a status answers 200, as net/http does.
+type readAnswer struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (a *readAnswer) Header() http.Header { return a.header }
+
+func (a *readAnswer) Write(p []byte) (int, error) {
+	if a.status == 0 {
+		a.status = http.StatusOK
+	}
+	return a.body.Write(p)
+}
+
+func (a *readAnswer) WriteHeader(status int) {
+	if a.status == 0 {
+		a.status = status
+	}
+}

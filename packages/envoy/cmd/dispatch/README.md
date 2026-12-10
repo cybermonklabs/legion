@@ -8927,6 +8927,23 @@ Each item below names a path with its method and identity, then its purpose.
   A source whose text belongs to no document (a direct message, an `ask`, `comment` or `message` id nothing holds, or a `kind=artifact` id prefix nothing holds) and an `ask`, `comment` or `message` source whose document the reader may not see are `404 NOT_FOUND` with no `ETag`;
   a `kind` none of the four is `400 INVALID_KIND`, a missing `id` `400 INVALID_QUERY`, and a prefix two sources carry `409 ID_AMBIGUOUS`.
 
+- `/api/v1/reference-reads?read=&read=` and `/api/v2/reference-reads` (GET; cookie, trusted header, or bearer)
+
+  The single reads of many records in one request: `read` names one single read by its path under `/api/v1` and its query, as the web app's client writes it, once per read and at most `REFERENCE_TARGETS_MAX` (256) of them.
+  It answers the reads a drawn reference makes of one record: `GET /api/v1/asks/{id}`, `/api/v1/comments/{id}`, `/api/v1/issues/{key}/messages/{id}`, `/api/v1/issues/{key}/summary`, `/api/v1/projects/{key}/artifacts/{slug}/summary`, `/api/v1/references` (a block's graph read), `/api/v1/references/questions` (a source's question map), `/api/v1/agents/{session_id}/artifacts/{slug}` and `/api/v1/projects/{key}/architecture` (`referenceReadRoutes` in `internal/dispatch/api/reference_reads.go`).
+  `{items, total, limit, offset}`, one member per read in the request's order, a read named twice answered twice: `{read, status, body, retry_after?}`, the read as the request wrote it, the status and the JSON body that single read's route answers the same caller, its refusal included, and `retry_after`, the `Retry-After` that answer carries, as the route wrote it (whole seconds), absent where it carries none.
+  `retry_after` is the one header a member carries: a read refused for a busy moment (`503 DATABASE_BUSY`, `REQUEST_TIMEOUT`) tells the page how long to wait before it reads that member again, as the single read's header tells it.
+  Each member is written by that route's own layers and handler (`routeLayers`, the part of a route's chain that reads, gates and answers its request), under that route's mount, on a copy of the request with its caller, its headers and its context, and with no conditional header, so a member is never a `304`.
+  So a member withholds exactly what its single read withholds - the body a delete cleared, a record nobody holds - and the route adds no rule of who may read what.
+  Like the single reads it holds, it answers only a signed-in caller: a request whose caller does not resolve is refused whole, with the refusal every single read gives it (`401 NO_IDENTITY` where no one is signed in), before any read runs.
+  The caller is resolved once and handed to every member, so a broker token's proof is spent once.
+  The reads run 6 at a time, each on a connection of its own, the most requests a browser holds open to one origin over HTTP/1.1.
+  A read naming any other route, a path outside `/api/v1`, a path with a segment to clean or a URL with a host is that member's `400 INVALID_QUERY`, and every other member is answered.
+  A request that names no `read` at all is `400 INVALID_QUERY`, and a request that names more than 256 is `400 CAP_EXCEEDED`.
+  `limit` (1 to 256, default 256) and `offset` page the members, and `total` counts the reads named.
+  A document view reads its links' records through it, in as few requests as the cap and the client's 12,000-character query budget allow, every request one kind and every one but the page's last full: a question map and a block's graph read lead the first request, which the records already waiting fill, and the last request waits until no reader on the page still waits for a question map, a shortened id's graph read or the graph read of a comment's or a message's block to answer, or for a body to draw the links they named, so the records those answers name - a gone block's post among them - join it.
+  A request that carries a read a reader waits on goes at once with every record that fits it, since holding it would hold the page for ever, so a page whose every read fits one request sends the reads its answers make in one more (`web/src/features/refs/reference-reads-together.ts` in `packages/dispatch`).
+
 - `/api/v1/block-links?from=&to=` (GET; cookie, trusted header, or bearer)
 
   The links from blocks of the document `from` names to blocks of the document `to` names (an issue's spec or document, or a project's document;
