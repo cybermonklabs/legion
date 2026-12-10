@@ -5,6 +5,7 @@ import type { Transaction } from "yjs";
 
 export { MessageType } from "@hocuspocus/provider";
 export * as Y from "yjs";
+export { DERIVED_ATTRIBUTES } from "./derived-attributes";
 
 /** Whether a transaction changed nothing but the attributes the editor derives (`./sync-wire.mjs`). */
 export declare function changesOnlyDerived(transaction: Transaction): boolean;

@@ -34,6 +34,14 @@ import {
   paragraphs,
   textOf,
 } from "./progressive-build-fixture";
+import {
+  deleteNode,
+  type ElementReading,
+  elementsAfterADelete,
+  nodeAt,
+  ownUpdates,
+  storedAsTheServerStoresIt,
+} from "./two-editors";
 
 /** A document of `BLOCKS` top-level blocks whose first is `opening` - a list, a quote, a table:
  *  a block whose own content is blocks, which the first batch builds, so another person's edit
@@ -245,19 +253,20 @@ interface Hooks {
 }
 
 /**
- * Builds the editor over a Y.Doc holding `markdown`, with `act` run the first time the build is
- * found partway through and `hooks` run at the moments they name, and answers what the build
- * left behind.
+ * Builds the editor over a Y.Doc holding `markdown`, as `stored` rewrites its parse, with `act` run
+ * the first time the build is found partway through and `hooks` run at the moments they name, and
+ * answers what the build left behind.
  */
 async function build(
   markdown: string,
   act: (what: MidBuild) => void = () => {},
-  hooks: Hooks = {}
+  hooks: Hooks = {},
+  stored: (parsed: ProseMirrorNode) => ProseMirrorNode = (parsed) => parsed
 ): Promise<Built> {
   const { parseMarkdown } = await createHeadlessProof({});
   const ydoc = new Y.Doc();
   const fragment = ydoc.getXmlFragment("prosemirror");
-  prosemirrorToYXmlFragment(parseMarkdown(markdown), fragment);
+  prosemirrorToYXmlFragment(stored(parseMarkdown(markdown)), fragment);
   const documentBefore = everyBlock(fragment);
   return withDomWindow(async (window) => {
     const root = window.document.body.appendChild(
@@ -704,6 +713,41 @@ describe("a reader's edit in a block the batches have built", () => {
     });
 
     expect(metas).toEqual([true, false]);
+  });
+
+  // The server stores every list item labelled `•` and typed `bullet`, and Milkdown's
+  // `syncListOrderPlugin` relabels an ordered list at the reader's first generic transaction, a
+  // delete here. The window's diff is y-prosemirror's `updateYFragment`, which matches the
+  // relabelled list with the stored one only where it leaves the labels out of its match: else it
+  // rewrites the item's first paragraph to read the second and deletes the second's element.
+  test("a delete beside an ordered list made while the document builds deletes that paragraph's element alone", async () => {
+    let read: { actual: ElementReading[]; expected: ElementReading[] } = {
+      actual: [],
+      expected: [],
+    };
+    let labels: unknown[] = [];
+    await build(
+      openingWith("- ALPHA\n\n  BRAVO\n\n  1. CHARLIE **DELTA**"),
+      ({ view, ydoc }) => {
+        const label = () => {
+          const item = view.state.doc.nodeAt(nodeAt(view.state.doc, "list_item", "CHARLIE DELTA"));
+          return item?.attrs.label;
+        };
+        const seed = Y.encodeStateAsUpdate(ydoc);
+        const updates = ownUpdates(ydoc);
+        labels = [label()];
+        deleteNode(view, nodeAt(view.state.doc, "paragraph", "ALPHA"));
+        labels.push(label());
+        read = elementsAfterADelete(seed, "ALPHA", updates);
+      },
+      {},
+      storedAsTheServerStoresIt
+    );
+
+    // The row acted, and the reader's delete was its first generic transaction: the plugin
+    // relabelled the list with it.
+    expect(labels).toEqual(["•", "1."]);
+    expect(read.actual).toEqual(read.expected);
   });
 });
 

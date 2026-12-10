@@ -1,8 +1,128 @@
 diff --git a/dist/y-prosemirror.cjs b/dist/y-prosemirror.cjs
-index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..4f0f64f8a3eb5472e2ae067e99a35c0e5fe43341 100644
+index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..8c694bf4b6754950e614df1bc1a807f3048d505b 100644
 --- a/dist/y-prosemirror.cjs
 +++ b/dist/y-prosemirror.cjs
-@@ -2145,9 +2145,11 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
+@@ -331,7 +331,16 @@ const restoreRelativeSelection = (tr, relSel, binding) => {
+         relSel.anchor,
+         binding.mapping
+       );
+-      tr.setSelection(prosemirrorState.NodeSelection.create(tr.doc, anchor));
++      // A node selection where a node still starts at the anchor. Where a remote change removed
++      // the selected node and no node starts at its place, or the place lies past the new
++      // document, `NodeSelection` would throw before `_typeChanged` dispatches its replace, and the
++      // editor would keep its old document and write it back: select near the place instead.
++      const $anchor = anchor === null ? null : tr.doc.resolve(math__namespace.min(math__namespace.max(anchor, 0), tr.doc.content.size));
++      tr.setSelection(
++        $anchor === null || ($anchor.pos === anchor && $anchor.nodeAfter !== null)
++          ? prosemirrorState.NodeSelection.create(tr.doc, anchor)
++          : prosemirrorState.Selection.near($anchor)
++      );
+     } else {
+       const anchor = relativePositionToAbsolutePosition(
+         binding.doc,
+@@ -982,12 +991,13 @@ const isObject = (val) => typeof val === 'object' && val !== null;
+ /**
+  * @param {any} pattrs
+  * @param {any} yattrs
++ * @param {ReadonlyArray<string>} [leftOut] the names of attributes neither side's keys hold
+  */
+-const equalAttrs = (pattrs, yattrs) => {
+-  const keys = Object.keys(pattrs).filter((key) => pattrs[key] !== null);
++const equalAttrs = (pattrs, yattrs, leftOut = []) => {
++  const keys = Object.keys(pattrs).filter((key) => pattrs[key] !== null && !leftOut.includes(key));
+   let eq =
+     keys.length ===
+-      (yattrs == null ? 0 : Object.keys(yattrs).filter((key) => yattrs[key] !== null).length);
++      (yattrs == null ? 0 : Object.keys(yattrs).filter((key) => yattrs[key] !== null && !leftOut.includes(key)).length);
+   for (let i = 0; i < keys.length && eq; i++) {
+     const key = keys[i];
+     const l = pattrs[key];
+@@ -1053,8 +1063,12 @@ const equalYTypePNode = (ytype, pnode) => {
+     matchNodeName(ytype, pnode)
+   ) {
+     const normalizedContent = normalizePNodeContent(pnode);
++    // A node spec's `derivedAttrs` names the attributes the editor derives from the document, such
++    // as an ordered list item's label, which may differ from the stored ones: they stay out of the
++    // match, so the scans still match the child and the diff writes no other child in its place.
++    // `updateDerivedAttrs` still writes them on the child matched.
+     return ytype._length === normalizedContent.length &&
+-      equalAttrs(ytype.getAttributes(), pnode.attrs) &&
++      equalAttrs(ytype.getAttributes(), pnode.attrs, pnode.type.spec.derivedAttrs) &&
+       ytype.toArray().every((ychild, i) =>
+         equalYTypePNode(ychild, normalizedContent[i])
+       )
+@@ -1063,6 +1077,38 @@ const equalYTypePNode = (ytype, pnode) => {
+     equalYTextPText(ytype, pnode)
+ };
+ 
++/**
++ * Writes each attribute a node's spec lists as `derivedAttrs` that differs, down a subtree
++ * `equalYTypePNode` matched with those attributes left out, as an update writes every attribute
++ * of an element: the derived attributes decide no match, but they still reach Yjs. It maps each
++ * descendant to its node, as the diff maps every child it matches: a later remote change rebuilds
++ * the elements it changed and reuses the mapped node of every other one, which would otherwise be
++ * the node from before the editor derived its attributes.
++ *
++ * @param {Y.XmlElement|Y.XmlText|Y.XmlHook} ytype
++ * @param {any|Array<any>} pnode
++ * @param {BindingMetadata} meta
++ */
++const updateDerivedAttrs = (ytype, pnode, meta) => {
++  if (ytype instanceof Y__namespace.XmlElement && !(pnode instanceof Array)) {
++    for (const key of pnode.type.spec.derivedAttrs || []) {
++      const value = pnode.attrs[key];
++      if (value !== null && value !== undefined) {
++        if (ytype.getAttribute(key) !== value) {
++          ytype.setAttribute(key, value);
++        }
++      } else if (ytype.getAttribute(key) !== undefined) {
++        ytype.removeAttribute(key);
++      }
++    }
++    const normalizedContent = normalizePNodeContent(pnode);
++    ytype.toArray().forEach((ychild, i) => {
++      meta.mapping.set(ychild, normalizedContent[i]);
++      updateDerivedAttrs(ychild, normalizedContent[i], meta);
++    });
++  }
++};
++
+ /**
+  * @param {PModel.Node | Array<PModel.Node> | undefined} mapped
+  * @param {PModel.Node | Array<PModel.Node>} pcontent
+@@ -1252,6 +1298,8 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+   const minCnt = math__namespace.min(pChildCnt, yChildCnt);
+   let left = 0;
+   let right = 0;
++  // The children the scans match through `equalYTypePNode`, whose derived attributes may differ.
++  const matchedByEquality = [];
+   // find number of matching elements from left
+   for (; left < minCnt; left++) {
+     const leftY = yChildren[left];
+@@ -1260,6 +1308,7 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+       if (equalYTypePNode(leftY, leftP)) {
+         // update mapping
+         meta.mapping.set(leftY, leftP);
++        matchedByEquality.push([leftY, leftP]);
+       } else {
+         break
+       }
+@@ -1273,12 +1322,14 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+       if (equalYTypePNode(rightY, rightP)) {
+         // update mapping
+         meta.mapping.set(rightY, rightP);
++        matchedByEquality.push([rightY, rightP]);
+       } else {
+         break
+       }
+     }
+   }
+   y.transact(() => {
++    matchedByEquality.forEach(([ytype, pnode]) => updateDerivedAttrs(ytype, pnode, meta));
+     // try to compare and update
+     while (yChildCnt - left - right > 0 && pChildCnt - left - right > 0) {
+       const leftY = yChildren[left];
+@@ -2145,9 +2196,11 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
        const hasUndoOps = undoManager.undoStack.length > 0;
        const hasRedoOps = undoManager.redoStack.length > 0;
        if (binding) {
@@ -15,6 +135,139 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..4f0f64f8a3eb5472e2ae067e99a35c0e
            hasUndoOps,
            hasRedoOps
          }
+diff --git a/src/plugins/sync-plugin.js b/src/plugins/sync-plugin.js
+index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..ad51a64e37de6e3d892d520034ff153d8fe56a3f 100644
+--- a/src/plugins/sync-plugin.js
++++ b/src/plugins/sync-plugin.js
+@@ -4,7 +4,7 @@
+ 
+ import { createMutex } from 'lib0/mutex'
+ import * as PModel from 'prosemirror-model'
+-import { AllSelection, Plugin, TextSelection, NodeSelection } from "prosemirror-state"; // eslint-disable-line
++import { AllSelection, Plugin, Selection, TextSelection, NodeSelection } from "prosemirror-state"; // eslint-disable-line
+ import * as math from 'lib0/math'
+ import * as object from 'lib0/object'
+ import * as set from 'lib0/set'
+@@ -257,7 +257,16 @@ const restoreRelativeSelection = (tr, relSel, binding) => {
+         relSel.anchor,
+         binding.mapping
+       )
+-      tr.setSelection(NodeSelection.create(tr.doc, anchor))
++      // A node selection where a node still starts at the anchor. Where a remote change removed
++      // the selected node and no node starts at its place, or the place lies past the new
++      // document, `NodeSelection` would throw before `_typeChanged` dispatches its replace, and the
++      // editor would keep its old document and write it back: select near the place instead.
++      const $anchor = anchor === null ? null : tr.doc.resolve(math.min(math.max(anchor, 0), tr.doc.content.size))
++      tr.setSelection(
++        $anchor === null || ($anchor.pos === anchor && $anchor.nodeAfter !== null)
++          ? NodeSelection.create(tr.doc, anchor)
++          : Selection.near($anchor)
++      )
+     } else {
+       const anchor = relativePositionToAbsolutePosition(
+         binding.doc,
+@@ -908,12 +917,13 @@ const isObject = (val) => typeof val === 'object' && val !== null
+ /**
+  * @param {any} pattrs
+  * @param {any} yattrs
++ * @param {ReadonlyArray<string>} [leftOut] the names of attributes neither side's keys hold
+  */
+-const equalAttrs = (pattrs, yattrs) => {
+-  const keys = Object.keys(pattrs).filter((key) => pattrs[key] !== null)
++const equalAttrs = (pattrs, yattrs, leftOut = []) => {
++  const keys = Object.keys(pattrs).filter((key) => pattrs[key] !== null && !leftOut.includes(key))
+   let eq =
+     keys.length ===
+-      (yattrs == null ? 0 : Object.keys(yattrs).filter((key) => yattrs[key] !== null).length)
++      (yattrs == null ? 0 : Object.keys(yattrs).filter((key) => yattrs[key] !== null && !leftOut.includes(key)).length)
+   for (let i = 0; i < keys.length && eq; i++) {
+     const key = keys[i]
+     const l = pattrs[key]
+@@ -979,8 +989,12 @@ const equalYTypePNode = (ytype, pnode) => {
+     matchNodeName(ytype, pnode)
+   ) {
+     const normalizedContent = normalizePNodeContent(pnode)
++    // A node spec's `derivedAttrs` names the attributes the editor derives from the document, such
++    // as an ordered list item's label, which may differ from the stored ones: they stay out of the
++    // match, so the scans still match the child and the diff writes no other child in its place.
++    // `updateDerivedAttrs` still writes them on the child matched.
+     return ytype._length === normalizedContent.length &&
+-      equalAttrs(ytype.getAttributes(), pnode.attrs) &&
++      equalAttrs(ytype.getAttributes(), pnode.attrs, pnode.type.spec.derivedAttrs) &&
+       ytype.toArray().every((ychild, i) =>
+         equalYTypePNode(ychild, normalizedContent[i])
+       )
+@@ -989,6 +1003,38 @@ const equalYTypePNode = (ytype, pnode) => {
+     equalYTextPText(ytype, pnode)
+ }
+ 
++/**
++ * Writes each attribute a node's spec lists as `derivedAttrs` that differs, down a subtree
++ * `equalYTypePNode` matched with those attributes left out, as an update writes every attribute
++ * of an element: the derived attributes decide no match, but they still reach Yjs. It maps each
++ * descendant to its node, as the diff maps every child it matches: a later remote change rebuilds
++ * the elements it changed and reuses the mapped node of every other one, which would otherwise be
++ * the node from before the editor derived its attributes.
++ *
++ * @param {Y.XmlElement|Y.XmlText|Y.XmlHook} ytype
++ * @param {any|Array<any>} pnode
++ * @param {BindingMetadata} meta
++ */
++const updateDerivedAttrs = (ytype, pnode, meta) => {
++  if (ytype instanceof Y.XmlElement && !(pnode instanceof Array)) {
++    for (const key of pnode.type.spec.derivedAttrs || []) {
++      const value = pnode.attrs[key]
++      if (value !== null && value !== undefined) {
++        if (ytype.getAttribute(key) !== value) {
++          ytype.setAttribute(key, value)
++        }
++      } else if (ytype.getAttribute(key) !== undefined) {
++        ytype.removeAttribute(key)
++      }
++    }
++    const normalizedContent = normalizePNodeContent(pnode)
++    ytype.toArray().forEach((ychild, i) => {
++      meta.mapping.set(ychild, normalizedContent[i])
++      updateDerivedAttrs(ychild, normalizedContent[i], meta)
++    })
++  }
++}
++
+ /**
+  * @param {PModel.Node | Array<PModel.Node> | undefined} mapped
+  * @param {PModel.Node | Array<PModel.Node>} pcontent
+@@ -1178,6 +1224,8 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+   const minCnt = math.min(pChildCnt, yChildCnt)
+   let left = 0
+   let right = 0
++  // The children the scans match through `equalYTypePNode`, whose derived attributes may differ.
++  const matchedByEquality = []
+   // find number of matching elements from left
+   for (; left < minCnt; left++) {
+     const leftY = yChildren[left]
+@@ -1186,6 +1234,7 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+       if (equalYTypePNode(leftY, leftP)) {
+         // update mapping
+         meta.mapping.set(leftY, leftP)
++        matchedByEquality.push([leftY, leftP])
+       } else {
+         break
+       }
+@@ -1199,12 +1248,14 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+       if (equalYTypePNode(rightY, rightP)) {
+         // update mapping
+         meta.mapping.set(rightY, rightP)
++        matchedByEquality.push([rightY, rightP])
+       } else {
+         break
+       }
+     }
+   }
+   y.transact(() => {
++    matchedByEquality.forEach(([ytype, pnode]) => updateDerivedAttrs(ytype, pnode, meta))
+     // try to compare and update
+     while (yChildCnt - left - right > 0 && pChildCnt - left - right > 0) {
+       const leftY = yChildren[left]
 diff --git a/src/plugins/undo-plugin.js b/src/plugins/undo-plugin.js
 index 7c9448ba4215a9904390468d8d22d5d7b6656435..8cd800a9ff1d887f326f550163b509d7980cecd6 100644
 --- a/src/plugins/undo-plugin.js
