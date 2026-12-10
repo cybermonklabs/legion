@@ -9,6 +9,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { cpus } from "node:os";
 import { join } from "node:path";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -138,7 +139,12 @@ const addedFirstLines = readdirSync(addedPatches)
 // A source tree whose debian/patches holds seriesText and one small patch for each name of the
 // pinned series, and a stand-in for GNU patch first on PATH that records, one line a call, its
 // arguments and the first line of the patch it read.
-function patchRun(seriesText: string, added: string, env: Record<string, string> = {}) {
+function patchRun(
+  seriesText: string,
+  added: string,
+  env: Record<string, string> = {},
+  pathOf = (bin: string) => `${bin}:${process.env.PATH ?? ""}`
+) {
   const dir = scratch();
   const src = join(dir, "src");
   const patches = join(src, "debian", "patches");
@@ -163,17 +169,19 @@ printf '%s|%s\\n' "$*" "$first" >> "$PATCH_LOG"
   );
   chmodSync(join(bin, "patch"), 0o755);
   const log = join(dir, "patch.log");
+  const started = performance.now();
   const got = run(["sh", applyPatches, src, added], {
-    PATH: `${bin}:${process.env.PATH ?? ""}`,
+    PATH: pathOf(bin),
     PATCH_LOG: log,
     ...env,
   });
+  const wallMs = performance.now() - started;
   const calls = existsSync(log)
     ? readFileSync(log, "utf8")
         .split("\n")
         .filter((line) => line !== "")
     : [];
-  return { ...got, src, calls };
+  return { ...got, src, calls, seriesText, wallMs };
 }
 
 const seriesCall = (src: string, name: string, level = 1) =>
@@ -190,6 +198,10 @@ describe("apply-patches.sh applies Ubuntu's series", () => {
 
   test("applies the series whole and in its order with -p1, then the added patches in name order", () => {
     const got = patchRun(series, addedPatches);
+    row1635.set(
+      "applies the series whole and in its order with -p1, then the added patches in name order",
+      got
+    );
     expect({ code: got.code, stderr: got.stderr }).toEqual({ code: 0, stderr: "" });
     expect(got.calls).toEqual([
       ...seriesNames.map((name) => seriesCall(got.src, name)),
@@ -213,6 +225,7 @@ describe("apply-patches.sh applies Ubuntu's series", () => {
           : name
     );
     const got = patchRun(`# a comment line\n\n${changed.join("\n")}\n\n`, addedPatches);
+    row1635.set("honours a line's -p0, and skips a blank line and a comment", got);
     expect({ code: got.code, stderr: got.stderr }).toEqual({ code: 0, stderr: "" });
     expect(got.calls.slice(0, 28)).toEqual(
       seriesNames.map((name) => seriesCall(got.src, name, name === "exclude17.patch" ? 0 : 1))
@@ -262,6 +275,98 @@ describe("apply-patches.sh applies Ubuntu's series", () => {
       ...addedFirstLines.map((line) => addedCall(got.src, line)),
     ]);
   });
+});
+
+// Measures row found-rows-md 1635 for INFRA-8094, and is removed before review. For each
+// patch-order case above: its apply-patches.sh run's wall time, and a second run of its inputs
+// whose PATH is patchRun's bin and then only wrappers that log each start of awk, sed or sh and
+// exec the real program (Bun resolves the test's own `sh` from that PATH, so sh counts it). Once
+// per file: the cost of one process start on this runner.
+const row1635 = new Map<
+  string,
+  { seriesText: string; src: string; stdout: string; wallMs: number }
+>();
+const row1635Programs = ["awk", "sed", "sh"].map((name) => [name, hostTool(name)] as const);
+
+describe("row found-rows-md 1635's measurement", () => {
+  test("counts the programs each patch-order case's apply-patches.sh run starts", () => {
+    const dir = scratch();
+    const wrappers = join(dir, "wrappers");
+    mkdirSync(wrappers);
+    for (const [name, path] of row1635Programs) {
+      expect({ name, path }).toEqual({ name, path: expect.any(String) });
+      writeFileSync(
+        join(wrappers, name),
+        `#!/bin/sh\nprintf '%s\\n' ${name} >> "$ROW1635_COUNT_LOG"\nexec '${path}' "$@"\n`,
+        { mode: 0o755 }
+      );
+    }
+    expect([...row1635.keys()]).toHaveLength(2);
+    for (const [title, plain] of row1635) {
+      const log = join(scratch(), "count.log");
+      const counted = patchRun(
+        plain.seriesText,
+        addedPatches,
+        { ROW1635_COUNT_LOG: log },
+        (bin) => `${bin}:${wrappers}`
+      );
+      const counts: Record<string, number> = { patch: counted.calls.length };
+      for (const [name] of row1635Programs) counts[name] = 0;
+      for (const name of readFileSync(log, "utf8").split("\n").filter(Boolean)) counts[name]++;
+      const countedStdout = counted.stdout.replaceAll(counted.src, "<src>");
+      const plainStdout = plain.stdout.replaceAll(plain.src, "<src>");
+      const fields = {
+        test: title,
+        caseWallMs: plain.wallMs,
+        counts,
+        counted: {
+          code: counted.code,
+          stdoutBytes: Buffer.byteLength(counted.stdout),
+          stdoutMatchesCase: countedStdout === plainStdout,
+          stderr: counted.stderr,
+        },
+        countedWallMs: counted.wallMs,
+        measurementCostMs: counted.wallMs - plain.wallMs,
+      };
+      process.stdout.write(`ROW1635_MEASURE ${JSON.stringify(fields)}\n`);
+      expect({ code: counted.code, stdout: countedStdout }).toEqual({
+        code: 0,
+        stdout: plainStdout,
+      });
+    }
+  }, 120_000);
+
+  test("times one process start on this runner", () => {
+    const timed = (script: string) => {
+      const started = performance.now();
+      const got = run(["sh", "-c", script]);
+      const ms = performance.now() - started;
+      expect({ script, code: got.code, stderr: got.stderr }).toEqual({
+        script,
+        code: 0,
+        stderr: "",
+      });
+      return ms;
+    };
+    const shStarts = [0, 1, 2, 3, 4].map(() => timed(":")).sort((a, b) => a - b);
+    const shStartMs = shStarts[2];
+    const execLoopMs = timed('i=0; while [ "$i" -lt 200 ]; do /bin/true; i=$((i + 1)); done');
+    const pipelineLoopMs = timed(
+      'i=0; while [ "$i" -lt 100 ]; do printf x | /bin/true; i=$((i + 1)); done'
+    );
+    const fields = {
+      shStartMs,
+      shStartSamplesMs: shStarts,
+      execLoopMs,
+      perExecMs: (execLoopMs - shStartMs) / 200,
+      pipelineLoopMs,
+      perPipelineMs: (pipelineLoopMs - shStartMs) / 100,
+      cpus: cpus().length,
+      platform: process.platform,
+      bunVersion: Bun.version,
+    };
+    process.stdout.write(`ROW1635_MEASURE ${JSON.stringify(fields)}\n`);
+  }, 120_000);
 });
 
 const readelfHost = hostGate({ programs: ["readelf"] });
