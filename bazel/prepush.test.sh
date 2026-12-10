@@ -48,6 +48,12 @@
 #     verdict incomplete, never FAIL; its pair, which holds no other target, runs no Bazel command
 #     | run it, or read its pair as passed
 #   a FAIL of another check beside it stays FAIL | let the Docker check's incomplete outrank FAIL
+#   an untagged pair's unresolved invocation or admission changes no verdict | require its facts
+#     before reading its targets' tags
+#   a quality pair's unresolved step output stays incomplete and names the expression | guess it
+#   runner.temp resolves in a quality pair's env to the run's private directory, not RUNNER_TEMP
+#     inherited from the caller | leave runner.temp unresolved
+#   each group's evidence is readable before the next group runs | copy evidence only at the end
 #   the caller's GITHUB_EVENT_NAME, GITHUB_ACTIONS, CI, RUNNER_TEMP and GITHUB_OUTPUT change nothing |
 #     keep the caller's GITHUB_*, RUNNER_* and CI
 #   the worktree, its registration and the scratch directory are removed at the end | keep the
@@ -110,6 +116,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import uuid
@@ -129,11 +136,13 @@ if mode == "untagged":
     TAGS["//later:quality"] = []
 if mode in ("docker", "docker-fail"):
     TAGS["//later:quality"] = ["quality", "requires-docker"]
+if mode in ("untagged-output", "untagged-admission"):
+    TAGS["//checks:quality"] = TAGS["//later:quality"] = []
 # The tests a quality run may request: quality checks that need no Docker.
 RUNNABLE = {label for label, tags in TAGS.items() if "quality" in tags and "requires-docker" not in tags}
 WATCHED = ("TMPDIR", "BASE", "HEAD", "NO_BASE_REASON", "CI_COMPARISON_KIND", "LEGION_TEST_RUNTIME_ID",
            "PRECEDENCE", "FORWARDED", "READS_BASE", "GITHUB_EVENT_NAME", "GITHUB_ACTIONS", "CI",
-           "GITHUB_OUTPUT", "RUNNER_TEMP")
+           "GITHUB_OUTPUT", "RUNNER_TEMP", "GOCACHE")
 
 
 def flag(name):
@@ -218,6 +227,22 @@ assert "//slow:suite" not in requested, "the consumer ran the lane a pull reques
 assert "--config=quality" in flags, "the consumer ran a test command without the quality configuration"
 assert set(requested) <= RUNNABLE, f"the consumer requested a test that is no quality check or needs Docker: {sorted(set(requested) - RUNNABLE)}"
 first, later = "//checks:quality" in requested, "//later:quality" in requested
+if mode == "incremental-evidence" and later:
+    evidence = Path(os.environ["PROBE_EVIDENCE"])
+    group = evidence / "groups/1"
+    expected = ("bep.json", "profile.json.gz", "execution-log.binpb.zst", "verdict.json", "argv", "requested.txt")
+    assert all((group / name).is_file() and (group / name).stat().st_size for name in expected), "group 1 evidence absent before group 2"
+    assert not (evidence / "groups/.1.tmp").exists(), "partial evidence exposed"
+    assert (evidence / "head").read_text().strip() == os.environ["HEAD"]
+    assert (evidence / "select/effective.json").is_file()
+    assert (evidence / "affected/reached.txt").is_file()
+    for name in expected:
+        assert (group / name).read_bytes() == (Path(targets).parent.parent / "1" / name).read_bytes()
+    Path(os.environ["PROBE_INCREMENTAL"]).write_text("group 1 complete before group 2\n")
+if mode == "interrupted-evidence" and later:
+    Path(flag("--profile")).write_text("interrupted fixture evidence\n")
+    os.kill(os.getppid(), signal.SIGTERM)
+    signal.pause()
 if mode == "fail-then-incomplete" and later:
     sys.exit(1)
 for name in ("--profile", "--execution_log_compact_file"):
@@ -372,7 +397,19 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 YAML
-  local text_steps='' slow_steps=''
+  local text_steps='' slow_steps='' text_gate='' text_env='' text_flags='--config=later'
+  case "$mode" in
+    untagged-output | quality-output)
+      text_flags+=' --test_filter=${{ steps.other.outputs.filter }}'
+      ;;
+    untagged-admission)
+      text_gate="        if: \${{ steps.file-store.outcome == 'success' }}"
+      ;;
+    runner-temp)
+      text_env='        env:
+          GOCACHE: ${{ runner.temp }}/go-build-darwin'
+      ;;
+  esac
   if [ "$mode" = plain-step ]; then
     printf '%s\n%s\n' "$plain_steps" "$lint_steps" | called "$root" lint lint //checks/... 'PRECEDENCE: job'
     text_steps=$(marked_step 'Check the fixture text with its own rule' text)
@@ -380,15 +417,20 @@ YAML
   else
     printf '%s\n' "$lint_steps" | called "$root" lint lint //checks/... 'PRECEDENCE: job'
   fi
-  { [ -z "$text_steps" ] || printf '%s\n' "$text_steps"; cat; } <<'YAML' | called "$root" text-checks text-checks //later/... 'READS_BASE: "true"'
-      - uses: ./.github/actions/bazel-test
+  {
+    [ -z "$text_steps" ] || printf '%s\n' "$text_steps"
+    printf '      - uses: ./.github/actions/bazel-test\n'
+    [ -z "$text_gate" ] || printf '%s\n' "$text_gate"
+    [ -z "$text_env" ] || printf '%s\n' "$text_env"
+    cat <<'YAML'
         with:
           job: text-checks
           unit: text-checks
           workflow: ${{ job.workflow_file_path }}
           changes: ${{ inputs.ci-ok-changes }}
-          flags: --config=later
 YAML
+    printf '          flags: %s\n' "$text_flags"
+  } | called "$root" text-checks text-checks //later/... 'READS_BASE: "true"'
   { [ -z "$slow_steps" ] || printf '%s\n' "$slow_steps"; cat; } <<'YAML' | called "$root" slow slow //slow/...
       - uses: ./.github/actions/bazel-test
         with:
@@ -647,5 +689,65 @@ check 'no Bazel call saw any of them, and the selection answered for the local e
   "$(is "$(rows "all(all(row['env'][name] is None for name in ('GITHUB_EVENT_NAME', 'GITHUB_ACTIONS', 'CI', 'GITHUB_OUTPUT', 'RUNNER_TEMP')) for row in rows)")/$(jq -r .decision.event "$evidence/select/effective.json")" true/local)"
 check "nothing was written to the caller's GITHUB_OUTPUT or RUNNER_TEMP" \
   "$(is "$(is_true test -e "$root/caller-output")/$(is_true test -e "$root/caller-runner-temp")" false/false)"
+
+
+for kind in untagged-output untagged-admission; do
+  echo "case: $kind: untagged pairs need no invocation or admission facts"
+  repo "$kind"
+  run_case tip
+  check "$kind: exits 0 with PASS, never INCOMPLETE or FAIL" \
+    "$(is "$status/$(contains "$out" '^prepush: PASS$')/$(contains "$out" 'INCOMPLETE\|FAIL')" 0/true/false)"
+  check "$kind: both selected targets print CI/builds work" \
+    "$(is "$(contains "$out" "^prepush $head: CI/builds work: //checks:quality (lint/lint leg 1: no quality tag)\$")/$(contains "$out" "^prepush $head: CI/builds work: //later:quality (text-checks/text-checks leg 1: no quality tag)\$")" true/true)"
+  check "$kind: no Bazel execution or native reader build, one tag query" \
+    "$(is "$(rows "all(row['command'] == 'query' for row in rows)")/$(tag_queries)" \
+      'true/['"'"'"//checks:quality" + "//later:quality"\n'"'"']')"
+  check "$kind: its unresolved fact remains unknown in effective.json" \
+    "$(is "$(jq -c --arg kind "$kind" '.pairs[] | select(.job == "text-checks") | if $kind == "untagged-admission" then [.admitted == null, .complete == false] else [(.unresolved | index("flags") != null), .complete == false] end' "$evidence/select/effective.json")" '[true,true]')"
+done
+
+echo "case: quality-output: a runnable quality pair's earlier step output stays incomplete"
+repo quality-output
+run_case tip
+check 'quality-output: exits 3, INCOMPLETE, never PASS or FAIL for the commit' \
+  "$(is "$status/$(contains "$out" '^prepush: INCOMPLETE$')/$(contains "$out" '^prepush: PASS$\|^prepush: FAIL$')" 3/true/false)"
+check 'quality-output: names the unresolved expression and its pair' \
+  "$(contains "$out" 'text-checks/text-checks leg 1: CI runs it, and its invocation is not known here:.*steps.other.outputs.filter')"
+check 'quality-output: the unresolved pair did not run, the independent quality pair did' \
+  "$(is "$(executed)" "[$lint_call]")"
+
+echo "case: runner-temp: a quality pair resolves runner.temp in env without exporting RUNNER_TEMP"
+repo runner-temp
+mkdir -p "$root/scratch parent" "$root/caller-runner-temp"
+printf 'caller scratch stays untouched\n' > "$root/caller-runner-temp/sentinel"
+run_case tip "PREPUSH_SCRATCH_PARENT=$root/scratch parent" "RUNNER_TEMP=$root/caller-runner-temp"
+check 'runner-temp: exits 0, PASS, both quality groups ran' \
+  "$(is "$status/$(contains "$out" '^prepush: PASS$')/$(executed)" "0/true/$expected_calls")"
+check 'runner-temp: GOCACHE uses the private runner-temp directory, even with spaces, and RUNNER_TEMP stays absent' \
+  "$(rows "len(tests) == 2 and tests[1]['env']['GOCACHE'] == tests[1]['cwd'][:-len('/worktrees/head')] + '/runner-temp/go-build-darwin' and all(row['env']['RUNNER_TEMP'] is None for row in rows)")"
+check 'runner-temp: effective.json records the resolved GOCACHE' \
+  "$(is "$(jq -r '.pairs[] | select(.job == "text-checks") | .env.step.GOCACHE' "$evidence/select/effective.json")" \
+    "$(python3 -c 'import json,sys; print([json.loads(line) for line in open(sys.argv[1]) if json.loads(line)["command"] == "test"][1]["env"]["GOCACHE"])' "$root/bazel.jsonl")")"
+check 'runner-temp: caller scratch remains unchanged' \
+  "$(is "$(cat "$root/caller-runner-temp/sentinel")/$(find "$root/caller-runner-temp" -type f | wc -l | tr -d ' ')" 'caller scratch stays untouched/1')"
+
+echo "case: incremental-evidence: group 1 is published completely before group 2 starts"
+repo incremental-evidence
+run_case tip "PREPUSH_EVIDENCE_DIR=$root/evidence" "PROBE_EVIDENCE=$root/evidence" "PROBE_INCREMENTAL=$root/incremental"
+check 'incremental-evidence: exits 0, PASS, and the second group observed complete first-group evidence' \
+  "$(is "$status/$(contains "$out" '^prepush: PASS$')/$(cat "$root/incremental" 2>/dev/null)" '0/true/group 1 complete before group 2')"
+check 'incremental-evidence: final preservation keeps both groups and prints the evidence path once' \
+  "$(is "$(is_true test -s "$evidence/groups/1/bep.json" -a -s "$evidence/groups/2/bep.json")/$(grep -c '^prepush: native evidence:' "$root/stderr")/$(find "$evidence/groups" -name '*.tmp' | wc -l | tr -d ' ')" true/1/0)"
+
+echo "case: interrupted-evidence: final preservation retains an interrupted group's native files"
+repo interrupted-evidence
+run_case tip "PREPUSH_EVIDENCE_DIR=$root/evidence"
+check 'interrupted-evidence: exits 3, INCOMPLETE, with no final PASS or FAIL' \
+  "$(is "$status/$(contains "$out" '^prepush: INCOMPLETE: interrupted;')/$(contains "$out" '^prepush: PASS$\|^prepush: FAIL$')" 3/true/false)"
+check 'interrupted-evidence: completed group 1 and partial group 2 are both retained' \
+  "$(is_true test -s "$evidence/groups/1/bep.json" -a -s "$evidence/groups/1/verdict.json" \
+    -a -s "$evidence/groups/2/requested.txt" -a -s "$evidence/groups/2/argv" -a -s "$evidence/groups/2/profile.json.gz")"
+check 'interrupted-evidence: its evidence path is printed once' \
+  "$(is "$(grep -c '^prepush: native evidence:' "$root/stderr")" 1)"
 
 summary 'bazel/prepush.sh'

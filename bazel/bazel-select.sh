@@ -199,11 +199,13 @@
 #       the effective verb take it from here alone. Refuses a workflow file that is missing or
 #       empty, and a file it cannot read.
 #
-#   effective
+#   effective [--runner-temp <dir>]
 #       Writes effective.json to $BAZEL_SELECT_DIR: what CI runs on this run's answer, as the
 #       workflows define it, for a check outside CI that runs the same Bazel invocations. Run it
 #       after plan and answer, with their inputs (EVENT_FIELDS, BASE, BAZEL_SELECT_DIR,
-#       BAZEL_REACHED_DIR). It selects nothing. The only Bazel it runs is the bazel query
+#       BAZEL_REACHED_DIR). --runner-temp supplies this run's private scratch directory as
+#       runner.temp; without it the runner context stays absent. It selects nothing.
+#       The only Bazel it runs is the bazel query
 #       `tests(<patterns>)` a leg asks of a whole file, once a text. One JSON object of
 #       `schema` 1:
 #         decision  plan.json (null where the plan failed) and answer.json as they stand, and what
@@ -257,9 +259,10 @@
 #       steps run as ci_router_outputs runs them), and, in a bazel-test step's `workflow` input
 #       alone, job.workflow_file_path, the file that defines the step's sub-job. No default stands
 #       in for a fact the run does not give: a read of
-#       steps.<id>.outputs, any other job context, secrets, runner, env or a sibling job's needs
-#       leaves its expression unresolved. The status functions read as on a run where every job
-#       and step before succeeded. A pair that is not complete is not claimed to run as CI runs it.
+#       steps.<id>.outputs, any other job context, secrets, env or a sibling job's needs leaves
+#       its expression unresolved, as does runner without --runner-temp. The status functions read
+#       as on a run where every job and step before succeeded. A pair that is not complete is not
+#       claimed to run as CI runs it.
 #
 # BAZEL names the Bazel command (default: bazel). BAZEL_SELECT_DIR, BAZEL_REACHED_DIR and
 # BAZEL_AFFECTED_DIR default to bazel-select, bazel-reached and bazel-affected under
@@ -499,6 +502,8 @@ def level_context(decision, inputs, top):
     context = {"inputs": inputs}
     if decision is not None:
         context["github"] = decision["github"]
+        if "runner" in decision:
+            context["runner"] = decision["runner"]
         if top and "needs" in decision:
             context["needs"] = decision["needs"]
     return context
@@ -1224,7 +1229,7 @@ def event_outputs(fields):
     return dict(line.partition("=")[::2] for line in done.stdout.splitlines())
 
 
-def decision_context(fields, answer_record, document, written):
+def decision_context(fields, answer_record, document, written, runner=None):
     """The facts CI's own expressions read on this run, as the header's effective verb says, and
     ci.yaml's changes outputs over them: (decision context, the select step's outputs, the event
     step's outputs, the changes outputs, and why they could not be read). Where the changes job's
@@ -1251,8 +1256,10 @@ def decision_context(fields, answer_record, document, written):
     # event-fields writes for its fields; every other event runs the step as ci_router_outputs does.
     steps = {"event": written} if event == "local" else {}
     decision = {"github": github, "inputs": {}}
+    if runner is not None:
+        decision["runner"] = runner
     try:
-        context = changes_context(document, github, given)
+        context = changes_context(document, github, given, runner=runner)
         decision["inputs"] = context["inputs"]
         run_steps(document["jobs"]["changes"], context, select, os.environ.get("BASE", ""), steps)
         events = dict(context["steps"].get("event", {}).get("outputs") or {})
@@ -1433,8 +1440,19 @@ def plain_checks(decision, jobs):
     return found
 
 
-def effective():
+def effective(arguments):
     from ci_ok_classes import Unreadable, classes
+
+    class Parser(argparse.ArgumentParser):
+        def error(self, message):
+            raise Failed(message)
+
+    parser = Parser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--runner-temp")
+    options = parser.parse_args(arguments)
+    if options.runner_temp is not None and (not options.runner_temp or "${{" in options.runner_temp):
+        raise Failed("--runner-temp requires a nonempty directory with no unresolved expression")
+    runner = None if options.runner_temp is None else {"temp": options.runner_temp}
 
     try:
         fields = json.loads(Path(os.environ["EVENT_FIELDS"]).read_text())
@@ -1449,7 +1467,7 @@ def effective():
         raise Failed(f"plan.json cannot be read: {error}") from error
     document = load(CI)
     written = event_outputs(fields)
-    decision, select, events, values, unread = decision_context(fields, answer_record, document, written)
+    decision, select, events, values, unread = decision_context(fields, answer_record, document, written, runner=runner)
     runs = {}
     units = read_units(runs, decision)
     ask = functools.cache(query)
@@ -1488,6 +1506,8 @@ def effective():
         "pairs": pairs,
         "plain_checks": plain_checks(decision, jobs),
     }
+    if runner is not None:
+        record["decision"]["runner"] = runner
     SELECT_DIR.mkdir(parents=True, exist_ok=True)
     (SELECT_DIR / "effective.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
     checks = record["plain_checks"]
@@ -1569,7 +1589,7 @@ try:
                                 for unit, entry in sorted(units.items())}
                           for job, units in sorted(found.items())}, sort_keys=True))
     elif verb == "effective":
-        effective()
+        effective(sys.argv[2:])
     elif verb == "invocation":
         invocation(sys.argv[2:])
     elif verb == "resolve-leg":
