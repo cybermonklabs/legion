@@ -7,6 +7,9 @@ body: |-
   `TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering`. Before, every test probe ran that
   bound on the real clock, so a first connection slower than two seconds made `/healthz` answer 503
   with `db` false.
+  The shutdown tests' first probe through their database relay (`relayedPool`) runs on such a
+  clock too, and the test waits up to a minute for its answer (`testwait.Eventually`), so a slow
+  first connection no longer fails that setup and a database that never answers still ends it.
 time: 2026-12-10T17:06:48Z
 custom:
-    Issue: health-fixture-clocks
+    Issue: pr8705
