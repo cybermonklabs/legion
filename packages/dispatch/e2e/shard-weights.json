@@ -1193,7 +1193,7 @@
         "a reply under an answered ask quotes into its thread's reply box, and a reply in an open ask's thread into the ask's answer box with no Define": 2.81,
         "an agent thread read in the Inbox quotes into its composer": 2.6,
         "in the Inbox the bar over an ask's question and first option offers Quote reply and Define, and both quote each shown block in Markdown": 2.36,
-        "on an issue's page Quote reply opens a compact card's box, follows typed text, leaves Answer as the typed line does, and quotes while an answer is changed": 3.39,
+        "on an issue's page Quote reply opens a compact card's box, follows typed text, leaves Ask back as the typed line does, and quotes while an answer is changed": 3.39,
         "on an issue's page d defines the words of an ask's question selected with the mouse": 3.08,
         "on the Dashboard tab a thread item's comment quotes into its reply box, its message into the composer that replies to it, and an open question into its answer box": 3.74,
         "on the new issue page's opened thread record a comment and a message quote into the box at its foot, and an open question into its answer box": 6.26,

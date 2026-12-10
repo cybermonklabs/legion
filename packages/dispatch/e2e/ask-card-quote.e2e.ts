@@ -347,7 +347,7 @@ test("two options quote as two blocks, a described option's label and descriptio
 });
 
 // SLOW(>=2s): an issue page, a compact card quoted twice, then an answered ask changed and quoted.
-test("on an issue's page Quote reply opens a compact card's box, follows typed text, leaves Answer as the typed line does, and quotes while an answer is changed", async ({
+test("on an issue's page Quote reply opens a compact card's box, follows typed text, leaves Ask back as the typed line does, and quotes while an answer is changed", async ({
   page,
 }) => {
   await page.setViewportSize(WIDE);
@@ -390,16 +390,19 @@ test("on an issue's page Quote reply opens a compact card's box, follows typed t
   await quoteButton(page).click();
   await expectQuoted(box, "> go with B per the train?\n\n");
 
-  // Typed text stays, and the quote follows it after an empty line. The quote ends in a question
-  // mark and the typed line asks nothing: Answer stays refused, as the typed line alone leaves it.
+  // Typed text stays, and the quote follows it after an empty line. With no option picked the
+  // action asks the box back, as the typed line alone leaves it, and the quote changes nothing of
+  // that: the same Ask back, ready to send.
   await box.fill(TYPED);
   await releaseFocus(page);
-  await expect(answer).toBeDisabled();
+  await expect(answer).toHaveText("Ask back");
+  await expect(answer).toBeEnabled();
   await selectWords(question, "go with B per the train?");
   await expect(bar(page)).toBeVisible();
   await page.keyboard.press("q");
   await expectQuoted(box, `${TYPED}\n\n> go with B per the train?\n\n`);
-  await expect(answer).toBeDisabled();
+  await expect(answer).toHaveText("Ask back");
+  await expect(answer).toBeEnabled();
 
   // An answered ask whose answer the reader changes quotes into its answer box, and its question
   // offers Define.
