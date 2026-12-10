@@ -245,6 +245,11 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 // calls it after it starts a stopped member again, or after it stops one, before it asks JetStream
 // for anything that needs the meta group.
 //
+// The wait ends on that state, not on a fixed time, and a cluster that never converges fails the
+// wait naming the state it waited for, before go test ends the binary. A fixed 30 s bound failed
+// TestForcedOrderALameDuckReleasesTheHoldOnItsServer on a loaded machine with the meta leader
+// counting 2 of the 3 running members online, no member mute.
+//
 // A member that no other running member's meta group hears from within muteAfter is restarted, at
 // most muteRestarts times in one call. Each restart starts the listening over for every member,
 // since a restarted member has heard no one yet. No member is restarted while a route of the
@@ -439,6 +444,133 @@ func (c *Cluster) routesFrozen() bool {
 		}
 	}
 	return false
+}
+
+// MetaLeader is the index of the running member that leads the JetStream meta group, or -1 while
+// none does.
+func (c *Cluster) MetaLeader() int {
+	for i, server := range c.Servers {
+		if srv := server.natsServer(); srv != nil && srv.JetStreamIsLeader() {
+			return i
+		}
+	}
+	return -1
+}
+
+// AwaitStreamApplied waits, for as long as the test may run (testDeadline), until every running
+// member has applied the JetStream meta group's entries up to the meta leader's commit index as read
+// once a leader answers, and one running member leads stream of account. A test calls it after a
+// create of stream has answered, before another client sends stream its first request.
+//
+// A create is answered by the new stream's leader, which members that applied its assignment
+// elected, so the meta leader can apply that assignment after the create answered. Until it does, it
+// answers any request for the stream "stream not found" (10059: nats-server's jetstream_api.go, a
+// meta leader with no assignment of the stream), and that answer races the stream leader's, so the
+// first reply a client takes can be the refusal. An answer of the stream (AwaitBucket's lookups) is
+// no such wait: it can come from the stream's leader while the meta leader still refuses. The
+// assignment was committed before the create answered, so it is at or below the commit index read
+// after, whichever member leads the meta group by then, and a member's applied index moves past an
+// entry only once that member has applied it.
+func (c *Cluster) AwaitStreamApplied(t testing.TB, account, stream string) {
+	t.Helper()
+	var commit uint64
+	until(t, boundOf(t), fmt.Sprintf("stream %s to be applied by every running member and led by one", stream), func() (error, bool) {
+		err := c.streamApplied(account, stream, &commit)
+		return err, err == nil
+	})
+}
+
+// streamApplied reports why the running members have not all applied the meta group to *commit,
+// the meta leader's commit index, which it reads first while *commit is 0, or why no running member
+// leads stream of account; nil once both hold.
+func (c *Cluster) streamApplied(account, stream string, commit *uint64) error {
+	if *commit == 0 {
+		leader := c.MetaLeader()
+		if leader < 0 {
+			return errors.New("no running member leads the meta group")
+		}
+		group := metaGroup(c.Servers[leader].natsServer())
+		if group == nil || group.Committed == 0 {
+			return fmt.Errorf("the meta leader %s reports no commit index", c.Name(leader))
+		}
+		*commit = group.Committed
+	}
+	led := false
+	for i, server := range c.Servers {
+		srv := server.natsServer()
+		if srv == nil {
+			continue
+		}
+		if group := metaGroup(srv); group == nil || group.Applied < *commit {
+			applied := uint64(0)
+			if group != nil {
+				applied = group.Applied
+			}
+			return fmt.Errorf("member %s has applied the meta group to %d, short of the leader's commit %d", c.Name(i), applied, *commit)
+		}
+		led = led || srv.JetStreamIsStreamLeader(account, stream)
+	}
+	if !led {
+		return fmt.Errorf("no running member leads stream %s", stream)
+	}
+	return nil
+}
+
+// AwaitStreamStored waits, for as long as the test may run (testDeadline), until copies running
+// members each store stream of account through sequence seq, read from each member's own store
+// (Jsz), not from the stream's leader. A follower stores a committed message only once it applies
+// it, which can be after the leader acknowledged the message's publish, so a member that hosts the
+// stream can lag the leader's last sequence; a member that does not host it counts for nothing.
+func (c *Cluster) AwaitStreamStored(t testing.TB, account, stream string, copies int, seq uint64) {
+	t.Helper()
+	until(t, boundOf(t), fmt.Sprintf("stream %s to be stored through sequence %d by %d members", stream, seq, copies), func() (error, bool) {
+		err := c.streamStored(account, stream, copies, seq)
+		return err, err == nil
+	})
+}
+
+// streamStored reports why fewer than copies running members store stream of account through seq,
+// naming each hosting member short of it and its last sequence; nil once copies of them do.
+func (c *Cluster) streamStored(account, stream string, copies int, seq uint64) error {
+	stored := 0
+	var short []string
+	for i, server := range c.Servers {
+		srv := server.natsServer()
+		if srv == nil {
+			continue
+		}
+		last, hosted, err := storedLast(srv, account, stream)
+		switch {
+		case err != nil:
+			short = append(short, fmt.Sprintf("%s unread: %v", c.Name(i), err))
+		case !hosted:
+		case last >= seq:
+			stored++
+		default:
+			short = append(short, fmt.Sprintf("%s at %d", c.Name(i), last))
+		}
+	}
+	if stored < copies {
+		return fmt.Errorf("%d of %d copies store sequence %d (short: %s)", stored, copies, seq, strings.Join(short, "; "))
+	}
+	return nil
+}
+
+// storedLast is the last sequence srv's own store of stream of account holds, and whether srv hosts
+// the stream at all, read from the server's own state (Jsz) with no connection to it.
+func storedLast(srv *natsserver.Server, account, stream string) (uint64, bool, error) {
+	info, err := srv.Jsz(&natsserver.JSzOptions{Account: account, Streams: true})
+	if err != nil {
+		return 0, false, err
+	}
+	for _, detail := range info.AccountDetails {
+		for _, held := range detail.Streams {
+			if held.Name == stream {
+				return held.State.LastSeq, true, nil
+			}
+		}
+	}
+	return 0, false, nil
 }
 
 const (

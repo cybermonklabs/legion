@@ -172,6 +172,7 @@ go_test(
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/natshold",

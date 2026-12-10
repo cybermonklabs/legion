@@ -1,10 +1,12 @@
 name: CI job envoy-infra-go
 
-# The steps of `.github/workflows/ci.yaml#envoy-infra-go` and `.github/workflows/ci.yaml#envoy-infra-build` jobs, in a file of their own.
-# ci.yaml's job of each id calls this file and passes its own id as `job`, and the job of this
-# file named for it runs while the other is skipped. Each caller keeps `needs: changes` and the
-# whole `if:` that decides whether its job runs, so the `if:` here only picks which of the two
-# that is. The two share a file because ci.yaml already calls as many reusable workflows as
+# The steps of `.github/workflows/ci.yaml#envoy-infra-go` and `.github/workflows/ci.yaml#envoy-infra-build`,
+# with envoy-infra-build's stable component-input proof job.
+# ci.yaml's job of each id calls this file and passes its own id as `job`.
+# The matching share job runs while the other is skipped.
+# Each caller keeps `needs: changes` and the `if:` that decides whether its job runs.
+# The proof job runs only for envoy-infra-build with complete component-input coverage planned.
+# The share jobs use one file because ci.yaml already calls as many reusable workflows as
 # .github/scripts/check-workflow-files.sh allows it
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 #
@@ -15,16 +17,17 @@ name: CI job envoy-infra-go
 # them, runs there only under its lane label
 # (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
-# The two are the halves of what was one job, and each runs every one of its steps wherever it
-# runs. envoy-infra-build checks the module's format, vets it as linux and as darwin compile it,
+# envoy-infra-build checks the module's format, vets it as linux and as darwin compile it,
 # runs its unit tests under the race detector and proves its quoted GCP test fixtures with one
-# head-only sample per TMPDIR forcing (space, single quote, question mark). A pull request runs
-# this job. envoy-infra-go runs the live tests against nats-server and Postgres, the writer hold's
-# full-package race tests over Postgres and its forced-order tests. Its `envoy_infra_go` output is
-# held back on a pull request without the label lane:envoy_infra_go, so it runs in the merge queue
+# head-only sample per TMPDIR forcing (space, single quote, question mark).
+# A pull request runs this job.
+# envoy-infra-go runs the live tests against nats-server and Postgres,
+# the writer hold's full-package race tests over Postgres and its forced-order tests.
+# Its `envoy_infra_go` output is held back on a pull request without the label lane:envoy_infra_go,
+# so it runs in the merge queue
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
-# Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
+# Each share job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
@@ -295,6 +298,11 @@ jobs:
     # alone yet, so the limit stays the one it ran under. The writer hold's packages, whose rows
     # need Postgres, run in envoy-infra-go's hold step, not here, so this job carries no service.
     timeout-minutes: 32
+    # Whether this run selected the complete component-input tests (gcp_test and provider_test),
+    # for the job `unit-component-inputs` below. A change that reaches only some other target of
+    # //packages/envoy/infra/... plans no complete proof, and that job is then skipped.
+    outputs:
+      component_inputs: ${{ steps.component-plan.outputs.state }}
     env:
       JOB_TIMEOUT_MINUTES: 32 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: envoy-infra-build/envoy-infra-build
@@ -369,6 +377,17 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      # Read the selector's plan to identify selected legs and coverage of both component-input targets.
+      # An unreadable or invalid plan returns refused and fails this producer job.
+      # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+      - id: component-plan
+        name: Read whether this run selected the complete component-input tests
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/ci-unit-result
+        with:
+          proof: component-inputs
+          changes: ${{ inputs.ci-ok-changes }}
+          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -376,3 +395,30 @@ jobs:
           job: envoy-infra-build
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # The stable result of the complete component-input proof: one check, named for the unit, that
+  # passes only when every planned leg ran and passed and the two targets that hold the component's
+  # assertions, gcp_test and provider_test, each reported every required case as passed. It is
+  # skipped, and so proves nothing, when the change did not select both targets.
+  # It posts no check, and its checkout and its downloads of this run's artifacts need only the
+  # read of the repository.
+  unit-component-inputs:
+    name: unit envoy-infra-build/component-inputs
+    needs: envoy-infra-build
+    if: ${{ inputs.job == 'envoy-infra-build' && !cancelled() && needs.envoy-infra-build.outputs.component_inputs == 'planned' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          proof: component-inputs
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.envoy-infra-build.result }}

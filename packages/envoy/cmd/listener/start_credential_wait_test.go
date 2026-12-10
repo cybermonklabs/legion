@@ -96,7 +96,7 @@ func serveStartRoutes(t *testing.T, start *natsStart) string {
 	t.Helper()
 	var deps atomic.Pointer[listenerDeps]
 	mux := http.NewServeMux()
-	registerProbeRoutes(mux, &deps, nil, start, nil)
+	registerProbeRoutes(mux, &deps, nil, nil, start, nil)
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the probe routes: %v", err)

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/holdrecord"
@@ -181,13 +182,11 @@ func TestHoldOnlyTheOperatorMovesTheHold(t *testing.T) {
 	const dispatchAccount = "system:serviceaccount:holdtest:dispatch"
 	issuer := oidctest.New(t)
 	signer := issuer.PublishKey(t, "nats-key")
-	keys, err := oidc.NewKeys(ctx, issuer.URL())
-	require.NoError(t, err)
-	provider, err := kubernetes.New(kubernetes.Config{Issuer: issuer.URL(), Keys: keys})
+	provider, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}})
 	require.NoError(t, err)
 	services, err := config.ParseNATSServices(strings.Join([]string{
 		"operator/-/*=" + holdrecordtest.OperatorAccount, "listener/hub-a/*=" + listenerAccount, "dispatch/dispatch/*=" + dispatchAccount,
-	}, " "))
+	}, " "), boot.Settings{})
 	require.NoError(t, err)
 	var operatorEntry config.NATSService
 	for _, entry := range services {

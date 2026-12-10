@@ -182,8 +182,10 @@ func (s *natsStart) healthz(next http.Handler, issuers func(*listenerwire.Health
 //
 // /healthz is always reachable, before NATS setup as well as after it: start's answer while the
 // start waits out a refusal of the credential (natsStart.healthz), and healthzHandler's otherwise,
-// over deps and the copied buckets the listener last found missing. Every answer carries the
-// identity token issuer fields (issuerHealthFields), which never decide its status.
+// over deps and the copied buckets the listener last found missing, and before deps is set over
+// the client starting holds once it connects, whose selection state a fresh naming mode's start
+// reports (startingSelectionHealth). Every answer carries the identity token issuer fields
+// (issuerHealthFields), which never decide its status.
 //
 // /livez answers 204 and touches nothing: no flush to NATS, no cache ping and no read of the
 // durable consumer. It says only that the process answers, for the startup and liveness probes,
@@ -191,7 +193,7 @@ func (s *natsStart) healthz(next http.Handler, issuers func(*listenerwire.Health
 // whose credential is refused waits for the hub to admit it, and a restart would only drop its
 // warm caches. /healthz stays the readiness route, the one that reads the bus, because its HTTP
 // status is what tells a starting pod from a serving one.
-func registerProbeRoutes(mux *http.ServeMux, deps *atomic.Pointer[listenerDeps], missing *missingBuckets, start *natsStart, issuers func(*listenerwire.Health)) {
-	mux.Handle("/healthz", start.healthz(healthzHandler(deps, missing, issuers), issuers))
+func registerProbeRoutes(mux *http.ServeMux, deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[bus.Client], start *natsStart, issuers func(*listenerwire.Health)) {
+	mux.Handle("/healthz", start.healthz(healthzHandler(deps, missing, starting, issuers), issuers))
 	mux.HandleFunc("/livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 }

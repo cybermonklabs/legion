@@ -278,17 +278,18 @@ func WithSessionReplicas(n int) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) { o.replicas = n }
 }
 
-// BucketMaxAge is the maximum age the envoy_sessions bucket is created with
-// (bus.CopiedBucketConfig): by the operator's `envoy-infra buckets`, or by a test fixture on a
-// server of its own, since OpenSessionRegistry opens the bucket only if it exists and creates none.
-// It is the gone horizon plus one hour. A record the bucket expires reads gone, whatever its own age
-// says, and at this age a stalled session's record stands past the gone horizon, so the session
-// reads unresponsive and then gone before the bucket drops its record. So it is the age a
-// registration record lives for in a deployment that sets no ENVOY_SESSION_MAX_AGE
-// (WithSessionMaxAge). A bucket that already exists keeps its own age until that setting changes
-// it, and a bucket an older build created was created at 5 minutes. bus holds the value, since bus
-// cannot import this package, and TestANewSessionBucketOutlivesTheGoneHorizon holds it to the gone
-// horizon plus one hour.
+// BucketMaxAge is the maximum age the envoy_sessions bucket is created with: by the operator's
+// `envoy-infra buckets` and a test fixture's provisioning (bus.CopiedBucketConfig, through
+// bus.CreateCopiedBucket), and, as the registry's default TTL (WithSessionTTL), by
+// OpenSessionRegistry on a connection a test fixture marked as its own (bus.CreateCopiedBucketsOn),
+// the only connection it creates the bucket on. It is the gone horizon plus one hour. A record the
+// bucket expires reads gone, whatever its own age says, and at this age a stalled session's record
+// stands past the gone horizon, so the session reads unresponsive and then gone before the bucket
+// drops its record. So it is the age a registration record lives for in a deployment that sets no
+// ENVOY_SESSION_MAX_AGE (WithSessionMaxAge). A bucket that already exists keeps its own age until
+// that setting changes it, and a bucket an older build created was created at 5 minutes. bus holds
+// the value, since bus cannot import this package, and TestANewSessionBucketOutlivesTheGoneHorizon
+// holds it to the gone horizon plus one hour.
 const BucketMaxAge = bus.SessionBucketMaxAge
 
 func WithSessionTTL(d time.Duration) SessionRegistryOption {
@@ -558,8 +559,11 @@ func (r *SessionRegistry) unlockAndNotify() {
 	r.notifyChanged(changed...)
 }
 
-// OpenSessionRegistry opens the session bucket on conn, creating or raising it to the registry's
-// copies (bus.EnsureKeyValue) for as long as ctx lasts, and starts its cache.
+// OpenSessionRegistry opens the session bucket on conn, raises its copies to the registry's
+// (bus.EnsureKeyValue) within ctx, and starts its cache. The session bucket is one a listener
+// copies, so a missing one is bus.ErrBucketMissing, except on a connection a test fixture marked
+// as its own (bus.CreateCopiedBucketsOn), where the open creates it with the registry's
+// configuration.
 func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...SessionRegistryOption) (*SessionRegistry, error) {
 	opts := sessionRegistryOpts{replicas: 1, ttl: BucketMaxAge, liveWindow: LiveWindow, goneHorizon: GoneHorizon, lastSeenRetention: LastSeenMemory, requestWait: sessionBucketRequestWait, now: time.Now}
 	for _, o := range options {
@@ -569,9 +573,6 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 	if err != nil {
 		return nil, err
 	}
-	// The session bucket is one a listener copies, which bus.EnsureKeyValue creates only through a
-	// test fixture's connection (bus.CreateCopiedBucketsOn), and otherwise answers
-	// bus.ErrBucketMissing.
 	kv, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{
 		Bucket:   bus.SessionBucket,
 		TTL:      opts.ttl,

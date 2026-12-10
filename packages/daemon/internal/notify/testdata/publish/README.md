@@ -129,12 +129,37 @@ cp "$CAPTURE_OUT"/*.json "$CAPTURE_OUT"/*.request.json.gz packages/daemon/intern
 It takes the commit of the listener, and answer ids where it makes only those; with none it makes
 every answer of a listener that confirms a role message before it answers, which is every answer
 but `504-receipt-timeout`. It builds `packages/envoy/cmd/listener` at that commit in a worktree of
-its own, `nats-server` at the version that commit's `packages/envoy/go.mod` requires (v2.15.1 for
-both listeners), natscli v0.5.2, and, at the checkout's own commit, the capture program and the
-notify package's test binary (`go test -c`). Every listener and NATS server it starts listens on
-loopback alone, and each listener starts under `env -i`, with an explicit `PATH`, a `HOME` of its
-own and the settings the script gives it. The capture program reads each bearer from a file in
+its own, and in the same worktree that commit's `fixturebuckets` where its tree holds one (below),
+`nats-server` at the version that commit's `packages/envoy/go.mod` requires (v2.15.1 for both
+listeners), natscli v0.5.2, and, at the checkout's own commit, the capture program and the notify
+package's test binary (`go test -c`). Every listener and NATS server it starts listens on loopback
+alone, and each listener starts under `env -i`, with an explicit `PATH`, a `HOME` of its own and
+the settings the script gives it. The capture program reads each bearer from a file in
 `CAPTURE_WORK` (`-token-file`).
+
+A listener of a commit whose tree holds `packages/envoy/internal/testnats/cmd/fixturebuckets`
+creates none of the key-value buckets it copies, and keeps its `/v1` shut until its NATS server
+holds them. For such a commit the script builds that command from the listener's worktree, with
+nothing but `go`, and runs it on each NATS server it starts, before the first listener there: the
+main server (port 4221), the cluster through `n1` (4231, once all three servers answer), the full
+stream's server (4241) and the receipt listener's (4251). It creates each bucket in one copy, the
+copies of a listener that sets no `ENVOY_NATS_REPLICAS`, as no listener the script starts sets it,
+and the marker stream `ENVOY_TEST_FIXTURE`, which the cluster's placement moves to `n1` as it
+moves a bucket. It acts once per server, so each later listener there, a restart included, finds
+the buckets as the run left them. On the main server it connects as `admin`, and the listener's
+own user keeps its publish deny; that URL carries the login, so it reaches the command in its
+environment (`FIXTUREBUCKETS_URL`), never in its arguments, and the command gets only that
+variable and an explicit `PATH`, none of the run's own environment. Its output goes to
+`logs/<server>.fixturebuckets.log` in `CAPTURE_WORK`. A failed build of it fails the run, and a
+failed provisioning stops the run with that output, in which the command names the server by its
+host and port alone. A commit whose tree holds no `fixturebuckets`, such as either listener above,
+built a listener that creates its own buckets: the script builds no such command for it and starts
+its listeners on bare servers, as when these fixtures were captured. It never builds the command
+from the checkout for another commit's listener. A commit whose `fixturebuckets` cannot read
+`FIXTUREBUCKETS_URL`, and answers with its usage (`usage: fixturebuckets -url ...`) where the
+variable is set, stops the run at its first provisioning with a message that says so, its output
+kept in that log: the script gives no `fixturebuckets` a server's URL in its arguments, since the
+main server's carries a login, and builds no other `fixturebuckets` for that commit.
 
 Its environment:
 
@@ -164,3 +189,13 @@ after it has written every fixture it could (a listener that answers `400-forwar
 answer the list does not hold, is one); 2 when it refuses to start: no listener commit, no
 `CAPTURE_RUN`, or a change under `packages/daemon` or `packages/envoy`; and, when a step of the run
 fails, 1 where the script stops the run itself, else the status of the command that failed.
+
+Beside `LEGION_TEST_PUBLISH_FIXTURES` the script sets `LEGION_TEST_PUBLISH_LISTENER_REVISION` to
+the listener commit it was given, in full. The test holds the fixture in that directory to that
+commit, as its `listener` and in its `command`, rather than to the commit the list pins for its
+answer, and to every other rule of the answer as it holds the fixtures here: a capture is judged
+against the listener it was asked to capture from. The test takes the two variables together or
+not at all. It refuses a directory without a revision, a revision that is not a full lowercase
+commit, and a revision without a directory, so no revision changes the listener a fixture here is
+held to: run without either, the test holds each fixture here to the commit the list pins for its
+answer (`capturedListener`, or `capturedReceiptListener` for `504-receipt-timeout`).

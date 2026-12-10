@@ -1063,9 +1063,9 @@ fi
 # start_listener starts it on the keeper's socket and sets LISTENER_PID, and LISTENER_ADDRESS to
 # the address it reported, once its /readyz answers 200: the listener answers that only once its
 # /v1 gate is open and its bus answers (readyzHandler, cmd/listener/starting_gate.go). /healthz is
-# no such word: it answers 200 "starting" from the listener's first answer, while the gate still
-# answers every /v1 request 503 "service starting". So the first start and each restart report a
-# listener whose /v1 serves a send. ---
+# no such word: it answers 200 "starting" from the listener's first answer (its server holds the
+# copied buckets, so no 503 "waiting"), while the gate still answers every /v1 request 503 "service
+# starting". So the first start and each restart report a listener whose /v1 serves a send. ---
 echo "dev-stack: holding a port for the listener..." >&2
 python3 "$HELD_PORT" keep --host 127.0.0.1 --port-file "$LISTENER_KEEPER_PORT_FILE" \
   --socket "$LISTENER_KEEPER_SOCKET" >"$LISTENER_KEEPER_LOG" 2>&1 &
