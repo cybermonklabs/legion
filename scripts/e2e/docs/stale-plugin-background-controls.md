@@ -22,9 +22,9 @@ Before the first arm the script takes the merge base's tree into its own directo
 So the old side is built and packed in that one tree, at one path, and every arm after the first finds Go's build cache and `node_modules` there; each arm builds its own fixed side alone.
 
 `.github/e2e-scripts.json` lists it as a hosted proof with the main script's `apt`, `omp`, `bun` and `jj`, and `dispatch_only`: ten main runs are no part of a label run or the nightly pass.
-Its `timeout_minutes` of 300 holds the shared old side and driver (about 6 minutes, cold), and for each arm its fixed side's build and packs (about 4 minutes) and its main run up to the check it fails at.
-An arm's main run stops at its first failed check: the ten arms stop at checks that, at the main run's pace (the old daemon's paced boot wave of about 8 minutes, then each check), add up to about 230 minutes, `d-generation`'s run being nearly the whole main run.
-So the job needs about 6 + 10 × 4 + 230 ≈ 276 minutes, under 300 and under the 360 minutes GitHub allows a hosted job; an arm that runs to the main run's own 45-minute deadline is itself no control.
+Its `timeout_minutes` of 265 is 1.5 times the whole container runtime of a passing run of the command above, rounded up to the next five minutes: 10,409 seconds (173 minutes 29 seconds) × 1.5 / 60 = 260.225 minutes, rounded up to 265.
+All ten arms passed; the script printed `PASS` in 10,291 seconds, but the budget uses the whole container runtime.
+An arm must fail at its own check, not at a timeout; an arm that runs to the main run's own 45-minute deadline is itself no control.
 
 ## The arms
 
