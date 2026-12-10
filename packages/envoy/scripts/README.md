@@ -1940,30 +1940,38 @@ on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
 worktree or branch, and builds each part as that commit's own image build does:
-`bun install --frozen-lockfile`, the contracts' `gen:go` and `build`, `bun run build:web`, the
+`bun install --frozen-lockfile --ignore-scripts`, the contracts' explicit `gen:go` and `build`, `bun run build:web`, the
 commit's own `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build ./cmd/dispatch`
-with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. `bun run build:web` is stamped
-with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
+with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`.
+The install runs no lifecycle hook; the later commands generate and build their own inputs.
+`bun run build:web` is stamped with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir>
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir>
 ```
 
 `--previous-release` builds the newest `legion-envoy-v*` tag that is an ancestor of
 `git merge-base HEAD origin/main`, so it needs `origin/main` and the tags fetched. `--commit HEAD`
-builds the current branch the same way. The script refuses a commit that is not an ancestor of
-`HEAD`, and a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
+builds the current branch the same way.
+Without `--repo`, the script refuses a commit that is not an ancestor of `HEAD`.
+A full build also refuses a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
 can run as the earlier side: that release carries migration 0117, from which two builds share one
 database, and migration 20261111210103, after which every project it creates must name a default
 assignee (`cmd/dispatch/README.md`, "Database migrations"), serves on a socket handed to it, which
 the browser harness holds for it, and knows the one dev sign-in cookie key that run gives both of
-its servers. `<dir>` must be absent or empty, or already
-hold a complete build of the same commit, which the script leaves as it is. It then holds
-`envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `dispatch` command, run as
+its servers.
+`<dir>` must be absent or empty, or already hold a complete build of the same commit in the requested mode, which the script leaves as it is.
+A full build holds `envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `dispatch` command, run as
 `bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from
-the commit, and `COMMIT`, the full sha, written last. Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to
-run the two-build test.
+the commit, and `COMMIT`, the full sha, written last.
+Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
+
+`--web-only` builds only `web/` and `COMMIT`, without `go`, the server binary, the CLI bundle, or the server floor-release check.
+`--repo <git-dir>` requires `--web-only` and archives `--commit` from that repository instead of the checkout, bypassing the ancestor-of-`HEAD` check.
+For a shallow scratch repository, fetch the requested SHA into it before running the script.
+`COMMIT` marks completion only for the requested mode: web-only can reuse a full build's web output, but a full request refuses web-only output as nonempty and incomplete.
 
 `--resolve` in place of `--out <dir>` builds nothing: it makes the same refusals and prints the full
 sha the script would build, which CI's `dispatch-two-builds` job (`.github/workflows/ci.yaml`) keys

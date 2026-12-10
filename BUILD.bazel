@@ -159,8 +159,6 @@ filegroup(
     srcs = [
         # e2e/__tests__/shard-split.test.ts reads the shard job's matrix.
         ".github/workflows/dispatch-browser.yaml",
-        # e2e/__tests__/unit-repeat-budgets.test.ts and unit-repeat.test.ts read its budgets and steps.
-        ".github/workflows/dispatch-unit-repeat.yaml",
         # e2e/__tests__/census-scripts.test.ts runs the census's scripts group over this
         # repository, including the testing index and its per-rule guides.
         "docs/testing.md",
@@ -953,6 +951,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/delivery/measures:all_files",
         "//packages/envoy/internal/dispatch/deliveryaudit:all_files",
         "//packages/envoy/internal/dispatch/deliveryrank:all_files",
+        "//packages/envoy/internal/dispatch/displaymodel:all_files",
         "//packages/envoy/internal/dispatch/docs:all_files",
         "//packages/envoy/internal/dispatch/docs/docspeer:all_files",
         "//packages/envoy/internal/dispatch/docs/docstest:all_files",
@@ -1027,6 +1026,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/specgraph/specgraphtest:all_files",
         "//packages/envoy/internal/dispatch/specreport:all_files",
         "//packages/envoy/internal/dispatch/specresults:all_files",
+        "//packages/envoy/internal/dispatch/specsource:all_files",
         "//packages/envoy/internal/dispatch/startup:all_files",
         "//packages/envoy/internal/dispatch/store:all_files",
         "//packages/envoy/internal/dispatch/store/cmd/connections:all_files",

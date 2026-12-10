@@ -80,6 +80,7 @@ go_test(
         "give_back_panic_test.go",
         "google_scopes_test.go",
         "grant_chain_log_test.go",
+        "grant_list_relationships_test.go",
         "grant_readers_test.go",
         "grantlog_test.go",
         "grants_visibility_test.go",
