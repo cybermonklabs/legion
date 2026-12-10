@@ -11,7 +11,10 @@ import (
 // runner on (Store.MigrateOn). WithTimeout and WithTimeoutCause end at deadline, the test binary's
 // give-up, or after the duration the runner asks for if that ends later (bound). WithDeadline ends
 // at the give-up regardless of the requested moment, or at once if the give-up has passed. The
-// runner does not call WithDeadline. Under -timeout 0, none of these methods sets a deadline.
+// runner's lock watch calls it for each reading before an attempt's cut (pgmigrate.Locking.ForRun).
+// Store.MigrateOn sets the run's retry budget to its lock_timeout, which lasts to the give-up, so
+// that cut falls no earlier than the give-up and such a reading ends no later than the cut it asks
+// for. Under -timeout 0, none of these methods sets a deadline.
 // These bounds guard work that load on the machine only slows, such as pgmigrate's one-second
 // restore of the session settings. The diagnosis of the sessions a lock wait that ran to the
 // give-up was queued behind, and the restore after it, still run inside the margin the binary
