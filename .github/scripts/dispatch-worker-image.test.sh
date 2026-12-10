@@ -380,7 +380,7 @@ count() {
 calls_of() {
   local route="repos/$repo/actions/runs/$1"
   [ "$2" = run ] || route="$route/jobs"
-  grep -c -- "^api $route[? ]" "$work/other-calls" || true
+  grep -c -- "^api ${route}[? ]" "$work/other-calls" || true
 }
 
 # reads_per_round: how many calls the drive made in each round of the wait, as counts separated by
