@@ -1086,3 +1086,62 @@ func checkSweepFromNoCause(t *testing.T) {
 		})
 	}
 }
+
+// A listener whose NATS user may not manage session consumers - the listener beside envoy-dispatch,
+// which shares Dispatch's user, and one connecting as a host user (natsgrant.Host) - still runs the
+// session reaper over the shared session bucket, which its grant writes. When its reaper deletes
+// the record of a session that ended without deregistering, its own delete of that session's
+// consumer is refused for want of the grant, which keeps no name for the retry, and a shared
+// listener reads the record's end as a delete it observed. The sweep must still delete that
+// consumer and record its resume floor: the server's inactive threshold would remove it with no
+// floor, and the session, coming back by id, would be created again at the stream's end and lose
+// every message stored while it was away (bus.InactiveThresholdFor).
+func TestTheSweepDeletesTheConsumerOfASessionThatAListenerWithoutTheGrantReaped(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	// The bucket keeps its records for an hour, so the record leaves only by the reaper's delete.
+	shared := newSweepRigVia(t, url, url, time.Hour, heldSweepClock())
+	reaping := newSweepRigVia(t, url, url, time.Hour, heldSweepClock())
+	const ended = "ses_sweep_reaped_without_the_grant"
+	shared.register(t, ended)
+	loop := shared.startLoop(t, newSweepLoopClock())
+	// The first pass of a sweep that got no list of the binding lists, finds the session live and
+	// settles.
+	loop.intervals(t, 2)
+	testwait.Until(t, "the reaping listener's copy to hold the record of "+ended, func() (session.State, bool) {
+		_, state := reaping.harness.sessions.Lookup(ended)
+		return state, state == session.Live
+	})
+	// The reaping listener's user may not read or delete a session consumer: the server refuses
+	// each call as it refuses every call a grant leaves out (bus.ErrPublishDenied).
+	refused := func(string) error { return fmt.Errorf("the grant leaves the call out: %w", bus.ErrPublishDenied) }
+	reaping.deps.consumers.consumers.SetInfoFault(refused)
+	reaping.deps.consumers.consumers.SetDeleteSendFault(refused)
+	reaping.now.advance(sweepLapse)
+
+	reaped := reaping.harness.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{
+		DeleteConsumer: func(ctx context.Context, sessionID string) {
+			reaping.deps.consumers.deleteConsumer(ctx, reaping.deps, sessionID, nil)
+		},
+	})
+
+	if reaped != 1 {
+		t.Fatalf("the reaping listener deleted %d records, want %s's", reaped, ended)
+	}
+	if !reaping.deps.consumers.grantRefused() {
+		t.Fatal("the reaping listener's consumer delete started no refusal episode")
+	}
+	testwait.Until(t, "the shared listener's copy to read "+ended+" gone", func() (session.State, bool) {
+		_, state := shared.harness.sessions.Lookup(ended)
+		return state, state == session.Gone
+	})
+	shared.requireConsumer(t, ended)
+	floor := lastResumeRecord(t, shared.harness.client, ended)
+
+	loop.intervals(t, 2)
+
+	shared.requireNoConsumer(t, ended)
+	if after := lastResumeRecord(t, shared.harness.client, ended); after <= floor {
+		t.Fatalf("no resume record of %s was written by the delete of its consumer (newest at sequence %d, %d before it)", ended, after, floor)
+	}
+}
