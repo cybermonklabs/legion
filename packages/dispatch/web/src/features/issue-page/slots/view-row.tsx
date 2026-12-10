@@ -18,7 +18,7 @@ import type { SlotProps } from "../slot-props";
 import { useWaitingCount } from "../threads/ThreadList";
 import { useIssueKeymap } from "../useIssueKeymap";
 import { useFollowing } from "./following";
-import { takeViewPress, useViewPress } from "./stage";
+import { useTakeViewPress, useViewPress } from "./view-press";
 
 /**
  * The view row (R2, R11): the view controls - Dashboard first, Conversation with no count, the
@@ -76,7 +76,7 @@ const ViewRowCounts = memo(function ViewRowCounts({
 /** Read the live route below the count boundary, as the row's key bindings do, and the press of
  *  a view control the page's stage took and has not followed yet (`useViewPress`), whose view the
  *  row draws as the one on from that press's own commit. The row hands each press of a control to
- *  that stage (`takeViewPress`). */
+ *  that stage (`useTakeViewPress`). */
 function ViewRowControls({
   issue,
   signals,
@@ -87,7 +87,8 @@ function ViewRowControls({
 }): ReactNode {
   const { hash, pathname, search } = useLocation();
   const following = useFollowing();
-  const press = useViewPress(issue.key, following);
+  const press = useViewPress(following);
+  const takePress = useTakeViewPress();
   const route = parseIssuePath(pathname, search);
   const paned = useMediaQuery(CONTENTS_PANE_QUERY);
   const row = useRef<HTMLDivElement | null>(null);
@@ -110,7 +111,7 @@ function ViewRowControls({
           paned || active !== "conversation" ? undefined : <OutlineSheet slot={{ issue, route }} />
         }
         signals={signals}
-        takePress={(preset, to) => takeViewPress(issue.key, preset, to)}
+        takePress={takePress}
         threads={threads}
       />
     </div>

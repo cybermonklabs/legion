@@ -101,8 +101,8 @@ export function IssuePresets({
   signals?: Readonly<Record<Filter, PresetSignal>>;
   /** Takes a press of a control first, given the view it turns on and that view's address, and
    *  answers whether it took it: a press taken goes no further, and the page's stage, which the
-   *  view row hands it to (`slots/stage.tsx`'s `takeViewPress`), goes to the address itself. A
-   *  press not taken, or any press where none is given, goes to the address at once. */
+   *  view row hands it to (`slots/view-press.tsx`'s `useTakeViewPress`), goes to the address
+   *  itself. A press not taken, or any press where none is given, goes to the address at once. */
   takePress?: (preset: Preset, to: string) => boolean;
   /** What the Threads control draws after its name: the number of the rows of Waiting on me, in
    *  the words `new_replies` (dispatch://INFRA-5704/spec#b-r-control). It is read off no tree, so

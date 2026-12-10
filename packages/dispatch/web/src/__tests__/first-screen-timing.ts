@@ -39,6 +39,28 @@ export function spyOnRum(user: "changed" | "navigation") {
   };
 }
 
+/** Runs `observeBrowserTimings` as `main.tsx` does before the first render, leaving live the
+ *  window listeners it adds for the page's life, the press's among them, and answers what removes
+ *  them. */
+export function observeWithListeners(observeBrowserTimings: () => void): () => void {
+  const listeners: Parameters<typeof window.addEventListener>[] = [];
+  const addListener = window.addEventListener.bind(window);
+  const listen = spyOn(window, "addEventListener").mockImplementation(
+    (...args: Parameters<typeof window.addEventListener>) => {
+      listeners.push(args);
+      addListener(...args);
+    }
+  );
+  try {
+    observeBrowserTimings();
+  } finally {
+    listen.mockRestore();
+  }
+  return () => {
+    for (const args of listeners) window.removeEventListener(...args);
+  };
+}
+
 /** A stand-in for Chromium's Element Timing observer on a shown page. It keeps the page's own
  *  `document.hidden` and `PerformanceObserver` when it is made; `install` shows the page and puts
  *  the stand-in in place, `observe` installs it and runs the code under test's observer at a

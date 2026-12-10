@@ -7,7 +7,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -15,7 +14,6 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { primarySpec } from "../../../api/issue-cache";
 import { afterComponents } from "../../../components/after-components";
 import { takeRoutePress } from "../../../lib/browser-timings";
-import { keyedListeners } from "../../../lib/keyed-listeners";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { focusOnDocument } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
@@ -32,6 +30,7 @@ import { useFollowing } from "./following";
 import { ViewDashboardSlot } from "./view-dashboard";
 import { ViewDecisionsSlot } from "./view-decisions";
 import { ViewPlanSlot } from "./view-plan";
+import { useViewPress, useViewPresses, type ViewPress } from "./view-press";
 import { ViewSpecSlot } from "./view-spec";
 import { ViewThreadsSlot } from "./view-threads";
 import { ViewVerificationSlot } from "./view-verification";
@@ -39,10 +38,10 @@ import { ViewVerificationSlot } from "./view-verification";
 /**
  * The stage: the outline, or one view in its place, never both. The `preset` the address opens
  * chooses one slot - or, until its move follows the address, the preset of a press of a view
- * control the stage took (`takeViewPress`): the body, which draws the outline, with no view on,
- * and that view's own slot under Dashboard, Spec, Verification, Plan, Decisions or Threads. Each
- * slot draws its own measure, so the stage adds no box and no width. A view whose slot is not
- * filled yet draws nothing.
+ * control the stage took (`useTakeViewPress`): the body, which draws the outline, with no view
+ * on, and that view's own slot under Dashboard, Spec, Verification, Plan, Decisions or Threads.
+ * Each slot draws its own measure, so the stage adds no box and no width. A view whose slot is
+ * not filled yet draws nothing.
  *
  * A change of view first draws its loading line while the view row names the destination: the
  * address names it already where the address changed - a chord, a link, Back - and a press of a
@@ -102,7 +101,7 @@ export function StageSlot({
 }): ReactNode {
   const { hash, pathname, search } = useLocation();
   const following = useFollowing();
-  const press = useViewPress(props.issue.key, following);
+  const press = useViewPress(following);
   const address = issueAddress(props.route, search, hash, primarySpec(props.issue)?.slug);
   // The view a press the stage took turns on, until its move follows the view's address, which
   // names no node; else the address's own.
@@ -131,7 +130,7 @@ export function StageSlot({
   const swapped = undrawn?.following === following;
   const outline = beside && (!filled[preset] || swapped);
   const View = outline ? undefined : views[preset];
-  const follow = useFollowPress(props.issue.key, following, press, acts);
+  const follow = useFollowPress(following, press, acts);
   const { actedBeforeMount, mounting, mounts, waitsToMount } = useViewMount(
     preset,
     View === undefined,
@@ -139,7 +138,7 @@ export function StageSlot({
     viewBox,
     follow
   );
-  useTakeViewPresses(props.issue.key, {
+  useTakeViewPresses({
     following,
     here: `${pathname}${search}${hash}`,
     preset,
@@ -284,89 +283,24 @@ function useViewMount(
 }
 
 /**
- * A press of a view control that the stage of its issue took (`takeViewPress`) and has not
- * followed yet: the view it turns on (`preset`), that view's address (`to`), the following of the
- * address it was made at (`from`, `useFollowing`), and what hands the press back to the browser
- * timings as the start of the navigation its move makes (`handBack`, `takeRoutePress`), which
- * they then time as one made in the press's handler. It holds for that following alone: the
- * address followed anew - by the press's own move, a chord, a link, Back - ends it.
+ * Takes the presses of the page's view controls for the stage while it is drawn
+ * (`useTakeViewPress`), by what its last commit drew (`drawn`). While the stage holds no press, a
+ * press that turns on the view drawn, or one whose view the stage draws at once, as an outline
+ * that stays (`waitsToMount`), draws no loading line and is not taken: the address alone changes,
+ * as where no stage is drawn. Every other press is taken, and ends the press the stage held, but
+ * two: a press of the view the held press turns on, which is that press's own, and a press back
+ * to the address the page is at, which only ends the held press, since there is nowhere to move:
+ * the stage draws that address's view again, mounted anew, as after any switch. Leaving the page
+ * ends the press the stage holds.
  */
-interface ViewPress {
-  readonly from: string;
-  readonly handBack: () => void;
+function useTakeViewPresses(drawn: {
+  readonly following: string;
+  readonly here: string;
   readonly preset: Preset;
-  readonly to: string;
-}
-
-/** The press each issue's stage took and has not followed yet, by the issue's key. */
-const viewPresses = new Map<string, ViewPress>();
-
-/** Who hears each change of an issue's entry in `viewPresses` (`useViewPress`), by its key. */
-const viewPressListeners = keyedListeners();
-
-/** What the stage drawn for each issue does with a press of one of its view controls, by the
- *  issue's key (`useTakeViewPresses`). */
-const viewPressTakers = new Map<string, (preset: Preset, to: string) => boolean>();
-
-/** Sets `issue`'s press to `press`, or to none where it is undefined, and tells every reader of
- *  that issue's press (`useViewPress`). */
-function setViewPress(issue: string, press: ViewPress | undefined): void {
-  if (viewPresses.get(issue) === press) return;
-  if (press === undefined) viewPresses.delete(issue);
-  else viewPresses.set(issue, press);
-  viewPressListeners.tell(issue);
-}
-
-/**
- * The press of a view control that `issue`'s stage took at `following`, the following of the
- * address the caller draws, and has not followed yet: undefined for none, and for one an address
- * followed since has ended. From that press's commit until its move, the view row draws the view
- * it turns on as the one on (`slots/view-row.tsx`) and the stage draws that view's loading line.
- */
-export function useViewPress(issue: string, following: string): ViewPress | undefined {
-  const subscribe = useCallback(
-    (listener: () => void) => viewPressListeners.subscribe(issue, listener),
-    [issue]
-  );
-  const press = useSyncExternalStore(subscribe, () => viewPresses.get(issue));
-  return press?.from === following ? press : undefined;
-}
-
-/**
- * Hands a press of a view control of `issue`'s page - one that turns on `preset`, whose address is
- * `to` - to the stage drawn for that issue, and answers whether the stage took it. A press the
- * stage takes is acknowledged in its own commit - its control drawn on, its view's loading line -
- * from that press alone, and the stage follows `to` a frame and a task later, in the task that
- * mounts the view (`useViewMount`), or at the reader's next act where that comes first
- * (`useFollowPress`): neither the router's move nor what reads the address draws in the press's
- * task. Where it answers false - no stage is drawn, or the press draws no loading line
- * (`useTakeViewPresses`) - the caller goes to `to` itself, at once.
- */
-export function takeViewPress(issue: string, preset: Preset, to: string): boolean {
-  return viewPressTakers.get(issue)?.(preset, to) === true;
-}
-
-/**
- * Takes the presses of `issue`'s view controls for the stage while it is drawn (`takeViewPress`),
- * by what its last commit drew (`drawn`). While the stage holds no press, a press that turns on
- * the view drawn, or one whose view the stage draws at once, as an outline that stays
- * (`waitsToMount`), draws no loading line and is not taken: the address alone changes, as where
- * no stage is drawn. Every other press is taken, and ends the press the stage held, but two: a
- * press of the view the held press turns on, which is that press's own, and a press back to the
- * address the page is at, which only ends the held press, since there is nowhere to move: the
- * stage draws that address's view again, mounted anew, as after any switch. Leaving the page ends
- * the press the stage holds.
- */
-function useTakeViewPresses(
-  issue: string,
-  drawn: {
-    readonly following: string;
-    readonly here: string;
-    readonly preset: Preset;
-    readonly views: ViewSlots;
-    readonly waitsToMount: (drawsBody: boolean) => boolean;
-  }
-): void {
+  readonly views: ViewSlots;
+  readonly waitsToMount: (drawsBody: boolean) => boolean;
+}): void {
+  const presses = useViewPresses();
   const last = useRef(drawn);
   useLayoutEffect(() => {
     last.current = drawn;
@@ -374,7 +308,7 @@ function useTakeViewPresses(
   useLayoutEffect(() => {
     const take = (preset: Preset, to: string): boolean => {
       const { following, here, views, waitsToMount } = last.current;
-      const held = viewPresses.get(issue);
+      const held = presses.held();
       const live = held?.from === following ? held : undefined;
       if (live?.preset === preset) return true;
       if (
@@ -383,22 +317,21 @@ function useTakeViewPresses(
       ) {
         return false;
       }
-      setViewPress(
-        issue,
+      presses.set(
         to === here ? undefined : { from: following, handBack: takeRoutePress(), preset, to }
       );
       return true;
     };
-    viewPressTakers.set(issue, take);
+    presses.take = take;
     return () => {
-      if (viewPressTakers.get(issue) === take) viewPressTakers.delete(issue);
-      setViewPress(issue, undefined);
+      if (presses.take === take) presses.take = undefined;
+      presses.set(undefined);
     };
-  }, [issue]);
+  }, [presses]);
 }
 
 /**
- * The move of the press of a view control that `issue`'s stage took (`press`): it follows the
+ * The move of the press of a view control that the stage took (`press`): it follows the
  * press's address and commits that with its effects, so the address and everything that reads it
  * change then, none of them in the press's own task. It first hands the press back to the browser
  * timings (`ViewPress`'s `handBack`), so the visit the move opens is timed from the press, as one
@@ -407,10 +340,10 @@ function useTakeViewPresses(
  * since the press - a key, a press, a wheel, a touch (`READER_ACTS`) - makes it first, as the act
  * begins, so whatever the act reaches reads the press's address, as it would have had the press
  * moved at once: a chord pressed then toggles the view the press turned on (`useIssueKeymap.ts`),
- * and a press of another view's control leaves an entry of the history for each press, as it
- * did. A press an address followed since has ended moves nowhere, and the stage forgets it in the
- * commit that follows that address (`following`), so no later following takes it up again, as
- * one of the browser's own entries, which share one key (`useFollowing`), could.
+ * and a press of another view's control leaves an entry of the history for each press. A press
+ * an address followed since has ended moves nowhere, and the stage forgets it in the commit that
+ * follows that address (`following`), so no later following takes it up again, as one of the
+ * browser's own entries, which share one key (`useFollowing`), could.
  *
  * The reader's acts are watched from the press's own commit, as a following's are from the
  * following's (`ReaderActsWatch`). The move starts the watch of the following it opens (`acts`),
@@ -419,34 +352,34 @@ function useTakeViewPresses(
  * `useAddressActed`), as where the address itself changed.
  */
 function useFollowPress(
-  issue: string,
   following: string,
   press: ViewPress | undefined,
   acts: RefObject<AbortController | undefined>
 ): (preset: Preset) => void {
+  const presses = useViewPresses();
   const navigate = useNavigate();
   const go = useRef(navigate);
   useLayoutEffect(() => {
     go.current = navigate;
   });
   useLayoutEffect(() => {
-    const held = viewPresses.get(issue);
-    if (held !== undefined && held.from !== following) setViewPress(issue, undefined);
-  }, [following, issue]);
+    const held = presses.held();
+    if (held !== undefined && held.from !== following) presses.set(undefined);
+  }, [following, presses]);
   const pressActs = useRef<AbortController | undefined>(undefined);
   const follow = useCallback(
     (preset: Preset) => {
-      const held = viewPresses.get(issue);
+      const held = presses.held();
       if (held?.preset !== preset) return;
       const acted = pressActs.current?.signal.aborted === true;
       held.handBack();
       flushSync(() => {
-        setViewPress(issue, undefined);
+        presses.set(undefined);
         go.current(held.to);
       });
       if (acted) acts.current?.abort();
     },
-    [acts, issue]
+    [acts, presses]
   );
   useLayoutEffect(() => {
     if (press === undefined) return;
@@ -710,7 +643,12 @@ function StageBox({
  * navigation in) React keeps the screen a Suspense boundary already shows until the thrown
  * promise settles, and `HeldWhileKept`'s never does: such a switch would never commit, and the
  * address would change while the view row, the loading line and the view left stayed as they
- * were.
+ * were. The press's move needs a navigation that is no transition too (`useFollowPress`):
+ * `flushSync` commits the end of the press at once but not a navigation in a transition, so that
+ * commit would end the press while the address is still the one the press left, the view row and
+ * the stage would go back to the view left, the stage would mount that view again behind its
+ * loading line (`useViewMount`), and it would switch to the press's view only once the transition
+ * committed.
  */
 function KeptSlot({ children, kept }: { children: ReactNode; kept: boolean }): ReactNode {
   const box = useRef<HTMLDivElement>(null);

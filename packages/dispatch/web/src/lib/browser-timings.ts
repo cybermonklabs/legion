@@ -155,7 +155,7 @@ function holdRoutePress(press: RoutePress): void {
  * (`holdRoutePress`). A press the page makes no navigation for is never handed back and times
  * nothing. The new issue page's stage takes a press of a view control so, and makes its
  * navigation a frame and a task later, or at the reader's next act (`slots/stage.tsx`'s
- * `takeViewPress`).
+ * `useTakeViewPresses`).
  */
 export function takeRoutePress(): () => void {
   const press = navigationPress;

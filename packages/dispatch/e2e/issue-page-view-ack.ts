@@ -60,29 +60,7 @@ export function watchViewAcknowledgment(page: Page, preset: TimedView) {
       // behind is named by its source - its file, function and character position, which the
       // build's source map turns into a line of source. Null where the browser records none of
       // them, or before the click.
-      type LongFrameScript = {
-        duration: number;
-        executionStart: number;
-        forcedStyleAndLayoutDuration: number;
-        invoker: string;
-        invokerType: string;
-        sourceCharPosition: number;
-        sourceFunctionName: string;
-        sourceURL: string;
-        startTime: number;
-      };
-      type LongFrame = {
-        blockingDuration: number;
-        duration: number;
-        renderStart: number;
-        scripts: LongFrameScript[];
-        startTime: number;
-        styleAndLayoutStart: number;
-      };
-      type NativeLongFrame = PerformanceEntry &
-        Omit<LongFrame, "scripts" | "startTime"> & {
-          scripts: (PerformanceEntry & Omit<LongFrameScript, "startTime">)[];
-        };
+      type NativeLongFrame = PerformanceEntry & { scripts: PerformanceEntry[] };
       const loadingSelector = `[data-view-loading="${target}"]`;
       const targetSelector = `[data-${target}-body]`;
       const events: EventReading[] = [];
@@ -98,24 +76,6 @@ export function watchViewAcknowledgment(page: Page, preset: TimedView) {
       // The native entries alone, copied in `read` for the press's window only, so the callback
       // does almost no work on the page it measures.
       const longFrames: NativeLongFrame[] = [];
-      const copyLongFrame = (native: NativeLongFrame): LongFrame => ({
-        blockingDuration: native.blockingDuration,
-        duration: native.duration,
-        renderStart: native.renderStart,
-        scripts: native.scripts.map((script) => ({
-          duration: script.duration,
-          executionStart: script.executionStart,
-          forcedStyleAndLayoutDuration: script.forcedStyleAndLayoutDuration,
-          invoker: script.invoker,
-          invokerType: script.invokerType,
-          sourceCharPosition: script.sourceCharPosition,
-          sourceFunctionName: script.sourceFunctionName,
-          sourceURL: script.sourceURL,
-          startTime: script.startTime,
-        })),
-        startTime: native.startTime,
-        styleAndLayoutStart: native.styleAndLayoutStart,
-      });
       const takeLongFrames = (entries: PerformanceEntry[]) => {
         longFrames.push(...(entries as NativeLongFrame[]));
       };
@@ -268,7 +228,10 @@ export function watchViewAcknowledgment(page: Page, preset: TimedView) {
                         entry.startTime + entry.duration >= windowStart &&
                         entry.startTime <= windowEnd
                     )
-                    .map(copyLongFrame),
+                    .map((entry) => ({
+                      ...entry.toJSON(),
+                      scripts: entry.scripts.map((script) => script.toJSON()),
+                    })),
             mounted: mounted ?? null,
             name,
           };

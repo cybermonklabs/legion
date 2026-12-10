@@ -7,6 +7,7 @@ import { BrowserRouter, MemoryRouter, useLocation } from "react-router-dom";
 import {
   elementPaint,
   elementTimingObserver,
+  observeWithListeners,
   spyOnRum,
 } from "../../../__tests__/first-screen-timing";
 import { nextFrame } from "../../../__tests__/frames";
@@ -542,26 +543,30 @@ function stubViewRowReads(): () => void {
 
 /** Draws the page's view row and stage at Spec's address (`ViewRowAndStage`) at 1440 px, where
  *  the row draws its seven toggles, over reads that answer nothing, with the frames held by hand
- *  (`framesByHand`); `body` runs against them, and each is taken away after it. */
+ *  (`framesByHand`); `body` runs against them, and each is taken away after it. The page's root
+ *  logs the address of each of its draws to `located`, and each view the address of its mount and
+ *  of each address it draws after it to `mounted` (`raceViews`). */
 async function atSpecWithFramesHeld(
   body: (page: {
     readonly frames: HeldFrames;
     readonly located: string[];
+    readonly mounted: string[];
     readonly view: RenderResult;
   }) => Promise<void>
 ): Promise<void> {
   const restoreReads = stubViewRowReads();
   const frames = framesByHand();
   const located: string[] = [];
+  const mounted: string[] = [];
   const view = render(
     <MemoryRouter initialEntries={[presetPath(KEY, "spec")]}>
       <AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <ViewRowAndStage issue={issueDetails()} located={located} views={raceViews([])} />
+        <ViewRowAndStage issue={issueDetails()} located={located} views={raceViews(mounted)} />
       </AppProviders>
     </MemoryRouter>
   );
   try {
-    await body({ frames, located, view });
+    await body({ frames, located, mounted, view });
   } finally {
     view.unmount();
     frames.restore();
@@ -572,16 +577,23 @@ async function atSpecWithFramesHeld(
 // A press of a view control draws its acknowledgment - its control on, its view's loading line -
 // from the press alone, in the press's own commit, and leaves the router's move, with every draw
 // of what reads the address, to the task that mounts the view a frame and a task later, where the
-// reader makes no act before it (`takeViewPress`). The case presses Plan's toggle at Spec's
-// address with the frames held: the press's commit draws Plan's toggle on and Plan's loading line
-// while the page's root, which reads the address, draws nothing; the mount's task moves the
-// address to Plan's and mounts Plan at it. With the press going to the address in its own
-// handler, the root draws Plan's address in the press's commit, and the case fails there.
+// reader makes no act before it (`useTakeViewPress`). That task moves the address before it
+// mounts the view, so the view mounts in the following the move opens: mounted first, it would
+// mount in the following left, whose acts a mouse press's own pointerdown has already aborted, and
+// its stage would take no focus (`ViewStage`). The case presses Plan's toggle at Spec's address
+// with the frames held: the press's commit draws Plan's toggle on and Plan's loading line while
+// the page's root, which reads the address, draws nothing; the mount's task moves the address to
+// Plan's and mounts Plan at it. A click sends no pointerdown, so the case reads the address at
+// each of Plan's mounts (`mounted`), not the focus. With the press going to the address in its
+// own handler, the root draws Plan's address in the press's commit, and the case fails there; with
+// the move made after the mount's commit, Plan first mounts at Spec's address, and the case fails
+// at its mounts.
 test("a press of a view control draws its control on and its loading line in its own commit, and moves to the view's address in the task that mounts the view", async () => {
-  await atSpecWithFramesHeld(async ({ frames, located, view }) => {
+  await atSpecWithFramesHeld(async ({ frames, located, mounted, view }) => {
     expect(view.getByRole("treeitem")).toHaveTextContent(presetPath(KEY, "spec"));
     const toggle = view.getByRole("button", { name: PRESET_NAMES.plan, pressed: false });
     const drawnBefore = located.length;
+    const mountedBefore = mounted.length;
     act(() => toggle.click());
     expect(toggle, "the press's commit left Plan's toggle off").toHaveAttribute(
       "aria-pressed",
@@ -597,6 +609,9 @@ test("a press of a view control draws its control on and its loading line in its
     expect(located.at(-1), "the mount's task left the address at Spec's").toBe(
       presetPath(KEY, "plan")
     );
+    expect(mounted.slice(mountedBefore), "Plan's view first mounted at Spec's address").toEqual([
+      presetPath(KEY, "plan"),
+    ]);
     expect(view.getByRole("treeitem")).toHaveTextContent(presetPath(KEY, "plan"));
     expect(view.queryByRole("status", { name: PRESET_NAMES.plan })).toBeNull();
     expect(toggle).toHaveAttribute("aria-pressed", "true");
@@ -673,24 +688,12 @@ test("a press of a view control the stage takes times its view's first screen fr
   const rumSpies = spyOnRum("changed");
   const elementTiming = elementTimingObserver();
   const originalURL = location.href;
-  const listeners: Parameters<typeof window.addEventListener>[] = [];
   elementTiming.install();
   history.replaceState(null, "", presetPath(KEY, "spec"));
   // No visit or press of another case's: the page starts here, as `main.tsx` starts it, with the
   // timings' window listeners, the press's among them.
   identifyBrowserUser(undefined);
-  const addListener = window.addEventListener.bind(window);
-  const listen = spyOn(window, "addEventListener").mockImplementation(
-    (...args: Parameters<typeof window.addEventListener>) => {
-      listeners.push(args);
-      addListener(...args);
-    }
-  );
-  try {
-    observeBrowserTimings();
-  } finally {
-    listen.mockRestore();
-  }
+  const removeListeners = observeWithListeners(observeBrowserTimings);
   const frames = framesByHand();
   const view = render(
     <BrowserRouter>
@@ -737,7 +740,7 @@ test("a press of a view control the stage takes times its view's first screen fr
   } finally {
     view.unmount();
     identifyBrowserUser(undefined);
-    for (const args of listeners) window.removeEventListener(...args);
+    removeListeners();
     frames.restore();
     rumSpies.mockRestore();
     elementTiming.restore();
