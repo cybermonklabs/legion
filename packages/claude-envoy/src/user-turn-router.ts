@@ -63,7 +63,7 @@ import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-str
 import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
 import { rememberBounded } from "./bounded-set"
 import type { ChannelNotificationOutcome } from "./envoy-channel-server"
-import { InboxLegacyConflictError, type InboxNotifier, inboxLineRows } from "./legion-inbox"
+import { InboxLegacyConflictError, type InboxNotifier, inboxLineUUID } from "./legion-inbox"
 import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
 import { ComposerSendRefused, type ModSession } from "./mod-session"
 import type { UserTurnState } from "./user-turn-state"
@@ -377,7 +377,7 @@ export function answerBtw(
  *  handed it, as the mod holds a prompt Claude Code has not written yet. A `/` message has no
  *  such row - the only row it writes is the one Claude Code echoes the command it ran in, which
  *  the live view draws nothing of (`./agent-stream-claude`, `runsCommandRow`). In a Legion pane,
- *  `uuid` is the row id the bridge writes the line under (`inboxLineRows`): only a row of that id
+ *  `uuid` is the row id the bridge writes the line under (`inboxLineUUID`): only a row of that id
  *  is this Send's write, whatever another row says. */
 interface AwaitedRow {
   readonly body: string
@@ -769,18 +769,15 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         startHandoff()
         // Set the match before handing the message over: its transcript event may arrive before
         // the delivery answers. A Stop can still withdraw it before this callback runs. In a
-        // pane, the bridge writes it under the line's own row id.
+        // pane, the bridge writes it under the line's own row id, the one the inbox notifier
+        // writes the line under (`inboxLineUUID`).
         const expected = expectRow(
           turn.body,
           turn.messageId,
           key,
           inboxRows === undefined
             ? undefined
-            : inboxLineRows(
-                { nativeAttempt: { messageId: delivery.id, attempt: delivery.attempt } },
-                turn.messageId,
-                inboxRows,
-              ).uuid,
+            : inboxLineUUID({ messageId: delivery.id, attempt: delivery.attempt }, inboxRows),
           bridgeWritten,
         )
         const writing = start(expected)
@@ -877,6 +874,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    * moves a follow-up body that names a withdrawn attempt 1 to this session's later attempt of
    * the message, where it would answer a Send the session may run. The Stop's own error reply on
    * a withdrawn attempt (`STOP_WITHDREW_SEND`) goes through `postHeld` itself (`withdrawals`).
+   * An answer posted whose record then cannot be saved rejects with `ReplyNotRecordedError`,
+   * which says it was posted.
    */
   const post = (
     delivery: DispatchDelivery,
@@ -890,12 +889,18 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         return
       }
       await postHeld(delivery, result, acceptingSessionId)
+      // Dispatch has the attempt's outcome before this owned action lets a Stop or recovery
+      // read it.
+      try {
+        await recordReply(key)
+      } catch (error) {
+        throw new ReplyNotRecordedError(delivery.id, error)
+      }
     })
   }
 
-  /** Posts one answer to a delivery as an action on its attempt that the caller holds (`post`).
-   *  A post that fails rejects with its own error; a posted answer whose record then cannot be
-   *  saved rejects with `ReplyNotRecordedError`, which says it was posted. */
+  /** Posts one answer to a delivery as an action on its attempt that the caller holds (`post`),
+   *  and saves no record of it (`recordReply`). A post that fails rejects with its own error. */
   const postHeld = async (
     delivery: DispatchDelivery,
     result: DeliveryReplyArgs,
@@ -909,14 +914,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       rememberBounded(answered, key, ANSWERED_DELIVERIES_MAX)
     }
     await posted(delivery, reply(delivery, { ...result, followUp }, acceptingSessionId))
-    // Dispatch has the attempt's outcome before this owned action lets a Stop or recovery read it.
-    try {
-      if (state.command(key) === "started") await state.confirmCommand(key)
-      else await state.confirmReceipt(key)
-    } catch (error) {
-      throw new ReplyNotRecordedError(delivery.id, error)
-    }
   }
+
+  /** Saves that Dispatch holds the outcome of the attempt `key` names, which an answer posted on
+   *  it gave: its command answered, or else its receipt confirmed. */
+  const recordReply = (key: string): Promise<void> =>
+    state.command(key) === "started" ? state.confirmCommand(key) : state.confirmReceipt(key)
 
   /** Waits for `posting`, a reply to `delivery`: one Dispatch made and gave no copy of its answer
    *  for (`DispatchWriteLandedError`) is posted, and stderr says so (`replyWarning`); any other
@@ -933,36 +936,125 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     }
   }
 
-  /** Stop error replies posted but not yet recorded in the turn file. Retain unresolved entries
-   *  until a confirmation succeeds, so a failed save never causes another visible reply. */
-  const stopReplies = new Set<string>()
+  /** The error replies this session posted on an attempt whose record in the turn file did not
+   *  then save, by attempt key: the Stop's error reply of a withdrawn Send (`STOP_WITHDREW_SEND`)
+   *  and the error reply of a Send whose write cannot be told (`NATIVE_WRITE_UNKNOWN_REPLY`). The
+   *  two never share an attempt, since no Stop withdraws a Send whose write cannot be told. A key
+   *  stays until its record saves, so a failed save never causes another visible reply. */
+  const unrecordedReplies = new Set<string>()
+
+  /**
+   * Posts one error reply on the attempt `key` names, then saves its record (`record`), as the
+   * attempt's action its caller holds. Where a reply an earlier step posted still waits for its
+   * record (`unrecordedReplies`), only the record is saved, so a failed save never causes another
+   * visible reply. `post` answers "posted" once it posted the reply; "settled" where Dispatch
+   * already holds the attempt's outcome, so it posted nothing and the record is saved all the
+   * same; and "stopped" where the step ends with nothing posted or saved. A post that fails
+   * rejects with its own error. A record that fails rejects with `ReplyNotRecordedError`, which
+   * says the reply was posted, where a reply waits for it, and with its own error where none does.
+   */
+  const replyRecorded = async (
+    key: string,
+    messageId: string,
+    post: () => Promise<"posted" | "settled" | "stopped">,
+    record: () => Promise<void>,
+  ): Promise<void> => {
+    if (!unrecordedReplies.has(key)) {
+      const outcome = await post()
+      if (outcome === "stopped") return
+      if (outcome === "posted") unrecordedReplies.add(key)
+    }
+    try {
+      await record()
+    } catch (error) {
+      throw unrecordedReplies.has(key) ? new ReplyNotRecordedError(messageId, error) : error
+    }
+    unrecordedReplies.delete(key)
+  }
 
   /** This session's record of its Stops' withdrawals, as the shared accept step and recovery read
    *  it. A withdrawal whose Stop answer Dispatch never recorded, from a process before this one or
    *  from this one once Dispatch can no longer record it, is answered, where Dispatch answers the
    *  attempt accepted and unsettled or refuses its accept as stale, with the error reply a Stop
    *  posts where no answer of it names the Send (`STOP_WITHDREW_SEND`), as the attempt's action
-   *  its caller holds, once in this process (`stopReplies`). */
+   *  its caller holds, once in this process (`replyRecorded`). */
   const withdrawals: UserTurnWithdrawals = {
     withdrawn: (key) => state.withdrawal(key) !== undefined,
     now: state.now,
     stopAnswerDue: state.stopAnswerDue,
-    async answer(delivery) {
+    answer(delivery) {
       const key = handledAttemptKey(delivery.id, delivery.attempt)
-      if (stopReplies.has(key)) return
-      try {
-        await postHeld(delivery, { error: STOP_WITHDREW_SEND })
-      } catch (error) {
-        if (error instanceof ReplyNotRecordedError) {
-          stopReplies.add(key)
-        }
-        throw error
-      }
+      return replyRecorded(
+        key,
+        delivery.id,
+        async () => {
+          await postHeld(delivery, { error: STOP_WITHDREW_SEND })
+          return "posted"
+        },
+        () => recordReply(key),
+      )
     },
     async answered(key) {
       await state.confirmReceipt(key)
-      stopReplies.delete(key)
+      unrecordedReplies.delete(key)
     },
+  }
+
+  /**
+   * Refuses the Send of the attempt `key` names, `attempt` of `messageId`, which a Stop withdrew
+   * and this session holds no reservation of, as a recovery pass's action on the attempt's owner
+   * (`recover`). A Stop can withdraw a Send before prepare, leaving no reservation or accept to
+   * recover: it is refused once its answer is owed, and never given a reservation or an accept.
+   * Until the refusal is confirmed, the saved withdrawal keeps both frames and later passes from
+   * handing the Send over. The answer is owed once Dispatch can no longer record the Stop's answer
+   * (`stopAnswerDue`), and the error reply posts only where Dispatch holds no outcome of the
+   * attempt: a read of the message, inside the step, that shows it withdrawn or settled settles
+   * the refusal with no post, and a read that fails leaves the withdrawal for a later pass
+   * (`attemptSettledAtDispatch`). A failure is a warning.
+   */
+  const refuseWithdrawal = async (
+    key: string,
+    { messageId, attempt }: { readonly messageId: string; readonly attempt: number },
+    actorId: string,
+  ): Promise<void> => {
+    if (
+      options.sessionId() !== actorId ||
+      state.withdrawal(key) === undefined ||
+      state.handled(key) ||
+      state.canRecover(key) ||
+      !stopAnswerOwed(state.stopAnswerDue(key), state.now())
+    )
+      return
+    try {
+      await replyRecorded(
+        key,
+        messageId,
+        async () => {
+          const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
+          if (dispatch === undefined || options.sessionId() !== actorId) return "stopped"
+          const settledThere = await attemptSettledAtDispatch(dispatch, messageId, attempt, actorId)
+          if (options.sessionId() !== actorId) return "stopped"
+          if (settledThere) {
+            options.log?.(
+              `Dispatch holds the outcome of attempt ${key}, which a Stop withdrew, so its error reply is not posted`,
+            )
+            return "settled"
+          }
+          await posted(
+            { id: messageId },
+            dispatch.deliveryReply("message", messageId, {
+              actor: { kind: "session", id: actorId },
+              attempt,
+              error: STOP_WITHDREW_SEND,
+            }),
+          )
+          return "posted"
+        },
+        () => state.confirmRefusal(key),
+      )
+    } catch (error) {
+      warn(`could not recover Claude message ${key}: ${messageFor(error)}`)
+    }
   }
 
   /** The reservations a recovery pass walks: every one but a Send whose native write is unknown
@@ -977,32 +1069,25 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     settleNativeWrite: state.settleNativeWrite,
   }
 
-  /** The error replies of Sends whose write cannot be told (`NATIVE_WRITE_UNKNOWN_REPLY`) posted
-   *  but not yet recorded in the turn file. The next step saves the record alone, so a failed
-   *  save never causes another visible reply. */
-  const unknownReplies = new Set<string>()
-
   /** Answers the Send whose write cannot be told (`UserTurnState.writeUnknown`), which Dispatch
    *  holds `accepted` and unsettled, as the attempt's action its caller holds: one error reply,
-   *  `NATIVE_WRITE_UNKNOWN_REPLY`, then its record (`postHeld`). A reply that fails rejects and
-   *  leaves the reservation to the next step. */
+   *  `NATIVE_WRITE_UNKNOWN_REPLY`, then its record (`replyRecorded`). A reply that fails rejects
+   *  and leaves the reservation to the next step. */
   const answerUnknownWrite = async (
     accepted: Extract<AcceptedUserTurnDelivery, { receipt: "unwritten" }>,
   ): Promise<void> => {
     const { delivery } = accepted
     const key = handledAttemptKey(delivery.id, delivery.attempt)
     if (!state.writeUnknown(key)) return
-    if (unknownReplies.has(key)) {
-      await state.confirmReceipt(key)
-      unknownReplies.delete(key)
-      return
-    }
-    try {
-      await postHeld(delivery, { error: NATIVE_WRITE_UNKNOWN_REPLY })
-    } catch (error) {
-      if (error instanceof ReplyNotRecordedError) unknownReplies.add(key)
-      throw error
-    }
+    await replyRecorded(
+      key,
+      delivery.id,
+      async () => {
+        await postHeld(delivery, { error: NATIVE_WRITE_UNKNOWN_REPLY })
+        return "posted"
+      },
+      () => recordReply(key),
+    )
   }
 
   /** Whether Dispatch's thread of the message `messageId` holds its attempt `attempt` and no
@@ -1386,13 +1471,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               .filter((key) => stopAnswerOwed(state.stopAnswerDue(key), began)),
           )
           // A Stop can withdraw a Send before prepare, leaving no reservation or accept to
-          // recover. Refuse it under its owner once the answer is owed; never create a reservation
-          // or try to accept it. Until the refusal is confirmed, the saved withdrawal keeps both
-          // frames and later passes from handing the Send over. The answer is owed once Dispatch
-          // can no longer record the Stop's answer (`stopAnswerDue`), and the error reply posts
-          // only where Dispatch holds no outcome of the attempt: a read of the message, inside the
-          // step, that shows it withdrawn or settled settles the refusal with no post, and a read
-          // that fails leaves the withdrawal for a later pass (`attemptSettledAtDispatch`).
+          // recover: each such Send whose answer is owed is refused under its owner
+          // (`refuseWithdrawal`).
           for (const key of state.withdrawnAttempts()) {
             if (
               state.handled(key) ||
@@ -1404,54 +1484,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             if (parsed === undefined) continue
             await recoverOnAttempt(
               key,
-              async () => {
-                if (
-                  options.sessionId() !== actorId ||
-                  state.withdrawal(key) === undefined ||
-                  state.handled(key) ||
-                  state.canRecover(key) ||
-                  !stopAnswerOwed(state.stopAnswerDue(key), state.now())
-                )
-                  return
-                try {
-                  if (!stopReplies.has(key)) {
-                    const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
-                    if (dispatch === undefined || options.sessionId() !== actorId) return
-                    const settledThere = await attemptSettledAtDispatch(
-                      dispatch,
-                      parsed.messageId,
-                      parsed.attempt,
-                      actorId,
-                    )
-                    if (options.sessionId() !== actorId) return
-                    if (settledThere) {
-                      options.log?.(
-                        `Dispatch holds the outcome of attempt ${key}, which a Stop withdrew, so its error reply is not posted`,
-                      )
-                    } else {
-                      await posted(
-                        { id: parsed.messageId },
-                        dispatch.deliveryReply("message", parsed.messageId, {
-                          actor: { kind: "session", id: actorId },
-                          attempt: parsed.attempt,
-                          error: STOP_WITHDREW_SEND,
-                        }),
-                      )
-                      stopReplies.add(key)
-                    }
-                  }
-                  try {
-                    await state.confirmRefusal(key)
-                  } catch (error) {
-                    throw stopReplies.has(key)
-                      ? new ReplyNotRecordedError(parsed.messageId, error)
-                      : error
-                  }
-                  stopReplies.delete(key)
-                } catch (error) {
-                  warn(`could not recover Claude message ${key}: ${messageFor(error)}`)
-                }
-              },
+              () => refuseWithdrawal(key, parsed, actorId),
               (step) => logQueuedRecovery(options.log, step),
             )
           }

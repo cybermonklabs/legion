@@ -273,9 +273,22 @@ export function inboxAttemptUUID(
   return `${tag.slice(0, -8)}${low.toString(16).padStart(8, "0")}`
 }
 
+/** The row id the bridge writes the line of a person's Send of `attempt`, or of a card of that
+ *  attempt, under on a bridge that takes `rows`: the attempt's own row id (`inboxAttemptUUID`) on
+ *  a guarded bridge, and its message's tag (`inboxUserUUID`) on any other. The inbox notifier
+ *  writes the line under it (`inboxLineRows`), and the router takes a row of that id alone as the
+ *  Send's write (`./user-turn-router`). */
+export function inboxLineUUID(
+  attempt: NonNullable<ChannelNotification["nativeAttempt"]>,
+  rows: InboxRows,
+): string {
+  return rows === "attempt" ? inboxAttemptUUID(attempt) : inboxUserUUID(attempt.messageId)
+}
+
 /** The row ids the bridge's line of `notification` carries on a bridge that takes `rows`, `id`
- *  being the id the bridge answers the line by: `uuid`, the row the bridge writes the line under,
- *  and, beside an attempt's own row id, `legacy`, its message's tag (`inboxUserUUID`). */
+ *  being the id the bridge answers the line by: `uuid`, the row the bridge writes the line under
+ *  (`inboxLineUUID` for a line of an attempt), and, beside an attempt's own row id, `legacy`, its
+ *  message's tag (`inboxUserUUID`). */
 export function inboxLineRows(
   notification: Pick<ChannelNotification, "nativeAttempt">,
   id: string,
@@ -283,8 +296,8 @@ export function inboxLineRows(
 ): { readonly uuid: string; readonly legacy?: string } {
   const attempt = notification.nativeAttempt
   if (attempt === undefined) return { uuid: inboxUserUUID(id) }
-  const legacy = inboxUserUUID(attempt.messageId)
-  return rows === "attempt" ? { uuid: inboxAttemptUUID(attempt), legacy } : { uuid: legacy }
+  const uuid = inboxLineUUID(attempt, rows)
+  return rows === "attempt" ? { uuid, legacy: inboxUserUUID(attempt.messageId) } : { uuid }
 }
 
 /** Never share a stop's socket with an earlier delivery that is still waiting to be taken. */

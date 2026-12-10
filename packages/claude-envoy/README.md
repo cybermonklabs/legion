@@ -971,7 +971,8 @@ A row of one attempt is then evidence of that attempt alone: a retry's card neve
 That bridge writes no such line while a row or a queued or sent line of the message's tag, which an earlier release wrote, may be the same Send, and answers `legacy_unknown`; a line of the message's tag that comes after one of the attempt's own id is answered `superseded`.
 On any other bridge the server keeps writing the message's tag alone (`inboxUserUUID`), as an earlier release did, which that bridge deduplicates against an earlier release's row or queued line, so the message is written once.
 A Send with its own row counts as written: no Stop names it, no frame hands it over again, and recovery confirms it only after Dispatch authorizes the attempt.
-A row of its own attempt that Claude Code appends after that read counts the same way, at once: the bridge can write a line the dead process handed it after the restarted process read the transcript.
+Where the mod is connected (Claude Code 2.1.310 or newer), a row of its own attempt that Claude Code appends after that read counts the same way, at once, when the mod reports the append: the bridge can write a line the dead process handed it after the restarted process read the transcript.
+A pane whose Claude Code runs no mod reports no such append, so there that row counts only at a later read of the transcript, and until then a Stop still withdraws and names its Send although the bridge wrote it.
 For a pending Send too, a pane's native append confirms only the Send whose actual inbox row id it carries, never another attempt whose text happens to match; on an unguarded bridge the actual message tag still needs the authoritative thread check.
 The live view maps restored exact row ids back to their candidate messages even when this process has no pending handoff for them; the exact UUID names the attempt, and `dispatchMessageId` names the message.
 A row under the message's tag alone, from an earlier release or a bridge without the guard, can be any attempt's, a later attempt's card included, and so can such a bridge's answer `taken`.
@@ -985,6 +986,7 @@ Where the Legion bridge answers a Stop naming the message of such a reservation,
 Beside another unsettled attempt of the message, the line may be that attempt's, and the Stop neither withdraws nor names the reservation whose read failed: it stays unknown as an attempt with a row under its message's tag alone does, so a later read that finds its own row counts it written, a later read that finds none leaves it unknown, and recovery answers it with the error above.
 Every other message, command reply and Stop answer recovers meanwhile.
 Each recovery pass reads the transcript of the same session id again, and the first read that succeeds settles each waiting reservation by the same rule; a read after a `/clear` moved the session reads nothing.
+Under the QA override `ENVOY_SESSION_ID` a `/clear` moves Claude Code to another native session and leaves the session id as it is, so there every read is of the native session the restore's first read named: once the mod reports another, a read reads nothing, and the reservations keep waiting.
 Where no native session id is known, neither the restore nor the live view reads a transcript, and the restore's reservations wait as for an unreadable one.
 With no such reservation, restore does not read the transcript.
 If the receipt fails after the Envoy frame was acknowledged, startup and heartbeat recovery retry it without another host handoff.
@@ -1015,13 +1017,13 @@ The server records the withdrawal of that attempt in the session's turn state be
 A retry that became a card contributes no person-message handoff: the mod's note withdraws only person rows, never cards.
 When no attempt or more than one can account for a row, the server logs the message id and sends `null` for that entry in `withdrawn_attempts`.
 Dispatch applies its newest-at-the-press rule only to that entry; every known entry keeps its attempt.
-Deploy the server that reads null entries before the plugin that sends them.
 A bridge ID that matches no unsettled attempt does not disappear from a successful answer: the server returns `cannot_stop` with the unidentified IDs and settles its known withdrawals through the unnamed error path.
 A Send whose record could not be written is left out of the Stop's answer, on the bridge path and on the tmux path, so Dispatch does not mark it Not run, and is answered with an error reply saying a Stop withdrew it; where that reply cannot be posted either, the frame returns to the listener and its next copy goes on as if the Stop came after it.
 No recovery pass hands it to Claude Code.
 The record holds across a restart, and stays while the attempt's reservation is held.
 A redelivered frame of its attempt answers the withdrawal again until Dispatch holds it, and is not written.
 A frame of an attempt the Stop withdrew before its accept started makes no accept, and no frame of a withdrawn attempt becomes a card, also where Dispatch refuses its recovery for good.
+A relay that closes while a frame of a withdrawn attempt waits posts no reply on it, also where a Dispatch without write receipts answered its accept: a moved Send's reply says the Send can reach the agent if the session resumes, and a withdrawn Send never runs.
 Where the bridge withdrew the Send and no Stop's answer of this server named it, that frame posts the bridge's reason as the refusal.
 A server cannot know whether a stopped answer of the process before its restart named a bridge withdrawal it reads back from the turn file, or whether that answer reached Dispatch: a frame of such an attempt posts nothing and hands the bridge nothing.
 Once that answer is owed (below), the frame's accept or the recovery pass posts the Stop's error reply, only where Dispatch holds the attempt accepted and unsettled; a frame whose accept asked before the answer was owed and that finds it owed afterwards starts that pass.

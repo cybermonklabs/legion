@@ -1127,6 +1127,62 @@ test.each([false, true])(
   },
 )
 
+// The process before a restart accepted Send S/1, and a Stop withdrew it there. This session's
+// Dispatch was built before write receipts. S/1's frame comes back to the restarted process and
+// waits behind a card: its recovery reads the withdrawal, so it hands the bridge nothing, and
+// Dispatch answers it accepted with no write receipt. The relay closes while the frame waits. A
+// moved Send's reply says the Send can reach the agent if this session resumes, and a withdrawn
+// Send never runs, so the closed relay posts no reply on S/1.
+test("a relay that closes on the frame of a withdrawn Send, which Dispatch answered without write receipts, posts no moved-Send reply", async () => {
+  const id = messageId(340)
+  const key = `${id}#1`
+  const rig = await bridge(undefined, undefined, {
+    restored: {
+      ...reservedAttempt(id, 1),
+      withdrawn: [[key, ""]],
+      withdrawn_recorded_at: [[key, 1_000_000]],
+    },
+    // Inside the window of the Stop's answer, so S/1 is owed no error reply.
+    now: () => 1_001_000,
+  })
+  let open = true
+  let closeReply: (() => Promise<"done" | "nak">) | undefined
+  const lifetime = {
+    isOpen: () => open,
+    started: () => undefined,
+    replyOnClose: (reply: () => Promise<"done" | "nak">) => {
+      closeReply = reply
+    },
+  }
+  let card: Promise<unknown> = Promise.resolve()
+  let sent: Promise<unknown> = Promise.resolve()
+  try {
+    card = rig.delivery.enqueue(send(341, { kind: "session" }), openDelivery)
+    void card.catch(() => undefined)
+    const cardLine = await rig.next(0)
+    sent = rig.delivery.enqueue(send(340), lifetime)
+    void sent.catch(() => undefined)
+    await waitFor(
+      async () => !rig.state.canRecover(key) && closeReply !== undefined,
+      "S/1's recovery answered without a write receipt",
+    )
+    expect(rig.recoveries).toEqual([id])
+    // The relay closes: it settles the waiting frame with what the frame left to post on close.
+    open = false
+    expect(await closeReply?.()).toBe("nak")
+    expect(rig.replies).toEqual([])
+    cardLine.answer({ ok: true })
+    expect(await card).toBe(true)
+    await expect(sent).rejects.toThrow()
+    expect(rig.requests).toHaveLength(1)
+    expect(rig.state.withdrawal(key)).toBe("")
+  } finally {
+    rig.close()
+    await card.catch(() => undefined)
+    await sent.catch(() => undefined)
+  }
+})
+
 /** The turn state a pane's server restarts from where the process before it accepted attempt
  *  `attempt` of message `id`, handed its Send to the bridge and died before it recorded the
  *  bridge's write. */

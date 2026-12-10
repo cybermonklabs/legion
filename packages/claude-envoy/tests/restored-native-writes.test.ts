@@ -8,7 +8,9 @@ import { readClaudeNativeUserRows } from "../src/claude-transcript"
 import {
   type ChannelDeliveryPath,
   type ChannelSession,
+  claudeNativeTranscript,
   createChannelDelivery,
+  restoredNativeUserRows,
   startChannelSession,
 } from "../src/envoy-channel-server"
 import { inboxAttemptUUID } from "../src/legion-inbox"
@@ -190,16 +192,18 @@ for (const mode of ["written", "unreadable", "missing", "no-candidate"] as const
 /**
  * A restarted Legion pane over a turn file holding `restored`, whose bridge transcript is at
  * `transcript` (`rows` written there before the start; none means no transcript at all) and is
- * read with Claude Code's own reader at each read, counted in `reads`. Its router answers on
- * `replies`, hands Sends to the bridge's inbox (`lines`), and asks a Dispatch that answers each
- * recovery accepted and unwritten, settled once a reply to it was posted, and records each
- * request in `requests`; `cards` hears each card its channel shows.
+ * read with Claude Code's own reader at each read, counted in `reads`, or with `nativeUserRows`,
+ * given that read and the Claude Code config directory the transcript is under. Its router
+ * answers on `replies`, hands Sends to the bridge's inbox (`lines`), and asks a Dispatch that
+ * answers each recovery accepted and unwritten, settled once a reply to it was posted, and records
+ * each request in `requests`; `cards` hears each card its channel shows.
  */
 async function restartedPane(input: {
   readonly restored: Record<string, unknown>
   readonly rows?: readonly string[]
   readonly nativeUserRows?: (
     read: () => Promise<ReadonlySet<string>>,
+    config: string,
   ) => Promise<ReadonlySet<string>>
 }) {
   const directory = scratch()
@@ -257,7 +261,7 @@ async function restartedPane(input: {
       nativeUserRows: async () => {
         reads.push("read")
         const read = () => readClaudeNativeUserRows(config, SESSION)
-        return await (input.nativeUserRows?.(read) ?? read())
+        return await (input.nativeUserRows?.(read, config) ?? read())
       },
       router: (state) => {
         const router = createUserTurnRouter({
@@ -444,6 +448,63 @@ test("a failed transcript read at restore leaves a working router: only the rest
       SEND_KEY,
       "confirmed",
     ])
+  } finally {
+    await settled()
+    await pane.session.shutdown()
+  }
+})
+
+// Under the QA override (ENVOY_SESSION_ID) this session's id is fixed and follows no `/clear`, and
+// the transcript of its Claude Code is the one of the native session the mod reports. The
+// restore's read fails: the mod reports native session A, whose transcript is not there yet. A
+// `/clear` then moves Claude Code to native session B, which the mod reports, while this session's
+// id stays. B's transcript is another conversation's, which holds none of the restored record's
+// rows: a read of it would make the restored Send known unwritten, and a frame of it would hand it
+// to the bridge again. So a recovery pass reads nothing of B, the Send stays unknown, and its frame
+// hands nothing over. Once the mod names A again, as a resume of that conversation does, a pass
+// reads A's transcript, and the Send's row there counts it written.
+test("under the QA override, a recovery pass reads no other native session's transcript than the one the restore's first read named, so the restored Send stays unknown", async () => {
+  let modSessionId = "native-before"
+  let reader: ((sessionId: string) => Promise<ReadonlySet<string>>) | undefined
+  const pane = await restartedPane({
+    restored: { handled: [SEND_KEY], receipt_states: [[SEND_KEY, "reserved"]] },
+    nativeUserRows: (_read, config) => {
+      reader ??= restoredNativeUserRows(
+        claudeNativeTranscript(
+          { ENVOY_SESSION_ID: SESSION, CLAUDE_CONFIG_DIR: config },
+          () => modSessionId,
+        ),
+      )
+      return reader(SESSION)
+    },
+  })
+  const project = dirname(pane.transcript)
+  try {
+    const routing = pane.routing()
+    if (routing === undefined) throw new Error("the restored router is absent")
+    await routing.router.recover()
+    expect(routing.state.nativeUnknown(SEND_KEY)).toBe(true)
+
+    modSessionId = "native-after"
+    await writeFile(join(project, "native-after.jsonl"), sendRow(FRESH, 1))
+    await routing.router.recover()
+    expect(routing.state.nativeUnknown(SEND_KEY)).toBe(true)
+    expect(routing.state.nativeWritten(SEND_KEY)).toBe(false)
+    await expect(pane.channel.enqueue(personSend(SEND, 7), openDelivery)).rejects.toThrow()
+    expect(pane.lines).toEqual([])
+    expect(pane.cards).toEqual([])
+    expect(pane.requests.filter((request) => request.includes(SEND))).toEqual([])
+
+    modSessionId = "native-before"
+    await writeFile(join(project, "native-before.jsonl"), sendRow(SEND, 7))
+    await routing.router.recover()
+    expect(routing.state.receiptConfirmed(SEND_KEY)).toBe(true)
+    expect(pane.requests.filter((request) => request.includes(SEND))).toEqual([
+      `recover ${SEND}`,
+      `written ${SEND}`,
+    ])
+    expect(pane.lines).toEqual([])
+    expect(pane.cards).toEqual([])
   } finally {
     await settled()
     await pane.session.shutdown()
