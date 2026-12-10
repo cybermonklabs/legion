@@ -483,15 +483,23 @@ function StageBox({
  * its child suspends while kept (`HeldWhileKept`), and React then hides what the boundary drew
  * and renders none of it again, so no row of the kept slot reads the new address, and the answer
  * of a read it watches draws nothing, until it goes. Hiding it runs its layout effects' cleanups
- * in the click's commit, as its unmount did; its passive effects run theirs in the mount's task.
+ * in the click's commit; its passive effects run theirs in the mount's task.
  * Nothing else under the boundary suspends: Dashboard holds its lazy part in a boundary of its
  * own (`view-dashboard.tsx`).
  *
- * A focus inside the slot as it is kept goes to the page's body in the same commit, as the
- * slot's removal sent it there, with the blur that removal fires in Chromium. Left on the hidden
- * element until the browser moves it, it would take the reader's keys meanwhile, and a hold that
- * keeps a focused row on screen as the page grows (`holdOnScreen`, `hold-where-it-stands.ts`)
- * would read the row as still focused and scroll the page to a box that is no longer drawn.
+ * A focus inside the slot as it is kept is blurred in the same commit, so it goes to the page's
+ * body with a blur event, as Chromium fires one for a focused element taken off the page. Left on
+ * the hidden element until the browser moves it, it would take the reader's keys meanwhile, and a
+ * hold that keeps a focused row on screen as the page grows (`holdOnScreen`,
+ * `hold-where-it-stands.ts`) would read the row as still focused and scroll the page to a box
+ * that is no longer drawn.
+ *
+ * The hold needs the switch to commit as a discrete or a default update. Inside a transition
+ * (`startTransition`, which React Router 6's `v7_startTransition` and React Router 7 wrap every
+ * navigation in) React keeps the screen a Suspense boundary already shows until the thrown
+ * promise settles, and `HeldWhileKept`'s never does: such a switch would never commit, and the
+ * address would change while the view row, the loading line and the view left stayed as they
+ * were.
  */
 function KeptSlot({ children, kept }: { children: ReactNode; kept: boolean }): ReactNode {
   const box = useRef<HTMLDivElement>(null);

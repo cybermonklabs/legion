@@ -649,10 +649,10 @@ test("the count draws no control where nothing waits", async () => {
 // A press of the view row changes the address alone, and the header's properties line reads none
 // of it: the count's press reads it in the count's own control (`WaitingCount`), and the hold of a
 // press whose focus is owed in a component of its own (`WaitingPressHold`), so a preset switch
-// draws neither the line nor the controls in it again. The case counts the line's draws by its
-// read of what waits on the reader (`useWaitingItems`), which it makes once in each draw and which
-// nothing else in the header makes. With the line reading the address itself, the switch draws it
-// again and the case fails.
+// draws the count again and neither the line nor its other controls. The case counts the line's
+// draws by its read of what waits on the reader (`useWaitingItems`), which it makes once in each
+// draw and which nothing else in the header makes. With the line reading the address itself, the
+// switch draws it again and the case fails.
 test("a preset switch draws the header's properties line no more", async () => {
   const restore = stubThreadAndStaleApproval();
   const queryClient = headerClient();

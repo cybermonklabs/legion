@@ -332,10 +332,10 @@ test("a superseded view never mounts, including a return to the view just left a
 // A switch keeps the view it leaves in the page, hidden and drawn no more, until the mount's task
 // takes it away with the box it was drawn in (`KeptSlot`): the click's commit draws the loading
 // line and leaves that view's unmount - here its effect's cleanup - to the mount. A focus on the
-// view goes to the page's body in the click's commit, as the view's removal sent it there. A
-// newer preset during the wait keeps the same view kept. The case holds the view's row across
-// the switch. With the view unmounted in the click's commit, the row leaves the page and the
-// cleanup runs at the first follow, and the case fails there.
+// view goes to the page's body in the click's commit. A newer preset during the wait keeps the
+// same view kept. The case holds the view's row across the switch. With the view unmounted in
+// the click's commit, the row leaves the page and the cleanup runs at the first follow, and the
+// case fails there.
 test("a switch keeps the view it leaves in the page, hidden and drawn no more, until its destination mounts", async () => {
   const reads = stubReads();
   const frames = framesByHand();

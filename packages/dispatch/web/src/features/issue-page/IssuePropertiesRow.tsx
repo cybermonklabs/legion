@@ -106,8 +106,8 @@ export function IssuePropertiesRow({
     >
       {/* The count's press reads the address, and so does the hold of a press whose focus is
           owed (`waiting.ts`), each in a component of its own: the line reads none, so a change
-          of the address, as a press of the view row makes, draws neither the line nor its
-          controls again. */}
+          of the address, as a press of the view row makes, draws the count again and neither
+          the line nor its other controls. */}
       <WaitingPressHold />
       {/* The prototype's `.pill`: the status's shape and word inside a rule of its colour. The
           rule is drawn inside the pill's box, so the select can fill that box: 24 px tall at
