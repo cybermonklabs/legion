@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  The end of a delivered merge-forward ask now records the launch the ask reached on the pull
+  request the ask names, read by its repository and number. Before, the end looked the number up
+  among the pull requests of the issue's tasks alone, so the ask of a pull request the issue links
+  that no task holds, or of one in another repository, recorded no launch, and a later send of
+  that ask could tell the same launch again. Where a task's pull request in the issue's own
+  repository had the same number and an ask of the same head and role, the launch was recorded on
+  that pull request instead.
+time: 2026-12-10T01:08:36Z
+custom:
+    Issue: merge-forward-linked-ask
