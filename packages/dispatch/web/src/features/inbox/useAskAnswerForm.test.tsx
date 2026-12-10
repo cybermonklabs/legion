@@ -22,6 +22,7 @@ import {
   answerDraftsSignedIn,
   reloadAnswerDrafts,
   setAnswerDraft,
+  setAnswerPick,
 } from "./answer-drafts";
 import {
   answeredAsk,
@@ -1203,6 +1204,39 @@ test("clearing the box lets a held pick go, and Ask back over the empty box is r
   } finally {
     writesOf(client).clear();
     view.unmount();
+  }
+});
+
+// A kept answer seeds the draft's pick only with options the question as drawn still offers. Where
+// an edit dropped the kept answer's option and the draft is held for it, a card drawn again seeds
+// nothing: the action stays held, refused, rather than reading Answer over no radio and sending an
+// option the question no longer has.
+test("a kept answer seeds no option the edited question dropped, and the held action stays refused", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const edited: Ask = {
+    ...open,
+    edited_at: "2026-10-09T00:00:00Z",
+    options: [{ label: "Ship now" }, { label: "Hold" }],
+  };
+  const { key, kept } = await sentAnswer(open, "Ship", "Ship it today.");
+  // What a refused Retry of it leaves once the edit dropped Ship: the words, no pick, held.
+  act(() => setAnswerPick(open.id, { held: true, other: false, selected: [] }));
+  const answerAsk = answerAskAnswers();
+  const posted = answerIssueComments();
+  const { client, writes } = reloadWith(key, kept);
+  const page = render(answerPage(client, edited, async () => thread(edited, [])));
+  try {
+    await screen.findByText(S3_ANSWER);
+    expect(screen.getByRole("radio", { name: /^Ship now/ })).not.toBeChecked();
+    expect(screen.getByRole("radio", { name: "Hold" })).not.toBeChecked();
+    const action = screen.getByRole("button", { name: ASK_FORM_WORDS.answer });
+    expect(action).toHaveAttribute("aria-disabled", "true");
+    await userEvent.setup().click(action);
+    expect(answerAsk).not.toHaveBeenCalled();
+    expect(posted).not.toHaveBeenCalled();
+  } finally {
+    act(() => writes.clear());
+    page.unmount();
   }
 });
 

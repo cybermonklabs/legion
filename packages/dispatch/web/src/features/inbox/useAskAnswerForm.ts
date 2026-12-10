@@ -611,8 +611,9 @@ export function useAskAnswerForm({
   // the ask's draft holds no pick (it went with another tab, say), the request the answer was kept
   // as gives it back, once for each such request this card takes up: one that ended without
   // Dispatch's verdict, one whose Retry Dispatch refused, or one that is out again - a reload's or
-  // Pending changes' Retry - which Dispatch may then refuse. A pick the draft holds is the
-  // reader's newer one, and stays.
+  // Pending changes' Retry - which Dispatch may then refuse. It gives back only the options the
+  // question as drawn still offers: where an edit dropped them and the draft is held for that, the
+  // hold stays. A pick the draft holds is the reader's newer one, and stays.
   const keptAnswerBody = mutation.kept?.body ?? mutation.keptPendingRequest?.body;
   const seededFrom = useRef<unknown>(undefined);
   useLayoutEffect(() => {
@@ -620,10 +621,14 @@ export function useAskAnswerForm({
     seededFrom.current = keptAnswerBody;
     const kept = keptAnswerPick(keptAnswerBody);
     if (kept === undefined) return;
-    setAnswerPick(ask.id, (current) =>
-      current.other || current.selected.length > 0 ? current : kept
-    );
-  }, [ask.id, keptAnswerBody]);
+    const offered = new Set((offeredOptions ?? []).map((option) => option.label));
+    const seed = { ...kept, selected: kept.selected.filter((label) => offered.has(label)) };
+    setAnswerPick(ask.id, (current) => {
+      if (current.other || current.selected.length > 0) return current;
+      if (current.held && !seed.other && seed.selected.length === 0) return current;
+      return seed;
+    });
+  }, [ask.id, keptAnswerBody, offeredOptions]);
   // The kept refusal puts its reason before the note in the request's draft, once for each
   // refusal, also when the press was in the document's header or in another card.
   useEffect(() => {
