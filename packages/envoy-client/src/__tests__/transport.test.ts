@@ -3556,7 +3556,6 @@ describe("a relay frame after a restore or a new epoch", () => {
           gaps.push(notice.kind);
         },
         log: () => undefined,
-        onTaskValue: () => undefined,
       },
       publish: () => undefined,
       ledger: { delivered: () => false, liveFailed: async () => true },
