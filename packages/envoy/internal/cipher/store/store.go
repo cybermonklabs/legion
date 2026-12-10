@@ -37,11 +37,14 @@ type Store struct {
 	Pool *pgxpool.Pool
 
 	// locking is the lock discipline migrate applies the broker's migrations under
-	// (pgmigrate.Locking): the lock_timeout each of its lock waits runs under, and the clock its
-	// pause between attempts and its lock watch run on. Its zero value is production's,
-	// pgmigrate.LockTimeout on clock.Real(), and Open leaves it zero. A test of this package sets
-	// it on the Store it opened: a shorter Timeout, which Postgres counts as it counts
-	// production's, and a fake clock it moves past each pause.
+	// (pgmigrate.Locking): the lock_timeout each of its lock waits runs under, the budget its
+	// timed-out attempts at its step on the version table and the pauses between them may spend,
+	// and the clock its pause between attempts, that budget and its lock watch run on. Its zero
+	// value is production's, pgmigrate.LockTimeout retried within pgmigrate.LockTimeoutRetryBudget
+	// on clock.Real(), and Open leaves it zero. A test of this package sets it on the Store it
+	// opened: a shorter Timeout, which Postgres counts as it counts production's, a shorter
+	// RetryBudget, so a holder that stays fails the boot within the test, and a fake clock it moves
+	// past each pause.
 	locking pgmigrate.Locking
 	// mu guards the lazily opened listener and work pools, and closed.
 	mu     sync.Mutex
