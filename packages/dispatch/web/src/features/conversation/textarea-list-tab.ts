@@ -315,23 +315,27 @@ function locateLine(
 }
 
 /** Moves each line with words of `text` from `start` to `end`, inside `quotes` quotes, by `shift`
- *  columns, adding the changes to `edits`. */
+ *  columns, and left by up to `excess` more, as far as `column` and no further, adding the changes
+ *  to `edits`. */
 function shiftLines(
   text: string,
   start: number,
   end: number,
   shift: number,
   quotes: number,
-  edits: SourceEdit[]
+  edits: SourceEdit[],
+  excess = 0,
+  column = 0
 ): void {
-  if (shift === 0) return;
+  if (shift === 0 && excess === 0) return;
   let lineStart = start;
   for (const source of text.slice(start, end).split("\n")) {
     const at = lineStart;
     lineStart += source.length + 1;
     const indent = indentation(source, quotes);
     if (source.slice(indent.indentEnd).trim() === "") continue;
-    const width = Math.max(0, indent.indent + shift);
+    const left = Math.min(excess, Math.max(0, indent.indent - column));
+    const width = Math.max(0, indent.indent + shift - left);
     const extra = indent.needsQuoteSpace && width > 0 ? 1 : 0;
     const spaces = " ".repeat(width + extra);
     if (source.slice(indent.prefixEnd, indent.indentEnd) !== spaces) {
@@ -501,13 +505,21 @@ function quotedBlankLine(text: string, start: number, head: ListMarker): string 
  *  which follow the list in `parent`'s item, move by as far as the last lifted item's content
  *  column stands from `parent`'s (`contentIndent`), so they stay in the lifted item, where the
  *  Proof editor puts them. Where that item ends the list and holds nothing beyond its marker
- *  line, a blank line after it would end it, empty, and leave the blocks out of the list: the
- *  blank lines between its marker line and the blocks go, so they stay in it. Where `apart`, as
- *  for the newline key on that item (`emptyItemEdit`), the blocks go in an item of their own
- *  right after it, as the Proof editor's Enter lifts the item and puts its parent's later blocks
- *  in a new item: the next item of the lifted item's list, with `parent`'s task box before a
- *  paragraph, as that new item copies `parent`. Where the lifted item then goes on `parent`'s
- *  list, the blank lines before it go too, so the list stays tight, as the editor writes it.
+ *  line, its marker on a line of its own or after `parent`'s, a blank line after it would end
+ *  it, empty, and leave the blocks out of the list: the blank lines between its marker line and
+ *  the blocks go, so they stay in it. Where `apart`, as for the newline key on that item
+ *  (`emptyItemEdit`), the blocks go in an item of their own right after it, as the Proof
+ *  editor's Enter lifts the item and puts its parent's later blocks in a new item that copies
+ *  `parent`: its marker is the next of the lifted item's list where that item goes on `parent`'s
+ *  list (`sameList`), else the next of `parent`'s (`nextMarker`), and a paragraph there takes
+ *  `parent`'s task box, as GFM reads one (`afterTaskBox`). That marker takes the first block's
+ *  indent up to `parent`'s content column. Indented code keeps its blanks past that column after
+ *  the marker; any other block but a paragraph moves left by them instead, its later lines as far
+ *  as that column, so the marker keeps its own padding and the blocks after it stay in the new
+ *  item, and a fence's code keeps its own. Past item 999999999, which no marker follows,
+ *  no new item goes there, and the blocks stay in the lifted item, as Shift+Tab keeps them: the
+ *  key still moves the item out. Where the lifted item goes on `parent`'s list, on a line of its
+ *  own, the blank lines before it go too, so no blank line separates it from the item before it.
  *  Adds the changes to `edits` and returns where the last line it moves ends. */
 function liftItems(
   text: string,
@@ -540,27 +552,19 @@ function liftItems(
     const indent = lifts
       ? parent.indent
       : column - head.baseColumn - (head.needsQuoteSpace ? 1 : 0);
-    const itemEnd = item.position?.end.offset;
-    if (
-      lifts &&
-      index === list.children.length - 1 &&
-      after.length > 0 &&
-      head.empty &&
-      head.split === undefined &&
-      itemEnd !== undefined &&
-      original(itemEnd) <= head.end
-    ) {
-      empty = { head, token };
-      if (apart && sameList(parent.token, token)) {
-        // The blank lines between the line before and the lifted item's line go.
-        const markerLineStart = head.at - head.indentEnd;
-        let blankStart = markerLineStart;
-        while (blankStart > 0 && !holdsWords(text, lineStart(text, blankStart - 1), quotes)) {
-          blankStart = lineStart(text, blankStart - 1);
-        }
-        if (blankStart > 0 && blankStart < markerLineStart) {
-          edits.push({ end: markerLineStart - 1, start: blankStart - 1, text: "" });
-        }
+    if (lifts && index === list.children.length - 1 && after.length > 0 && head.empty) {
+      const itemEnd = item.position?.end.offset;
+      if (itemEnd !== undefined && original(itemEnd) <= head.end) empty = { head, token };
+    }
+    if (empty !== undefined && apart && head.split === undefined && sameList(parent.token, token)) {
+      // The blank lines between the line before and the lifted item's line go.
+      const markerLineStart = head.at - head.indentEnd;
+      let blankStart = markerLineStart;
+      while (blankStart > 0 && !holdsWords(text, lineStart(text, blankStart - 1), quotes)) {
+        blankStart = lineStart(text, blankStart - 1);
+      }
+      if (blankStart > 0 && blankStart < markerLineStart) {
+        edits.push({ end: markerLineStart - 1, start: blankStart - 1, text: "" });
       }
     }
     // An item the lift leaves with a marker on its line that cannot interrupt the paragraph that
@@ -601,34 +605,53 @@ function liftItems(
   if (empty !== undefined) {
     // The blank lines after the empty item's marker line go.
     edits.push({ end: blocksStart - 1, start: text.indexOf("\n", empty.head.end), text: "" });
-    if (apart) {
-      const number = Number(empty.token.slice(0, -1));
-      const token = /^\d/.test(empty.token)
-        ? `${number < 999_999_999 ? number + 1 : number}${empty.token.at(-1)}`
-        : empty.token;
-      // A paragraph in the new item, which copies `parent`, takes `parent`'s task box.
+    const before = sameList(parent.token, empty.token) ? empty.token : parent.token;
+    const token = apart ? nextMarker(before) : undefined;
+    if (token !== undefined) {
       const parentWords = parent.at + parent.token.length + parent.padding.length;
+      const paragraph = after[0].type === "paragraph";
+      // A paragraph in the new item, which copies `parent`, takes `parent`'s task box.
       const box =
-        after[0].type === "paragraph"
-          ? (/^\[[ xX]\]/.exec(text.slice(parentWords))?.[0] ?? "")
+        paragraph && afterTaskBox(text, parentWords) !== parentWords
+          ? `${text.slice(parentWords, parentWords + 3)} `
           : "";
       const lineEnd = text.indexOf("\n", blocksStart);
       const line = text.slice(blocksStart, lineEnd === -1 ? text.length : lineEnd);
       const blocksIndent = indentation(line, quotes);
+      // Indented code keeps its blanks past `parent`'s content column after the marker. Any other
+      // block but a paragraph moves left by them, its later lines as far as that column, so the
+      // marker keeps its own padding, the blocks after it stay in the new item, and a fence's code
+      // keeps its own (`shiftLines`).
+      const past = paragraph ? 0 : Math.max(0, blocksIndent.indent - contentIndent(parent));
+      const excess = past < 4 ? past : 0;
       // The first block's line takes the new item's marker in place of its indent, and the
       // blocks move to that item's content column.
       const quoteSpace = blocksIndent.needsQuoteSpace ? " " : "";
       edits.push({
         end: blocksStart + blocksIndent.indentEnd,
         start: blocksStart + blocksIndent.prefixEnd,
-        text: `${quoteSpace}${" ".repeat(parent.indent)}${token} ${box === "" ? "" : `${box} `}`,
+        text: `${quoteSpace}${" ".repeat(parent.indent)}${token} ${box}${" ".repeat(past - excess)}`,
       });
       shift = parent.indent + token.length + 1 - contentIndent(parent);
       shiftFrom = lineEnd + 1;
+      if (excess > 0 && shiftFrom > 0) {
+        const blockEnd = original(after[0].position?.end.offset ?? lastBlock);
+        shiftLines(text, shiftFrom, blockEnd, shift, quotes, edits, excess, contentIndent(parent));
+        shiftFrom = blockEnd;
+      }
     }
   }
   if (shift !== 0 && shiftFrom > 0) shiftLines(text, shiftFrom, blocksEnd, shift, quotes, edits);
   return empty === undefined && shift === 0 ? end : blocksEnd;
+}
+
+/** The marker of the item after one marked `token` in its list: the same bullet, or the next
+ *  number with the same delimiter; undefined after 999999999, the largest number CommonMark
+ *  reads, where a ten-digit number would be no marker. */
+function nextMarker(token: string): string | undefined {
+  if (!/^\d/.test(token)) return token;
+  const next = Number(token.slice(0, -1)) + 1;
+  return next > 999_999_999 ? undefined : `${next}${token.at(-1)}`;
 }
 
 /** Whether an item marked `token` goes on the list of an item marked `other` where it follows it:
@@ -1247,8 +1270,8 @@ function holdsWords(text: string, at: number, quotes: number): boolean {
  *  into the item needs, and an empty task stays a task with an unchecked box and a space after
  *  it, as the editor lifts one, so the words typed there are the task's. Where the parent item
  *  holds blocks after the sublist, they go in an item of their own right after the moved item, as
- *  the editor's lift puts them, with no blank lines around the moved item where it goes on the
- *  parent's list (`liftItems`), so the list stays tight, as the editor writes it. Any other empty
+ *  the editor's lift puts them, with no blank line between the two, and none between the moved
+ *  item and the item before it where it goes on the parent's list (`liftItems`). Any other empty
  *  item loses its marker, a task's box with it, and its line becomes a paragraph line: in a
  *  sublist, of the parent item, at that item's content column; at the first level, outside the
  *  list. A blank line, inside the item's quotes, then goes between that line and each line with
@@ -1706,14 +1729,10 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   if (itemEnd === undefined) return undefined;
   const end = original(itemEnd);
   if (head.empty && end <= head.end) return emptyItemEdit(text, start, located, head);
-  let token = head.token;
-  if (found.list.ordered) {
-    const next = Number(head.token.slice(0, -1)) + 1;
-    // CommonMark reads at most nine digits as a list number, so after 999999999 the newline is
-    // the browser's own: a ten-digit number would be no marker.
-    if (next > 999_999_999) return undefined;
-    token = `${next}${head.token.at(-1)}`;
-  }
+  // After 999999999 the newline is the browser's own (`nextMarker`).
+  const nextToken = nextMarker(head.token);
+  if (nextToken === undefined) return undefined;
+  let token = nextToken;
   const words = head.at + head.token.length + head.padding.length;
   // A task with words gives a new item an empty box.
   const box = head.empty ? null : /^\[[ xX]\]([ \t]+)/.exec(text.slice(words, head.end));

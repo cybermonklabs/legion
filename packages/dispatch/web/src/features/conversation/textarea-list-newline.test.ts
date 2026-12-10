@@ -3481,13 +3481,15 @@ for (const [before, at, after, caret, items, typed] of [
 // Where the parent of that empty last item holds blocks after its sublist, such as a paragraph,
 // code or another sublist, an empty item a blank line follows would end there and leave them out
 // of the list. The editor's Enter lifts the item and puts those blocks in an item of their own
-// right after it, as ProseMirror's lift does, with the box of a task parent before a paragraph, as
-// that item copies the parent. So does the newline key, wherever the caret stands on the line:
-// the blocks' first line takes the next marker of the moved item's list, and the blank lines
+// right after it, as ProseMirror's lift does, an item that copies the parent: of the parent's
+// list, with a task parent's box, as GFM reads one, before a paragraph. So does the newline key,
+// wherever the caret stands on the line, and where the empty item's marker follows its parent's
+// on the line too: the blocks' first line takes the next marker of the moved item's list, or of
+// the parent's where the moved item goes on no list of the parent's kind, and the blank lines
 // between the moved item and them go, and those before the moved item where it goes on the
-// parent's list, so the list stays tight, as the editor writes it. GFM reads the editor's items
-// (`items`); `Zed` typed at the caret goes into the moved item (`typed`), and the blocks stay an
-// item of their own in its list (`blocks`).
+// parent's list, so no blank line separates it from the item before it. GFM reads the editor's
+// items (`items`); `Zed` typed at the caret goes into the moved item (`typed`), and the blocks
+// stay an item of their own in Charlie's list (`blocks`).
 for (const [before, at, after, caret, items, typed, blocks] of [
   [
     "- Alpha\n- Echo\n\n    - \n\n  Para\n- Charlie",
@@ -3708,7 +3710,7 @@ for (const [before, at, after, caret, items, typed, blocks] of [
   [
     "1. Alpha\n2. Echo\n\n   - \n\n   Para\n3. Charlie",
     23,
-    "1. Alpha\n2. Echo\n\n- \n- Para\n3. Charlie",
+    "1. Alpha\n2. Echo\n\n- \n3. Para\n3. Charlie",
     20,
     [
       ["Alpha", null, 1, null],
@@ -3724,7 +3726,7 @@ for (const [before, at, after, caret, items, typed, blocks] of [
       ["Para", null, 1, null],
       ["Charlie", null, 1, null],
     ],
-    [["Zed"], ["Para"]],
+    [["Para"], ["Charlie"]],
   ],
   [
     "- Alpha\n- Echo\n\n    - \n\n  Para\n\n  More\n- Charlie",
@@ -3747,13 +3749,137 @@ for (const [before, at, after, caret, items, typed, blocks] of [
     ],
     [["Alpha"], ["Echo"], ["Zed"], ["Para", "More"], ["Charlie"]],
   ],
+  [
+    "- [x]Alpha\n- [x]Echo\n\n    - \n\n  Para\n- Charlie",
+    28,
+    "- [x]Alpha\n- [x]Echo\n- \n- Para\n- Charlie",
+    23,
+    [
+      ["[x]Alpha", null, 1, null],
+      ["[x]Echo", null, 1, null],
+      ["", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["[x]Alpha", null, 1, null],
+      ["[x]Echo", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [["[x]Alpha"], ["[x]Echo"], ["Zed"], ["Para"], ["Charlie"]],
+  ],
+  [
+    "- Alpha\n- - \n\n  Para\n- Charlie",
+    12,
+    "- Alpha\n-\n- \n- Para\n- Charlie",
+    12,
+    [
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      ["", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [["Alpha"], [], ["Zed"], ["Para"], ["Charlie"]],
+  ],
+  [
+    "- Alpha\n- Echo\n\n    1. \n\n  Para\n- Charlie",
+    23,
+    "- Alpha\n- Echo\n\n1. \n- Para\n- Charlie",
+    19,
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Para", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [["Para"], ["Charlie"]],
+  ],
 ] as const) {
   test(`the newline key on an empty last item puts its parent's later blocks in an item of their own: ${JSON.stringify(before)} at ${at}`, () => {
     expect(pressNewline(before, at)).toEqual({ caret, text: after });
     expect(gfmItems(after)).toEqual(items);
     const zed = typeZed(after, caret);
     expect(gfmItems(zed)).toEqual(typed);
-    expect(listBlocks(zed, "Zed")).toEqual(blocks);
+    expect(listBlocks(zed, "Charlie")).toEqual(blocks);
+  });
+}
+
+// The editor keeps the code of those blocks as it was. Where the first of them is indented code,
+// the newline key keeps its blanks past the parent's content column after the new marker, and its
+// later lines where they were, so it stays code. Any other block but a paragraph, a fence or a
+// quote, whose first line stands past that column moves left by as much, its later lines as far
+// as that column, so the new marker keeps its own padding, a fence's code keeps its own, and a
+// block after it at that column stays in the new item (`blocks`), also once `Zed` is typed.
+for (const [before, after, blocks, code] of [
+  [
+    "- Alpha\n- Echo\n\n    - \n\n      code\n- Charlie",
+    "- Alpha\n- Echo\n- \n-     code\n- Charlie",
+    ["code"],
+    "code",
+  ],
+  [
+    "- Alpha\n- Echo\n\n    - \n\n   ```\n    code\n   ```\n- Charlie",
+    "- Alpha\n- Echo\n- \n- ```\n   code\n  ```\n- Charlie",
+    ["code"],
+    " code",
+  ],
+  [
+    "- Alpha\n- Echo\n\n    - \n\n    ```\n      code\n    ```\n\n  After\n- Charlie",
+    "- Alpha\n- Echo\n- \n- ```\n    code\n  ```\n\n  After\n- Charlie",
+    ["code", "After"],
+    "  code",
+  ],
+  [
+    "- Alpha\n- Echo\n\n    - \n\n   > Quote\n   > more\n\n  After\n- Charlie",
+    "- Alpha\n- Echo\n- \n- > Quote\n  > more\n\n  After\n- Charlie",
+    ["blockquote", "After"],
+    undefined,
+  ],
+] as const) {
+  test(`the newline key keeps the blocks it puts in an item of their own as they were: ${JSON.stringify(before)}`, () => {
+    const codeOf = (node: MarkdownNode): string | undefined =>
+      node.type === "code"
+        ? node.value
+        : node.children?.map(codeOf).find((value) => value !== undefined);
+    expect(codeOf(gfmTree(before))).toBe(code);
+    expect(pressNewline(before, 22)).toEqual({ caret: 17, text: after });
+    expect(gfmItems(after)).toEqual([
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["", null, 1, null],
+      ["", null, 1, null],
+      ["Charlie", null, 1, null],
+    ]);
+    expect(listBlocks(after, "Charlie")).toEqual([["Alpha"], ["Echo"], [], blocks, ["Charlie"]]);
+    expect(codeOf(gfmTree(after))).toBe(code);
+    const zed = typeZed(after, 17);
+    expect(gfmItems(zed)).toEqual([
+      ["Alpha", null, 1, null],
+      ["Echo", null, 1, null],
+      ["Zed", null, 1, null],
+      ["", null, 1, null],
+      ["Charlie", null, 1, null],
+    ]);
+    expect(listBlocks(zed, "Charlie")).toEqual([["Alpha"], ["Echo"], ["Zed"], blocks, ["Charlie"]]);
+    expect(codeOf(gfmTree(zed))).toBe(code);
   });
 }
 
