@@ -308,8 +308,7 @@ func (d *movedOnWrite) SetStatusAt(_ context.Context, _ dispatch.Issue, status s
 // The person's done that lands between the row's read and its write, which Dispatch refuses
 // ISSUE_CHANGED, finishes the row on the read that follows, at a third status, and queues the seed
 // the same way, whose read of the request's close names the person who closed it. A row dropped
-// while the run holds it finishes nothing and queues nothing; a row queued again while the run
-// holds it is freed rather than deleted, and queues nothing either.
+// while the run holds it finishes nothing and queues nothing.
 func TestASetBackFinishedWithoutWritingQueuesTheWaitingSeeds(t *testing.T) {
 	t.Parallel()
 	t.Run("the person's retro", func(t *testing.T) {
@@ -404,31 +403,6 @@ func TestASetBackFinishedWithoutWritingQueuesTheWaitingSeeds(t *testing.T) {
 		}
 		if lines := w.seededLines(); len(lines) != 0 {
 			t.Fatalf("the set-back logged %v, want no line of seeds", lines)
-		}
-	})
-
-	t.Run("a row queued again while the run held it", func(t *testing.T) {
-		t.Parallel()
-		w := newSetBackWorld(t)
-		w.showThrough(w.moves.personsRetro)
-		id := w.setBackRow()
-		w.rig.runner.dispatch = &hookedEvents{basisDispatch: w.rig.client, before: func() {
-			if _, err := w.rig.pool.Exec(context.Background(), `update outbox set lease_token = lease_token || '+queued-again' where id = $1`, id); err != nil {
-				t.Fatalf("queue the set-back %d again: %v", id, err)
-			}
-		}}
-
-		if err := w.rig.runner.runRow(context.Background(), record.OutboxRow{ID: id, Kind: record.OutboxKindDispatchStatus, Issue: basisSeedAncestor}); err != nil {
-			t.Fatalf("run the set-back %d: %v", id, err)
-		}
-		if statuses := w.rig.client.statuses; len(statuses) != 0 {
-			t.Fatalf("the set-back wrote %v, want nothing", statuses)
-		}
-		if left := w.setBackRow(); left != id {
-			t.Fatalf("the set-back row after its run = %d, want %d freed to run again", left, id)
-		}
-		if got := w.queuedSeeds(); got != 0 {
-			t.Fatalf("pending-basis seeds of %s = %d, want none: the finish freed the row rather than deleting it", basisSeedRoot, got)
 		}
 	})
 }

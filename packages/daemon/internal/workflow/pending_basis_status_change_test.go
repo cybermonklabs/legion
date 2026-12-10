@@ -14,7 +14,7 @@ import (
 )
 
 // retroAct is the act that ends a step's wait on LEGION-100's request where Dispatch shows
-// LEGION-100 in retro, at the seed's read (judgeBasisRead) or at a person's event
+// LEGION-100 in retro, at the seed's read (judgeBasisRead) or at an event no session made
 // (endPendingOnLeave).
 const retroAct = "Dispatch shows LEGION-100 retro, so LEGION-100 is accepted."
 

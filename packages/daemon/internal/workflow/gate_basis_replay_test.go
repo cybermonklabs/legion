@@ -191,8 +191,9 @@ func TestAnApprovalTheReadShowsOpensTheStepAndAnOlderChangesRequestPassesNothing
 // applied as the daemon applies it, the copy of Dispatch first (applyMirrored). The person's
 // approval, a close of the request and the ancestor's done are each such a cue here, and so is the
 // ancestor's retro delivered after the copy took a newer reading of it at work. The one exception
-// is a person's event of the ancestor's issue that the copy shows in retro (endPendingOnLeave): it
-// ends the wait at the event, with the act the seed's verdict would name, and queues no seed.
+// is an event no session made, of the ancestor's issue, that the copy shows in retro
+// (endPendingOnLeave): it ends the wait at the event, with the act the seed's verdict would name,
+// and queues no seed.
 func TestACueQueuesThePendingBasisSeedAndChangesNothing(t *testing.T) {
 	t.Parallel()
 	ancestorAt := func(status string, seq int64) intake.DispatchIssue {

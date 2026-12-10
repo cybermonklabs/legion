@@ -245,7 +245,7 @@ func TestTheNewestStatusChangeNamesItsStatusAndItsActorsKind(t *testing.T) {
 			t.Fatalf("the page after %d through %d answers %+v, want nil: it moved no status", sessionRetro, seqOf(raw[end]), got)
 		case want == nil:
 			continue
-		case got == nil || got.Seq != want.seq || !got.Changed || got.Status != want.status || got.ActorKind != want.actorKind || got.Actor.Kind != want.actorKind:
+		case got == nil || got.Seq != want.seq || !got.Changed || got.Status != want.status || got.Actor.Kind != want.actorKind:
 			t.Fatalf("the page after %d through %d answers %+v, want the move at %d to %s by a %s", sessionRetro, seqOf(raw[end]), got, want.seq, want.status, want.actorKind)
 		}
 		if seqOf(raw[end]) == want.seq {

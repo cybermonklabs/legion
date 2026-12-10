@@ -170,7 +170,7 @@ func (r *personHandoverRig) waitEndedAfterTheSeed(run pendingRun, shown string) 
 // A person's retro ends the wait when R's pending-basis seed runs after P's status write: the
 // outbox holds the seed until P's status rows are done.
 func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsAfterPsStatusWrite(t *testing.T) {
-	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past; its five callers already parallel carry that risk until the rig waits on the events instead (#5735).
+	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 	held := &outboxHold{}
 	r, run := retroWorld(t, held, []string{"Compost bay thermometer", "Allotment soil stewardship"})
 	held.hold(run.root.Key, record.OutboxKindPendingBasisSeed)
@@ -185,7 +185,7 @@ func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsAfterPsStatusWrite(t *testing.T)
 // A person's retro ends the wait when R's pending-basis seed runs before P's status write: the
 // outbox holds P's status write until the wait ended.
 func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsBeforePsStatusWrite(t *testing.T) {
-	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past; its five callers already parallel carry that risk until the rig waits on the events instead (#5735).
+	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 	held := &outboxHold{}
 	r, run := retroWorld(t, held, []string{"Beehive scale logger", "Rooftop pollinator gardens"})
 	held.hold(run.parent.Key, record.OutboxKindDispatchStatus)
@@ -216,7 +216,7 @@ func (r *personHandoverRig) bootFacts() int {
 // A person's retro given while no daemon runs ends the wait after the boot, with R's pending-basis
 // seeds held through the boot until P's hold has cleared and P's status rows are done.
 func TestAPersonsRetroWhileTheDaemonIsDownEndsTheWaitAfterTheBoot(t *testing.T) {
-	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past; its five callers already parallel carry that risk until the rig waits on the events instead (#5735).
+	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 	held := &outboxHold{}
 	r, run := retroWorld(t, held, []string{"Lighthouse lamp rotator", "Coastal navigation heritage"})
 	booted := r.bootFacts()
@@ -283,7 +283,7 @@ func (r *personHandoverRig) retroOnAWaitingParent(held *outboxHold, run pendingR
 // control named above) R stays waiting: the seed reads P back in in_progress, what the
 // registration's seed read.
 func TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheStatusRepairsTick(t *testing.T) {
-	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past; its five callers already parallel carry that risk until the rig waits on the events instead (#5735).
+	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 	held := &outboxHold{}
 	r, run := retroWorld(t, held, []string{"Weir gauge logger", "River flow survey"})
 	r.retroOnAWaitingParent(held, run)
@@ -298,7 +298,7 @@ func TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheStatusRepairsTick(t *t
 // in the outbox. With the end at the event and the repair's wait on a queued seed taken out R stays
 // waiting: on boot the repair's row and R's seed are in the outbox together in no fixed order.
 func TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheBootsStatusRepair(t *testing.T) {
-	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past; its five callers already parallel carry that risk until the rig waits on the events instead (#5735).
+	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 	held := &outboxHold{}
 	r, run := retroWorld(t, held, []string{"Sluice gate timer", "Canal lock renewal"})
 	r.retroOnAWaitingParent(held, run)

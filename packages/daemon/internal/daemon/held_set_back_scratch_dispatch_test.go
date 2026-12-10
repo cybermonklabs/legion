@@ -81,7 +81,7 @@ func (r *personHandoverRig) stillPending(run pendingRun, what string) {
 // seed lane is not held here, so this case does not say whether the retro's event or a seed of the
 // boot ends the wait; the running case proves the end at the event, with no seed.
 func TestAPersonsRetroAfterAHeldSessionSetBackEndsTheWait(t *testing.T) {
-	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past; its five callers already parallel carry that risk until the rig waits on the events instead (#5735).
+	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 	t.Run("running", func(t *testing.T) {
 		held := &outboxHold{}
 		r, run, retro := heldSetBackWorld(t, held, []string{"Harbour crane anemometer", "Port logistics refit"})

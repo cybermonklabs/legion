@@ -136,23 +136,21 @@ func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, er
 	return newest, nil
 }
 
-// StatusChangeTo is a status change of an issue's Dispatch event log (StatusChange) with what
-// StatusChange does not carry: the status the event leaves the issue at, and the kind of the
-// event's actor (`user` for a person, `session` or `system`).
+// StatusChangeTo is a status change of an issue's Dispatch event log (StatusChange) with the status
+// the event leaves the issue at, which StatusChange does not carry.
 type StatusChangeTo struct {
 	StatusChange
-	Status    string
-	ActorKind string
+	Status string
 }
 
 // NewestStatusChangeTo is the newest event of events, an issue's Dispatch event log after some
 // sequence as dispatch.Client.EventsAfter serves it, oldest first, that changed the issue's status,
 // whoever made it (NewestStatusChange over the whole page), with the status that event leaves the
-// issue at and its actor's kind, as walkIssueEvents gives them for the issue event of the same
-// sequence; nil for none. StatusChange carries no status, so the two reads of the same events are
-// paired by sequence. The outbox asks it of the events after a set-back it finishes without writing
-// (the daemon's finishUnwritten), to tell whether the newest move is a person's move to an accepted
-// status. An event either read cannot decode is that read's error.
+// issue at, as walkIssueEvents gives it for the issue event of the same sequence; nil for none.
+// StatusChange carries no status, so the two reads of the same events are paired by sequence. The
+// outbox asks it of the events after a set-back it finishes without writing (the daemon's
+// finishUnwritten), to tell whether the newest move is a person's move to an accepted status. An
+// event either read cannot decode is that read's error.
 func NewestStatusChangeTo(events []json.RawMessage) (*StatusChangeTo, error) {
 	change, err := NewestStatusChange(events, math.MaxInt64)
 	if err != nil || change == nil {
@@ -163,7 +161,7 @@ func NewestStatusChangeTo(events []json.RawMessage) (*StatusChangeTo, error) {
 			return nil, err
 		}
 		if event.Seq == change.Seq {
-			return &StatusChangeTo{StatusChange: *change, Status: event.Status, ActorKind: event.ActorKind}, nil
+			return &StatusChangeTo{StatusChange: *change, Status: event.Status}, nil
 		}
 	}
 	return nil, fmt.Errorf("Dispatch event %d changed the issue's status, and the issue events of its page hold no event of that sequence", change.Seq)
