@@ -42,7 +42,6 @@ filegroup(
         "//.github/actions/install-tmux:all_files",
         "//.github/actions/install-uv:all_files",
         "//.github/actions/install-zsh:all_files",
-        "//.github/actions/plan-workflow-compile:all_files",
         "//.github/actions/private-names-packed-plugin:all_files",
         "//.github/actions/private-names-release-notes:all_files",
         "//.github/actions/pull-test-images:all_files",

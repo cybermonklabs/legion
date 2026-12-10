@@ -156,18 +156,14 @@ It runs on `main` and on a deep dispatch, outside the merge path, in four ways (
 
 Its jobs' check runs are `formal-models-deep / plan-workflow-tlc (<part>)`, `formal-models-deep / plan-workflow-shards-0 (<first>, <x>, <y>)` for shards 0..255, and `formal-models-deep / plan-workflow-shards-256 (<first>, <x>, <y>)` for shards 256..511.
 
-- `plan-workflow-compile` compiles `family_data.qnt` once on a cache miss, with the patched compile of `.github/actions/install-model-tools` (its input `patched-compile`), or restores an input-matched module on a dispatch.
-  The cache key hashes all .qnt files recursively under this model, .github/ci-tools.yaml, every installer/patch/pin file of install-model-tools, the compile action, ci-tools.sh, quint-check.sh, start-apalache-server.sh and ci-job-models.yaml, with runner OS and architecture.
-  It has no partial restore key or commit-only identity.
-  Daily and weekly schedules never read or look up a cache and always compile, filling main's shared scope; a dispatch miss saves in its branch's scope for later heads of that branch.
-  Both routes verify the module against its sidecar and publish its nonempty SHA-256, keeping the module and sidecar as `plan-workflow-compiled`.
+- `plan-workflow-compile` compiles `family_data.qnt` once in each run that has the job, with the patched compile of `.github/actions/install-model-tools` (its input `patched-compile`), and keeps the TLA+ module and its SHA-256 as the run's artifact `plan-workflow-compiled`.
   A compile-job rerun replaces that artifact; failed-part-only reruns still read the original.
-  No TLC verdict is cached, and each equality part's own compile remains uncached.
   `family_data.qnt` binds `workflow` as a shard's main module does, with its plans the constant `FAMILY_PLANS`, so the compiled module holds no plan.
   gen/texts.ts writes this facade from the canonical family bounds and property lists; the committed-output drift test checks it too.
   Each TLC part on the family's bounds downloads that module, writes its own plans as a TLA+ data module with `gen/families.ts`, and runs TLC on the module with `CONSTANT FAMILY_PLANS <- PlansData` (`quint-check.sh tlc-data`).
   A part fails where the module is missing or its SHA-256 is not the one the compile gave; it never passes and is never skipped.
-  A compile takes about an hour whatever its plans: 3,812 s for this module with none, and 3,822 s and 3,881 s for one and eight plans in one build Job.
+  In a build Job of 4 CPUs, a compile takes about an hour whatever its plans: 3,812 s for this module with none, and 3,822 s and 3,881 s for one and eight plans.
+  GitHub's runner is slower: on `ubuntu-24.04-arm` in run 48592901212, the compile step took 8,438 s and the job 8,484 s, 141.4 minutes, so the job's limit is 283 minutes, twice that.
 - The setups procedure checks all 33 properties on `deep.qnt`, including each named fixture at its own bounds.
   `family_data.qnt` binds no setup, so this check still compiles `deep.qnt` itself, with the patched compile.
   Its second check holds all 33 on INFRA-1232 normal at the family's bounds, on the compiled module with the corpus plan as data, which a compile of `family_1232_approved.qnt` would check.
@@ -181,7 +177,7 @@ Its jobs' check runs are `formal-models-deep / plan-workflow-tlc (<part>)`, `for
   One is shard 0 of the 512, `shards/approved_0.qnt`.
   The other is INFRA-1232 normal, `family_1232_approved.qnt`, the corpus plan whose exhaustive run is the smallest measured (13,082 states in 27 s, [corpus/README.md](corpus/README.md)), a plan of the family too.
 
-So the weekly run makes three compiles, `family_data.qnt` once and the two equality modules; the daily run makes two, `family_data.qnt` once and `deep.qnt` for the setups; and a deep dispatch makes four on a cache miss or three on a hit.
+So the weekly run makes three compiles, `family_data.qnt` once and the two equality modules; the daily run makes two, `family_data.qnt` once and `deep.qnt` for the setups; and a deep dispatch makes all four.
 The three superseded expected-loss steps and their declarations are removed.
 The decision is dispatch://INFRA-6542/comment/8d81493c-34a0-44cb-81e2-35804b7b965d.
 A deep setup includes the fixture's own budgets even when the facade's global versions/stops bound is zero.
@@ -219,7 +215,7 @@ No completed TLC run or runner timing is recorded for the final approved candida
 Four shards of 64 plans of a 256-way split took TLC 1,366 to 14,129 s on GitHub's runner on the compiled module, with the same counts as a compile of each, so the family runs in 512 shards.
 A shard part that passes four hours is a finding that splits the family further, without dropping any family plan.
 The deep run has 520 check declarations across its 519 parts: two in the setups part, one in each other part.
-Each part has a provisional 360-minute limit, and the compile one of 240 minutes.
+Each part has a provisional 360-minute limit, and the compile a limit of 283 minutes, twice its job's time on GitHub's runner (above).
 The deep simulator installs no Java and has no TLC fallback.
 
 | Part | Result check IDs |

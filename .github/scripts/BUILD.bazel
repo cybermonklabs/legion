@@ -1091,7 +1091,6 @@ harness_test(
         "runner-shutdown.sh",
         "test-lib.sh",
         "//.github/actions/bazel-test:all_files",
-        "//.github/actions/plan-workflow-compile:all_files",
         "//:github_workflows",
         "//bazel:bazel-select.sh",
     ],

@@ -1012,13 +1012,22 @@ jobs:
   plan-workflow-compile:
     if: inputs.job == 'formal-models-deep' && (inputs.models == '' || contains(format(' {0} ', inputs.models), ' plan-workflow '))
     runs-on: &tlc-runner ubuntu-24.04-arm
-    timeout-minutes: 240
+    timeout-minutes: 283
     outputs:
       sha256: ${{ steps.compile.outputs.sha256 }}
     steps:
       - *fast-checkout
+      - name: Install the pinned model tools and the patched compile
+        uses: ./.github/actions/install-model-tools
+        with:
+          java: 'true'
+          patched-compile: 'true'
+      - name: Start the pinned Apalache server
+        run: *apalache-server
       - id: compile
-        uses: ./.github/actions/plan-workflow-compile
+        name: Compile family_data.qnt
+        working-directory: tests/models/plan-workflow
+        run: ../../../.github/scripts/quint-check.sh compile family_data.qnt "$RUNNER_TEMP/compiled/family_data.tla"
       # No attempt in the name: a re-run of a failed part reads what the first attempt compiled.
       - name: Keep the compiled module and its SHA-256
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
