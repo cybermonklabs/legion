@@ -37,6 +37,8 @@ type takeOverAttempt struct {
 // TestTwoProcessesPollingOneDurableNeverBothBindIt does, orders the two attempts itself rather
 // than leaving them to two tickers, and a row that wants the intake's own loop runs it
 // (startIntake, runNotingAttempts).
+// Its client creates no stream (bus.Connect): a row creates the stream the durable is on first,
+// through a client that owns it (intakeTestClient).
 func newTakeOverProcess(t *testing.T, pool *store.Pool, natsURL string) *takeOverAttempt {
 	t.Helper()
 	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
@@ -127,7 +129,6 @@ func TestADurableLookupAfterHoldLossEndsBeforeTheConnectionReturns(t *testing.T)
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
-	// newTakeOverProcess's client creates no stream: own it as the manual take-over fixture does.
 	intakeTestClient(t)
 	proxy := testnats.StartProxy(t, testnats.URL(t))
 	process := newTakeOverProcess(t, pool, proxy.URL())
@@ -141,8 +142,9 @@ func TestADurableLookupAfterHoldLossEndsBeforeTheConnectionReturns(t *testing.T)
 		leases.cut.Store(false)
 	})
 
-	// Drive the attempt and lookup ourselves, as the manual take-over fixture does, so the run
-	// loop cannot select Lost and clear the hold before this late lookup begins.
+	// Drive the attempt and lookup ourselves, as TestTwoProcessesPollingOneDurableNeverBothBindIt
+	// drives its attempts, so the run loop cannot select Lost and clear the hold before this late
+	// lookup begins.
 	intake.attempt(ctx)
 	if intake.hold == nil || process.delivers() == "" {
 		t.Fatal("control: the process never took the durable under its hold")
@@ -191,7 +193,6 @@ func TestATakeOverReadMadeWhileDisconnectedReleasesItsConsumerLease(t *testing.T
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
-	// newTakeOverProcess's client creates no stream: own it as the manual take-over fixture does.
 	intakeTestClient(t)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t),
 		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchDeliveryDurable)
@@ -259,7 +260,6 @@ func TestATakeOverReadLostInFlightReleasesItsConsumerLeaseBeforeTheNextAttempt(t
 	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
-	// newTakeOverProcess's client creates no stream: own it as the manual take-over fixture does.
 	intakeTestClient(t)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t),
 		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchDeliveryDurable)

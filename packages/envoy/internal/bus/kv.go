@@ -721,7 +721,13 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 // reconnecting connection that ctx ended.
 func RequestOnConnection[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	for {
-		value, err := requestOnConnectionOnce(ctx, client, request)
+		if client.Connection() != nil {
+			if err := client.ensureConnWithContext(ctx); err != nil {
+				var zero T
+				return zero, err
+			}
+		}
+		value, err := RequestOnConnectionWithoutWait(ctx, client, request)
 		if !sentNothingWhileDown(ctx, err) || client.Connection() == nil {
 			return value, err
 		}
@@ -736,24 +742,7 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 // Watch acquisition still reads nats.go's connection lock within ctx, so this is not a guarantee
 // of immediate return while a reconnect handshake holds that lock.
 func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
-	return requestOnConnection(ctx, client, false, request)
-}
-
-// requestOnConnectionOnce is one send of RequestOnConnection's request, once client's connection
-// can take it.
-func requestOnConnectionOnce[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
-	return requestOnConnection(ctx, client, true, request)
-}
-
-// requestOnConnection is one watched request. waitForConn selects only the admission wait;
-// RequestOnConnection owns the retry of a send that transmitted nothing while reconnecting.
-func requestOnConnection[T any](ctx context.Context, client *Client, waitForConn bool, request func(context.Context) (T, error)) (T, error) {
 	var zero T
-	if waitForConn && client.Connection() != nil {
-		if err := client.ensureConnWithContext(ctx); err != nil {
-			return zero, err
-		}
-	}
 	watch, read := client.watchConnectionWithin(ctx)
 	if !read {
 		return zero, reconnectWaitEnded(ctx)

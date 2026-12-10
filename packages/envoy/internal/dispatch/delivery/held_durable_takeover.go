@@ -338,11 +338,7 @@ func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(
 		if !d.holds() {
 			return d.failedStep(doing, errHoldNotHeld, attributes)
 		}
-		deadline := d.holdClock.Now().Add(takeOverCallTimeout)
-		if lost := d.hold.Deadline(); lost.Before(deadline) {
-			deadline = lost
-		}
-		call, cancel := d.holdClock.WithDeadline(finish, deadline)
+		call, cancel := d.withinHold(finish, takeOverCallTimeout)
 		err := step(call)
 		cancel()
 		if err == nil {

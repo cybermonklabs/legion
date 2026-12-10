@@ -482,17 +482,24 @@ func (d *heldDurable) attempt(ctx context.Context) (left time.Duration) {
 // hold's loss deadline on the hold's clock (holdClock), by ctx, and by the connection it goes out on
 // (onConnection).
 func (d *heldDurable) lookupDurable(ctx context.Context) (*natsgo.ConsumerInfo, error) {
-	deadline := d.holdClock.Now().Add(intakeHoldRenew)
+	bounded, cancel := d.withinHold(ctx, intakeHoldRenew)
+	defer cancel()
+	// nats.go is shown a deadline it can read; the view arms no timer of its own.
+	lookup, _ := clock.WithShownDeadline(bounded)
+	return onConnection(lookup, d.nats, d.consumerInfo)
+}
+
+// withinHold bounds parent by within from now on the hold's clock (holdClock) and by the current
+// hold's loss deadline (duty.Hold.Deadline), whichever comes first: a call on the hold's clock
+// ends no later than the hold's loss deadline. With no hold, within alone bounds it.
+func (d *heldDurable) withinHold(parent context.Context, within time.Duration) (context.Context, context.CancelFunc) {
+	deadline := d.holdClock.Now().Add(within)
 	if d.hold != nil {
 		if lost := d.hold.Deadline(); lost.Before(deadline) {
 			deadline = lost
 		}
 	}
-	bounded, cancel := d.holdClock.WithDeadline(ctx, deadline)
-	defer cancel()
-	// nats.go is shown a deadline it can read; the view arms no timer of its own.
-	lookup, _ := clock.WithShownDeadline(bounded)
-	return onConnection(lookup, d.nats, d.consumerInfo)
+	return d.holdClock.WithDeadline(parent, deadline)
 }
 
 // heldElsewhere is the standby line of an intake whose durable's hold another process holds live.
