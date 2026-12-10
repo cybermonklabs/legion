@@ -33,6 +33,8 @@ create table merge_bot_groups (
     judgement bigint not null,
     base_sha text not null,
     members jsonb not null,
+    -- mergebot.ParseGroupSizes bounds size to the positive math.MaxInt32 configuration domain.
+    -- squawk-ignore prefer-bigint-over-int
     size integer not null,
     left_out jsonb not null,
     mode text not null,
