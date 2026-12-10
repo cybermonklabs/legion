@@ -1220,6 +1220,24 @@
       "mode": "exact",
       "bytes": 595,
       "sha256": "86d18abe118b6b1599357471bfb535a119eb0743d383eeddc8f61708b56c72ba"
+    },
+    {
+      "path": "transport-errors/no_responders.json",
+      "mode": "json",
+      "bytes": 2382,
+      "sha256": "d9d0bee13e189191c63dac5069d85d2f476606309ea56d044912249768985f30"
+    },
+    {
+      "path": "transport-errors/other.json",
+      "mode": "json",
+      "bytes": 3377,
+      "sha256": "dcccf5acbaab1262022de0606d3aa869d50536cef3fa690e312628e62ec3b53f"
+    },
+    {
+      "path": "transport-errors/timeout.json",
+      "mode": "json",
+      "bytes": 3317,
+      "sha256": "c103c8e7826e94c6c556ff3eb98cffe60aa4569f2f33923c211c0ecee8ed6fe1"
     }
   ]
 }

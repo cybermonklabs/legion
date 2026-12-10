@@ -84,6 +84,16 @@ They were scrubbed with the same command and rules; none of them held a private 
 | `taps/server-<n>/connz-all.json`, `connz-all-final.json`, `connz-subs.json`, `observer-readiness.json` | `curl -sS http://127.0.0.1:<monitor>/connz?...` during and after the commands, and the observers' readiness before the first command |
 | `taps/logs/server-<n>.log` | `nats-server -c "$RUN/nats-<n>.conf" -l "$RUN/server-<n>.log"`: each server's own log, with the `Publish Violation` line of each denied publish and API request (nine over the three servers) |
 
+## Side B's transport-error captures (`transport-errors/`)
+
+Each file is one real request's returned error, captured in the package's test process against an in-process `nats-server` of the version `go.mod` pins (v2.15.1), each row on a server of its own.
+
+| Path | Capture command |
+| --- | --- |
+| `transport-errors/timeout.json` | `cd packages/envoy && go test -count=1 -run '^TestCaptureTransportErrorObservations$' ./loadtest/envoyload/ -capture`: a subscriber takes the request and never answers, and the request returns `nats.ErrTimeout` at its deadline |
+| `transport-errors/no_responders.json` | the same command: a request on a server with no JetStream and no responder, answered with the server's 503 no-responders status, returns `nats.ErrNoResponders` |
+| `transport-errors/other.json` | the same command: the subscriber's connection holds the request, then the requester's connection closes while it waits, and the request returns `nats.ErrConnectionClosed` |
+
 ## Scrubbed command
 
 ```sh
