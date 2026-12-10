@@ -56,7 +56,11 @@ import (
 // locks both takes them in, and the one lock Create and a decision (applyDecisionAttempt) read
 // the withheld names under, so a request deciding on the session as this runs either is written
 // first, and then ended here if it got a withheld name, or decides with the name withheld. A
-// revoke that ends nothing and withholds nothing new succeeds and changes nothing.
+// revoke that ends nothing and withholds nothing new succeeds and changes nothing, with one
+// exception: an approver's revoke of a per-key grant revokes each of that approver's keys of it
+// not yet revoked whether or not the grant has ended (revokeScopedKeys), so a revoke of a grant
+// already ended still writes each such key's revoked event on its decision record,
+// key_revoked_at and request.key-revoked row, and no grant.revoked row.
 // The enrollment it reads the operator off is the enrollment the grants row names now, so an
 // approver's revoke reaches a grant that moved. An operator's withhold writes against that
 // enrollment and every other live or dormant enrollment of the grant's session (revokeJudged), so
@@ -182,7 +186,7 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 	// operator here either, and ends its grant only as its approver or as anyone may, withholding
 	// nothing from the pod.
 	allowed, asOperator := mayRevoke(login, approver, m.operatorOf(holder), m.Groups, standing.approves)
-	var scoped []string
+	var scoped []KeyDecisionState
 	if judged.keyed && !asOperator && standing.approves {
 		var admitted int
 		scoped, admitted, err = m.revokeScopedKeys(ctx, tx, judged, login, actor, standing.unchecked)
@@ -204,7 +208,11 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 	ended := tag.RowsAffected() > 0
 	detail := auditDetail{}
 	if len(scoped) > 0 {
-		detail["keys"] = scoped
+		names := make([]string, len(scoped))
+		for i, k := range scoped {
+			names[i] = k.Name
+		}
+		detail["keys"] = names
 	}
 	var withheld sessionWithhold
 	if asOperator {
@@ -222,7 +230,10 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 	if !ended {
 		if !asOperator {
 			if len(scoped) > 0 {
-				return tx.Commit(ctx)
+				if err := tx.Commit(ctx); err != nil {
+					return err
+				}
+				m.logKeyRevokes(actor, holder, requestID, scoped)
 			}
 			return nil
 		}
@@ -253,8 +264,23 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 	for _, e := range withheld.ended {
 		m.logGrantRow("grant.revoked", actor, e.enr, e.grant.RequestID, e.grant.GrantID, e.grant.Detail)
 	}
+	m.logKeyRevokes(actor, holder, requestID, scoped)
 	m.logGrantRow(kind, actor, holder, requestID, grantID, rawJSON(detail))
 	return nil
+}
+
+// logKeyRevokes writes the grant-log line of the request.key-revoked row revokeScopedKeys wrote
+// for each of keys, once the revoke that wrote them has committed: those rows come before the
+// revoke's own grant.revoked row in the table, and their lines before its line.
+func (m *Machine) logKeyRevokes(actor string, holder enrollmentRow, requestID string, keys []KeyDecisionState) {
+	for _, k := range keys {
+		m.logGrantRow("request.key-revoked", actor, holder, requestID, "", rawJSON(keyRevokedRow(k)))
+	}
+}
+
+// keyRevokedRow is the detail of key k's request.key-revoked audit row, and of its grant-log line.
+func keyRevokedRow(k KeyDecisionState) auditDetail {
+	return auditDetail{"key": k.Name, "record_id": k.RecordID}
 }
 
 // lockSessionEnrollments locks enrollment holder, and every other live or dormant enrollment of
@@ -619,10 +645,11 @@ func namedOnGrant(login string, approver, operator *string) (named, asOperator b
 }
 
 // revokeScopedKeys appends revocations to exactly the admitted constituent
-// decisions. Enrollment locks precede the parent, which precedes the target
+// decisions, and answers the keys it revoked and how many keys it admitted.
+// Enrollment locks precede the parent, which precedes the target
 // keys in name order, as for native decisions. The caller stops the one
 // aggregate grant in this same transaction; no companion is withheld.
-func (m *Machine) revokeScopedKeys(ctx context.Context, tx pgx.Tx, judged grantJudged, login, actor string, namedOnly bool) ([]string, int, error) {
+func (m *Machine) revokeScopedKeys(ctx context.Context, tx pgx.Tx, judged grantJudged, login, actor string, namedOnly bool) ([]KeyDecisionState, int, error) {
 	var requestID string
 	if err := tx.QueryRow(ctx, `select id from requests where record_id=$1 and decision_mode='per-key' for update`, judged.recordID).Scan(&requestID); err != nil {
 		return nil, 0, err
@@ -640,7 +667,7 @@ func (m *Machine) revokeScopedKeys(ctx context.Context, tx pgx.Tx, judged grantJ
 	if err != nil {
 		return nil, 0, err
 	}
-	var revoked []string
+	var revoked []KeyDecisionState
 	admitted := 0
 	for _, shown := range judged.keys {
 		if namedOnly && record.CanonicalLogin(shown.Approver) != canonical {
@@ -674,10 +701,10 @@ func (m *Machine) revokeScopedKeys(ctx context.Context, tx pgx.Tx, judged grantJ
 		if tag.RowsAffected() != 1 {
 			return nil, 0, ErrTerminal
 		}
-		if err := audit(ctx, tx, "request.key-revoked", judged.holder, requestID, nil, actor, auditDetail{"key": k.Name, "record_id": k.RecordID}); err != nil {
+		if err := audit(ctx, tx, "request.key-revoked", judged.holder, requestID, nil, actor, keyRevokedRow(k)); err != nil {
 			return nil, 0, err
 		}
-		revoked = append(revoked, k.Name)
+		revoked = append(revoked, k)
 	}
 	return revoked, admitted, nil
 }

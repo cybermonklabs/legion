@@ -393,3 +393,48 @@ func TestJudgeKeySourceMovesPreserveBoundAuthority(t *testing.T) {
 		t.Fatalf("pending old binding did not survive the configured move: %v", err)
 	}
 }
+
+// TestAPerKeyGrantAdoptedWhileItsValuesAreReadIsNotLive: an adoption that moves a per-key grant to
+// another enrollment of the session while a release reads its values leaves the grant not live
+// for that release, ErrGrantNotLive, which the proxy answers 407: the release's audit reads the
+// grant afresh before its transaction and finds another enrollment holding it than the one its
+// preflight found, which is a move and no claim on another session's grant (ErrNotYours, which
+// the proxy answers 403). The proxy proves its grant by a placeholder and names no owner at all.
+// The session's release (Values) and the proxy's (AirlockValues) alike, and neither writes a
+// grant.used row. TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing holds a whole-request
+// grant to the same.
+func TestAPerKeyGrantAdoptedWhileItsValuesAreReadIsNotLive(t *testing.T) {
+	t.Parallel()
+	for _, proxy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("proxy-%v", proxy), func(t *testing.T) {
+			t.Parallel()
+			m, enr, key, _ := newPlaceholderFixture(t, bound(rule("LOGIN_KEY", "example")))
+			retag(t, m, policytest.Proxied(policytest.Judged(policytest.TypeSecret("LOGIN_KEY", fixtureOperator, policy.TierJudge, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)), 900, "ordinary"), "example"))
+			m.Judge = func(PendingRequest) {}
+			_, grant := scopedGrant(t, m, enr, key, "LOGIN_KEY")
+			adopter, _ := newEnrollment(t, m.Store, "session", "adopter-"+t.Name(), new(fixtureOperator), nil)
+			moved := false
+			m.Minters = map[string]Minter{policy.TypeGoogleLogin: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
+				if !moved {
+					moved = true
+					if _, err := m.Store.Pool.Exec(ctx, `update grants set enrollment_id=$2 where id=$1`, grant, adopter); err != nil {
+						return secrets.Minted{}, err
+					}
+				}
+				return secrets.Minted{Value: "minted-access-token"}, nil
+			}}
+			var err error
+			if proxy {
+				_, _, err = m.AirlockValues(t.Context(), grant)
+			} else {
+				_, err = m.Values(t.Context(), grant, enr, ReleaseCall{})
+			}
+			if !moved {
+				t.Fatalf("the release never reached its mint: %v", err)
+			}
+			if !errors.Is(err, ErrGrantNotLive) || errors.Is(err, ErrNotYours) || len(grantUsedDetails(t, m, grant)) != 0 {
+				t.Fatalf("the release of a grant adopted during its mint = %v, %d grant.used rows; want ErrGrantNotLive, never ErrNotYours, and no row", err, len(grantUsedDetails(t, m, grant)))
+			}
+		})
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -251,6 +252,92 @@ func TestAReleaseInFlightLeavesItsPodToTakeItsClaimsHandOver(t *testing.T) {
 			if got := testwait.Receive(t, "pod B's release to answer", released); got.err != nil || got.values != 1 {
 				t.Fatalf("pod B's release = %d values, %v; want its one value", got.values, got.err)
 			}
+		})
+	}
+}
+
+// TestReleaseAuditsThatEndOneGrantFinishWithNoDeadlock: a release's audit (auditGrantUsed) can end
+// its grant in its own transaction, as a per-key grant's chain that failed during the release's
+// reads does (chainVerdict), so the lock it takes on the grant's row first must be one the end's
+// update waits on no other holder of. Two releases of one per-key grant pass their preflights and
+// wait at their mints while the test revokes the key's own decision, then reach their audits
+// together behind a writer of the grant's row; once it lets go, both audits must answer, one
+// ending the grant (ErrGrantChainInvalid) and the other finding it ended (ErrGrantNotLive). Two
+// audits that each held the row for share and then each updated it waited on each other, and
+// Postgres aborted one with 40P01, a database error where the release answers GRANT_NOT_LIVE. The
+// same audit beside the session's own revoke of the grant, queued behind the same writer, ends
+// with both answering and no 40P01.
+func TestReleaseAuditsThatEndOneGrantFinishWithNoDeadlock(t *testing.T) {
+	t.Parallel()
+	for _, beside := range []string{"a second audit", "a revoke"} {
+		t.Run(beside, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			m, enr, key, _ := newPlaceholderFixture(t, bound(rule("LOGIN_KEY", "example")))
+			retag(t, m, policytest.Proxied(policytest.Judged(policytest.TypeSecret("LOGIN_KEY", fixtureOperator, policy.TierJudge, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)), 900, "ordinary"), "example"))
+			m.Judge = func(PendingRequest) {}
+			r, grant := scopedGrant(t, m, enr, key, "LOGIN_KEY")
+			releases := 2
+			if beside == "a revoke" {
+				releases = 1
+			}
+			arrived, proceed := make(chan struct{}, releases), make(chan struct{})
+			m.Minters = map[string]Minter{policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+				arrived <- struct{}{}
+				<-proceed
+				return secrets.Minted{Value: "minted-access-token"}, nil
+			}}
+			m.GiveBacks = map[string]GiveBack{policy.TypeGoogleLogin: func(context.Context, string, string, string) {}}
+			done := make(chan error, releases)
+			for range releases {
+				go func() {
+					_, err := m.Values(ctx, grant, enr, ReleaseCall{})
+					done <- err
+				}()
+			}
+			for range releases {
+				testwait.Receive(t, "a release at its mint, past its preflight", arrived)
+			}
+			s := keyState(t, m, r)
+			if _, err := m.Store.Pool.Exec(ctx, `insert into credential_request_events (record_id,event,actor) values ($1,'revoked','human:owner@example.com')`, s.Keys[0].RecordID); err != nil {
+				t.Fatal(err)
+			}
+			writer, err := m.Store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = writer.Rollback(context.Background()) })
+			if _, err := writer.Exec(ctx, `select 1 from grants where id=$1 for no key update`, grant); err != nil {
+				t.Fatalf("hold the grant's row as a writer of it does: %v", err)
+			}
+			close(proceed)
+			storetest.AwaitLockWaiters(t, m.Store.Pool, writer, releases)
+			var revoked chan error
+			if beside == "a revoke" {
+				revoked = make(chan error, 1)
+				go func() { revoked <- m.RevokeGrant(ctx, grant, enr) }()
+				storetest.AwaitLockWaiters(t, m.Store.Pool, writer, releases+1)
+			}
+			if err := writer.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for range releases {
+				err := testwait.Receive(t, "a release's answer", done)
+				var pgErr *pgconn.PgError
+				if errors.As(err, &pgErr) && pgErr.Code == "40P01" {
+					t.Fatalf("a release's audit deadlocked beside %s: %v", beside, err)
+				}
+				if !errors.Is(err, ErrGrantChainInvalid) && !errors.Is(err, ErrGrantNotLive) {
+					t.Fatalf("a release whose grant's chain broke during its reads = %v; want ErrGrantChainInvalid or ErrGrantNotLive", err)
+				}
+			}
+			if revoked != nil {
+				if err := testwait.Receive(t, "the revoke's answer", revoked); err != nil {
+					t.Fatalf("the session's revoke beside the release's audit = %v; want it to succeed", err)
+				}
+			}
+			requireGrantEnded(t, m, grant)
+			m.givingBack.Wait()
 		})
 	}
 }

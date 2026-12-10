@@ -294,3 +294,22 @@ func TestAPersonsGrantOfAHumanProfileOutlivesItsSourceBecomingJudgeTier(t *testi
 		t.Fatalf("the person's grant of HUMAN_PROFILE was revoked by %q; want it live", by)
 	}
 }
+
+// TestAChangedJudgeProfileNamesItsSourcesTierAndMaxGrant: a profile served at judge tier folds its
+// effective tier and max-grant into its fingerprint, behind the proxy or not, so the refusal that
+// ends a grant of it for a changed fingerprint (profileChanged) names the tier and max-grant tags
+// of its source key beside its entry in the profiles file, whether or not the profile puts the name
+// behind a kind. A refusal that named them only behind the proxy left a non-proxied judge profile's
+// operator no tag to look at.
+func TestAChangedJudgeProfileNamesItsSourcesTierAndMaxGrant(t *testing.T) {
+	t.Parallel()
+	for _, proxy := range []string{"", "example"} {
+		served := policy.Secret{Tier: policy.TierJudge, MaxGrant: 15 * time.Minute, Proxy: proxy, Profile: &policy.Profile{Source: "DEEL_API_KEY", ProxyKind: proxy}}
+		set := &policy.Set{Secrets: map[string]policy.Secret{"JUDGED_PROFILE": served}}
+		want := ErrGrantNotLive.Error() + ": JUDGED_PROFILE's profile changed since this grant was decided: its entry in the profiles file, or the " +
+			policy.TagTier + " or " + policy.TagMaxGrant + " tag of its source key DEEL_API_KEY"
+		if err := profileChanged(set, "JUDGED_PROFILE", ""); err == nil || err.Error() != want || !errors.Is(err, ErrGrantNotLive) {
+			t.Errorf("profileChanged of a judge profile behind proxy %q = %v; want %q", proxy, err, want)
+		}
+	}
+}

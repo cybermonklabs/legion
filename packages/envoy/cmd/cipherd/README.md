@@ -224,6 +224,10 @@ A wait is a `request.created` line that gives one of its names decision `approva
 request among them; a person decision is a `request.granted` or `request.denied` line whose
 `decided_by` is a person's login, the email address the approval page signed them in with, and
 never the judge's, the broker's own (`broker:policy`, `broker:signin-off`) or a session's.
+A per-key request's person decisions are its `request.key-decided` lines whose actor is a
+person's (`human:<login>`), one for each key that person approved or denied; its own
+`request.granted` and `request.denied` lines (approver `broker:per-key`) count none, so its
+aggregate's grant (`broker:aggregate`) is no second decision and a person's denial counts once.
 It prints the waits and the person decisions in total, the number of waits whose
 `request.created` line records no target or GitHub narrowing, the person decisions of requests
 that are no wait of the period (`person decisions on no wait of the period`, which the total

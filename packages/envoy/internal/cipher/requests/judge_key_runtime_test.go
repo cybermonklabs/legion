@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -700,7 +701,14 @@ func TestJudgeKeyAggregateChain(t *testing.T) {
 			t.Fatal("changed authority created a grant")
 		}
 	})
-	for _, change := range []string{"automatic-tier", "automatic-cap", "automatic-source", "revoked-constituent"} {
+	// A refusal of an automatic companion that would end a per-key grant of it at its first
+	// release (perKeyRefusalEnds) denies the request at its final grant, as the policy's denial of
+	// a scoped key does: the companion is now an approval no one in this request can give
+	// (automatic-tier), is served from another source (automatic-source), or no longer lists the
+	// requester (automatic-requesters). A cap below the request's lifetime and a revoked
+	// constituent leave it pending for the final grant to try again.
+	denies := map[string]bool{"automatic-tier": true, "automatic-source": true, "automatic-requesters": true}
+	for _, change := range []string{"automatic-tier", "automatic-cap", "automatic-source", "automatic-requesters", "revoked-constituent"} {
 		t.Run(change, func(t *testing.T) {
 			m, enr, key := newScopedFixture(t)
 			r := scopedPending(t, m, enr, key, "DEEL_API_KEY", secondJudgeKey, "AUTO_TOKEN")
@@ -715,6 +723,10 @@ func TestJudgeKeyAggregateChain(t *testing.T) {
 			case "automatic-source":
 				s := policytest.TypeSecret("AUTO_TOKEN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin))
 				retag(t, m, s)
+			case "automatic-requesters":
+				s := policytest.Secret("AUTO_TOKEN", fixtureOperator, policy.TierAgent, "auto-v1")
+				s.Tags[policy.TagRequesters] = otherPerson
+				retag(t, m, s)
 			case "revoked-constituent":
 				s := keyState(t, m, r)
 				id := s.Keys[keyIndex(s, "DEEL_API_KEY")].RecordID
@@ -723,8 +735,24 @@ func TestJudgeKeyAggregateChain(t *testing.T) {
 				}
 			}
 			d, err := m.ApplyJudgeKeyResult(t.Context(), keyClaim(t, m, r, secondJudgeKey), JudgeKeyResult{Model: judgeModel, Purpose: "ordinary", Verdict: "grant"})
-			if err != nil || d.FinalizeError == nil || d.GrantID != "" {
-				t.Fatalf("invalid companion = %+v,%v", d, err)
+			if !denies[change] {
+				if err != nil || d.FinalizeError == nil || d.GrantID != "" {
+					t.Fatalf("invalid companion = %+v,%v", d, err)
+				}
+				return
+			}
+			if err != nil || d.State != "denied" || d.FinalizeError != nil || d.GrantID != "" || !strings.Contains(d.Detail, "AUTO_TOKEN") {
+				t.Fatalf("deterministically refused companion = %+v,%v; want the request denied naming AUTO_TOKEN", d, err)
+			}
+			var state, decidedBy, detail string
+			if err := m.Store.Pool.QueryRow(t.Context(), `select state,coalesce(decided_by,''),coalesce(decision_detail,'') from requests where id=$1`, r.ID).Scan(&state, &decidedBy, &detail); err != nil {
+				t.Fatal(err)
+			}
+			if state != "denied" || decidedBy != PolicyDeniedActor || detail != d.Detail {
+				t.Fatalf("request row = %s by %s (%q); want denied by %s with %q", state, decidedBy, detail, PolicyDeniedActor, d.Detail)
+			}
+			if g, events, audits := terminalCounts(t, m, r); g != 0 || events != 1 || audits != 1 {
+				t.Fatalf("terminal rows = %d grants, %d events, %d audits; want one denial and no grant", g, events, audits)
 			}
 		})
 	}

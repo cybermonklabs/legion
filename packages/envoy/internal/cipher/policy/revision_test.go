@@ -883,11 +883,11 @@ func (r *revisionRig) approve(ctx context.Context, m *requests.Machine, recordID
 	}); err != nil {
 		return requests.Decision{}, err
 	}
-	_, digest, err := m.RecordScope(ctx, recordID)
+	shown, err := m.ReadRecord(ctx, recordID)
 	if err != nil {
 		return requests.Decision{}, err
 	}
-	return m.ApplyPageDecision(ctx, recordID, true, session, digest)
+	return m.ApplyPageDecision(ctx, recordID, true, session, shown.ScopeDigest)
 }
 
 // created is the state of enrollment's request for name, or unknown where the policy serves no

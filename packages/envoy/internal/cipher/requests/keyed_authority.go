@@ -155,7 +155,7 @@ func grantedAuthorityError(set *policy.Set, sources sourceRule, granted []reques
 			err := stillAllowed(set, sources, g.name, g.source, g.decision, g.actor, lifetime, requester)
 			if err != nil {
 				permanent := errors.Is(err, errSourceMoved) || errors.Is(err, errRequesterNotListed) || errors.Is(err, errJudgedAdminSecret) || errors.Is(err, errProjectNotNamed) || errors.Is(err, errJudgeAuthority)
-				if g.scoped && errors.Is(err, ErrGrantNotLive) && !errors.Is(err, ErrRequestersGroupUnread) && !errors.Is(err, record.ErrApproverNotAdmittedNow) {
+				if g.scoped && perKeyRefusalEnds(err) {
 					permanent = true
 				}
 				if permanent {
@@ -177,3 +177,15 @@ func grantedAuthorityError(set *policy.Set, sources sourceRule, granted []reques
 }
 
 var errJudgeAuthority = errors.New("judge tier or max-grant no longer admits the grant")
+
+// perKeyRefusalEnds reports whether err, stillAllowed's refusal of one key of a per-key decision
+// under the policy as it stands, ends that decision for good: every refusal of a live grant
+// (ErrGrantNotLive) but the two a fresh read can lift, a requesters group the broker has not read
+// (ErrRequestersGroupUnread) and a group approver that cannot say its decider is a member now
+// (record.ErrApproverNotAdmittedNow). A release ends a per-key grant on it (grantedAuthorityError),
+// and the final grant of a per-key request denies the request on an automatic key's
+// (finalizeKeysTx). A name the policy does not serve pauses both, and each tells it apart before
+// it asks this.
+func perKeyRefusalEnds(err error) bool {
+	return errors.Is(err, ErrGrantNotLive) && !errors.Is(err, ErrRequestersGroupUnread) && !errors.Is(err, record.ErrApproverNotAdmittedNow)
+}

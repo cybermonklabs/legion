@@ -111,7 +111,8 @@ func (m *Machine) personalLogin(ctx context.Context, recordID string) (bool, err
 	if err := m.Store.Pool.QueryRow(ctx, `select body, created_at from credential_requests where id=$1`, recordID).Scan(&canonical, &createdAt); err != nil {
 		return false, err
 	}
-	_, _, service, err := m.requestedIdentifiers(canonical, createdAt)
+	// A machine login has no request row, so its record is never a per-key request's.
+	_, _, service, err := m.requestedIdentifiers(canonical, false, createdAt)
 	return err == nil && service == "", nil
 }
 

@@ -35,11 +35,11 @@ func (m *Machine) ApplyDecision(ctx context.Context, recordID string, approve bo
 // scopeForDecision is the scope immediately read by a direct decision in these
 // tests. Tests of a stale review capture it before changing the policy instead.
 func (m *Machine) scopeForDecision(ctx context.Context, recordID string) string {
-	_, digest, err := m.RecordScope(ctx, recordID)
+	shown, err := m.ReadRecord(ctx, recordID)
 	if err != nil {
 		panic(err)
 	}
-	return digest
+	return shown.ScopeDigest
 }
 
 // signInToThePage writes an approval-page session of login, signed in by its own account of

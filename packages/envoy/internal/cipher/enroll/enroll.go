@@ -1838,12 +1838,12 @@ func (s *Service) endEnrollment(ctx context.Context, tx pgx.Tx, id, actor, kind,
 		}
 	}
 	// An end that leaves the row's grants live, by leaving the row dormant or handing it over,
-	// first takes each one's row: a release in its last check holds the grant's row for share and
-	// reads the enrollment live under it (requests.Machine's auditGrantUsed), so the end waits for
-	// that release to commit rather than end the row under it. The dormant end writes no grant row
-	// it would otherwise wait on. The terminal end below revokes the same rows, which waits the
-	// same way. A release takes no enrollment lock, so this cannot wait on a transaction that waits
-	// on the row lock the caller holds.
+	// first takes each one's row: a release in its last check holds the grant's row for no key
+	// update and reads the enrollment live under it (requests.Machine's auditGrantUsed), so the end
+	// waits for that release to commit rather than end the row under it. The dormant end writes no
+	// grant row it would otherwise wait on. The terminal end below revokes the same rows, which
+	// waits the same way. A release takes no enrollment lock, so this cannot wait on a transaction
+	// that waits on the row lock the caller holds.
 	if dormant {
 		if _, err := tx.Exec(ctx, `select 1 from grants where enrollment_id=$1 and revoked_at is null for no key update`, id); err != nil {
 			return endedEnrollment{}, err

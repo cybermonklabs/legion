@@ -71,6 +71,14 @@ type KeyRequestState struct {
 	// These flags use the database clock, including an unswept expired hold.
 	JudgeHeld, Expired bool
 	parentEnrollmentID string
+	// reason is the reason the verified request object gives, which a decision's grant-log line
+	// carries.
+	reason string
+	// holder is the enrollment keyedTx locked the request's row behind, and logged the grant-log
+	// line of each audit row its transaction wrote (keyedRow), which keyedTx writes once that
+	// transaction has committed. Both are a transaction's own and empty on every other read.
+	holder enrollmentRow
+	logged []store.GrantLogEvent
 }
 
 // PersonControls reports logical control even before recovery materializes a
@@ -225,6 +233,7 @@ func (m *Machine) readKeyRequest(ctx context.Context, q keyQuerier, recordID str
 	if err := s.Parent.ValidateObject(obj); err != nil {
 		return s, fmt.Errorf("%w: %w", ErrGrantChainInvalid, err)
 	}
+	s.reason = obj.Reason
 	rows, err := q.Query(ctx, `select name,decision,coalesce(key_approver,''),key_lifetime_seconds,coalesce(key_controller,''),coalesce(key_result,''),coalesce(model_attempt,''),coalesce(model_attempt_id::text,''),model_attempted_at,
   coalesce(key_actor,''),coalesce(decision_record_id,''),key_decided_at,coalesce(judge_purpose,''),coalesce(judge_model,''),coalesce(judge_verdict,''),coalesce(judge_reason,''),coalesce(judge_error,''),coalesce(key_notify,''),handed_over_at,coalesce(handover_reason,''),key_revoked_at,coalesce(key_revoked_by,''),airlock_digest,airlock_kind,coalesce(target_account,''),target_repositories,github_app_field,github_app_read_only,coalesce(model_scope_digest,''),model_policy_revision,coalesce(key_scope_digest,''),key_policy_revision,key_dismissed_at is not null
   from request_secrets where request_id=$1 order by name collate "C"`, s.RequestID)
@@ -358,6 +367,11 @@ func (m *Machine) keyedFacts(ctx context.Context, s KeyRequestState, next map[st
 
 // keyedTx locks enrollment, parent, then only target keys (sorted). Siblings
 // remain unlocked SELECTs, so the parent is the sole key-result serialization.
+// The first two locks are a whole request's decision's too (lockDecisionRows), read here on the
+// statement's clock (decidedAtStatement), the clock every read of a per-key request's hold and
+// deadline takes. Once the transaction has committed it writes the grant-log line of each audit
+// row change wrote (KeyRequestState.logged); a transaction that rolls back, or whose commit is
+// uncertain, writes none.
 func (m *Machine) keyedTx(ctx context.Context, initial KeyRequestState, session *store.BrowserSessionRef, targets []string, f keyedFacts, change func(pgx.Tx, *KeyRequestState, bool) (KeyDecision, error)) (KeyDecision, error) {
 	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -372,28 +386,15 @@ func (m *Machine) keyedTx(ctx context.Context, initial KeyRequestState, session 
 			return KeyDecision{}, err
 		}
 	}
-	var holder string
-	var mayGrant bool
-	if err := tx.QueryRow(ctx, `select e.id,e.dormant_since is not null or (e.revoked_at is null and (enrollment_lease_live(e.lease_expires_at) or (`+enrollmentWouldGoDormant+`)))
-  from requests r join enrollments e on e.id=r.enrollment_id where r.record_id=$1 for share of e`, initial.RecordID).Scan(&holder, &mayGrant); err != nil {
+	locked, err := m.lockDecisionRows(ctx, tx, initial.RecordID, decidedAtStatement)
+	if err != nil {
 		return KeyDecision{}, err
 	}
-	if m.testAdoptionHook != nil {
-		m.testAdoptionHook()
-	}
-	var current, state string
-	var expired bool
-	if err := tx.QueryRow(ctx, `select enrollment_id,state,pending_expires_at<=clock_timestamp() from requests where record_id=$1 for update`, initial.RecordID).Scan(&current, &state, &expired); err != nil {
-		return KeyDecision{}, err
-	}
-	if current != holder || holder != initial.EnrollmentID || f.pre.holder.ID != "" && holder != f.pre.holder.ID {
+	if locked.holder != locked.enr.ID || locked.enr.ID != initial.EnrollmentID || f.pre.holder.ID != "" && locked.enr.ID != f.pre.holder.ID {
 		return KeyDecision{}, errKeyRetry
 	}
-	if state == "expired" || state == "pending" && expired {
-		return KeyDecision{}, ErrExpired
-	}
-	if state != "pending" {
-		return KeyDecision{}, ErrTerminal
+	if err := locked.settled(); err != nil {
+		return KeyDecision{}, err
 	}
 	for _, name := range targets {
 		var one int
@@ -408,6 +409,7 @@ func (m *Machine) keyedTx(ctx context.Context, initial KeyRequestState, session 
 	if s.State != "pending" {
 		return KeyDecision{}, ErrTerminal
 	}
+	s.holder = locked.enr
 	// Settled targets answer terminal even on a stale replica. No fence, scope
 	// comparison or append may precede this check.
 	for _, name := range targets {
@@ -436,7 +438,7 @@ func (m *Machine) keyedTx(ctx context.Context, initial KeyRequestState, session 
 			}
 		}
 	}
-	out, err := change(tx, &s, mayGrant)
+	out, err := change(tx, &s, locked.mayGrant)
 	if err != nil {
 		return KeyDecision{}, err
 	}
@@ -452,6 +454,9 @@ func (m *Machine) keyedTx(ctx context.Context, initial KeyRequestState, session 
 		if err := m.testCommitCut(); err != nil {
 			return KeyDecision{}, fmt.Errorf("%w: %w", ErrCommitUncertain, err)
 		}
+	}
+	for _, ev := range s.logged {
+		store.LogGrantEvent(m.logger(), ev)
 	}
 	return out, nil
 }
@@ -613,7 +618,7 @@ func (m *Machine) ApplyJudgeKeyResult(ctx context.Context, claim JudgeKeyClaim, 
 						return KeyDecision{}, err
 					}
 				}
-				if err := auditJudgeKey(ctx, tx, *s, *k, result, f.set.Head.Revision, false); err != nil {
+				if err := auditJudgeKey(ctx, tx, s, *k, result, f.set.Head.Revision, false); err != nil {
 					return KeyDecision{}, err
 				}
 				out := KeyDecision{Decision: Decision{RequestID: s.RequestID, State: "pending"}, Key: *k, AdmissionError: admission}
@@ -628,8 +633,9 @@ func (m *Machine) ApplyJudgeKeyResult(ctx context.Context, claim JudgeKeyClaim, 
 					out.State, out.Detail = "denied", detail
 					return out, err
 				}
-				out.Decision, out.AggregateRecordID, out.FinalizeError, err = m.finalizeKeysTx(ctx, tx, s, mayGrant, f, requester)
-				return out, err
+				d, err := m.finalizeKeysTx(ctx, tx, s, mayGrant, f, requester)
+				d.Key, d.AdmissionError = *k, admission
+				return d, err
 			})
 			if errors.Is(err, errKeyRetry) {
 				continue
@@ -681,7 +687,7 @@ func (m *Machine) SaveJudgeKeyEvidence(ctx context.Context, claim JudgeKeyClaim,
 			if err := writeJudgeEvidence(ctx, tx, s, k, result, failure); err != nil {
 				return KeyDecision{}, err
 			}
-			if err := auditJudgeKey(ctx, tx, *s, *k, result, 0, failure != ""); err != nil {
+			if err := auditJudgeKey(ctx, tx, s, *k, result, 0, failure != ""); err != nil {
 				return KeyDecision{}, err
 			}
 			return KeyDecision{Decision: Decision{RequestID: s.RequestID, State: s.State}, Key: *k}, nil
@@ -713,7 +719,17 @@ func writeJudgeEvidence(ctx context.Context, tx pgx.Tx, s *KeyRequestState, k *K
 	return nil
 }
 
-func auditJudgeKey(ctx context.Context, tx pgx.Tx, s KeyRequestState, k KeyDecisionState, result JudgeKeyResult, revision int64, admissionFailed bool) error {
+// keyedRow is the grant-log line of one audit row of kind, by actor and with detail, that a
+// keyedTx transaction writes for s: the enrollment the transaction locked, the request and the
+// row's detail (grantLogEvent). The caller appends it to s.logged once the row is written, and
+// adds what else it had in hand; keyedTx writes it once the transaction commits.
+func (s *KeyRequestState) keyedRow(kind, actor string, detail auditDetail) store.GrantLogEvent {
+	ev := grantLogEvent(kind, actor, s.holder)
+	ev.RequestID, ev.Raw = s.RequestID, rawJSON(detail)
+	return ev
+}
+
+func auditJudgeKey(ctx context.Context, tx pgx.Tx, s *KeyRequestState, k KeyDecisionState, result JudgeKeyResult, revision int64, admissionFailed bool) error {
 	detail := judgedDetail(result.Detail)
 	detail["key"], detail["attempt_id"], detail["purpose"], detail["verdict"] = k.Name, k.AttemptID, k.Purpose, k.Verdict
 	detail["reason"], detail["error"], detail["model"] = k.Reason, k.Error, k.Model
@@ -736,7 +752,12 @@ func auditJudgeKey(ctx context.Context, tx pgx.Tx, s KeyRequestState, k KeyDecis
 	if revision != 0 {
 		detail["policy_revision"], detail["scope_digest"] = revisionText(revision), k.ModelScopeDigest
 	}
-	return audit(ctx, tx, judgedKind, s.EnrollmentID, s.RequestID, nil, record.JudgeActor(result.Model), detail)
+	actor := record.JudgeActor(result.Model)
+	if err := audit(ctx, tx, judgedKind, s.EnrollmentID, s.RequestID, nil, actor, detail); err != nil {
+		return err
+	}
+	s.logged = append(s.logged, s.keyedRow(judgedKind, actor, detail))
+	return nil
 }
 
 // Repeat a run's deterministic refusal for every name before a judge-only
@@ -842,8 +863,8 @@ func (m *Machine) writeScopedKey(ctx context.Context, tx pgx.Tx, s KeyRequestSta
 }
 
 // endKeyParent denies the per-key parent s in tx, once, as actor with detail: its requests row, its
-// record's denied event and its request.denied audit row. A parent no longer pending is
-// ErrTerminal.
+// record's denied event and its request.denied audit row, whose grant-log line keyedTx writes once
+// tx commits. A parent no longer pending is ErrTerminal.
 func endKeyParent(ctx context.Context, tx pgx.Tx, s *KeyRequestState, actor, detail string, set *policy.Set) error {
 	tag, err := tx.Exec(ctx, `update requests set state='denied',decided_at=now(),decided_by=$2,decision_detail=$3,policy_revision=$4 where id=$1 and state='pending'`, s.RequestID, actor, nullable(detail), set.Head.Revision)
 	if err != nil {
@@ -855,24 +876,47 @@ func endKeyParent(ctx context.Context, tx pgx.Tx, s *KeyRequestState, actor, det
 	if _, err := tx.Exec(ctx, `insert into credential_request_events (record_id,event,actor,detail) values ($1,'denied',$2,$3)`, s.RecordID, actor, nullable(detail)); err != nil {
 		return err
 	}
-	if err := audit(ctx, tx, "request.denied", s.EnrollmentID, s.RequestID, nil, actor, auditDetail{"detail": detail, "record_id": s.RecordID, "policy_revision": revisionText(set.Head.Revision)}); err != nil {
+	row := auditDetail{"detail": detail, "record_id": s.RecordID, "policy_revision": revisionText(set.Head.Revision)}
+	if err := audit(ctx, tx, "request.denied", s.EnrollmentID, s.RequestID, nil, actor, row); err != nil {
 		return err
 	}
 	s.State, s.DecidedBy, s.Detail = "denied", actor, detail
+	s.logged = append(s.logged, s.decisionRow("request.denied", actor, "", detail, set, row))
 	return nil
 }
 
-func (m *Machine) finalizeKeysTx(ctx context.Context, tx pgx.Tx, s *KeyRequestState, mayGrant bool, f keyedFacts, requester policy.Requester) (Decision, string, error, error) {
-	out := Decision{RequestID: s.RequestID, State: s.State}
-	for _, k := range s.Keys {
-		if k.Decision == policy.Approval && k.Result != "granted" {
-			return out, "", nil, nil
-		}
+// decisionRow is the grant-log line of s's decision, the request.granted or request.denied row
+// kind that actor decided, with grant (none for a denial) and detail, under set: keyedRow, and the
+// request's state, approver, who decided it, its lifetime, its reason and its detail, as a whole
+// request's decision line carries them (applyDecisionAttempt).
+func (s *KeyRequestState) decisionRow(kind, actor, grant, detail string, set *policy.Set, row auditDetail) store.GrantLogEvent {
+	ev := s.keyedRow(kind, actor, row)
+	ev.GrantID, ev.State, ev.Approver, ev.DecidedBy = grant, s.State, s.Parent.Approver, actor
+	ev.LifetimeSeconds, ev.Reason, ev.Detail = s.Parent.LifetimeSeconds, s.reason, detail
+	ev.PolicyRevision = revisionText(set.Head.Revision)
+	return ev
+}
+
+// finalizeKeysTx assembles s, the request tx locked, once no approval key of it is undecided: the
+// aggregate record and its grant when every key passes its current authority (mayGrant, f, under
+// requester), or the request's denial where a key's refusal is one no later read can lift. It
+// answers the request's state as it leaves it. A refusal a later attempt can pass leaves the
+// request pending and is the answer's FinalizeError, with every key decision tx already wrote kept
+// for tx to commit; the error it returns aborts tx. A request that still has a key undecided is
+// answered pending, untouched.
+func (m *Machine) finalizeKeysTx(ctx context.Context, tx pgx.Tx, s *KeyRequestState, mayGrant bool, f keyedFacts, requester policy.Requester) (KeyDecision, error) {
+	pending := func(blocked error) (KeyDecision, error) {
+		return KeyDecision{Decision: Decision{RequestID: s.RequestID, State: s.State}, FinalizeError: blocked}, nil
+	}
+	denied := func(detail string) (KeyDecision, error) {
+		err := endKeyParent(ctx, tx, s, PolicyDeniedActor, detail, f.set)
+		return KeyDecision{Decision: Decision{RequestID: s.RequestID, State: "denied", Detail: detail}}, err
+	}
+	if !finalizes(*s, nil) {
+		return pending(nil)
 	}
 	if !mayGrant {
-		why := "the requesting enrollment is no longer live"
-		err := endKeyParent(ctx, tx, s, PolicyDeniedActor, why, f.set)
-		return Decision{RequestID: s.RequestID, State: "denied", Detail: why}, "", nil, err
+		return denied("the requesting enrollment is no longer live")
 	}
 	var a record.Aggregate
 	a.Request, a.Parent, a.Approver, a.LifetimeSeconds = s.Parent.Request, s.RecordID, record.AggregateApprover, s.Parent.LifetimeSeconds
@@ -894,6 +938,13 @@ func (m *Machine) finalizeKeysTx(ctx context.Context, tx pgx.Tx, s *KeyRequestSt
 		if k.Decision == policy.Automatic {
 			g := requestedOfKey(k)
 			if err := stillAllowed(f.set, m.sourceRule(), k.Name, k.Authority.Source, k.Decision, "", new(s.Parent.LifetimeSeconds), requester); err != nil {
+				// A refusal that would end a per-key grant of this companion at its first release
+				// denies the request, as the scoped keys' *policyDenial does below; a name the set
+				// does not serve, an unread requesters group and a group approver that cannot be
+				// read now leave it pending, as each pauses such a grant.
+				if _, served := f.set.Secrets[k.Name]; served && perKeyRefusalEnds(err) {
+					return denied(automaticKeyDenial(f.set, requester, k.Name, err))
+				}
 				block(err)
 				continue
 			}
@@ -908,10 +959,9 @@ func (m *Machine) finalizeKeysTx(ctx context.Context, tx pgx.Tx, s *KeyRequestSt
 				who = byJudge(model)
 			}
 			if err := m.admitScopedKey(k, who, f, requester); err != nil {
-				var denied *policyDenial
-				if errors.As(err, &denied) {
-					endErr := endKeyParent(ctx, tx, s, PolicyDeniedActor, denied.Error(), f.set)
-					return Decision{RequestID: s.RequestID, State: "denied", Detail: denied.Error()}, "", nil, endErr
+				var refused *policyDenial
+				if errors.As(err, &refused) {
+					return denied(refused.Error())
 				}
 				block(err)
 				continue
@@ -927,50 +977,62 @@ func (m *Machine) finalizeKeysTx(ctx context.Context, tx pgx.Tx, s *KeyRequestSt
 		}
 	}
 	if blocked != nil {
-		return out, "", blocked, nil
+		return pending(blocked)
 	}
 	// A savepoint lets a failed full-chain check leave the independently
 	// completed key and its audit durable, but no candidate aggregate or grant.
 	candidate, err := tx.Begin(ctx)
 	if err != nil {
-		return out, "", nil, err
+		return KeyDecision{}, err
 	}
 	defer candidate.Rollback(ctx)
 	at, err := keyedRecordTime(ctx, candidate)
 	if err != nil {
-		return out, "", err, nil
+		return pending(err)
 	}
 	id, err := appendKeyedRecordTx(ctx, candidate, record.KeyedBody{Mode: "aggregate", Aggregate: &a}, s.parentEnrollmentID, at, &record.TerminalEvent{Event: "approved", Actor: record.AggregateActor})
 	if err != nil {
-		return out, "", err, nil
+		return pending(err)
 	}
 	tag, err := candidate.Exec(ctx, `update requests set state='granted',aggregate_record_id=$2,decided_at=now(),decided_by=$3,policy_revision=$4 where id=$1 and state='pending'`, s.RequestID, id, record.AggregateActor, f.set.Head.Revision)
 	if err != nil {
-		return out, "", err, nil
+		return pending(err)
 	}
 	if tag.RowsAffected() != 1 {
-		return out, "", ErrTerminal, nil
+		return pending(ErrTerminal)
 	}
 	if _, err := candidate.Exec(ctx, `insert into credential_request_events (record_id,event,actor) values ($1,'approved',$2)`, s.RecordID, record.AggregateActor); err != nil {
-		return out, "", err, nil
+		return pending(err)
 	}
 	chain := store.ChainVerifierTx(candidate, record.KindAgentSecret, m.Audience, m.Skew)
 	chain.EdgeAudience, chain.JudgeSeconds, chain.Groups = m.EdgeAudience, f.set.JudgeSeconds, m.Groups
 	if _, err := chain.VerifyAggregate(ctx, id); err != nil {
-		return out, "", grantChainError(err), nil
+		return pending(grantChainError(err))
 	}
 	grant, err := insertGrant(ctx, candidate, s.RequestID, s.EnrollmentID, record.AggregateApprover, new(s.Parent.LifetimeSeconds))
 	if err != nil {
-		return out, "", err, nil
+		return pending(err)
 	}
-	if err := audit(ctx, candidate, "request.granted", s.EnrollmentID, s.RequestID, &grant, record.AggregateActor, auditDetail{"record_id": s.RecordID, "aggregate_record_id": id, "policy_revision": revisionText(f.set.Head.Revision)}); err != nil {
-		return out, "", err, nil
+	row := auditDetail{"record_id": s.RecordID, "aggregate_record_id": id, "policy_revision": revisionText(f.set.Head.Revision)}
+	if err := audit(ctx, candidate, "request.granted", s.EnrollmentID, s.RequestID, &grant, record.AggregateActor, row); err != nil {
+		return pending(err)
 	}
 	if err := candidate.Commit(ctx); err != nil {
-		return out, "", nil, err
+		return KeyDecision{}, err
 	}
 	s.State, s.AggregateRecordID = "granted", id
-	return Decision{RequestID: s.RequestID, State: "granted", GrantID: grant}, id, nil, nil
+	s.logged = append(s.logged, s.decisionRow("request.granted", record.AggregateActor, grant, "", f.set, row))
+	return KeyDecision{Decision: Decision{RequestID: s.RequestID, State: "granted", GrantID: grant}, AggregateRecordID: id}, nil
+}
+
+// automaticKeyDenial is the detail of the request's denial for automatic key name, which set
+// refuses requester with err: the words currentPolicyAdmits gives such a denial (*policyDenial)
+// where set denies the name, and the refusal's own words for every other refusal.
+func automaticKeyDenial(set *policy.Set, requester policy.Requester, name string, err error) string {
+	if d, evalErr := set.Evaluate(name, requester); evalErr == nil && d.Outcome == policy.Deny {
+		return (&policyDenial{name: name, reason: policy.CallerReason(d.Reason)}).Error()
+	}
+	return err.Error()
 }
 
 // FinalizeKeyRequest retries only aggregate assembly, never a key's model work.
@@ -995,8 +1057,7 @@ func (m *Machine) finalizeKeyRequest(ctx context.Context, recordID string) (KeyD
 			if err != nil {
 				return KeyDecision{}, err
 			}
-			d, id, blocked, e := m.finalizeKeysTx(ctx, tx, s, may, f, requester)
-			return KeyDecision{Decision: d, AggregateRecordID: id, FinalizeError: blocked}, e
+			return m.finalizeKeysTx(ctx, tx, s, may, f, requester)
 		})
 		if errors.Is(err, errKeyRetry) {
 			continue
@@ -1006,10 +1067,12 @@ func (m *Machine) finalizeKeyRequest(ctx context.Context, recordID string) (KeyD
 	return KeyDecision{}, errKeyRetry
 }
 
-// HandOverJudgeKeys moves only unresolved target keys, once. An empty target
-// list means all unresolved keys, after the runner's calls have settled. The
-// reason is request-scoped: it may combine diagnostics from multiple keys.
-// dueOnly is for recovery: it refuses early handover and preserves the original hold.
+// HandOverJudgeKeys moves only unresolved target keys, once. The judge's runner names the keys
+// whose calls it has settled; an empty list is the due-hold sweep's alone (dueOnly), which hands
+// over every unresolved key of a hold that has ended, since an empty list from a runner would
+// hand over another run's claim that is still in flight. The reason is request-scoped: it may
+// combine diagnostics from multiple keys. dueOnly refuses early handover and preserves the
+// original hold.
 func (m *Machine) HandOverJudgeKeys(ctx context.Context, recordID string, names []string, reason string, dueOnly bool) ([]KeyDecisionState, error) {
 	reason = record.Sanitize(reason, record.MaxReasonRunes)
 	if strings.TrimSpace(reason) == "" {
@@ -1052,6 +1115,9 @@ func (m *Machine) HandOverJudgeKeys(ctx context.Context, recordID string, names 
 	return nil, errKeyRetry
 }
 
+// handoverActor is what a key's hand-over to its person records as having made it.
+const handoverActor = "broker:handover"
+
 func (m *Machine) handOverKeysTx(ctx context.Context, tx pgx.Tx, s *KeyRequestState, names []string, reason string) ([]KeyDecisionState, error) {
 	var moved []KeyDecisionState
 	for _, name := range names {
@@ -1069,9 +1135,11 @@ func (m *Machine) handOverKeysTx(ctx context.Context, tx pgx.Tx, s *KeyRequestSt
 			return nil, err
 		}
 		k.Controller, k.HandedOverAt, k.HandoverReason = "person", &at, reason
-		if err := audit(ctx, tx, "request.key-handed-over", s.EnrollmentID, s.RequestID, nil, "broker:handover", auditDetail{"key": name, "reason": reason, "notify": k.Notify}); err != nil {
+		row := auditDetail{"key": name, "reason": reason, "notify": k.Notify}
+		if err := audit(ctx, tx, "request.key-handed-over", s.EnrollmentID, s.RequestID, nil, handoverActor, row); err != nil {
 			return nil, err
 		}
+		s.logged = append(s.logged, s.keyedRow("request.key-handed-over", handoverActor, row))
 		moved = append(moved, *k)
 	}
 	return moved, nil
@@ -1177,9 +1245,11 @@ func (m *Machine) applyPersonKeyDecision(ctx context.Context, recordID string, s
 				if err := m.writeScopedKey(ctx, tx, *s, k, who, approve, f.set); err != nil {
 					return KeyDecision{}, err
 				}
-				if err := audit(ctx, tx, "request.key-decided", s.EnrollmentID, s.RequestID, nil, who.actor(), auditDetail{"key": name, "result": k.Result, "record_id": k.RecordID, "scope_digest": k.ScopeDigest, "policy_revision": revisionText(f.set.Head.Revision)}); err != nil {
+				row := auditDetail{"key": name, "result": k.Result, "record_id": k.RecordID, "scope_digest": k.ScopeDigest, "policy_revision": revisionText(f.set.Head.Revision)}
+				if err := audit(ctx, tx, "request.key-decided", s.EnrollmentID, s.RequestID, nil, who.actor(), row); err != nil {
 					return KeyDecision{}, err
 				}
+				s.logged = append(s.logged, s.keyedRow("request.key-decided", who.actor(), row))
 				last = *k
 			}
 			out := KeyDecision{Decision: Decision{RequestID: s.RequestID, State: s.State}, Key: last}
@@ -1188,8 +1258,9 @@ func (m *Machine) applyPersonKeyDecision(ctx context.Context, recordID string, s
 				out.State = "denied"
 				return out, err
 			}
-			out.Decision, out.AggregateRecordID, out.FinalizeError, err = m.finalizeKeysTx(ctx, tx, s, may, f, requester)
-			return out, err
+			d, err := m.finalizeKeysTx(ctx, tx, s, may, f, requester)
+			d.Key = last
+			return d, err
 		})
 		if errors.Is(err, errKeyRetry) {
 			continue

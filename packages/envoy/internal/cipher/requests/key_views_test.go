@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -895,5 +897,94 @@ func TestAHandedOverSharedKeyIsListedForItsResponsiblePersonAlone(t *testing.T) 
 	d, err := m.ApplyPersonKeyDecision(t.Context(), *r.RecordID, personScopes(t, m, r, "SHARED_KEY"), true, session)
 	if err != nil || d.GrantID == "" || d.Key.Actor != record.HumanActor(otherPerson) {
 		t.Fatalf("%s's approval of the shared key on the page = %+v, %v; want it granted by them", otherPerson, d, err)
+	}
+}
+
+// spentFallbackClock is the real clock but for a pending list's clock of the rows another person
+// is responsible for (listFallbackBound), which it hands out already run out, as a list finds it
+// once slow reads of earlier such rows have spent it.
+type spentFallbackClock struct{ clock.Clock }
+
+func (c spentFallbackClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d == listFallbackBound {
+		return context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	}
+	return c.Clock.WithTimeout(ctx, d)
+}
+
+// TestAPerKeyRowWhoseSharedKeyTheFallbackClockLeftUnreadIsCountedAndTheListGoesOn: a handed-over
+// per-key request for a shared key names outsider responsible (key_notify), so fixtureOperator's
+// list reads that key on the clock of the rows another person is responsible for
+// (listedInStead), as it reads a whole-request row in the same place. Once that clock has run
+// out the key is left unread, and the row, with no other key listed, is left off and counted in
+// the list's one line (logFallbackCut), as such a whole-request row is; the list goes on and
+// answers fixtureOperator's own per-key request. A list that answered the clock's error for the
+// row failed every reader it reached, one slow Dispatch read emptying their Inbox.
+func TestAPerKeyRowWhoseSharedKeyTheFallbackClockLeftUnreadIsCountedAndTheListGoesOn(t *testing.T) {
+	t.Parallel()
+	m, _, _ := newScopedFixture(t)
+	sharedEnr, sharedKey := newEnrollment(t, m.Store, "session", "shared-"+t.Name(), new(outsider), nil)
+	cut := scopedPending(t, m, sharedEnr, sharedKey, "SHARED_KEY")
+	ownEnr, ownKey := newEnrollment(t, m.Store, "session", "own-"+t.Name(), new(outsider), nil)
+	listed := scopedPending(t, m, ownEnr, ownKey, "DEEL_API_KEY")
+	for _, r := range []Request{cut, listed} {
+		if _, err := m.HandOverJudgeKeys(t.Context(), *r.RecordID, nil, "no verdict", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := m.PendingForApprover(t.Context(), fixtureOperator, PendingStates{})
+	if err != nil || len(rows) != 1 || rows[0].RecordID != *listed.RecordID {
+		t.Fatalf("PendingForApprover(%s) = %+v, %v; want %s alone, the shared key's responsible person %s seeing %s: the test is blind", fixtureOperator, rows, err, *listed.RecordID, outsider, *cut.RecordID)
+	}
+	capture := captureRecords(m)
+	m.Clock = spentFallbackClock{clock.Real()}
+	rows, err = m.PendingForApprover(t.Context(), fixtureOperator, PendingStates{})
+	if err != nil || len(rows) != 1 || rows[0].RecordID != *listed.RecordID {
+		t.Fatalf("PendingForApprover(%s) once the fallback clock ran out = %+v, %v; want %s listed and %s, whose shared key the clock left unread, left off", fixtureOperator, rows, err, *listed.RecordID, *cut.RecordID)
+	}
+	lines := linesOf(capture, fallbackCutMessage)
+	if len(lines) != 1 || lines[0]["rows"] != "1" || lines[0]["reader"] != record.CanonicalLogin(fixtureOperator) || lines[0]["level"] != slog.LevelWarn.String() {
+		t.Fatalf("%q lines = %v; want one WARN for reader %s counting one row", fallbackCutMessage, lines, fixtureOperator)
+	}
+	wantNoLine(t, capture, rowUnansweredMessage, fallbackUnreadMessage)
+}
+
+// TestAPendingListReadsAnotherPersonsRowBesideAPerKeyRowWithNoRace: fixtureOperator's list holds
+// a whole-request row for a shared human-tier secret that names outsider responsible, which the
+// list reads on its goroutine for such rows (listedInStead), beside a per-key request of
+// fixtureOperator's own, whose read fills its row's names and keys (scopedPendingSummary) on a
+// goroutine of its own. The first goroutine reads only the rows it was handed, so under the race
+// detector no read of it meets the per-key read's writes; a goroutine that copied every row of
+// the list while the per-key read wrote to one of them is a data race, which `go test -race`
+// reports and fails this test on. The test holds the first goroutine for a while once it has read
+// the shared row (testRowRead, which sleeps and so orders nothing): a goroutine that ends at once
+// releases the list's slot before the per-key read starts, which orders its reads before that
+// read's writes and hides the race from the detector. The list holds the per-key row alone each
+// time: outsider may see the shared row.
+func TestAPendingListReadsAnotherPersonsRowBesideAPerKeyRowWithNoRace(t *testing.T) {
+	t.Parallel()
+	m, _, _ := newScopedFixture(t)
+	retag(t, m, policytest.Secret("TEAM_SHARED_KEY", policy.OwnerShared, policy.TierHuman, "team-shared-v1"))
+	otherEnr, otherKey := newEnrollment(t, m.Store, "session", "other-"+t.Name(), new(outsider), nil)
+	whole, err := m.Create(t.Context(), otherEnr, signRequest(t, m, otherKey, "share the team key", "TEAM_SHARED_KEY"), "")
+	if err != nil || whole.State != "pending" || whole.RecordID == nil {
+		t.Fatalf("Create(TEAM_SHARED_KEY) = %+v, %v; want it pending", whole, err)
+	}
+	ownEnr, ownKey := newEnrollment(t, m.Store, "session", "own-"+t.Name(), new(outsider), nil)
+	perKey := scopedPending(t, m, ownEnr, ownKey, "DEEL_API_KEY")
+	if _, err := m.HandOverJudgeKeys(t.Context(), *perKey.RecordID, nil, "no verdict", false); err != nil {
+		t.Fatal(err)
+	}
+	held := *whole.RecordID
+	m.testRowRead = func(_, row string, _ bool, _ error) {
+		if row == held {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	for range 3 {
+		rows, err := m.PendingForApprover(t.Context(), fixtureOperator, PendingStates{})
+		if err != nil || len(rows) != 1 || rows[0].RecordID != *perKey.RecordID || !slices.Equal(rows[0].Identifiers, []string{"DEEL_API_KEY"}) {
+			t.Fatalf("PendingForApprover(%s) = %+v, %v; want %s alone, holding DEEL_API_KEY, and not %s, which its responsible person %s may see", fixtureOperator, rows, err, *perKey.RecordID, *whole.RecordID, outsider)
+		}
 	}
 }

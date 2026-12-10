@@ -224,13 +224,12 @@ func askAtExpiry(t *testing.T, s *coverScene, compact string, b atExpiry) (Reque
 //
 // The default_ and session_default_ rows name no lifetime; the named_ rows name one. Every grant
 // but other_target's and other_narrowing's is the operator's approval of DEEL_API_KEY, their own
-// human-tier secret, whose default lifetime is DefaultHumanGrantLifetime, fifteen minutes. In
-// default_lifetime_beside_nine_hours the key gains a judge tag after the grant, so Create's default
-// for it is the judge's 600 seconds. A row that ages its grant moves its creation and expiry back
-// together (age), so the grant has the time left the row names: an ask that ends after the grant
-// ends a second after the time the grant had left when it was aged, which the clock only
-// shortens. The rows that end at the grant's expiry take no allowance of time at all: their ask
-// runs while the test holds the policy head, and the grant's expiry is set from the database's own
+// human-tier secret, whose default lifetime is DefaultHumanGrantLifetime, fifteen minutes. A row
+// that ages its grant moves its creation and expiry back together (age), so the grant has the
+// time left the row names: an ask that ends after the grant ends a second after the time the grant
+// had left when it was aged, which the clock only shortens. The rows that end at the grant's
+// expiry take no allowance of time at all: their ask runs while the test holds the policy head,
+// and the grant's expiry is set from the database's own
 // now() of the transaction that waits on it, the one the reuse's lookup reads (askAtExpiry).
 //
 // A github_app-narrowed request is never pending: Create refuses one that would wait for a person
@@ -272,14 +271,6 @@ func TestALiveGrantThatCoversTheAskedLifetimeAnswersIt(t *testing.T) {
 		{
 			name:  "session_default_beside_grant_without_expiry",
 			scene: func(t *testing.T) *coverScene { return deelGrant(t, nil, true) },
-		},
-		{
-			name: "default_lifetime_beside_nine_hours",
-			scene: func(t *testing.T) *coverScene {
-				s := deelGrant(t, new(nineHours), false)
-				policytest.JudgeTags(t, fixtureStore(s.m), s.m.Policy, "DEEL_API_KEY", 600, "")
-				return s
-			},
 		},
 		{
 			name: "named_same_lifetime_with_less_time_left",
@@ -739,6 +730,27 @@ func TestEveryCoveringReuseRetainsTheExistingChecks(t *testing.T) {
 				}
 			},
 			want: anew("pending"),
+		},
+		{
+			// A person's nine-hour grant of DEEL_API_KEY, whose key then turns judge tier with a
+			// max-grant of 600 seconds. Create's default for the key is then the judge's 600
+			// seconds, and the cap, under the grant's lifetime, refuses the grant as
+			// max_grant_under_the_grants_lifetime's does: a judge tier is a max-grant of its own,
+			// so no live grant longer than it covers the default.
+			name: "judge_tier_under_the_grants_lifetime",
+			set: func(t *testing.T) (*coverScene, func(*testing.T)) {
+				s := deelGrant(t, nine, false)
+				return s, func(t *testing.T) {
+					policytest.JudgeTags(t, fixtureStore(s.m), s.m.Policy, "DEEL_API_KEY", 600, "")
+				}
+			},
+			want: func(t *testing.T, s *coverScene, got Request, err error) {
+				t.Helper()
+				anew("pending")(t, s, got, err)
+				if got.LifetimeSeconds == nil || *got.LifetimeSeconds != 600 {
+					t.Fatalf("the new request asks %v seconds; want the 600 of DEEL_API_KEY's judge default", got.LifetimeSeconds)
+				}
+			},
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {

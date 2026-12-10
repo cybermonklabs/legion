@@ -59,8 +59,9 @@ func issueKeyOfClaim(claim string) string {
 // then the request is listed for everyone signed in, so no request waits where nobody sees it. A
 // person's pod has no claim. So after the setting drops its account, or maps it to another
 // person, a request it makes is everyone's. Create calls this once, as it makes the request, and
-// stores the answer (credential_requests.notify), so a request made before such a change keeps
-// the Inbox it was listed in.
+// stores the answer, so a request made before such a change keeps the Inbox it was listed in: in
+// credential_requests.notify for a whole request, and in request_secrets.key_notify on each shared
+// key of a per-key request, whose record waits on record.AggregateApprover (broker:per-key).
 func (m *Machine) responsiblePerson(e enrollmentRow, req policy.Requester, assignee string) string {
 	person := req.Operator
 	if person == "" {
@@ -84,10 +85,12 @@ func (m *Machine) responsiblePerson(e enrollmentRow, req policy.Requester, assig
 
 // claimAssignee is the assignee of the issue a pod's claim names, read before Create's
 // transaction so no network call holds a row lock. It reads Dispatch only for a pod whose claim
-// names an issue and whose request the policy, read now, would leave waiting on
-// record.AnyoneApprover. Any failure, a Dispatch that answers nothing within assigneeBound, and an
-// issue nobody is assigned to give "". A decision inside the transaction that differs from this
-// read can only leave the request listed for everyone, never for nobody.
+// names an issue and whose request the policy, read now, would leave pending with a name waiting
+// on record.AnyoneApprover: a whole request's approver, or a shared key's of a per-key request,
+// whose record waits on record.AggregateApprover. Any failure, a Dispatch that answers nothing
+// within assigneeBound, and an issue nobody is assigned to give "". A decision inside the
+// transaction that differs from this read can only leave the request listed for everyone, never
+// for nobody.
 //
 // A failure and a read past the bound each log one AssigneeUnreadMessage WARN, naming the issue,
 // the enrollment, the error and whether the bound was reached, so a broker whose Dispatch token is

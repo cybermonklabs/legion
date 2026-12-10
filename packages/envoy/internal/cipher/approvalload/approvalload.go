@@ -13,7 +13,11 @@
 // (oidc.WorkspaceLogin), of oidc.EmailShape. The judge's verdict (judge:<model>), the broker's own
 // answers (broker:policy, broker:signin-off), a session's (session:<enrollment>) and a line that
 // names no decider are no person's: they stay in the request's history, which the class of a
-// later wait reads, and count as no person decision.
+// later wait reads, and count as no person decision. A per-key request's person decisions are its
+// request.key-decided lines a person wrote (actor human:<login>), one for each key that person
+// approved or denied; its own request.granted and request.denied lines (approver broker:per-key)
+// count none, so the aggregate's grant (broker:aggregate) is no second decision and a person's
+// denial, which writes their key's decision and the request's denial, counts once.
 //
 // A wait is keyed by its request.created line, which owns the enrollment, the names, the target
 // and the GitHub narrowing, and to which the later lines of its request are joined by request id:
@@ -174,20 +178,25 @@ func Period(from, to string) (time.Time, time.Time, error) {
 }
 
 // The kinds of grant-log line the count reads. Every other kind (request.judged,
-// grant.withheld, grant.moved) is read and changes nothing: the judge's verdict is its
-// request.granted or request.denied line, and neither of the others ends a request or a grant.
+// request.key-handed-over, request.key-revoked, grant.withheld, grant.moved) is read and changes
+// nothing: the judge's verdict is its request.granted or request.denied line, or for a per-key
+// request no person decision at all, and none of the others ends a request or a grant.
 const (
-	kindCreated   = "request.created"
-	kindGranted   = "request.granted"
-	kindDenied    = "request.denied"
-	kindCancelled = "request.cancelled"
-	kindExpired   = "request.expired"
-	kindRevoked   = "grant.revoked"
+	kindCreated    = "request.created"
+	kindGranted    = "request.granted"
+	kindDenied     = "request.denied"
+	kindKeyDecided = "request.key-decided"
+	kindCancelled  = "request.cancelled"
+	kindExpired    = "request.expired"
+	kindRevoked    = "grant.revoked"
 )
 
 // countedKinds are the kinds above, each of which names its request: Count refuses one that does
 // not.
-var countedKinds = []string{kindCreated, kindGranted, kindDenied, kindCancelled, kindExpired, kindRevoked}
+var countedKinds = []string{kindCreated, kindGranted, kindDenied, kindKeyDecided, kindCancelled, kindExpired, kindRevoked}
+
+// humanActor opens a person's actor (record.HumanActor), a request.key-decided line's.
+const humanActor = "human:"
 
 // sessionActor opens the actor of what a session did itself (session:<enrollment id>).
 const sessionActor = "session:"
@@ -289,15 +298,16 @@ func Count(input io.Reader, from, until time.Time) (Report, error) {
 			if r != nil && ev.Kind == kindDenied {
 				r.denied = true
 			}
-			if !personDecider(ev.DecidedBy) {
+			// A per-key request's grant and denial lines are no person's decision: each person's
+			// decision of one of its keys is a request.key-decided line of its own.
+			if ev.Approver == record.AggregateApprover || !personDecider(ev.DecidedBy) {
 				continue
 			}
-			if r == nil || !r.wait {
-				report.Total.PersonDecisions++
-				report.OutsideWaits++
-				continue
+			report.personDecision(r)
+		case kindKeyDecided:
+			if login, person := strings.CutPrefix(ev.Actor, humanActor); person && personDecider(login) {
+				report.personDecision(requests[ev.RequestID])
 			}
-			report.count(r, Tally{PersonDecisions: 1})
 		case kindCancelled:
 			if r := requests[ev.RequestID]; r != nil {
 				r.cancelled = true
@@ -313,6 +323,17 @@ func Count(input io.Reader, from, until time.Time) (Report, error) {
 		}
 	}
 	return report, nil
+}
+
+// personDecision counts one person decision of request r: under r where r is a wait of the
+// period, and otherwise in the totals alone, as a decision on no wait of the period.
+func (report *Report) personDecision(r *request) {
+	if r == nil || !r.wait {
+		report.Total.PersonDecisions++
+		report.OutsideWaits++
+		return
+	}
+	report.count(r, Tally{PersonDecisions: 1})
 }
 
 // count adds tally to the wait r's rows: the totals, its class's, and each of its names'.

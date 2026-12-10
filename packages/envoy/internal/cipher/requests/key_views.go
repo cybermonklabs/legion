@@ -3,6 +3,7 @@ package requests
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -215,7 +216,12 @@ func (m *Machine) readKeyRecord(ctx context.Context, detail RecordDetail, facts 
 // does not verify for this broker (ErrGrantChainInvalid) is left out and logged
 // as PendingForApprover leaves out a whole-request record that does not verify
 // (leaveOut); any other failed read of its keys is the list's error, never a
-// list without the request. On a list that asks for states, an expired request
+// list without the request, but for a shared key another person is responsible
+// for whose read the list's clock for such rows left unread (listedInStead,
+// listFallbackBound): that key is left off, as a whole-request row in the same
+// place is, and a request left with no key for that reason answers
+// errFallbackCut, which the list counts with those rows (logFallbackCut) and
+// goes on. On a list that asks for states, an expired request
 // lists only the keys no dismissal took off the lists (Dismiss).
 func (m *Machine) scopedPendingSummary(ctx, fallback context.Context, p *PendingSummary, login string, projects []string, byState bool) (bool, error) {
 	s, err := m.ReadKeyRequest(ctx, p.RecordID)
@@ -234,20 +240,24 @@ func (m *Machine) scopedPendingSummary(ctx, fallback context.Context, p *Pending
 	p.Identifiers, p.Keys = nil, nil
 	set := m.Policy.Get()
 	var unanswered error
+	cut := false
 	for _, k := range s.Keys {
 		if k.Result != "pending" || byState && p.State == "expired" && k.Dismissed || !record.MayDecide(record.KindAgentSecret, k.Approver, "", login, m.Groups) || p.State != "expired" && !s.PersonControls(k.Name) {
 			continue
 		}
 		one := *p
 		one.Identifiers = []string{k.Name}
-		var listed bool
+		var listed, instead bool
 		if k.Notify != "" && k.Notify != record.CanonicalLogin(login) {
+			instead = true
 			listed, err = m.listedInStead(fallback, one, login, k.Notify, projects, p.Reason)
 		} else {
 			listed, err = m.maySeeRecord(ctx, login, one.Identifiers, projects, p.Reason)
 		}
 		if err != nil {
-			if unanswered == nil {
+			if instead && fallback.Err() != nil {
+				cut = true
+			} else if unanswered == nil {
 				unanswered = err
 			}
 			continue
@@ -263,8 +273,17 @@ func (m *Machine) scopedPendingSummary(ctx, fallback context.Context, p *Pending
 	if len(p.Keys) == 0 && unanswered != nil {
 		return false, unanswered
 	}
+	if len(p.Keys) == 0 && cut {
+		return false, fmt.Errorf("%w: %w", errFallbackCut, fallback.Err())
+	}
 	return len(p.Keys) > 0, nil
 }
+
+// errFallbackCut is scopedPendingSummary's answer for a per-key request whose every key the
+// reader may decide is a shared key another person is responsible for that the list's clock for
+// such rows left unread: PendingForApprover leaves the request off and counts it with the
+// whole-request rows that clock cut (logFallbackCut), and the list goes on.
+var errFallbackCut = errors.New("the list's time for the rows another person is responsible for ran out")
 
 func redactKeyParent(detail *RecordDetail, partial bool) {
 	if !partial || detail.Decided == nil || detail.DecisionMode != "per-key" {

@@ -759,14 +759,15 @@ var proxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.r
 // It makes the checks AirlockConnection makes for each grant it reads, so a grant it answers is one
 // a connection of its own would be opened for: the grant and its enrollment live, the enrollment's
 // person no restricted member, the names the operator withheld dropped from a grant nobody
-// decided, and the project rule over every name of the grant. A grant with no name left, or one
-// the project rule ends, is left out rather than refused, since no connection names it; a
-// restricted member's person ends every grant listed, as a connection of each would, and is
-// refused with ErrGrantNotLive. An enrollment that is not live has no live grant. Besides those
-// two questions it is two indexed reads: the enrollment's live grants by enrollment_id and expiry
-// (proxyGrantsOfEnrollmentQuery), joined to their enrollment, their requests and their
-// placeholders, and the enrollment's withheld names. Each grant of a per-key decision also runs
-// its release preflight, as a connection of its own does (proxyNamesOf).
+// decided, and the project rule over every name of the grant. A grant with no name left, one the
+// project rule ends, and a per-key grant its preflight ends because its chain fails are each left
+// out rather than refused, since no connection names them; a restricted member's person ends
+// every grant listed, as a connection of each would, and is refused with ErrGrantNotLive. An
+// enrollment that is not live has no live grant. Besides those two questions it is two indexed
+// reads: the enrollment's live grants by enrollment_id and expiry (proxyGrantsOfEnrollmentQuery),
+// joined to their enrollment, their requests and their placeholders, and the enrollment's withheld
+// names. Each grant of a per-key decision also runs its release preflight, as a connection of its
+// own does (proxyNamesOf).
 func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exceptGrantID string, names []string) ([]AirlockConnection, error) {
 	if len(names) == 0 {
 		return nil, nil
@@ -840,7 +841,9 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 	for _, g := range grants {
 		g.conn.Issue = record.IssueKeyInReason(g.reason)
 		g.conn.Names, err = m.proxyNamesOf(ctx, set, g.conn.GrantID, g.decidedBy, g.keyed, g.held, withheld, enr)
-		if errors.Is(err, ErrGrantNotLive) {
+		// A per-key grant's preflight ends the grant before it answers its chain's refusal
+		// (chainVerdict, checkGrantedAuthority), so that refusal is of a grant no longer live.
+		if errors.Is(err, ErrGrantNotLive) || g.keyed && errors.Is(err, ErrGrantChainInvalid) {
 			continue
 		}
 		if err != nil {

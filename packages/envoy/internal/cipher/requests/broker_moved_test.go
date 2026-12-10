@@ -458,14 +458,17 @@ var askDecidedAtOnce = []struct {
 // decides the new ask at once. The stale request is ended all the same, and the new request is
 // written as today, granted or denied, and handed to no judge. A Create that ends stale requests
 // only for an ask that waits for a person leaves it pending, which the parent's check A7 fails.
+// The judge is watched before the case's own retag: the judge tier is a tier of its own
+// (policytest.JudgeTags), so a retag to the agent tier after it is what the operator's lowering
+// of DEEL_API_KEY is, and one before it would be undone by it.
 func TestAStaleRequestEndsWhenTheAskIsDecidedAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, c := range askDecidedAtOnce {
 		t.Run(c.name, func(t *testing.T) {
 			m, enr, key, _ := newFixture(t)
 			stale := askOfAnotherBroker(t, m, enr, key, "DEEL_API_KEY")
-			c.prepare(t, m)
 			watched := watchJudgeOf(t, m, "DEEL_API_KEY")
+			c.prepare(t, m)
 
 			got, err := m.Create(context.Background(), enr, signRequest(t, m, key, "asked again on this broker", c.names...), "")
 			if err != nil || got.ID == stale.ID || got.Coalesced || got.State != c.state {

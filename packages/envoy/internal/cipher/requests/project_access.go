@@ -323,10 +323,11 @@ func (l *logThrottle) due(key string) bool {
 // their own, since nothing reads Dispatch after them; a context with no deadline gets no limit
 // here, only the client's own. A read it ends is one Dispatch did not answer, which limits the
 // token to no channel, as during an outage, and what is left is the one transaction that records
-// the release (auditGrantUsed): it takes the grant's row for share, which can wait on a revoke or
-// an adoption committing, reads that the grant and its enrollment are still live, and writes the
-// grant.used row, without which no value leaves the broker. It takes milliseconds on a database
-// that answers, and the reserve holds it on one that is slow.
+// the release (auditGrantUsed): it takes the grant's row for no key update, which can wait on a
+// revoke, an adoption or another release's record of the same grant committing, reads that the
+// grant and its enrollment are still live, and writes the grant.used row, without which no value
+// leaves the broker. It takes milliseconds on a database that answers, and the reserve holds it
+// on one that is slow.
 const channelReadReserve = 2 * time.Second
 
 // channelLimit is the channels a grant's credential may post to, and whether it is limited at
