@@ -839,6 +839,9 @@ The value for each request, session or delivery is a line of an event part, and 
 | each planted fault | `faults.<name>` | |
 
 A value not read is `null`, never 0.
+Each child generation keeps its last successful resource sample if it ends during a `/proc` read; a process that later reuses its PID is not charged to that generation.
+A read or parse error from a live child still fails the step.
+If the step's sampler fails, the failure record puts the labeled sampler cause before the schedule's cancellation error.
 
 ### Event parts
 

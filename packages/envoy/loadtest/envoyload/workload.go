@@ -1022,30 +1022,7 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 		if resource == nil {
 			continue
 		}
-		statusRaw, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", child.PID()))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		status, err := ParseProcStatus(statusRaw)
-		if err != nil {
-			return err
-		}
-		statRaw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", child.PID()))
-		// The child can end between its two reads.
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		stat, err := ParseProcStat(statRaw)
-		if err != nil {
-			return err
-		}
-		if err := resource.Observe(time.Now().UTC(), status.VmRSSKB*1024, w.cpuTime(stat)); err != nil {
+		if err := w.sampleChildProcess(child, resource, os.ReadFile, os.Stat); err != nil {
 			return err
 		}
 	}
@@ -1125,6 +1102,55 @@ func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
 		}
 	}
 	return w.emit(ctx, "process_sample", w.processSnapshot())
+}
+
+// sampleChildProcess keeps the last real sample when the child ends during its /proc reads.
+// Done also prevents a later process with the same PID from being charged to this generation.
+// A missing proc directory can precede Done, which closes only after Wait records its result.
+func (w *loadWorkload) sampleChildProcess(child *ProcessSpool, resource *R3Process, readFile func(string) ([]byte, error), statFile func(string) (os.FileInfo, error)) error {
+	done := child.Done()
+	select {
+	case <-done:
+		return nil
+	default:
+	}
+	pid := child.PID()
+	dir := fmt.Sprintf("/proc/%d", pid)
+	raw, err := readFile(dir + "/status")
+	var status ProcStatus
+	var stat ProcStat
+	if err == nil {
+		status, err = ParseProcStatus(raw)
+	}
+	if err == nil {
+		raw, err = readFile(dir + "/stat")
+	}
+	if err == nil {
+		stat, err = ParseProcStat(raw)
+	}
+	select {
+	case <-done:
+		return nil
+	default:
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err == nil && (status.Pid != pid || stat.Pid != pid) {
+		err = fmt.Errorf("load workload: child %d proc sample names status PID %d and stat PID %d", pid, status.Pid, stat.Pid)
+	}
+	if err != nil {
+		if _, statErr := statFile(dir); errors.Is(statErr, os.ErrNotExist) {
+			return nil
+		}
+		select {
+		case <-done:
+			return nil
+		default:
+		}
+		return err
+	}
+	return resource.Observe(time.Now().UTC(), status.VmRSSKB*1024, w.cpuTime(stat))
 }
 
 // cpuTime is the CPU time, user and system, of the process stat reads, whose clock ticks w.hz
@@ -2707,7 +2733,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	ended = time.Now().UTC()
 	close(stopSampler)
 	sampler.Wait()
-	err = errors.Join(err, samplerErr)
+	if samplerErr != nil {
+		err = errors.Join(fmt.Errorf("load workload: sampler: %w", samplerErr), err)
+	}
 	if replayed != nil {
 		if err != nil {
 			stopReplay()

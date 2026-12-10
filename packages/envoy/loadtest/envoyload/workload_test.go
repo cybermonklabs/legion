@@ -56,6 +56,8 @@ type workloadTestRig struct {
 	// subscribeDelay, set before the run starts, is how long a stub takes to answer each
 	// registration, so a step's preparation takes a measurable time.
 	subscribeDelay time.Duration
+	// beforeSubscribe, set before the run starts, can hold or fail a registration in its handler.
+	beforeSubscribe func(*http.Request, listenerwire.SubscribeRequest) error
 	// metrics, set before the run starts, is the /metrics body the stubs answer, as the rule
 	// evaluator reads it at the run's start; where nil they answer /metrics with 404.
 	metrics []byte
@@ -124,6 +126,12 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 				http.Error(w, err.Error(), 400)
 				return
+			}
+			if r.beforeSubscribe != nil {
+				if err := r.beforeSubscribe(req, body); err != nil {
+					http.Error(w, err.Error(), http.StatusRequestTimeout)
+					return
+				}
 			}
 			r.mu.Lock()
 			r.registrations[body.SessionID] = body
@@ -583,7 +591,7 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 				return
 			}
 			if end.Status != StatusComplete || !end.LoadOffered || len(end.Failures) != 0 {
-				t.Fatalf("end: status=%s failures=%+v", end.Status, end.Failures)
+				t.Fatalf("end: status=%s failures=%q", end.Status, workloadRaw(end.Failures))
 			}
 			// Each listener and the evaluator's Prometheus.
 			if len(end.ProcessOutput) != 3 {
@@ -802,7 +810,7 @@ func (r *workloadTestRun) run(ctx context.Context, t *testing.T, runID string) E
 		t.Fatal(err)
 	}
 	if end.LoadSections == nil {
-		t.Fatalf("the attempt wrote no load sections: status %s, failures %+v", end.Status, end.Failures)
+		t.Fatalf("the attempt wrote no load sections: status %s, failures %q", end.Status, workloadRaw(end.Failures))
 	}
 	return end
 }
@@ -1532,7 +1540,7 @@ func TestTheSamplerKeepsTheSchedulesOffsetsAndItsOwnCadence(t *testing.T) {
 	}
 	end := run.run(ctx, t, "load-sampler")
 	if end.Status != StatusComplete {
-		t.Fatalf("end: status=%s failures=%+v", end.Status, end.Failures)
+		t.Fatalf("end: status=%s failures=%q", end.Status, workloadRaw(end.Failures))
 	}
 	var phases []struct {
 		StartedAt time.Time `json:"started_at"`
@@ -1560,6 +1568,77 @@ func TestTheSamplerKeepsTheSchedulesOffsetsAndItsOwnCadence(t *testing.T) {
 	}
 	if reads.IntervalS != interval.Seconds() || *reads.MaxGapS <= 0 || *reads.MaxGapS > 1.1*interval.Seconds() {
 		t.Errorf("the consumers were read every %vs, at most %vs apart; want every %v, within 10%% of it", reads.IntervalS, *reads.MaxGapS, interval)
+	}
+}
+
+// A live sample error cancels an in-flight scheduled registration, with the sampler's cause
+// before the cancellation symptom in the durable failure record.
+func TestASamplerFailureCancelsTheScheduleAndRecordsItsCauseFirst(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	requestEntered := make(chan struct{})
+	handlerCanceled := make(chan struct{})
+	var registrations atomic.Int64
+	run.rig.beforeSubscribe = func(req *http.Request, body listenerwire.SubscribeRequest) error {
+		if body.SessionID != "load-session-00000000" || registrations.Add(1) != 2 {
+			return nil
+		}
+		// The first registration prepares the session; this second one belongs to the schedule.
+		close(requestEntered)
+		select {
+		case <-req.Context().Done():
+			close(handlerCanceled)
+			return req.Context().Err()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	sampleFailure := errors.New("injected process sample failure")
+	var injected atomic.Bool
+	read := run.options.ReadStep
+	run.options.ReadStep = func(ctx context.Context, server StepServer, path string) ([]byte, error) {
+		if path == "/varz" {
+			select {
+			case <-requestEntered:
+				if injected.CompareAndSwap(false, true) {
+					return nil, sampleFailure
+				}
+			default:
+			}
+		}
+		return read(ctx, server, path)
+	}
+	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
+		return Schedule{Seed: seed, Duration: time.Second,
+			Sessions:      []ProfileSession{{ID: 0, Topics: 1, AnswerPolicy: "done", RegistrationInterval: time.Hour}},
+			Registrations: []ProfileRegistration{{At: 0, Session: 0, Topics: 1}},
+		}, nil
+	}
+	end := run.run(ctx, t, "load-sampler-failure")
+	if !injected.Load() {
+		t.Fatalf("no sample failure was injected: status=%s failures=%q", end.Status, workloadRaw(end.Failures))
+	}
+	select {
+	case <-handlerCanceled:
+	case <-ctx.Done():
+		t.Fatalf("the scheduled registration's handler was not canceled: %q", ctx.Err())
+	}
+	recorded := storedEnd(t, run.store, resultsObject)
+	if end.Status == StatusComplete || recorded.Status == StatusComplete {
+		t.Fatalf("a sampler failure produced a complete result: status=%s recorded=%s failures=%q", end.Status, recorded.Status, workloadRaw(recorded.Failures))
+	}
+	var detail string
+	for _, failure := range recorded.Failures {
+		if failure.Kind == "workload" && strings.Contains(failure.Detail, sampleFailure.Error()) {
+			detail = failure.Detail
+			break
+		}
+	}
+	cause := "load workload: sampler: " + sampleFailure.Error()
+	if !strings.HasPrefix(detail, cause+"\n") || strings.Index(detail, context.Canceled.Error()) < len(cause) {
+		t.Fatalf("failure detail=%q, want the labeled sampler cause %q before the schedule's cancellation; all failures=%q", detail, cause, workloadRaw(recorded.Failures))
 	}
 }
 
@@ -1675,6 +1754,185 @@ func (n *workloadTestNode) serve(ctx context.Context, hold func(context.Context)
 			}
 		}
 		_ = workloadSleep(ctx, 5*time.Millisecond)
+	}
+}
+
+// An ended child keeps its last real resource sample, even when a read of an already-open proc
+// file returns malformed or reaped PID-zero data instead of ENOENT.
+func TestAChildProcessSampleKeepsTheLastResourcesAfterExit(t *testing.T) {
+	t.Parallel()
+	status := capturedBytes(t, "node/proc-status")
+	stat := capturedBytes(t, "node/proc-stat")
+	reapedStatus := []byte("Name:\tchild\nState:\tX (dead)\nPid:\t0\n")
+	reapedStat := []byte("0 (child) X " + strings.Repeat("0 ", 21) + "\n")
+	for _, tc := range []struct {
+		name      string
+		finishAt  string
+		status    []byte
+		stat      []byte
+		failAt    string
+		readErr   error
+		procGone  bool
+		wantReads int
+	}{
+		{name: "already done", finishAt: "before", wantReads: 0},
+		{name: "ends between reads", finishAt: "status", wantReads: 2},
+		{name: "PID reused before stat returns", finishAt: "stat", stat: []byte(strings.Replace(string(stat), "(nats-server)", "(replacement)", 1)), wantReads: 2},
+		{name: "status read fails after exit", finishAt: "status", failAt: "status", readErr: os.ErrPermission, wantReads: 1},
+		{name: "stat read fails after exit", finishAt: "stat", failAt: "stat", readErr: os.ErrPermission, wantReads: 2},
+		{name: "status parse fails after exit", finishAt: "status", status: []byte("malformed"), wantReads: 1},
+		{name: "stat parse fails after exit", finishAt: "stat", stat: []byte("malformed"), wantReads: 2},
+		{name: "ends during disappearance check", finishAt: "probe", status: []byte("malformed"), wantReads: 1},
+		{name: "reaped status after done", finishAt: "status", status: reapedStatus, wantReads: 1},
+		{name: "reaped stat after done", finishAt: "stat", stat: reapedStat, wantReads: 2},
+		{name: "status read fails before done", failAt: "status", readErr: os.ErrPermission, procGone: true, wantReads: 1},
+		{name: "stat read fails before done", failAt: "stat", readErr: os.ErrPermission, procGone: true, wantReads: 2},
+		{name: "reaped status before done", status: reapedStatus, procGone: true, wantReads: 1},
+		{name: "reaped stat before done", stat: reapedStat, procGone: true, wantReads: 2},
+		{name: "disappears between reads", failAt: "stat", readErr: os.ErrNotExist, wantReads: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			done := make(chan struct{})
+			if tc.finishAt == "before" {
+				close(done)
+			}
+			child := &ProcessSpool{done: done, cmd: &exec.Cmd{Process: &os.Process{Pid: 29}}}
+			resource := &R3Process{Name: "child", Kind: "program", MemorySource: "rss"}
+			at := time.Now().UTC().Add(-2 * time.Second)
+			if err := resource.Observe(at, 128, time.Second); err != nil {
+				t.Fatal(err)
+			}
+			if err := resource.Observe(at.Add(time.Second), 64, 2*time.Second); err != nil {
+				t.Fatal(err)
+			}
+			before := *resource
+			reads, stats := 0, 0
+			readFile := func(path string) ([]byte, error) {
+				reads++
+				if reads > tc.wantReads {
+					t.Fatalf("unexpected read of %q after the child ended", path)
+				}
+				file := strings.TrimPrefix(path, "/proc/29/")
+				if file != "status" && file != "stat" {
+					t.Fatalf("unexpected proc path %q", path)
+				}
+				if file == tc.finishAt {
+					close(done)
+				}
+				if file == tc.failAt {
+					return nil, tc.readErr
+				}
+				if file == "status" {
+					if tc.status != nil {
+						return tc.status, nil
+					}
+					return status, nil
+				}
+				if tc.stat != nil {
+					return tc.stat, nil
+				}
+				return stat, nil
+			}
+			statFile := func(path string) (os.FileInfo, error) {
+				stats++
+				if path != "/proc/29" {
+					t.Fatalf("unexpected disappearance check of %q", path)
+				}
+				if tc.finishAt == "probe" {
+					close(done)
+					return nil, nil
+				}
+				if !tc.procGone {
+					t.Fatalf("unexpected disappearance check of a live proc directory %q", path)
+				}
+				return nil, os.ErrNotExist
+			}
+			w := &loadWorkload{hz: 100}
+			if err := w.sampleChildProcess(child, resource, readFile, statFile); err != nil {
+				t.Fatalf("an ended child's sample failed: %q", err)
+			}
+			if *resource != before {
+				t.Errorf("the ended child's resources changed: before=%+v after=%+v", before, *resource)
+			}
+			wantStats := 0
+			if tc.procGone || tc.finishAt == "probe" {
+				wantStats = 1
+			}
+			if reads != tc.wantReads || stats != wantStats {
+				t.Errorf("read %d files and checked disappearance %d times, want %d reads and %d checks", reads, stats, tc.wantReads, wantStats)
+			}
+		})
+	}
+}
+
+// Permission and parse errors remain failures when the child's proc directory still exists.
+// A failed disappearance check cannot turn a live read or parse error into a successful sample.
+func TestAChildProcessSamplePreservesLiveErrors(t *testing.T) {
+	t.Parallel()
+	status := capturedBytes(t, "node/proc-status")
+	stat := capturedBytes(t, "node/proc-stat")
+	for _, tc := range []struct {
+		name       string
+		status     []byte
+		stat       []byte
+		failAt     string
+		probeErr   error
+		wantPrefix string
+	}{
+		{name: "status permission", failAt: "status"},
+		{name: "stat permission", failAt: "stat"},
+		{name: "malformed status", status: []byte("Name:\tchild\nPid:\t29\nVmRSS:\tbad kB\n"), wantPrefix: "proc status VmRSS:"},
+		{name: "PID-zero status", status: []byte("Name:\tchild\nPid:\t0\n"), wantPrefix: "proc status: no Name or Pid"},
+		{name: "malformed stat", stat: []byte("malformed"), wantPrefix: "proc stat:"},
+		{name: "PID-zero stat", stat: []byte("0 (child) X " + strings.Repeat("0 ", 21)), wantPrefix: "load workload: child 29 proc sample names status PID 29 and stat PID 0"},
+		{name: "failed disappearance check", status: []byte("malformed"), probeErr: os.ErrPermission, wantPrefix: "proc status: no Name or Pid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			child := &ProcessSpool{done: make(chan struct{}), cmd: &exec.Cmd{Process: &os.Process{Pid: 29}}}
+			resource := &R3Process{Name: "child", Kind: "program", MemorySource: "rss"}
+			before := *resource
+			readFile := func(path string) ([]byte, error) {
+				file := strings.TrimPrefix(path, "/proc/29/")
+				if file != "status" && file != "stat" {
+					t.Fatalf("unexpected proc path %q", path)
+				}
+				if file == tc.failAt {
+					return nil, os.ErrPermission
+				}
+				if file == "status" {
+					if tc.status != nil {
+						return tc.status, nil
+					}
+					return status, nil
+				}
+				if tc.stat != nil {
+					return tc.stat, nil
+				}
+				return stat, nil
+			}
+			stats := 0
+			statFile := func(path string) (os.FileInfo, error) {
+				stats++
+				if path != "/proc/29" {
+					t.Fatalf("unexpected disappearance check of %q", path)
+				}
+				return nil, tc.probeErr
+			}
+			w := &loadWorkload{hz: 100}
+			err := w.sampleChildProcess(child, resource, readFile, statFile)
+			if tc.failAt != "" {
+				if !errors.Is(err, os.ErrPermission) {
+					t.Errorf("live read error=%q, want the permission error", err)
+				}
+			} else if err == nil || !strings.HasPrefix(err.Error(), tc.wantPrefix) {
+				t.Errorf("live parse error=%q, want prefix %q", err, tc.wantPrefix)
+			}
+			if *resource != before || stats != 1 {
+				t.Errorf("a live failure changed resources or skipped its disappearance check: before=%+v after=%+v checks=%d", before, *resource, stats)
+			}
+		})
 	}
 }
 
