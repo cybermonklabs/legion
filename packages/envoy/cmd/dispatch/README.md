@@ -443,13 +443,15 @@ The broker also narrows any trade that asks for `read`, but a result entry's, wh
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesReadOnly` set, so Dispatch accepts such a token and marks its credential read-only (`model.Credential.ReadOnly`), with its cut (`model.Credential.Cut`).
 A `read-person` token that names its person holds the `person` scope alone, never `approve` or `p0`, and every other read-only broker token holds no OAuth scope.
 A personal token minted with `read` is read-only too (`/api/v1/me/agent-tokens`, below).
-Dispatch serves a read-only token on the reads of its read class and on no other route.
+Dispatch serves a read-only token on the reads of its read class and on the caller-introspection routes (below), and on no other route.
 Every GET route's declaration states one read class (`routeDecl.Read`, `internal/dispatch/api/read_classes.go` for what a class is): a read, which writes nothing but the record of the token's use, the caches Dispatch rebuilds from what it holds, and a search's own record (Search, below), or a GET that writes.
 `register` refuses to mount a table with a GET row that has no class.
-Every other route of the table, and `GET /ws/live`, answers a read-only token `403 READ_ONLY_TOKEN` (`contracts.DispatchReadOnlyToken`, generated from `packages/contracts`) with no `WWW-Authenticate` challenge (`refuseLimitedToken`).
+Every other route of the table but a caller-introspection route, and `GET /ws/live`, answers a read-only token `403 READ_ONLY_TOKEN` (`contracts.DispatchReadOnlyToken`, generated from `packages/contracts`) with no `WWW-Authenticate` challenge (`refuseLimitedToken`).
 A read-only token that carries a cut reads at that cut (Reads at a past time, below).
 A `/api/v1` read that answers `as_of` answers it as of its cut, and `GET /api/v1/whoami` and its `/api/v2` successor `GET /api/v2/me` name the cut.
-Every other read, each `/api/v2` read but `GET /api/v2/me` among them, and `GET /ws/live` answer it `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) instead, naming the cut, rather than answer it with the present: no `/api/v2` route answers `as_of`.
+Caller-introspection routes (below) answer it with no cut.
+Every other read and `GET /ws/live` answer it `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) instead, naming the cut, rather than answer it with the present.
+No `/api/v2` route answers `as_of`.
 Both refusals come before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler, so a refused request claims no key and writes nothing but the record of the token's use: a broker token's spent DPoP proof, which the token's verification records before the refusal, or a personal token's last use.
 `GET /api/v1/issues/{key}/results` is a read: a read-only token's read of it asks GitHub exactly what a writer's read made at the same moment asks, answers what that read answers on the rows stored then, and stores no pull request head, no branch commit and no event.
 It keeps no answer after its request: it reads the writer's claims and settles of a commit's pull requests, the unseen holds and the default-branch cache without writing any of them, and each of its reads of the stored heads runs the writer's own statement over the stored rows with that request's own answers laid on.
@@ -499,7 +501,9 @@ That person stays inside Dispatch: the result such a token writes names the run'
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesResults` set too, so Dispatch accepts such a token and marks its credential results-only with the run (`model.Credential.ResultsOnly`, `model.Credential.CI`), with no OAuth scope.
 Dispatch serves it on the routes whose declaration states `ResultsScope` (`routeDecl.ResultsScope`, in each route's file under `internal/dispatch/api`), today `POST /api/v1/projects/{key}/results` alone, where a CI job writes the result of a check of the spec files at its commit.
 No `/api/v2` route states it: that route awaits its `/api/v2` route (`testdata/v1-awaiting-v2-routes.txt`).
-Every other route of the table, every `/api/v2` route among them, and `GET /ws/live`, answers it `403 RESULTS_ONLY_TOKEN` with no `WWW-Authenticate` challenge (`refuseLimitedToken`), before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler.
+It may also call the caller-introspection routes (below).
+Every other route of the table, every other `/api/v2` route among them, and `GET /ws/live`, answers it `403 RESULTS_ONLY_TOKEN` with no `WWW-Authenticate` challenge (`refuseLimitedToken`), before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler.
+The refusal's message names the routes of the results list and the caller-introspection routes the server mounts, one text on every route that gives it, `/api/v1` and `GET /ws/live` included.
 A service whose verifier does not set that switch, the Envoy listener among them, answers a results token `401`.
 
 An approve-only token is the token the secrets broker mints for a person's approve grant.
@@ -510,7 +514,7 @@ It holds the OAuth scope `approve` alone and the project scope `person`, and nam
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesApproveOnly` set, so Dispatch accepts such a token as its person with the scopes `person` and `approve`, never `p0`, and marks its credential approve-only (`model.Credential.ApproveOnly`).
 Dispatch serves it on the routes its approve list names, the routes whose declaration states `ApproveOnly` (`routeDecl.ApproveOnly`, in each route's file under `internal/dispatch/api`, which `approveList` in `approve_policy.go` reads): every route that needs `approve` less the mint and the change of a personal token (`POST /api/v1/me/agent-tokens`, `PATCH /api/v1/me/agent-tokens/{id}`), whose token would be an approve credential on the box, and with the answer of an approval request.
 Each route on the list is an `/api/v1` route.
-The token may call, on `/api/v2`, the route each of them has as its successor in the route table and no other, so the list is written once and the two versions cannot drift.
+On `/api/v2`, the token may call the caller-introspection routes (below) and the successor of each listed route, so the list is written once and the two versions cannot drift.
 A successor that takes several operations by the body's `state` takes the token for the states the list's entries name: `PUT /api/v2/credential-requests/{id}/state` for `approved` and `denied` and not `dismissed`, `PUT /api/v2/asks/{id}/state` for `answered` and not `resolved`, `retracted` or `declined`, and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` for `kept`.
 Any other state such a route declares is `403 APPROVE_ONLY_TOKEN` once the decoder has read the body within the route's bound: after the route's scope, login, project and session checks, and before the authority gate's rules, the keyed layer and the handler (`gateApproveOnlyStates`).
 A state the route does not declare is the decoder's `400 STATE_INVALID`.
@@ -518,6 +522,7 @@ The `/api/v2` document lists the `403` on the operations the token may not call 
 The list is compiled against the route table once, as the table is built (`applyApprovePolicy`), and the table's rows carry what it admits.
 A table the list does not map onto is refused when it is built, so Dispatch does not start: an entry that names a route the table does not mount or names a route twice, a successor that is missing, deleted or not mounted, a state the successor does not declare or a state for a successor that takes none, a state for a successor the decoder does not read, where no state check holds the token, and no state for a successor that takes several operations by state.
 Every other route of the table, and `GET /ws/live`, answers it `403 APPROVE_ONLY_TOKEN` (`contracts.DispatchApproveOnlyToken`, generated from `packages/contracts`) with no `WWW-Authenticate` challenge (`refuseLimitedToken`), before the route's scopes and everything else it does.
+The refusal's message names both versions' routes of the approve list and the caller-introspection routes the server mounts, one text on every route that gives it, `/api/v1` and `GET /ws/live` included.
 The answer route serves every kind of ask, so `recordAnswer`, which both versions' answers call, refuses such a token the answer of any ask that is not an approval request with the same `403 APPROVE_ONLY_TOKEN`, once the ask's kind is read inside the answer's transaction and before anything is written (`approveOnlyAnswerRefusal`): a question's answer, its free text among it, is no approval.
 The same refusal comes first for a keyed answer: a request that carries an `Idempotency-Key` has the ask's kind read alone, after the route's id is resolved and, on `/api/v2`, after the body is read within its bound and its state is checked, and before the keyed layer looks the key up, claims it or replays what it holds (`gateApproveOnlyAskAnswer`).
 So the token is never handed an answer that another request of its person stored under that key, a saved answer included, and an ask it may not answer claims no key.
@@ -528,6 +533,14 @@ On `/api/v2`, `PUT /api/v2/asks/{id}/state` holds a body that repeats the answer
 On `/api/v1`, an answer that names no `expected_answer_at` to an answered ask is never a no-op: the engine's existing-answer conflict (`409 ASK_CLOSED`) comes before the kind is read.
 Both refuse the write, but not the same way.
 A service whose verifier does not set the switch answers such a token `401`, and the NATS auth service refuses it as `not_a_session`.
+
+A caller-introspection route tells a caller what its own credential may do, so every credential class reaches it: its row states `CallerIntrospection` (`routeRow.CallerIntrospection`, in its file under `internal/dispatch/api`).
+`refuseLimitedToken` resolves a personal token as on every route and then runs the route for every caller, so a results token, an approve-only token, a read-only token and one that carries a cut each reach its handler, which applies the credential's own limits inside its answer.
+Such a route answers a token that carries a cut with no cut, and refuses an `as_of` key `400 QUERY_KEY_UNKNOWN`, as every `/api/v2` route that declares none does.
+The mark changes neither the route's `auth` nor its resource kind, so such a route that is not public still answers a request with no credential `401`.
+Only `GET /api/v2/openapi`, `POST /api/v2/me/capability-checks` and `GET /api/v2/me/invocations/{id}` may state it (`callerIntrospectionRoutes`), and none of them beside `CreatesCredential`: `register` refuses to mount any other table (`readClassRefusals`).
+`GET /api/v2/openapi` is the one the table mounts.
+The `/api/v2` document lists none of the four limited-token codes on such a route's operation (`openAPIOperationCodes`).
 
 A job's token is the token the broker mints from a job entry: `BROKER_EXCHANGE_JOB_ACCOUNTS` for a pod, `BROKER_EXCHANGE_JOB_WORKFLOWS` for a GitHub Actions workflow, and `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` for a machine.
 The entry names an identity, its projects and, where it fixes one, a session, and it names no person.
@@ -624,14 +637,17 @@ A broker token that names a service, no person and no project under the project 
 Every verifier admits that shape only when its service is a Kubernetes account (`system:serviceaccount:<namespace>:<name>`) and it holds no OAuth scope, as the broker mints it.
 Such a token holds no OAuth scope, so a route that needs `person` or `approve` refuses it `403 OAUTH_SCOPE_REQUIRED`, and so does a write that needs `p0` (above).
 `GET /api/v1/whoami` answers `sign_in_required` from the same decision this check makes: true for a machine nobody has signed in on whose token may write, and false for every other credential, a job's token and this account token and every read-only token among them.
-A read-only token may name a service and no person too, an account entry's narrowed to reading among them, but it never reaches this check: the read-only refusal above answers it `403 READ_ONLY_TOKEN` first, because signing a person in is no remedy for it.
+A read-only token may name a service and no person, as an account entry's token narrowed to reading does.
+The limited-token gate refuses it with `403 READ_ONLY_TOKEN` before the write layers except on a caller-introspection `POST`, where the token can reach those layers and `signInRequired` returns false.
+Signing a person in does not change what that token can do.
 
 The project check is a no-op for a credential that carries no project
 — a browser cookie, a personal agent token, a Kubernetes service-account token, the shared token, an access token the broker scoped to a person rather than to one project, and a `named` token of an account entry that names no project.
 The session check is a no-op only for a credential that proves no session
 — a browser cookie, a personal agent token, a Kubernetes service-account token and the shared token; every broker-issued token proves its session, and the session check holds it to that session's own rows.
 That is the rule and not a transitional measure: every caller that exists today writes exactly what it wrote before.
-A read-only token may carry a project, as a token narrowed from one scoped to a project does, but none of the three checks reads it, because the read-only refusal answers it first on every mutating route.
+A read-only token may carry a project, as a token narrowed from one scoped to a project does.
+Only a caller-introspection `POST` can take it past the limited-token gate to the write layers.
 A job's `public` token carries no project either, so the project check is a no-op for it, and the session check holds it to the session it proved, as it holds every broker token.
 A job's `named` token carries its one project, and the project check judges it as it judges a person's named token for that project.
 
@@ -2928,6 +2944,15 @@ The first rollout of the fleet's numbers needs a release before the fleet column
 That tag is lightweight and can move, so the commit is the pin: the test fails a first-rollout build of another commit (`firstRolloutRelease` in `twobuild_harness_test.go`), and the CI job fails when the tag names another commit (`FIRST_ROLLOUT_COMMIT`).
 The same CI job then runs the browser suite's `cross-build.multiprocess` beside each of the two builds, each build's page against the other build's server, and expects the document writable or read-only as the live registry's numbers admit it (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`, `pageWritable`).
 In the run beside the first-rollout build, `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` holds the run to that build's commit and to a registry that reads version 0 while that build is live, so a build of another commit, or a build that registers its schema numbers, fails the run.
+
+The forward-repair row (`twobuild_forward_repair_test.go`) keeps the served build R live while the failed build F migrates and writes, kills F with SIGKILL, then starts repair build N on the surviving database.
+Before F is killed, R reads F's issue and comment, F's created document and F's edit of R's document.
+N reads the surviving issues, comments and documents; after N writes, R reads N's issue, comment and specification.
+Broker B runs its real NATS auth callout: R/F/N connect with signed service tokens, while anonymous connections and an unlisted service are refused.
+`TestForwardRepairDeniesDispatchPublishWithListenerGrant` lists Dispatch's service account as `listener/example-hub/*`, requires it to connect and accepts its publish on the listener's resume lane.
+Its Dispatch publish must receive an asynchronous permissions refusal, and the server must log that subject's `Publish Violation`.
+After each phase's writes, the row waits for the outbox's published count to advance from its pre-phase count and for no unpublished events to remain.
+After the repair phase's publication wait, it checks the NATS permission log for violations.
 
 Generations and holds protect from the release after the first one that carries them.
 The build before them compares stream and consumer settings with no generation, binds its delivery durable by lookup with no hold, and refuses a request member it does not declare.
@@ -6992,6 +7017,9 @@ Meaning search can walk a vector index for each kind.
 For issues, asks and messages, a walk that stops before its candidate limit is replaced by an exact sort of the same qualifying rows.
 The candidate limit is 100 issues or 1,000 ask or message windows, before each window arm keeps an item's nearest window.
 A short walk does not reduce those arms' candidate count below the exact sort's count.
+Meaning statements inline the one-row query-parameter CTE and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
+Window arms that join an owner before the candidate limit use a primary-key lookup, so a join does not compare every window with every owner.
+This changes no candidate limit or ranking; keyword-only statements keep their existing query-parameter evaluation and plan-cache policy.
 `?kind=`, repeated once per kind wanted (`issue`, `document`, `comment`, `ask`, `message`), ranks, counts and pages those kinds alone, so `results`, `total`, `reachable`, `limit` and `offset` are the named kinds' rows, in the keyword path and in the meaning one alike;
 a request naming no kind searches every kind, as the route always has.
 The filter runs in the one CTE both statements open with, before anything is ranked, counted or paged, so a kind left out takes no place in a page and is in no count.
@@ -7771,8 +7799,8 @@ It also refuses `asOfCaller` on each row but `GET /api/v1/whoami` and `GET /api/
 - *No history* (`asOfNoHistory`): each other GET row but whoami and `GET /api/v2/me`, every `/api/v2` row among them: `/api/v2` stands at main's freeze (R2 of dispatch://INFRA-4071/spec).
   Such a route answers the present only, and refuses `as_of` with `400 AS_OF_NOT_SERVED` before its handler runs.
   A `/api/v2` row whose query the decoder reads declares no `as_of`, and refuses it with `400 QUERY_KEY_UNKNOWN` instead, as it refuses every key it does not declare.
-  A read of this kind (`readWritesNothing`) refuses a read-only token that carries a cut with `403 AS_OF_TOKEN_NOT_SERVED`.
-  A GET that writes refuses each read-only token with `403 READ_ONLY_TOKEN`, a token that carries a cut too.
+  A read of this kind (`readWritesNothing`) refuses a read-only token that carries a cut with `403 AS_OF_TOKEN_NOT_SERVED`, except for a caller-introspection route, which answers with no cut.
+  A GET that writes refuses each read-only token with `403 READ_ONLY_TOKEN`, a token that carries a cut too, unless it is a caller-introspection route.
   The reference graph (`GET /api/v1/references`, `GET /api/v1/issues/{key}/references`), an issue's coverage, the live sessions (`GET /api/v1/agents`), the credential requests, the read marks (`GET /api/v1/me/replies`) and the search coverage are of this kind, because no record keeps their past.
 
 - *Caller* (`asOfCaller`): `GET /api/v1/whoami` and its `/api/v2` successor `GET /api/v2/me`.
@@ -7934,10 +7962,11 @@ The reasons, which `asof.AbsentFields` gives for each member:
 **A read-only token that carries a cut** (`model.Credential.Cut`, the broker's `as_of`) reads at that cut.
 On a route of kind answers, Dispatch answers as of the token's cut, whatever `as_of` the request sends (none, an earlier one or a later one), and reads no `as_of`.
 It does not compare the token's cut with `now()`, because the broker refuses a cut later than the trade.
-`GET /api/v1/whoami` answers the token and names its cut.
+`GET /api/v1/whoami` and `GET /api/v2/me` answer the token and name its cut.
+Caller-introspection routes answer with no cut.
 Each other read of the read class, and `GET /ws/live`, answer `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) before the handler runs, with the message `this token reads Dispatch as of <cut>; <route> holds no past answer`.
 The live socket checks the cut before it gives `READ_ONLY_TOKEN`.
-A route outside the read class answers the token `403 READ_ONLY_TOKEN`, as it answers each read-only token.
+A route outside the read class answers the token `403 READ_ONLY_TOKEN`, as it answers each read-only token, unless it is a caller-introspection route.
 
 **The errors and their codes**, each generated from `packages/contracts`:
 
@@ -7951,7 +7980,7 @@ A route outside the read class answers the token `403 READ_ONLY_TOKEN`, as it an
   A route of kind answers gives the same code for a filter that the records at the cut cannot evaluate, and names that filter: `route_status` and `pinned` on `GET /api/v1/issues`, whatever their value, and `at` on `GET /api/v1/issues/{key}/results`.
   `GET /api/v1/issues/{key}/asks`, `GET /api/v1/issues/{key}/comments` and `GET /api/v1/issues/{key}/messages` give it for `order`, whatever its value, because a page of threads (`?order=activity`) is answered at the present only (`refuseThreadPageAtCut`).
 
-- `403 AS_OF_TOKEN_NOT_SERVED`: a read-only token that carries a cut, on a read that holds no past answer (above).
+- `403 AS_OF_TOKEN_NOT_SERVED`: a read-only token that carries a cut, on `GET /ws/live` or on a read that holds no past answer other than the two identity reads and caller-introspection routes (above).
 
 - `409 AS_OF_SEARCH_NOT_FILLED` (`contracts.DispatchAsOfSearchNotFilled`): a search at a cut that the fill of the keyword table has not reached (below).
 
@@ -8033,6 +8062,7 @@ Dispatch serves two versions of its API from one route table (`internal/dispatch
 
 `GET /api/v2` answers the list envelope, every route on one page unless the request names a `limit`:
 each mounted `/api/v2` route, sorted by path then method.
+Its `docs` member names the skill that guides an agent through the routes, `skill://dispatch` (`routeIndexV2Docs`), and `GET /api/v1`'s keeps `skills/dispatch/SKILL.md` (`routeIndexDocs`).
 `GET /api/v1` answers every mounted `/api/v1` route with its `method`, `path`, `auth`, `scopes` (left out for none) and `description`, sorted by path then method.
 `envoy-dispatch routes` prints `GET /api/v1`'s body and `envoy-dispatch routes --version 2` prints `GET /api/v2`'s, from the table alone, with no database or listener and never a test hook;
 the docs site's HTTP API reference is generated from both, one page per version, the `/api/v1` page marked deprecated.
@@ -8041,6 +8071,14 @@ It commits neither aggregate: it writes one file per path and component under `p
 It also writes the ignored aggregates `dispatch-openapi.json` and `dispatch-openapi-v2.json`; every root `bun install` assembles these from the committed entries before generating TypeScript.
 `--check` writes nothing and exits 1 for a changed, missing or extra entry, naming the entry.
 `--version 1` or `--version 2` takes that version's document alone, and `--out <path>`, which needs `--version`, writes it to that file instead (`-` for standard output), or with `--check` compares that file.
+A running server serves its own `/api/v2` document at `GET /api/v2/openapi` (`route_api_v2_openapi+get.go`, `openapi_serve.go`): the document of the `/api/v2` routes that server mounts, from the same emitter, so a server without test hooks lists none, and one with `DISPATCH_TEST_HOOKS=1` answers the document its committed entries assemble to, byte for byte.
+The route is public, so a request with no credential reads the same bytes as every credential class, and it declares no query key but `session`.
+`main` renders it once before the server listens (`Background.PrepareOpenAPI`), with its gzip coding and the strong `ETag` of each, the quoted hex SHA-256 of that coding's bytes, and refuses to start when the render fails;
+one log line, `dispatch: rendered the /api/v2 OpenAPI document`, names the two sizes, the time the render took and both tags.
+It answers a client whose `Accept-Encoding` takes gzip the gzip coding, and any other client the plain JSON, each with its own `ETag`, `Cache-Control: max-age=300` and `Vary: Accept-Encoding`.
+An `If-None-Match` that names the tag of the coding the server would send, as RFC 9110 section 13.1.2 compares it (a list of tags, `W/`, or `*` alone), answers `304` with no body, and the other coding's tag answers `200`.
+A route row can state `CLI` (its command bindings), `NoCommand` (the reason it has no command) and `DataChecks` (`internal/dispatch/api/cli_metadata.go`), which the document writes on the row's `/api/v2` operation as `x-cli`, `{"bindings": [...]}` or `{"no_command": "<reason>"}`, and `x-data-checks`, and never on a `/api/v1` operation;
+no row of the table states them yet, and `TestRouteCLIMetadataValidationAndEmission` holds the table to the rules of a binding (`validateCLIMetadata`).
 The `/api/v2` document lists, for the operation of a `/api/v2` row, the refusal codes it can answer with their statuses (`x-refusal-codes`), but those that no layer of the mount writes, and every code `/api/v2` can answer, once, under `components.x-refusal-codes`; the operations of the test hooks (`/api/v2/_test/…`) list none.
 The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their `/api/v1` shape, so their operations list no refusal codes, a query key they do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
 The test hooks keep their `/api/v1` rules the same way: a query key they do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
@@ -8134,6 +8172,10 @@ Each item below names a rule, then what a caller meets.
 - An unknown path
 
   An unknown path under `/api/v2` is a JSON 404 `{"code":"NO_ROUTE","error":"no route for GET /api/v2/issue","hint":"GET /api/v2 lists every route"}`.
+
+Every answer to a request whose path, as the client sent it and before any cleaning, is `/api/v2` or under it carries `Link: </api/v2/openapi>; rel="service-desc"` (RFC 8631) once (`routes.ServiceDescLink`).
+`dispatchHandler` mounts it outside its own mux and so outside the router, so the router's refusals before any route (`421 HOST_MISMATCH`, `400 FORWARDED_FOR_INVALID`, `403 ORIGIN_REFUSED`, `404 NO_ROUTE`), the mux's `307` to a clean path and a `304` carry it too, and a handler's own `Link` stands beside it.
+No `/api/v1` answer carries it.
 
 Every `/api/v2` GET read whose answer is JSON, the INFRA-979 rows' and the test hooks' included, is a conditional read (`internal/dispatch/api/conditional_reads.go`).
 Its `200` carries a strong `ETag`, the quoted hex SHA-256 of the bytes sent, so a gzip answer and a plain one carry different tags, and `Cache-Control: private, no-cache` unless its route sets a `Cache-Control` of its own.
@@ -8911,7 +8953,8 @@ Each item below names a path with its method and identity, then its purpose.
   List personal-token metadata, the tokens that write and the read-only ones together, each row with the `scopes` its token holds, or mint a personal agent token `{name, scopes?}`.
   `scopes` defaults to every scope the caller's own credential holds except `p0`, so a token holds `p0` only where its maker names it, and may hold `p0` alone.
   A scope this deployment does not know, `approve` without `person`, or `read` beside `approve` or `p0` is `400 TOKEN_SCOPES_INPUT`, and a scope the caller does not hold itself, `p0` among them, is `403 OAUTH_SCOPE_REQUIRED`.
-  A set that holds `read`, alone or beside `person`, makes a read-only token: Dispatch serves it on the reads of its read class alone, and keeps it in a table of its own, `agent_read_tokens`, which a build before it never reads, so such a build answers the token `401`.
+  A set that holds `read`, alone or beside `person`, makes a read-only token: Dispatch admits it on its read class and on caller-introspection routes (above).
+  Dispatch keeps it in a table of its own, `agent_read_tokens`, which builds that predate read-only tokens never read, so those builds answer the token `401`.
   Settings → Agent tokens offers `read` as "Read only", and offers `p0` as "Set P0" once `GET /api/v1/whoami` names `p0`.
 
   - `403 BROWSER_SIGN_IN_REQUIRED`: `POST` from a confirmed box sign-in's token.
@@ -8961,7 +9004,8 @@ Each item below names a path with its method and identity, then its purpose.
   `sign_in_required` is true where Dispatch refuses every write of the credential `403 SIGN_IN_REQUIRED` until a person signs in on its machine, which is a machine's broker-issued token, and false for every other credential, a job's token and an exchange entry's account token and every read-only credential among them; it is the decision the sign-in check makes, and an older Dispatch omits it).
   A token that names a project also writes other projects' objects, as a credential that names none does, except in a private project it does not name.
   A read-only token that carries a cut is answered here.
-  A route that answers `as_of` answers such a token as of its cut, and every other read refuses it `403 AS_OF_TOKEN_NOT_SERVED` (Reads at a past time, above).
+  A route that answers `as_of` answers such a token as of its cut, `GET /api/v2/me` also names the cut, and caller-introspection routes answer with no cut.
+  Every other read refuses the token with `403 AS_OF_TOKEN_NOT_SERVED` (Reads at a past time, above).
   A Legion daemon's own broker token answers `["legion-status"]`: with `DISPATCH_LEGION_STATUS_SCOPE` on, that scope or `person` lets a credential make the three writes of a Legion issue that `/api/v1/issues/{key}` (PATCH) and `/api/v1/issues/{key}/status-change` (POST) refuse to any other, but for the owning architect's status write (`/api/v1/issues/{key}` (PATCH), below).
   Either shape carries `origins` too, the list `GET /auth/whoami` names (`hostOrigins`), absent where the server has neither list.
   The `dispatch` command reads it: a link at any of those addresses is the reference its path names, whatever address the command is configured with.
@@ -10199,7 +10243,7 @@ Each item below names a path with its method and identity, then its purpose.
   The first id asked is always answered, so one body made mostly of escaped characters can pass the limit alone.
   With `Dispatch-Trees: 1` each entry also carries `field_trees`, as `GET /api/v1/handoffs/{id}` does, and they count in the limit; a first entry whose body and trees together pass it is sent with its body and no trees, and the page reads that one text itself.
   The refusals, in this order: `ids` absent, empty or given twice, an empty id, or an id asked twice, `400 INVALID_QUERY`; more than `contracts.HandoffBodiesMaxIDs` ids, `400 INVALID_QUERY`; an id that is not a uuid, `400 HANDOFF_ID_INPUT`; a key that names no issue, `404 NOT_FOUND`, as `GET /api/v1/issues/{key}` answers it.
-  Before its handler runs, the route refuses as every row of kind no history does: a read-only token that carries a cut with `403 AS_OF_TOKEN_NOT_SERVED`, and `as_of` with `400 AS_OF_NOT_SERVED`.
+  Before its handler runs, the route refuses as every `/api/v1` read of kind no history does: a read-only token that carries a cut with `403 AS_OF_TOKEN_NOT_SERVED`, and `as_of` with `400 AS_OF_NOT_SERVED`.
   The route writes nothing, reads the issue and the bodies in one read-only transaction, and reads a closed issue's handoffs too.
 
 - `/api/v1/issues/{key}/handoffs/{phase}/latest` (GET; cookie, trusted header, or bearer)
@@ -11581,6 +11625,34 @@ DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD
 ```
 
 "Two builds at once", above, says what the two-build test runs and why it needs the first-rollout build.
+
+The forward-repair rows also accept image directories through optional `DISPATCH_SERVED_BUILD`, `DISPATCH_FAILED_BUILD`, `DISPATCH_REPAIR_BUILD` and `DISPATCH_BROKER_BUILD` (R/F/N/B).
+Unset overrides keep R on `DISPATCH_PREVIOUS_BUILD` and build F/N/B from this checkout.
+The source fallback stamps F with this checkout's actual commit and leaves N unstamped, so their `server_processes.commit` values differ even though both run this source.
+R's build is resolved first: with neither `DISPATCH_SERVED_BUILD` nor `DISPATCH_PREVIOUS_BUILD` set, the transition skips before reading Git metadata.
+Each Dispatch input with a `DIGEST` must report its `COMMIT` through `/healthz` once healthy.
+To extract an immutable image without running it, use crane (with jq) or Docker:
+
+```sh
+bash scripts/extract-envoy-image.sh --image '<registry>/<image>@sha256:<64-hex-digest>' --out "$TMPDIR/dispatch-served"
+```
+
+Repeat for F/N/B with their image digests and output directories.
+Roles with the same digest may share one extracted directory.
+Then run:
+
+```sh
+DISPATCH_SERVED_BUILD="$TMPDIR/dispatch-served" DISPATCH_FAILED_BUILD="$TMPDIR/dispatch-failed" \
+DISPATCH_REPAIR_BUILD="$TMPDIR/dispatch-repair" DISPATCH_BROKER_BUILD="$TMPDIR/dispatch-broker" \
+DISPATCH_FORWARD_REPAIR_EVIDENCE="$TMPDIR/forward-repair.json" \
+  go test -tags twobuild -count=1 -timeout 30m -run '^TestForwardRepair' ./cmd/dispatch
+```
+
+Setting `DISPATCH_FORWARD_REPAIR_EVIDENCE` requires a nonempty SHA256 `DIGEST` for every input before any process starts; source-build CI leaves it unset.
+Before validating the checkout or builds, the transition removes an existing regular evidence output and checks that its parent directory is usable.
+An empty path, an unusable parent or a nonregular output fails the test.
+A successful transition atomically writes JSON with all four input commits and digests, the actual checkout commit, migrations, surviving data, auth refusals and cumulative publication counts.
+Optional `DISPATCH_HARNESS_COMMIT` is only an expectation: it must equal this checkout's `git rev-parse HEAD`.
 
 ### Standalone version readers
 
