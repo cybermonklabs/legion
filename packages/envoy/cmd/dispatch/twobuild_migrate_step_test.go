@@ -138,6 +138,11 @@ func TestAnOlderBuildGivenTheStepSettingBootsAsItDidBefore(t *testing.T) {
 
 const candidateTickApplication = "twobuild-candidate-tick"
 
+// An ask the earlier build opens after the candidate's first /readyz 200 is stated by the
+// candidate's decisions tick, and every /readyz read answers 200 meanwhile. The test holds the
+// ask's node to one tick interval after the ask's write, and records two times from that write:
+// when the node was written, and when the tick that stated the ask started, read from that tick's
+// line in the candidate's log (requireAskTick).
 func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t *testing.T) {
 	b, old, issue := mixedDecisionPair(t)
 	b.b = b.launchCurrent(t, releaseDSN(t, b.databaseURL(t), "application_name", candidateTickApplication), nil)
@@ -150,6 +155,10 @@ func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t 
 	requireReadyz(t, b.b.url(""), time.Second)
 }
 
+// The candidate reads ready though the earlier build opens an ask after the migrate step, while
+// the candidate waits to register, and the ask has no node until the candidate's decisions tick
+// states it (requireAskTick). The ask is written before the candidate's first /readyz 200, so the
+// test holds its node to no tick interval and records neither time.
 func TestTheFirstCandidateIsReadyThoughAnOlderBuildWroteAnAskAfterTheStep(t *testing.T) {
 	b, old, issue := mixedDecisionPair(t)
 	reads := startLaneReadStream(t, old, laneReadProjects, 25*time.Millisecond)
@@ -220,28 +229,71 @@ func markedAsk(t *testing.T, db *store.Store, ask string) bool {
 		from asks a where a.id = $1::uuid`, ask)
 }
 
+// requireAskTick waits for the candidate's decisions tick to state ask on its node, and checks
+// that the candidate wrote the node. Where openedWhileReady, the ask was written after the
+// candidate's first /readyz 200: the test fails when the node was written more than one tick
+// interval after the ask, and logs two times from the ask's write: when the node was written, read
+// from the database, and when the tick that stated the ask started, read from the tick_started of
+// that tick's line in the candidate's log. The database and the candidate run on one host, so
+// both times are read on one clock. The wait allows two intervals, so both times are logged before
+// the check of one interval fails.
 func requireAskTick(t *testing.T, b *twoBuilds, ask string, openedWhileReady bool) {
 	t.Helper()
 	if migrateRead[bool](t, b.database, `select marked from twobuild_harness.ask_writes where ask_id = $1 and action = 'INSERT'`, ask) {
 		t.Fatalf("earlier build opened ask %s with its node already marked", ask)
 	}
 	const backfill = `msg="dispatch: decisions step stated rows written before this release on the store" kind=asks rows=1 `
-	testwait.WithinPolling(t, docs.BlockIndexReconcileInterval, 25*time.Millisecond, "the candidate's decisions tick to state ask "+ask, func() bool {
+	testwait.WithinPolling(t, 2*docs.BlockIndexReconcileInterval, 25*time.Millisecond, "the candidate's decisions tick to state ask "+ask, func() bool {
 		return markedAsk(t, b.database, ask) && strings.Contains(b.b.Output.String(), backfill)
 	})
 	if writer := migrateRead[string](t, b.database, `select writer from twobuild_harness.ask_writes where ask_id = $1 and action = 'UPDATE'`, ask); writer != candidateTickApplication {
 		t.Fatalf("ask %s was stated by %q, want %q", ask, writer, candidateTickApplication)
 	}
 	if openedWhileReady {
+		opened := migrateRead[time.Time](t, b.database, `select written_at from twobuild_harness.ask_writes where ask_id = $1 and action = 'INSERT'`, ask)
 		ms := migrateRead[float64](t, b.database, `select extract(epoch from (u.written_at - i.written_at))::float8 * 1000
 			from twobuild_harness.ask_writes i join twobuild_harness.ask_writes u using (ask_id)
 			where i.ask_id = $1 and i.action = 'INSERT' and u.action = 'UPDATE'`, ask)
 		t.Logf("ask %s was stated %.1f ms after the earlier build opened it", ask, ms)
+		started := statingTickStarted(t, b.b.Output.String(), backfill, ask, opened.Add(-docs.BlockIndexReconcileInterval))
+		t.Logf("the tick that stated ask %s started %.1f ms after the earlier build opened it", ask, float64(started.Sub(opened).Microseconds())/1000)
 		if ms > float64(docs.BlockIndexReconcileInterval.Milliseconds()) {
 			t.Errorf("ask %s took %.1f ms to state, want at most one %s tick interval", ask, ms, docs.BlockIndexReconcileInterval)
 		}
 	}
 	t.Logf("the candidate's decisions tick stated ask %s", ask)
+}
+
+// statingTickStarted is the tick_started of the line in output, among those that hold backfill,
+// of the candidate's tick that stated ask: the only such line, or of several the first whose tick
+// started no earlier than from, one tick interval before the ask's write, and the last where none
+// did. It fails where that line has no tick_started.
+func statingTickStarted(t *testing.T, output, backfill, ask string, from time.Time) time.Time {
+	t.Helper()
+	var line string
+	var started time.Time
+	for next := range strings.Lines(output) {
+		if !strings.Contains(next, backfill) {
+			continue
+		}
+		line, started = strings.TrimSuffix(next, "\n"), time.Time{}
+		_, value, ok := strings.Cut(line, " tick_started=")
+		if !ok {
+			continue
+		}
+		value, _, _ = strings.Cut(value, " ")
+		var err error
+		if started, err = time.Parse(time.RFC3339Nano, value); err != nil {
+			t.Fatalf("parse the tick_started of the candidate's line %q: %v", line, err)
+		}
+		if !started.Before(from) {
+			return started
+		}
+	}
+	if started.IsZero() {
+		t.Fatalf("the candidate's line that stated ask %s has no tick_started, so its log does not say which tick stated it: %q", ask, line)
+	}
+	return started
 }
 
 // laneRead gives requests a deadline above the runner's per-attempt lock wait. The caller can

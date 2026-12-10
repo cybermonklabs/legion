@@ -101,6 +101,11 @@ type DecisionStep struct {
 	// interval is the time from the start of one tick of Run to the start of the next, which starts
 	// at once where a tick runs longer (runEvery): BlockIndexReconcileInterval.
 	interval time.Duration
+	// tickStarted is when the tick Run is running started, set by Run just before it calls Tick,
+	// and zero outside Run's ticks: under Boot, and on a call of Tick from anywhere else. Phase 1's
+	// line names it (backfill). Run's goroutine alone writes it, and reads it through the Tick it
+	// calls; Boot, which reads it as zero, runs before Run starts. So it needs no lock.
+	tickStarted time.Time
 	// catchUpOwed is whether phase 2 owes a pass on a tick that finds the fleet one build: true
 	// until the first such tick runs it, and again after any tick that finds another build live or
 	// on which an ask failed.
@@ -450,12 +455,15 @@ func (s *DecisionStep) UseDocuments(documents *Service) {
 // Run ticks at once and then every interval (BlockIndexReconcileInterval) until ctx ends. It never
 // stops for want of work: a process of another build can go live after a tick found none, and the
 // next tick catches up what it writes. A tick that fails is logged and tried again at the next one.
+// Each tick notes when it started (tickStarted), which phase 1's line names.
 // kept for one release: decisions-step
 func (s *DecisionStep) Run(ctx context.Context) {
 	runEvery(ctx, s.interval, func(ctx context.Context) {
+		s.tickStarted = time.Now()
 		if err := s.Tick(ctx); err != nil && ctx.Err() == nil {
 			s.log().Warn("dispatch: decisions step tick; the next tick tries again", "error", err)
 		}
+		s.tickStarted = time.Time{}
 	})
 }
 
@@ -644,17 +652,25 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 	return nil
 }
 
-// backfill runs phase 1 and logs what each of its passes stated. A row its object pass leaves
-// because the store holds the row's node in another project (graphstore.ErrProjectMoved) is one
-// no run cures, so it fails neither phase 1 nor the boot, and phase 1 owes nothing for it
-// (graphcensus.AsksOwed): it is logged for a person, and the project census names the row.
+// backfill runs phase 1 and logs what each of its passes stated, on a tick of Run with the time
+// that tick started (tickStarted). A row its object pass leaves because the store holds the row's
+// node in another project (graphstore.ErrProjectMoved) is one no run cures, so it fails neither
+// phase 1 nor the boot, and phase 1 owes nothing for it (graphcensus.AsksOwed): it is logged for
+// a person, and the project census names the row.
 // kept for one release: decisions-step
 func (s *DecisionStep) backfill(ctx context.Context) error {
 	done, err := graphcensus.BackfillAsks(ctx, s.database)
 	for _, kind := range done.Kinds {
 		if kind.Rows > 0 {
-			s.log().Info("dispatch: decisions step stated rows written before this release on the store",
-				"kind", kind.Kind, "rows", kind.Rows, "tuples", kind.Tuples, "remaining", kind.Remaining)
+			line := make([]any, 0, 10)
+			line = append(line, "kind", kind.Kind, "rows", kind.Rows, "tuples", kind.Tuples, "remaining", kind.Remaining)
+			// tick_started tells a reader which tick of Run stated these rows and when that
+			// tick started. The boot's pass, and a tick called outside Run, have no such tick
+			// and leave it out.
+			if !s.tickStarted.IsZero() {
+				line = append(line, "tick_started", s.tickStarted)
+			}
+			s.log().Info("dispatch: decisions step stated rows written before this release on the store", line...)
 		}
 	}
 	if done.Moved != nil {
