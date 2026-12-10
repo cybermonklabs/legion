@@ -5118,12 +5118,11 @@ func TestSendsToAnUnresponsiveRecipientAreCountedOnlyWhenStored(t *testing.T) {
 
 // noInterestRecordFixture is packages/contracts/fixtures/envoy-session-no-interests.json: the row
 // a live session with no interest record, no role claim and no capability has in GET /v1/sessions,
-// before and after the change that made that row's topics the empty list. Each row is kept as raw
+// after the change that made that row's topics the empty list (after_this_change), kept as raw
 // JSON, key by key, because the spec's comparison rule reads the JSON itself: the same keys, no key
 // more and no key less, and the same JSON type for each key, so a null and an empty list differ.
 type noInterestRecordFixture struct {
-	AfterThisChange  map[string]json.RawMessage `json:"after_this_change"`
-	BeforeThisChange map[string]json.RawMessage `json:"before_this_change"`
+	AfterThisChange map[string]json.RawMessage `json:"after_this_change"`
 }
 
 // readNoInterestRecordFixture reads that fixture from the contracts package, the path every other
@@ -5138,8 +5137,8 @@ func readNoInterestRecordFixture(t *testing.T) noInterestRecordFixture {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatalf("decode the no-interest-record fixture: %v", err)
 	}
-	if len(fixture.AfterThisChange) == 0 || len(fixture.BeforeThisChange) == 0 {
-		t.Fatalf("the fixture carries no rows to compare: %+v", fixture)
+	if len(fixture.AfterThisChange) == 0 {
+		t.Fatalf("the fixture carries no row to compare: %+v", fixture)
 	}
 	return fixture
 }
@@ -5180,38 +5179,31 @@ func seedNoInterestRecordSession(t *testing.T, sessions *session.SessionRegistry
 // cannot state them: they are checked as integers equal to each other, never against the row.
 var noInterestRecordClockKeys = map[string]bool{"updated_at": true, "last_seen": true}
 
-// sameNoInterestRecordRowValues holds got to want key by key: the same keys, no key more and no
-// key less, and for each key outside skip the same JSON bytes, so a null and an empty list are
-// different answers. A skipped key must still be present on both sides; its value is the
-// caller's to check. gotName and wantName name the two sides in every failure it reports.
-func sameNoInterestRecordRowValues(t *testing.T, gotName, wantName string, got, want map[string]json.RawMessage, skip map[string]bool) {
+// compareNoInterestRecordRow holds got, the listener's row decoded key by key, to want, the
+// fixture's row: the same keys, no key more and no key less, and for each key but the two clock
+// keys the same JSON bytes, so a null and an empty list are different answers. The clock keys must
+// still be present on both sides, and are only required to be integers equal to each other. what
+// names the route in every failure it reports.
+func compareNoInterestRecordRow(t *testing.T, what string, got, want map[string]json.RawMessage) {
 	t.Helper()
 	for key := range got {
 		if _, ok := want[key]; !ok {
-			t.Errorf("%s carries %q = %s, which %s does not state", gotName, key, got[key], wantName)
+			t.Errorf("%s: the answer carries %q = %s, which the fixture row does not state", what, key, got[key])
 		}
 	}
 	for key, wantValue := range want {
 		gotValue, ok := got[key]
 		if !ok {
-			t.Errorf("%s carries no %q; %s states %s", gotName, key, wantName, wantValue)
+			t.Errorf("%s: the answer carries no %q; the fixture row states %s", what, key, wantValue)
 			continue
 		}
-		if skip[key] {
+		if noInterestRecordClockKeys[key] {
 			continue
 		}
 		if gotCompact, wantCompact := compactNoInterestRecordJSON(t, gotValue), compactNoInterestRecordJSON(t, wantValue); gotCompact != wantCompact {
-			t.Errorf("%s: %q = %s, want %s", gotName, key, gotCompact, wantCompact)
+			t.Errorf("%s: the answer: %q = %s, want %s", what, key, gotCompact, wantCompact)
 		}
 	}
-}
-
-// compareNoInterestRecordRow holds got, the listener's row decoded key by key, to want, the
-// fixture's row, by sameNoInterestRecordRowValues; the two clock keys are only required to be
-// integers equal to each other.
-func compareNoInterestRecordRow(t *testing.T, what string, got, want map[string]json.RawMessage) {
-	t.Helper()
-	sameNoInterestRecordRowValues(t, what+": the answer", "the fixture row", got, want, noInterestRecordClockKeys)
 	var updatedAt, lastSeen int64
 	if err := json.Unmarshal(got["updated_at"], &updatedAt); err != nil {
 		t.Errorf("%s: updated_at = %s, want an integer: %v", what, got["updated_at"], err)

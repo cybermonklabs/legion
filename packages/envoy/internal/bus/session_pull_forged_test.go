@@ -52,12 +52,10 @@ const rowWaitMargin = 30 * time.Second
 
 // rowWait is a context that ends rowWaitMargin before the test binary's deadline: the bound of a
 // row's wait for something that comes, so a loaded machine only makes it come later, and one that
-// never comes fails the row by name. The forged-pull rows here, the stream-leader rows
-// (stream_leader_test.go), the no-stream rows (no_stream_test.go) and the delete-within rows
-// (kv_delete_within_test.go) wait under it. With no deadline (-timeout 0) it ends a day from now,
-// which stands for none: nats.go's FlushWithContext refuses a context without a deadline ("nats:
-// context requires a deadline"), and its jetstream package gives one without a deadline its own
-// five seconds.
+// never comes fails the row by name. With no deadline (-timeout 0) it ends a day from now, which
+// stands for none: nats.go's FlushWithContext refuses a context without a deadline ("nats: context
+// requires a deadline"), and its jetstream package gives one without a deadline its own five
+// seconds.
 func rowWait(t *testing.T) context.Context {
 	t.Helper()
 	deadline, bounded := t.Deadline()

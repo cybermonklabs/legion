@@ -3738,12 +3738,12 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // A ctx that has already ended never puts the message on the wire here, and that protection is
 // the dependency's rather than this repository's: js.Publish under nats.Context is a request, and
 // nats.go's requestWithContext returns ctx.Err() before it sends anything (nats.go v1.55.0,
-// context.go), on the first attempt, on each of its no-responders retries and on the reconnect
-// retry below alike. That read comes after ensureConnWithContext has returned, so it also refuses
-// a ctx cancelled as a reconnect wait ends. So the core path's own check (publishConfirmed's read
-// of ctx) has no counterpart here, and it is not redundant with this one: a change that stopped
-// passing nats.Context(ctx), or a nats.go that stopped checking first, would reopen the case on
-// this path silently.
+// context.go), on each send (sendStored makes each one a single request, nats.RetryAttempts(0))
+// and on the reconnect retry below alike. That read comes after ensureConnWithContext has
+// returned, so it also refuses a ctx cancelled as a reconnect wait ends. So the core path's own
+// check (publishConfirmed's read of ctx) has no counterpart here, and it is not redundant with
+// this one: a change that stopped passing nats.Context(ctx), or a nats.go that stopped checking
+// first, would reopen the case on this path silently.
 // TestAPublishWithAnEndedContextSendsNothing pins it, so either change fails that test instead of
 // reaching the wire. What a context that ends during the acknowledgement wait leaves is a message
 // the stream may hold while the caller is answered failure; that is the acknowledgement's own
@@ -3884,7 +3884,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, options ...nats.
 	willNotTake := func(ctx context.Context) bool {
 		return streamWillNotTake(ctx, msg.Subject, c,
 			func() (*nats.StreamInfo, error) {
-				return c.JS().StreamInfo(Stream)
+				return c.JS().StreamInfo(Stream, nats.Context(ctx))
 			},
 			func(readCtx context.Context) (bool, error) {
 				return refusedBy(c, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {

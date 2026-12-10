@@ -123,9 +123,6 @@ func listenerGrant(machineID string) Permissions {
 		jsAPI + "CONSUMER.CREATE." + bus.Stream + "." + durable,
 		jsAck + bus.Stream + "." + durable + ".>",
 		jsAPI + "INFO",
-		// $JS.API.STREAM.NAMES: meta-leader assignment read after a stream-not-found STREAM.INFO
-		// on bucket writes and stored publishes; held by Listener, ListenerHost, WebhookListener,
-		// WebhookListenerHost, Edge, Dispatch and Host.
 		jsAPI + "STREAM.NAMES",
 	}
 	// Each bucket named here is granted to every user built on this grant: the listener's own,

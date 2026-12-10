@@ -6,7 +6,9 @@ body: |-
   but the stream subscribes to its subjects only after that, and every other server learns of the
   subscription over its route, so a write sent in between reached no subscriber. This covers every
   key-value bucket write (put, create, update, delete, purge) and every stored publish to the
-  notification stream, including the listener's send route and Dispatch's publishes. A write to a
+  notification stream outside a publish window, such as the listener's send route, its keeps, wake
+  reports and takeover records, and Dispatch's server-start announcement; Dispatch's outbox, which
+  sends its events through a publish window, is unchanged. A write to a
   stream that has been deleted, and a stored publish whose subject the stream does not capture, as
   during a hub move's narrowing of a role's kept lane, are not sent again by the bus: each is
   answered `no response from stream`, as before. Such a stored publish is now sent once, where
@@ -28,6 +30,18 @@ body: |-
   nor after the caller's deadline while a deadline's timer runs less than 100 ms late; a request
   already on the wire can still reach the server. The pause between two sends grows from about
   50 ms up to 2 seconds.
+
+  A write answered `no response from stream` is sent again only after a read of the stream, and a
+  server that holds a recreated stream's assignment but has not yet built its own copy answers
+  that read `stream not found`. So on that answer the bus asks the JetStream meta leader for the
+  names of the streams that capture the write's subject (`$JS.API.STREAM.NAMES`), within the same
+  read limit: while the stream is listed, the write keeps being sent again within its bound; when
+  it is not listed, or the names read is refused, unanswered or fails, the write ends as one to a
+  deleted stream. A refused names read is logged at WARN once per client. `natsgrant` adds
+  `$JS.API.STREAM.NAMES` to every permission set built for a listener (`Listener`,
+  `ListenerHost`, `WebhookListener`, `WebhookListenerHost`, `Edge`, `Dispatch` and `Host`) and to
+  no session-only or daemon set, so a session that shares a host's user (`Host`) can list the
+  account's stream names too.
 time: 2026-11-22T01:05:22Z
 custom:
     Issue: pr7800
