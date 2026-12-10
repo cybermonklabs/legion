@@ -1370,7 +1370,7 @@ func (r *storeWriterRig) nodeVisibility() storeWriter {
 				hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
 					holdRow(t, ctx, holder, `select 1 from graph_nodes where kind = 'constraint' and id = $1 for update`, r.constraint)
 				},
-				at:    "select supertag, state, attributes, made_at, made_by, project_key, parties from graph_nodes",
+				at:    nodeVisibilityNodeSQL,
 				takes: []tableLock{{"graph_nodes", rowShareMode}, {"graph_nodes", rowExclusiveMode}},
 			},
 			{
