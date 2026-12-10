@@ -164,10 +164,12 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // before the settings are read, the session is pinned, a leftover is dropped or a watch starts, so
 // the session is left as it was found and nothing is built or dropped.
 // Once it has taken a well-formed build or drop on, past those refusals, it reports the migration
-// to migrationtime as it returns (reportMigration), the restore of the session included: every
-// runner applies a non-transactional migration through here, so each is reported once. It reads
-// the clock for that report only where an observer is set (migrationtime.Observed), so a
-// production runner, which sets none, reads no clock for it.
+// to migrationtime as it returns (reportMigration): every runner applies a non-transactional
+// migration through here, so each is reported once. The report is deferred before the restore of
+// the session, so it runs after that restore and reads the result the restore joins its own
+// failures into; a return before the restore is deferred, a failed read of the settings, reaches
+// it too. It reads the clock for that report and defers it only where an observer is set
+// (migrationtime.Observed), so a production runner, which sets none, does neither.
 func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) (err error) {
 	if err := l.timeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
@@ -182,10 +184,9 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	if err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
-	observed := migrationtime.Observed()
-	var start time.Time
-	if observed {
-		start = time.Now()
+	if migrationtime.Observed() {
+		start := time.Now()
+		defer func() { reportMigration(conn, migration, start, err) }()
 	}
 	// The settings are set before the leftover check so the drop below is bounded by l's
 	// IndexBuildTimeout for every caller, whatever bound the caller's session carries (the
@@ -204,11 +205,7 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	// statements has run leaves the session as it found it too.
 	previous, err := currentSettings(ctx, conn, append(names, resetSettings...))
 	if err != nil {
-		err = fmt.Errorf("migration %s: read session settings: %w", migration.Name, err)
-		if observed {
-			reportMigration(conn, migration, start, err)
-		}
-		return err
+		return fmt.Errorf("migration %s: read session settings: %w", migration.Name, err)
 	}
 	defer func() {
 		cleanup, cancel := l.clock().WithTimeout(context.WithoutCancel(ctx), diagnosisCleanupTimeout)
@@ -232,9 +229,6 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 		restore, args := setConfig(false, rest)
 		if _, restoreErr := conn.Exec(cleanup, restore, args...); restoreErr != nil {
 			err = errors.Join(err, fmt.Errorf("migration %s: restore session settings: %w", migration.Name, restoreErr))
-		}
-		if observed {
-			reportMigration(conn, migration, start, err)
 		}
 	}()
 	if err := l.PinSession(ctx, conn); err != nil {

@@ -243,7 +243,7 @@ The helper's `attempts` count is diagnostic and supplies no missing outcomes.
 
 Each place that applies one migration reports it to `packages/envoy/migrationtime`: `packages/envoy/internal/pgmigrate`'s `Exec` and `ExecNonTransactional`, and `packages/daemon/internal/store`'s `apply`.
 A report point asks `migrationtime.Observed()` first, and builds nothing where it answers false: only once it answers true does the point read the clock and build its report.
-In `pgmigrate`, `Exec` defers its report and evaluates `tx.Conn()` for it, and `ExecNonTransactional` reports on the connection its caller passed.
+In `pgmigrate`, `Exec` defers its report and names in it the database of the connection it took from `tx` for the migration's statements, or none where it returned before taking it, so the report calls `tx.Conn()` nowhere; `ExecNonTransactional` defers its report on the connection its caller passed, before the restore of the session, so the report runs after that restore.
 The daemon's `apply` passes its pooled connection, and its `reportMigration` reads that connection's configuration (`conn.Conn().Config()`) only behind its own observer check.
 Each report point reports once for each attempt that reaches it, so a retried lock timeout gives one report for each attempt, and a report's failure is the result of the migration's statements at that point, not of a later record or commit.
 No production process sets an observer.

@@ -892,15 +892,21 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 //
 // Each attempt past the non-transactional refusal reports to migrationtime as Exec returns:
 // its pins, first locks and statements, and their result here, not a later version record or
-// commit by the caller. A retried lock timeout therefore reports each attempt. With no observer,
-// Exec reads no reporting clock, installs no reporting defer and makes no reporting tx.Conn call.
+// commit by the caller. A retried lock timeout therefore reports each attempt. The report names
+// the database of the connection Exec took from tx for the migration's statements, or none where
+// Exec returned before taking it: the report calls tx.Conn nowhere itself, so with an observer
+// set Exec reaches tx's connection only where it does with none. A transaction whose Conn panics,
+// as Dispatch's transaction under a cut does, and whose statements fail before Exec takes its
+// connection therefore makes Exec return the same error with or without an observer. With no
+// observer, Exec reads no reporting clock and installs no reporting defer.
 func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) (err error) {
 	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
 		return fmt.Errorf("migration %s is non-transactional; this transactional runner cannot apply it", migration.Name)
 	}
+	var conn *pgx.Conn
 	if migrationtime.Observed() {
 		start := time.Now()
-		defer func() { reportMigration(tx.Conn(), migration, start, err) }()
+		defer func() { reportMigration(conn, migration, start, err) }()
 	}
 	if err := l.Pin(ctx, tx); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
@@ -908,7 +914,8 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 	if err := l.takeFirstLocks(ctx, tx, migration, signIn); err != nil {
 		return err
 	}
-	if err := l.execWatched(ctx, tx.Conn(), migration, signIn); err != nil {
+	conn = tx.Conn()
+	if err := l.execWatched(ctx, conn, migration, signIn); err != nil {
 		return err
 	}
 	if err := l.Pin(ctx, tx); err != nil {
@@ -918,7 +925,8 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 }
 
 // reportMigration reports one migration that conn applied, from start until now, to the
-// migrationtime observer: the database conn's configuration names, the migration's version and
+// migrationtime observer: the database conn's configuration names, or none where conn is nil, as
+// it is for an Exec that returned before it took tx's connection, the migration's version and
 // name, and whether err says it failed. Exec and ExecNonTransactional call it only where their own
 // migrationtime.Observed check answered true, so where no observer is set, as in every production
 // process, a runner pays that one atomic load and allocates nothing. Its own check returns before
@@ -928,8 +936,12 @@ func reportMigration(conn *pgx.Conn, migration Migration, start time.Time, err e
 	if !migrationtime.Observed() {
 		return
 	}
+	var database string
+	if conn != nil {
+		database = conn.Config().Database
+	}
 	migrationtime.Report(migrationtime.Run{
-		Database: conn.Config().Database, Version: int64(migration.Version), Name: migration.Name,
+		Database: database, Version: int64(migration.Version), Name: migration.Name,
 		Start: start, Seconds: time.Since(start).Seconds(), Failed: err != nil,
 	})
 }

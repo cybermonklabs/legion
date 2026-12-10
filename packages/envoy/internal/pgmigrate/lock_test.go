@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/migrationtime"
 )
 
 // lockTimeoutSetting is the zero Locking's lock_timeout as Postgres takes it, production's 5000ms,
@@ -1270,6 +1271,74 @@ func TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish(t *testing.T) {
 	want := fmt.Sprintf("diagnosis of pid %d, read when refused: ", pid)
 	if len(diagnoses) != 1 || !strings.HasPrefix(diagnoses[0], want) {
 		t.Fatalf("diagnoseHolders returned %q, want one diagnosis starting %q", diagnoses, want)
+	}
+}
+
+// refusingTx stands in for a transaction whose every statement fails with err and whose Conn
+// panics, as Dispatch's transaction under a cut fails a statement it cannot bind and panics on
+// Conn. Any other method reaches the nil pgx.Tx it embeds, and panics too.
+type refusingTx struct {
+	pgx.Tx
+	err error
+}
+
+func (r refusingTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, r.err
+}
+
+func (refusingTx) Conn() *pgx.Conn {
+	panic("refusingTx: Conn called")
+}
+
+// execRecovering is the value the zero Locking's Exec of migration in tx panicked with, nil where
+// it returned, and the error it returned.
+func execRecovering(ctx context.Context, tx pgx.Tx, migration Migration) (recovered any, err error) {
+	defer func() { recovered = recover() }()
+	return nil, Locking{}.Exec(ctx, tx, migration, nil)
+}
+
+// On a transaction whose statements fail and whose Conn panics, as Dispatch's transaction under a
+// cut does, Exec returns the same error with a migrationtime observer set as with none, and panics
+// in neither: its first Pin fails, so Exec returns before it takes tx's connection, and its report
+// names no database rather than asking tx for one. The observer is given exactly one run of the
+// migration, failed, with an empty database. Control: with the report taking its database from
+// tx.Conn(), as Exec's deferred report once did, the run with the observer panics and the test
+// fails.
+//
+// Not parallel: migrationtime.Observe sets the process's one observer, which every migration a
+// parallel test applied meanwhile would report to.
+func TestExecReturnsTheSameErrorWithOrWithoutAnObserverWhereConnPanics(t *testing.T) {
+	ctx := context.Background()
+	refused := errors.New("refused under the cut")
+	migration := Migration{Version: 1, Name: "0001_conn_panics.up.sql", SQL: "create table t (id int)"}
+	tx := refusingTx{err: refused}
+
+	unsetPanic, unsetErr := execRecovering(ctx, tx, migration)
+	if unsetPanic != nil {
+		t.Fatalf("Exec with no observer panicked: %v", unsetPanic)
+	}
+	if !errors.Is(unsetErr, refused) {
+		t.Fatalf("Exec with no observer returned %v, want an error wrapping %q", unsetErr, refused)
+	}
+
+	// Exec reports on its own goroutine before it returns, and only this test applies a migration
+	// of this name, so runs needs no lock and holds no other test's run.
+	var runs []migrationtime.Run
+	previous := migrationtime.Observe(func(r migrationtime.Run) {
+		if r.Name == migration.Name {
+			runs = append(runs, r)
+		}
+	})
+	t.Cleanup(func() { migrationtime.Observe(previous) })
+	observedPanic, observedErr := execRecovering(ctx, tx, migration)
+	if observedPanic != nil {
+		t.Fatalf("Exec with an observer panicked: %v", observedPanic)
+	}
+	if observedErr == nil || observedErr.Error() != unsetErr.Error() || !errors.Is(observedErr, refused) {
+		t.Fatalf("Exec with an observer returned %v, want %v, as with none", observedErr, unsetErr)
+	}
+	if len(runs) != 1 || !runs[0].Failed || runs[0].Database != "" || runs[0].Version != int64(migration.Version) {
+		t.Fatalf("the observer was given %+v, want one failed run of %s with an empty database", runs, migration.Name)
 	}
 }
 
